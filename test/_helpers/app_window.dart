@@ -1,0 +1,232 @@
+import 'dart:io';
+
+// The app gets it through bitsdojo_window; only this fake names it directly.
+// ignore: depend_on_referenced_packages
+import 'package:bitsdojo_window_platform_interface/bitsdojo_window_platform_interface.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/auth/auth_profile.dart';
+import 'package:gitopen/application/auth/auth_profile_store.dart';
+import 'package:gitopen/application/github/github_api.dart';
+import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/settings/app_settings.dart';
+import 'package:gitopen/infrastructure/updates/github_release_updater.dart';
+import 'package:gitopen/main.dart';
+import 'package:gitopen/ui/common/skeleton.dart';
+
+import 'in_memory_db.dart';
+import 'screenshot.dart';
+
+/// The real GitOpen window in a widget test: the production app root and git
+/// providers over a real repository, with persistence, secure storage, GitHub
+/// and the updater replaced by in-memory fakes, and the native window faked so
+/// the real title bar renders.
+class AppWindow {
+  AppWindow._(this.tester, this.container);
+
+  final WidgetTester tester;
+  final ProviderContainer container;
+
+  static Future<AppWindow> open(
+    WidgetTester tester, {
+    required Size size,
+    required AppTheme theme,
+    String? repoPath,
+  }) async {
+    BitsdojoWindowPlatform.instance = _FakeWindowPlatform();
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final db = newInMemoryDb();
+    final container = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(db),
+        authProfileStoreProvider.overrideWithValue(_NoProfiles()),
+        gitHubApiProvider.overrideWithValue(_NoGitHub()),
+        updaterProvider.overrideWithValue(_NoUpdater()),
+        appVersionProvider.overrideWith((ref) async => '1.14.1'),
+      ],
+    );
+    final window = AppWindow._(tester, container);
+
+    await tester.runAsync(() async {
+      // Stored first: the notifier's own load would overwrite a set theme.
+      await container.read(settingsRepositoryProvider).put('theme', theme.name);
+      container.read(appSettingsProvider);
+      while (container.read(appSettingsProvider).theme != theme) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      if (repoPath != null) {
+        final workspace = await container
+            .read(workspaceManagerProvider.notifier)
+            .open(repoPath);
+        await container.read(repoOrganizerProvider.notifier).refresh();
+        container.read(activeWorkspaceIdProvider.notifier).state =
+            workspace.location.id;
+      }
+    });
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const GitOpenApp(),
+      ),
+    );
+    return window;
+  }
+
+  /// Lets real git processes finish until [finder] is on screen and no
+  /// loading indicator is left, then lets animations complete.
+  Future<void> waitFor(Finder finder) async {
+    final watch = Stopwatch()..start();
+    var quiet = 0;
+    while (quiet < 20) {
+      if (watch.elapsed > const Duration(seconds: 90)) {
+        throw TestFailure(
+          'Timed out waiting for $finder '
+          '(found ${finder.evaluate().length}, '
+          'loading: ${_loading.evaluate().length})',
+        );
+      }
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 25)),
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+      final ready = finder.evaluate().isNotEmpty && _loading.evaluate().isEmpty;
+      quiet = ready ? quiet + 1 : 0;
+    }
+    await tester.pump(const Duration(milliseconds: 600));
+  }
+
+  static final Finder _loading = find.byWidgetPredicate(
+    (w) => w is ProgressIndicator && w.value == null || w is SkeletonList,
+  );
+
+  Future<void> tap(Finder finder, {int buttons = kPrimaryButton}) async {
+    await waitFor(finder);
+    await tester.tap(finder.first, buttons: buttons);
+    await tester.pump(const Duration(milliseconds: 400));
+  }
+
+  Future<void> rightClick(Finder finder) =>
+      tap(finder, buttons: kSecondaryButton);
+
+  /// Does what the Windows engine does and the test engine does not: text
+  /// with no family draws in Segoe UI (not as boxes), and symbols such as
+  /// ✓ and ⌘ fall back to Segoe UI Symbol. Call right before a capture.
+  Future<void> applySystemFonts() async {
+    for (final paragraph
+        in tester.allRenderObjects.whereType<RenderParagraph>()) {
+      paragraph.text = _systemFonts(paragraph.text, root: true);
+    }
+    await tester.pump();
+  }
+
+  static InlineSpan _systemFonts(InlineSpan span, {bool root = false}) {
+    if (span is! TextSpan) return span;
+    var style = span.style;
+    if (root && style?.fontFamily == null) {
+      style = (style ?? const TextStyle()).copyWith(fontFamily: 'Segoe UI');
+    }
+    if (style?.fontFamily != null) {
+      style = style!.copyWith(fontFamilyFallback: ['Segoe UI Symbol']);
+    }
+    return TextSpan(
+      text: span.text,
+      style: style,
+      recognizer: span.recognizer,
+      semanticsLabel: span.semanticsLabel,
+      children: span.children?.map(_systemFonts).toList(),
+    );
+  }
+
+  Future<void> close() async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    container.dispose();
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 200)),
+    );
+    await tester.pump(const Duration(seconds: 30));
+  }
+}
+
+/// Real Windows fonts under the family names the app asks for.
+const _windowsFonts = {
+  'Segoe UI': ['segoeui.ttf', 'segoeuib.ttf', 'seguisb.ttf', 'segoeuii.ttf'],
+  'monospace': ['consola.ttf', 'consolab.ttf'],
+  'Consolas': ['consola.ttf', 'consolab.ttf'],
+  'Segoe UI Symbol': ['seguisym.ttf'],
+};
+
+bool get windowFontsAvailable => _windowsFonts.values
+    .expand((files) => files)
+    .every((file) => File('C:/Windows/Fonts/$file').existsSync());
+
+Future<void> loadWindowFonts() async {
+  await loadAppFonts();
+  for (final MapEntry(key: family, value: files) in _windowsFonts.entries) {
+    final loader = FontLoader(family);
+    for (final file in files) {
+      final bytes = File('C:/Windows/Fonts/$file').readAsBytesSync();
+      loader.addFont(Future.value(ByteData.view(bytes.buffer)));
+    }
+    await loader.load();
+  }
+}
+
+class _NoProfiles implements AuthProfileStore {
+  @override
+  Future<List<AuthProfile>> list() async => const [];
+
+  @override
+  Future<AuthProfile?> get(String id) async => null;
+
+  @override
+  Future<List<AuthProfile>> forHost(String host) async => const [];
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw StateError('Screenshots never write credentials');
+}
+
+class _NoGitHub implements GitHubApi {
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw StateError('Screenshots never call GitHub');
+}
+
+class _NoUpdater implements GitHubReleaseUpdater {
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw StateError('Screenshots never check for updates');
+}
+
+class _FakeWindowPlatform extends BitsdojoWindowPlatform {
+  @override
+  DesktopWindow get appWindow => _FakeWindow();
+}
+
+class _FakeWindow implements DesktopWindow {
+  @override
+  double get scaleFactor => 1;
+
+  @override
+  double get titleBarHeight => 38;
+
+  @override
+  Size get titleBarButtonSize => const Size(46, 32);
+
+  @override
+  double get borderSize => 0;
+
+  @override
+  bool get isMaximized => false;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
