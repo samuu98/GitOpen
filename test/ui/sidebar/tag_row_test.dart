@@ -26,6 +26,10 @@ const _repo = RepoLocation(RepoId('tags'), 'unused', 't');
 
 class _Read implements GitReadOperations {
   @override
+  Future<bool> commitExists(RepoLocation repo, String ref) async =>
+      ref == _tag.fullName;
+
+  @override
   Future<RepoStatus> getStatus(RepoLocation repo) async =>
       const RepoStatus(isDetached: false, isBare: false, entries: []);
 
@@ -37,7 +41,12 @@ class _Controller implements GitActionsController {
   final List<String> checkouts = [];
 
   @override
-  Future<ActionResult> checkout(RepoLocation repo, String ref) async {
+  Future<ActionResult> checkout(
+    RepoLocation repo,
+    String ref, {
+    bool detach = false,
+  }) async {
+    expect(detach, isTrue);
     checkouts.add(ref);
     return const ActionResult(ActionOutcome.success);
   }
@@ -94,7 +103,7 @@ void main() {
     );
     await _doubleTap(tester);
     await tester.pumpAndSettle();
-    expect(controller.checkouts, ['v1.2.3']);
+    expect(controller.checkouts, ['refs/tags/v1.2.3']);
   });
 
   testWidgets('double click is ignored while an action runs', (tester) async {

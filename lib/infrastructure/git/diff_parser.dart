@@ -5,6 +5,23 @@ import 'package:gitopen/domain/diff/diff_line.dart';
 import 'package:gitopen/domain/diff/diff_result.dart';
 import 'package:gitopen/domain/diff/file_diff.dart';
 
+const gitDiffConfig = [
+  '-c',
+  'diff.suppressBlankEmpty=false',
+  '-c',
+  'diff.mnemonicPrefix=false',
+  '-c',
+  'diff.noprefix=false',
+];
+
+const gitDiffOptions = [
+  '--no-ext-diff',
+  '--no-textconv',
+  '--no-color',
+  '--src-prefix=a/',
+  '--dst-prefix=b/',
+];
+
 /// Parses Git's combined raw status and unified diff output.
 class DiffParser {
   DiffParser(this._stdout);

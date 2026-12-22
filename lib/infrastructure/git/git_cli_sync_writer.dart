@@ -9,6 +9,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/credential_helper.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_progress_parser.dart';
+import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 import 'package:gitopen/infrastructure/logging/app_logger.dart';
 
 /// The remote-syncing streaming commands (fetch/pull/push/clone) with
@@ -28,10 +29,14 @@ final class GitCliSyncWriter {
     if (all) {
       args.add('--all');
     } else if (remote != null) {
-      args.add(remote);
+      args.addAll(['--', remote]);
     }
-    await for (final p
-        in _runProgressStream(r.path, args, auth: auth, remoteName: remote)) {
+    await for (final p in _runProgressStream(
+      r.path,
+      args,
+      auth: auth,
+      remoteName: remote,
+    )) {
       yield p;
     }
   }
@@ -42,9 +47,13 @@ final class GitCliSyncWriter {
     String refspec, {
     AuthSpec? auth,
   }) async* {
-    final args = <String>['fetch', '--progress', remote, refspec];
-    await for (final p
-        in _runProgressStream(r.path, args, auth: auth, remoteName: remote)) {
+    final args = <String>['fetch', '--progress', '--', remote, refspec];
+    await for (final p in _runProgressStream(
+      r.path,
+      args,
+      auth: auth,
+      remoteName: remote,
+    )) {
       yield p;
     }
   }
@@ -71,7 +80,7 @@ final class GitCliSyncWriter {
   Stream<GitProgress> push(
     RepoLocation r, {
     String? remote,
-    String? branch,
+    String? ref,
     bool forceWithLease = false,
     bool pushTags = false,
     AuthSpec? auth,
@@ -92,11 +101,15 @@ final class GitCliSyncWriter {
     if (forceWithLease) args.add('--force-with-lease');
     if (pushTags) args.add('--tags');
     if (remote != null) {
-      args.add(remote);
-      if (branch != null) args.add(branch);
+      args.addAll(['--', remote]);
+      if (ref != null) args.add('$ref:$ref');
     }
-    await for (final p
-        in _runProgressStream(r.path, args, auth: auth, remoteName: remote)) {
+    await for (final p in _runProgressStream(
+      r.path,
+      args,
+      auth: auth,
+      remoteName: remote,
+    )) {
       yield p;
     }
   }
@@ -106,9 +119,13 @@ final class GitCliSyncWriter {
     String destination, {
     AuthSpec? auth,
   }) async* {
-    final args = ['clone', '--progress', url, destination];
-    await for (final p
-        in _runProgressStream('.', args, auth: auth, remoteUrl: url)) {
+    final args = ['clone', '--progress', '--', url, destination];
+    await for (final p in _runProgressStream(
+      '.',
+      args,
+      auth: auth,
+      remoteUrl: url,
+    )) {
       yield p;
     }
   }
@@ -121,15 +138,20 @@ final class GitCliSyncWriter {
     String remoteRef, {
     AuthSpec? auth,
   }) async* {
-    final slash = remoteRef.indexOf('/');
-    final remoteName = slash < 0 ? remoteRef : remoteRef.substring(0, slash);
-    final branch = slash < 0 ? '' : remoteRef.substring(slash + 1);
-    final args = ['push', '--progress', remoteName, '--delete', branch];
+    final target = await GitResultRunner(_runner).remoteBranch(r, remoteRef);
+    final args = [
+      'push',
+      '--progress',
+      '--delete',
+      '--',
+      target.remote,
+      'refs/heads/${target.branch}',
+    ];
     await for (final p in _runProgressStream(
       r.path,
       args,
       auth: auth,
-      remoteName: remoteName,
+      remoteName: target.remote,
     )) {
       yield p;
     }
@@ -164,18 +186,13 @@ final class GitCliSyncWriter {
     final stderrBuf = StringBuffer();
     Process? proc;
     try {
-      proc = await Process.start(
-        _runner.executable,
-        effectiveArgs,
-        workingDirectory: cwd,
-        environment: buildGitEnvironment(helper.env),
-      );
+      proc = await _runner.start(cwd, effectiveArgs, environment: helper.env);
       // Drain stdout so the process never blocks on a full pipe; awaited
       // before exitCode below so no output is lost to a race on exit.
       final stdoutDrained = proc.stdout.drain<void>();
       await for (final line
           in proc.stderr
-              .transform(utf8.decoder)
+              .transform(gitOutputDecoder)
               .transform(const LineSplitter())) {
         final parsed = GitProgressParser.parse(line);
         if (parsed != null) {

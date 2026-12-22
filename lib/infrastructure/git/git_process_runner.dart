@@ -6,17 +6,62 @@ import 'dart:typed_data';
 import 'package:gitopen/infrastructure/git/credential_helper.dart';
 import 'package:gitopen/infrastructure/logging/app_logger.dart';
 
-/// Locale forced on every git subprocess so stdout/stderr messages are
-/// always parseable English, regardless of the host system locale. The
-/// error classifier matches English substrings, so this keeps it
-/// deterministic on non-English machines.
-const Map<String, String> kGitLocaleEnv = {'LC_ALL': 'C', 'LANG': 'C'};
+// The error classifier matches English diagnostics.
+const _gitLocale = {'LC_ALL': 'C', 'LANG': 'C'};
 
-/// Merges caller-supplied [extra] env (e.g. credential-helper vars) with
-/// the forced C locale. Locale keys are applied last so they always win.
+// From git rev-parse --local-env-vars, plus editor and pathspec overrides
+// that must not leak from the shell that launched the app.
+const _unsetGitEnvironment = {
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_COMMON_DIR',
+  'GIT_CONFIG',
+  'GIT_CONFIG_COUNT',
+  'GIT_CONFIG_PARAMETERS',
+  'GIT_DIR',
+  'GIT_EDITOR',
+  'GIT_GRAFT_FILE',
+  'GIT_GLOB_PATHSPECS',
+  'GIT_ICASE_PATHSPECS',
+  'GIT_IMPLICIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_LITERAL_PATHSPECS',
+  'GIT_NOGLOB_PATHSPECS',
+  'GIT_NO_REPLACE_OBJECTS',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_PREFIX',
+  'GIT_REPLACE_REF_BASE',
+  'GIT_SEQUENCE_EDITOR',
+  'GIT_SHALLOW_FILE',
+  'GIT_WORK_TREE',
+};
+
+/// Preserves the host environment except for Git's repository and UI
+/// overrides. Explicit values can still select a temporary index or editor.
 Map<String, String> buildGitEnvironment([
   Map<String, String> extra = const {},
-]) => {...extra, ...kGitLocaleEnv};
+]) {
+  String key(String name) => Platform.isWindows ? name.toUpperCase() : name;
+
+  return {
+    for (final entry in Platform.environment.entries)
+      if (!_unsetGitEnvironment.contains(key(entry.key)))
+        key(entry.key): entry.value,
+    ..._gitLocale,
+    'GIT_EDITOR': 'true',
+    for (final entry in extra.entries) key(entry.key): entry.value,
+  };
+}
+
+/// Decode a complete pipe with one decoder, including split UTF-8 sequences.
+const gitOutputDecoder = Utf8Decoder(allowMalformed: true);
+
+typedef GitProcessStarter =
+    Future<Process> Function(
+      String executable,
+      List<String> args,
+      String workingDirectory,
+      Map<String, String> environment,
+    );
 
 final class GitProcessException implements Exception {
   GitProcessException(this.args, this.exitCode, this.stderr);
@@ -38,6 +83,37 @@ class GitProcessRunner {
   GitProcessRunner({this.executable = 'git'});
   final String executable;
 
+  Future<Process> start(
+    String workingDir,
+    List<String> args, {
+    Map<String, String> environment = const {},
+    GitProcessStarter? startProcess,
+  }) async {
+    if (workingDir.contains('\x00') ||
+        args.any((arg) => arg.contains('\x00'))) {
+      throw GitProcessException(args, -1, 'Git arguments contain a NUL byte.');
+    }
+    final env = buildGitEnvironment(environment);
+    try {
+      if (startProcess != null) {
+        return await startProcess(executable, args, workingDir, env);
+      }
+      return await Process.start(
+        executable,
+        args,
+        workingDirectory: workingDir,
+        environment: env,
+        includeParentEnvironment: false,
+      );
+    } on ProcessException catch (error) {
+      throw GitProcessException(
+        args,
+        -1,
+        'Could not start Git in $workingDir: ${error.message}',
+      );
+    }
+  }
+
   /// Runs `git args` in [workingDir] and returns stdout, throwing a
   /// [GitProcessException] on a non-zero exit. When [timeout] is given and the
   /// child outlives it, the process is killed and a timeout
@@ -53,55 +129,71 @@ class GitProcessRunner {
     final tag = args.take(3).join(' ');
     final sw = Stopwatch()..start();
     appLog.d('git[$tag] start');
-    final proc = await Process.start(
-      executable,
+    final result = await capture(
+      workingDir,
       args,
-      workingDirectory: workingDir,
-      environment: buildGitEnvironment(),
+      timeout: timeout,
+      input: null,
     );
-    final stdoutF = proc.stdout.transform(utf8.decoder).join();
-    final stderrF = proc.stderr.transform(utf8.decoder).join();
-    late final int exitCode;
+    final out = result.stdout as String;
+    appLog.d(
+      'git[$tag] done in ${sw.elapsedMilliseconds}ms '
+      '(exit=${result.exitCode}, stdout=${out.length}B)',
+    );
+    if (result.exitCode != 0) {
+      throw GitProcessException(args, result.exitCode, result.stderr as String);
+    }
+    return out;
+  }
+
+  /// Collects both pipes, including on a non-zero Git exit.
+  Future<ProcessResult> capture(
+    String workingDir,
+    List<String> args, {
+    Map<String, String> environment = const {},
+    Duration? timeout,
+    List<int>? input = const [],
+  }) async {
+    final proc = await start(workingDir, args, environment: environment);
+    final pipes = (
+      proc.stdout.transform(gitOutputDecoder).join(),
+      proc.stderr.transform(gitOutputDecoder).join(),
+      proc.exitCode,
+      input == null ? Future<IOException?>.value() : writeGitInput(proc, input),
+    ).wait;
     try {
-      exitCode = await (timeout == null
-          ? proc.exitCode
-          : proc.exitCode.timeout(timeout));
+      final (out, err, exit, inputError) = await (timeout == null
+          ? pipes
+          : pipes.timeout(timeout));
+      if (exit == 0 && inputError != null) {
+        throw GitProcessException(
+          args,
+          -1,
+          'Could not send Git input: $inputError',
+        );
+      }
+      return ProcessResult(proc.pid, exit, out, err);
     } on TimeoutException {
       proc.kill();
-      // Let the now-orphaned pipe futures settle without surfacing their error.
-      unawaited(stdoutF.catchError((_) => ''));
-      unawaited(stderrF.catchError((_) => ''));
       throw GitProcessException(
         args,
         -1,
-        'git $tag timed out after ${timeout!.inMilliseconds}ms',
+        'git ${args.take(3).join(' ')} timed out after '
+        '${timeout!.inMilliseconds}ms',
       );
     }
-    final out = await stdoutF;
-    final err = await stderrF;
-    appLog.d(
-      'git[$tag] done in ${sw.elapsedMilliseconds}ms '
-      '(exit=$exitCode, stdout=${out.length}B)',
-    );
-    if (exitCode != 0) throw GitProcessException(args, exitCode, err);
-    return out;
   }
 
   /// Like [run] but returns raw stdout bytes (no UTF-8 decode) — blob
   /// content such as images would be corrupted by text decoding.
   Future<Uint8List> runBytes(String workingDir, List<String> args) async {
-    final proc = await Process.start(
-      executable,
-      args,
-      workingDirectory: workingDir,
-      environment: buildGitEnvironment(),
-    );
+    final proc = await start(workingDir, args);
     final builder = BytesBuilder(copy: false);
-    final stdoutF = proc.stdout.forEach(builder.add);
-    final stderrF = proc.stderr.transform(utf8.decoder).join();
-    final exitCode = await proc.exitCode;
-    await stdoutF;
-    final err = await stderrF;
+    final (_, err, exitCode) = await (
+      proc.stdout.forEach(builder.add),
+      proc.stderr.transform(gitOutputDecoder).join(),
+      proc.exitCode,
+    ).wait;
     if (exitCode != 0) throw GitProcessException(args, exitCode, err);
     return builder.takeBytes();
   }
@@ -110,23 +202,40 @@ class GitProcessRunner {
     String workingDir,
     List<String> args,
     String input,
-  ) async {
-    final proc = await Process.start(
-      executable,
+  ) => runWithInput(workingDir, args, utf8.encode(input));
+
+  Future<String> runWithInput(
+    String workingDir,
+    List<String> args,
+    List<int> input, {
+    Map<String, String> environment = const {},
+  }) async {
+    final result = await capture(
+      workingDir,
       args,
-      workingDirectory: workingDir,
-      environment: buildGitEnvironment(),
+      input: input,
+      environment: environment,
     );
-    proc.stdin.add(utf8.encode(input));
-    await proc.stdin.close();
-    final outBuf = StringBuffer();
-    final errBuf = StringBuffer();
-    await Future.wait([
-      proc.stdout.transform(utf8.decoder).forEach(outBuf.write),
-      proc.stderr.transform(utf8.decoder).forEach(errBuf.write),
+    if (result.exitCode != 0) {
+      throw GitProcessException(args, result.exitCode, result.stderr as String);
+    }
+    return result.stdout as String;
+  }
+}
+
+/// Writes stdin while stdout and stderr are being drained. A Git diagnostic
+/// takes precedence over a broken pipe when the child rejects its arguments.
+Future<IOException?> writeGitInput(Process process, List<int> input) async {
+  try {
+    await Future.wait<void>([
+      process.stdin.done.then<void>((_) {}),
+      Future<void>.sync(() async {
+        process.stdin.add(input);
+        await process.stdin.close();
+      }),
     ]);
-    final exit = await proc.exitCode;
-    if (exit != 0) throw GitProcessException(args, exit, errBuf.toString());
-    return outBuf.toString();
+    return null;
+  } on IOException catch (error) {
+    return error;
   }
 }

@@ -41,7 +41,8 @@ class TagRow extends ConsumerWidget {
                 context: context,
                 ref: ref,
                 repo: repo,
-                targetRef: tag.name,
+                targetRef: tag.fullName,
+                detach: true,
               ),
             ),
       onSecondaryTapDown: pending
@@ -109,7 +110,8 @@ class TagRow extends ConsumerWidget {
           context: context,
           ref: ref,
           repo: repo,
-          targetRef: tag.name,
+          targetRef: tag.fullName,
+          detach: true,
         );
 
       case 'push_tag':

@@ -7,6 +7,7 @@ import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/commit_graph/commit_node.dart';
 import 'package:gitopen/application/commit_search_provider.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/application/providers.dart';
@@ -30,6 +31,7 @@ import 'package:gitopen/ui/dialogs/merge_dialog.dart';
 import 'package:gitopen/ui/dialogs/tag_create_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -212,6 +214,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
                                 repo: widget.repo,
                                 name: r.name,
                                 isRemote: r.isRemote,
+                                isTag: r.isTag,
                               );
                               if (ok) {
                                 ref.invalidate(commitGraphDataProvider(repo));
@@ -358,7 +361,8 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
         final strategy = await MergeDialog.show(
           context,
           repo: repo,
-          sourceRef: sha.short(),
+          sourceRef: sha.value,
+          sourceLabel: sha.short(),
           targetRef: current ?? 'HEAD',
         );
         if (strategy == null || !context.mounted) return;
@@ -394,15 +398,31 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
             .interactiveRebase(repo, sha, plan);
 
       case 'reword':
-        final current = await ref
-            .read(gitReadOperationsProvider)
-            .getCommitFullMessage(repo, sha);
+        final String? current;
+        try {
+          current = await ref
+              .read(gitReadOperationsProvider)
+              .getCommitFullMessage(repo, sha);
+        } on GitReadException catch (error) {
+          if (context.mounted) {
+            ref.read(actionFeedbackProvider).showActionFailure(error.message);
+          }
+          return;
+        }
         if (!context.mounted) return;
+        if (current == null) {
+          ref
+              .read(actionFeedbackProvider)
+              .showActionFailure(
+                'Could not read the original commit message as UTF-8.',
+              );
+          return;
+        }
         final message = await _promptMultiline(
           context,
           'Reword commit ${sha.short()}',
           label: 'Commit message',
-          initial: current ?? '',
+          initial: current,
         );
         if (message == null || message.trim().isEmpty) return;
         if (!context.mounted) return;

@@ -146,7 +146,8 @@ final class GitCliWriteOperations implements GitWriteOperations {
     RepoLocation r,
     String ref, {
     bool force = false,
-  }) => _refs.checkout(r, ref, force: force);
+    bool detach = false,
+  }) => _refs.checkout(r, ref, force: force, detach: detach);
 
   @override
   Future<GitResult<void>> checkoutTrack(RepoLocation r, String remoteRef) =>
@@ -377,14 +378,14 @@ final class GitCliWriteOperations implements GitWriteOperations {
   Stream<GitProgress> push(
     RepoLocation r, {
     String? remote,
-    String? branch,
+    String? ref,
     bool forceWithLease = false,
     bool pushTags = false,
     AuthSpec? auth,
   }) => _sync.push(
     r,
     remote: remote,
-    branch: branch,
+    ref: ref,
     forceWithLease: forceWithLease,
     pushTags: pushTags,
     auth: auth,

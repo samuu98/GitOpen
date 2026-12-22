@@ -81,6 +81,9 @@ abstract interface class GitReadOperations {
   Future<RepoStatus> getStatus(RepoLocation repo);
   Stream<CommitInfo> getCommits(RepoLocation repo, CommitQuery query);
 
+  /// Whether a full ref or commit ID resolves to a commit.
+  Future<bool> commitExists(RepoLocation repo, String ref);
+
   /// Returns the full commit message (subject + body) for a single sha.
   /// Bulk [getCommits] intentionally omits the body to keep the graph load
   /// linear in commit count; details views call this on demand.

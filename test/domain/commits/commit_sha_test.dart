@@ -13,7 +13,7 @@ void main() {
     });
 
     test('rejects too long', () {
-      expect(() => CommitSha('a' * 41), throwsArgumentError);
+      expect(() => CommitSha('a' * 65), throwsArgumentError);
     });
 
     test('lowercases value', () {

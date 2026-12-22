@@ -7,7 +7,7 @@ import 'package:gitopen/domain/commits/commit_sha.dart';
 ///
 /// Porcelain groups one or more consecutive final-file lines per record.
 /// Each record begins with a header line:
-///   `<40-hex-sha> <orig-line> <final-line> [<lines-in-this-group>]`
+///   `<sha> <orig-line> <final-line> [<lines-in-this-group>]`
 /// followed by zero or more extended headers (`author `, `author-mail `,
 /// `author-time `, `summary `, …) and finally the literal content line, which
 /// is the only line that starts with a TAB.
@@ -67,15 +67,18 @@ class BlameParser {
         continue;
       }
       if (line.startsWith('author-time ')) {
-        pendingTimeSecs =
-            int.tryParse(line.substring('author-time '.length).trim());
+        pendingTimeSecs = int.tryParse(
+          line.substring('author-time '.length).trim(),
+        );
         continue;
       }
 
-      // Header line: "<sha> <orig> <final> [count]".  A 40-hex prefix followed
+      // Header line: "<sha> <orig> <final> [count]". A hex object ID followed
       // by a space and a digit distinguishes it from extended headers like
       // "summary ..." or "filename ...".
-      final m = RegExp(r'^([0-9a-f]{40}) \d+ (\d+)(?: \d+)?$').firstMatch(line);
+      final m = RegExp(
+        r'^([0-9a-f]{40}(?:[0-9a-f]{24})?) \d+ (\d+)(?: \d+)?$',
+      ).firstMatch(line);
       if (m != null) {
         currentSha = m.group(1);
         currentFinalLine = int.parse(m.group(2)!);

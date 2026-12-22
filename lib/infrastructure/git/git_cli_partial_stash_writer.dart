@@ -42,6 +42,7 @@ final class GitCliPartialStashWriter {
       );
     }
     final path = recording.single.path;
+    if (invalidPaths([path])) return invalidPathFailure;
     final oldContent = wholeFilePatchPreimage(recording.single, reverse: false);
     final workingContent = wholeFilePatchPreimage(
       removal.single,
@@ -178,7 +179,10 @@ final class GitCliPartialStashWriter {
     String path,
   ) async {
     final staged = await _run(repo, [
+      '--literal-pathspecs',
+      ...gitDiffConfig,
       'diff',
+      ...gitDiffOptions,
       '--cached',
       '--name-only',
       '--no-renames',
@@ -194,26 +198,10 @@ final class GitCliPartialStashWriter {
     List<String> args, {
     String? input,
     Map<String, String> extraEnv = const {},
-  }) async {
-    late final Process proc;
-    try {
-      proc = await Process.start(
-        _git.runner.executable,
-        args,
-        workingDirectory: repo.path,
-        environment: buildGitEnvironment(extraEnv),
-      );
-    } on ProcessException catch (e) {
-      throw GitProcessException(args, -1, e.message);
-    }
-    if (input != null) proc.stdin.add(utf8.encode(input));
-    await proc.stdin.close();
-    final stdout = proc.stdout.transform(utf8.decoder).join();
-    final stderr = proc.stderr.transform(utf8.decoder).join();
-    final exit = await proc.exitCode;
-    final out = await stdout;
-    final err = await stderr;
-    if (exit != 0) throw GitProcessException(args, exit, err);
-    return out;
-  }
+  }) => _git.runner.runWithInput(
+    repo.path,
+    args,
+    utf8.encode(input ?? ''),
+    environment: extraEnv,
+  );
 }

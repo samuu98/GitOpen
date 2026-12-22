@@ -20,38 +20,14 @@ import 'package:path/path.dart' as p;
 final class GitCliLfsOperations implements GitLfsOperations {
   GitCliLfsOperations({
     GitProcessRunner? runner,
-    Future<Process> Function(
-      String executable,
-      List<String> args,
-      String workingDirectory,
-      Map<String, String> environment,
-    )?
-    startProcess,
+    GitProcessStarter? startProcess,
   }) : _runner = runner ?? GitProcessRunner(),
        _git = GitResultRunner(runner ?? GitProcessRunner()),
-       _startProcess = startProcess ?? _defaultStartProcess;
+       _startProcess = startProcess;
 
   final GitProcessRunner _runner;
   final GitResultRunner _git;
-  final Future<Process> Function(
-    String executable,
-    List<String> args,
-    String workingDirectory,
-    Map<String, String> environment,
-  )
-  _startProcess;
-
-  static Future<Process> _defaultStartProcess(
-    String executable,
-    List<String> args,
-    String workingDirectory,
-    Map<String, String> environment,
-  ) => Process.start(
-    executable,
-    args,
-    workingDirectory: workingDirectory,
-    environment: environment,
-  );
+  final GitProcessStarter? _startProcess;
 
   @override
   Future<GitLfsStatus> status(RepoLocation repo) async {
@@ -145,11 +121,11 @@ final class GitCliLfsOperations implements GitLfsOperations {
     final stderrBuf = StringBuffer();
     Process? proc;
     try {
-      proc = await _startProcess(
-        _runner.executable,
-        effectiveArgs,
+      proc = await _runner.start(
         repo.path,
-        buildGitEnvironment(helper.env),
+        effectiveArgs,
+        environment: helper.env,
+        startProcess: _startProcess,
       );
       // Merge stdout and stderr into one line stream so neither pipe can
       // fill up and block the child while the other is being read.
@@ -161,11 +137,11 @@ final class GitCliLfsOperations implements GitLfsOperations {
       }
 
       proc.stdout
-          .transform(utf8.decoder)
+          .transform(gitOutputDecoder)
           .transform(const LineSplitter())
           .listen(lines.add, onDone: onPipeDone, onError: lines.addError);
       proc.stderr
-          .transform(utf8.decoder)
+          .transform(gitOutputDecoder)
           .transform(const LineSplitter())
           .listen(
             (line) {

@@ -40,7 +40,7 @@ class _FakeWrite implements GitWriteOperations {
   int calls = 0;
   String? lastFetchRemote;
   String? lastPushRemote;
-  String? lastPushBranch;
+  String? lastPushRef;
   bool? lastPushTags;
   bool? lastPushForce;
   String? lastDeleteRemoteRef;
@@ -66,13 +66,13 @@ class _FakeWrite implements GitWriteOperations {
   Stream<GitProgress> push(
     RepoLocation r, {
     String? remote,
-    String? branch,
+    String? ref,
     bool forceWithLease = false,
     bool pushTags = false,
     AuthSpec? auth,
   }) {
     lastPushRemote = remote;
-    lastPushBranch = branch;
+    lastPushRef = ref;
     lastPushTags = pushTags;
     lastPushForce = forceWithLease;
     return _next();
@@ -305,7 +305,7 @@ void main() {
 
     expect(result.outcome, ActionOutcome.success);
     expect(write.lastPushRemote, 'origin');
-    expect(write.lastPushBranch, 'v1.2.3');
+    expect(write.lastPushRef, 'refs/tags/v1.2.3');
     expect(write.lastPushTags, isFalse); // --tags would push EVERY tag
     expect(prompt.calls, 0);
   });
@@ -341,7 +341,7 @@ void main() {
 
     expect(result.outcome, ActionOutcome.success);
     expect(write.lastPushRemote, 'origin');
-    expect(write.lastPushBranch, 'feature/x');
+    expect(write.lastPushRef, 'refs/heads/feature/x');
     expect(write.lastPushForce, isTrue);
     expect(write.lastPushTags, isFalse);
   });
@@ -356,6 +356,6 @@ void main() {
     ).push(repo, pushTags: true, prompt: prompt, progress: progress);
 
     expect(write.lastPushTags, isTrue);
-    expect(write.lastPushBranch, isNull);
+    expect(write.lastPushRef, isNull);
   });
 }

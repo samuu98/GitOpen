@@ -1,7 +1,10 @@
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/stash_safety_operations.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/infrastructure/git/diff_parser.dart';
 import 'package:gitopen/infrastructure/git/git_cli_status_reader.dart';
+import 'package:gitopen/infrastructure/git/git_cli_worktree_writer.dart'
+    show patchApplyOptions;
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 
@@ -26,8 +29,10 @@ final class GitCliStashSafetyOperations implements StashSafetyOperations {
     try {
       final sha = await _stashSha(repo, index);
       final paths = (await _runner.run(repo.path, [
+        ...gitDiffConfig,
         'stash',
         'show',
+        ...gitDiffOptions,
         '--name-only',
         '-z',
         '--include-untracked',
@@ -124,16 +129,18 @@ final class GitCliStashSafetyOperations implements StashSafetyOperations {
         );
       }
       await _runner.run(repo.path, ['reset', '--mixed']);
-      final stagedPatch = await _runner.run(repo.path, [
+      final stagedPatch = await _runner.runBytes(repo.path, [
+        ...gitDiffConfig,
         'diff',
+        ...gitDiffOptions,
         '--binary',
         '$localSha^1',
         '$localSha^2',
       ]);
       if (stagedPatch.isNotEmpty) {
-        await _runner.runWithStdin(
+        await _runner.runWithInput(
           repo.path,
-          ['apply', '--cached', '-'],
+          ['apply', '--cached', ...patchApplyOptions, '-'],
           stagedPatch,
         );
       }

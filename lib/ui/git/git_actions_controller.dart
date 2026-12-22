@@ -245,15 +245,18 @@ class GitActionsController {
     () => _ref.read(gitActionsServiceProvider).editAtCommit(repo, sha),
   );
 
-  /// `git checkout <ref>`.
+  /// Switches branches or detaches at an explicit tag or commit.
   Future<ActionResult> checkout(
     RepoLocation repo,
-    String ref,
-  ) => _runLocal(
+    String ref, {
+    bool detach = false,
+  }) => _runLocal(
     repo,
     key: 'checkout:$ref',
     scopes: _fullScopes,
-    () => _ref.read(gitActionsServiceProvider).checkout(repo, ref),
+    () => _ref
+        .read(gitActionsServiceProvider)
+        .checkout(repo, ref, detach: detach),
     busyLabel: 'Checking out $ref…',
   );
 

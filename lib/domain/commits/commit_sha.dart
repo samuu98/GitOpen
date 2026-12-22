@@ -9,11 +9,13 @@ final class CommitSha extends Equatable {
     if (input.trim().isEmpty) {
       throw ArgumentError('CommitSha cannot be empty');
     }
-    if (input.length < 4 || input.length > 40) {
-      throw ArgumentError('CommitSha must be 4..40 hex chars');
+    if (!_hex.hasMatch(input)) {
+      throw ArgumentError('CommitSha must be 4..64 hex chars');
     }
     return input.toLowerCase();
   }
+
+  static final _hex = RegExp(r'^[0-9a-fA-F]{4,64}$');
 
   String short([int length = 7]) =>
       value.length <= length ? value : value.substring(0, length);

@@ -1,7 +1,10 @@
+import 'dart:convert';
+
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 
 /// Ref bookkeeping (branch/remote/tag/stash CRUD, reset, submodule update)
@@ -16,62 +19,101 @@ final class GitCliRefWriter {
     String name, {
     CommitSha? at,
     bool checkout = false,
-  }) {
-    final args = checkout ? ['checkout', '-b', name] : ['branch', name];
-    if (at != null) args.add(at.value);
-    return _git.runVoid(r, args);
-  }
+  }) => _git.guard(() async {
+    await _git.checkBranchName(r, name);
+    return _git.runVoid(r, [
+      if (checkout) ...[
+        'switch',
+        '-c',
+        name,
+        '--',
+      ] else ...[
+        'branch',
+        '--',
+        name,
+      ],
+      if (at != null) at.value,
+    ]);
+  });
 
   Future<GitResult<void>> checkout(
     RepoLocation r,
     String ref, {
     bool force = false,
-  }) {
-    final args = <String>['checkout'];
-    if (force) args.add('--force');
-    args.add(ref);
-    return _git.runVoid(r, args);
-  }
+    bool detach = false,
+  }) => _git.guard(() async {
+    if (invalidPaths([ref])) return invalidPathFailure;
+    if (!detach) await _git.checkBranchName(r, ref);
+    return _git.runVoid(r, [
+      'switch',
+      '--no-guess',
+      if (force) '--discard-changes',
+      if (detach) '--detach',
+      '--',
+      ref,
+    ]);
+  });
 
   Future<GitResult<void>> checkoutTrack(RepoLocation r, String remoteRef) =>
-      _git.runVoid(r, ['checkout', '--track', remoteRef]);
+      _git.guard(() async {
+        final target = await _git.remoteBranch(r, remoteRef);
+        await _git.checkBranchName(r, target.branch);
+        return _git.runVoid(r, [
+          'switch',
+          '--no-guess',
+          '--track',
+          '-c',
+          target.branch,
+          '--',
+          'refs/remotes/$remoteRef',
+        ]);
+      });
 
   Future<GitResult<void>> deleteBranch(
     RepoLocation r,
     String name, {
     bool force = false,
     bool remote = false,
-  }) {
+  }) => _git.guard(() async {
     if (remote) {
-      // Delete remote branch via push --delete
-      final parts = name.split('/');
-      if (parts.length < 2) {
-        return Future.value(
-          const GitFailure(
-            GitErrorKind.invalidArgument,
-            'remote branch name must be <remote>/<branch>',
-          ),
-        );
-      }
-      final remoteName = parts.first;
-      final branchName = parts.sublist(1).join('/');
-      return _git.runVoid(r, ['push', remoteName, '--delete', branchName]);
+      final target = await _git.remoteBranch(r, name);
+      return _git.runVoid(r, [
+        'push',
+        '--delete',
+        '--',
+        target.remote,
+        'refs/heads/${target.branch}',
+      ]);
     }
+    await _git.checkBranchName(r, name);
     final flag = force ? '-D' : '-d';
-    return _git.runVoid(r, ['branch', flag, name]);
-  }
+    return _git.runVoid(r, ['branch', flag, '--', name]);
+  });
 
   Future<GitResult<void>> renameBranch(
     RepoLocation r,
     String oldName,
     String newName,
-  ) => _git.runVoid(r, ['branch', '-m', oldName, newName]);
+  ) => _git.guard(() async {
+    await _git.checkBranchName(r, oldName);
+    await _git.checkBranchName(r, newName);
+    return _git.runVoid(r, ['branch', '-m', '--', oldName, newName]);
+  });
 
   Future<GitResult<void>> setUpstream(
     RepoLocation r,
     String branch,
     String upstream,
-  ) => _git.runVoid(r, ['branch', '--set-upstream-to=$upstream', branch]);
+  ) => _git.guard(() async {
+    await _git.checkBranchName(r, branch);
+    if (invalidPaths([upstream])) return invalidPathFailure;
+    return _git.runVoid(r, [
+      'branch',
+      '--set-upstream-to=$upstream',
+      '--',
+      branch,
+    ]);
+  });
 
   Future<GitResult<void>> addRemote(RepoLocation r, String name, String url) =>
       _git.runVoid(r, ['remote', 'add', name, url]);
@@ -96,16 +138,28 @@ final class GitCliRefWriter {
     String name, {
     CommitSha? at,
     String? message,
-  }) {
+  }) => _git.guard(() async {
+    await _checkTagName(r, name);
     final args = <String>['tag'];
     if (message != null) args.addAll(['-a', '-m', message]);
-    args.add(name);
+    args.addAll(['--', name]);
     if (at != null) args.add(at.value);
     return _git.runVoid(r, args);
-  }
+  });
 
   Future<GitResult<void>> deleteTag(RepoLocation r, String name) =>
-      _git.runVoid(r, ['tag', '-d', name]);
+      _git.guard(() async {
+        await _checkTagName(r, name);
+        return _git.runVoid(r, ['tag', '-d', '--', name]);
+      });
+
+  Future<void> _checkTagName(RepoLocation repo, String name) async {
+    final args = ['check-ref-format', 'refs/tags/$name'];
+    if (invalidPaths([name]) || name.startsWith('-')) {
+      throw GitProcessException(args, -1, 'Invalid Git tag name: $name');
+    }
+    await _git.runner.run(repo.path, args);
+  }
 
   Future<GitResult<void>> stashSave(
     RepoLocation r,
@@ -113,16 +167,43 @@ final class GitCliRefWriter {
     bool includeUntracked = false,
     bool stagedOnly = false,
     List<String> paths = const [],
-  }) {
+  }) async {
     final args = <String>['stash', 'push', '-m', message];
     if (includeUntracked) args.add('-u');
     if (stagedOnly) args.add('--staged');
-    if (paths.isNotEmpty) {
-      args
-        ..add('--')
-        ..addAll(paths);
+    if (paths.isEmpty) return _git.runVoid(r, args);
+    if (invalidPaths(paths)) return invalidPathFailure;
+    final selected = ['--literal-pathspecs', ...args, '--'];
+    var saved = 0;
+    for (final batch in pathBatches(selected, paths)) {
+      try {
+        final args = [...selected, ...batch];
+        final result = await _git.capture(r.path, args);
+        final out = result.stdout as String;
+        if (const LineSplitter()
+            .convert(out)
+            .any(
+              (line) =>
+                  line.startsWith('Saved working directory and index state'),
+            )) {
+          saved++;
+        }
+        if (result.exitCode != 0) {
+          throw GitProcessException(
+            args,
+            result.exitCode,
+            result.stderr as String,
+          );
+        }
+      } on GitProcessException catch (error) {
+        final message = saved == 0
+            ? error.stderr
+            : '$saved stash entries already saved before Git stopped. '
+                  '${error.stderr}';
+        return GitFailure(_git.classify(error), message, error.stderr);
+      }
     }
-    return _git.runVoid(r, args);
+    return const GitSuccess(null);
   }
 
   Future<GitResult<void>> stashPop(RepoLocation r, int index) =>
@@ -165,6 +246,7 @@ final class GitCliRefWriter {
   /// for everyone.
   List<String> _submoduleUpdateArgs({required bool init, String? path}) {
     return <String>[
+      if (path != null) '--literal-pathspecs',
       'submodule',
       'update',
       if (init) '--init',

@@ -25,7 +25,7 @@ void main() {
           .push(
             RepoLocation(RepoId.newId(), seed.path, 't'),
             remote: 'bare',
-            branch: 'master',
+            ref: 'refs/heads/master',
           )
           .toList();
       // Verify the bare has the new commit

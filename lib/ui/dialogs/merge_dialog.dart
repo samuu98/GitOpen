@@ -11,16 +11,17 @@ import 'package:gitopen/ui/theme/app_palette.dart';
 /// while running a dry-run conflict check in the background so the user
 /// sees up front whether the merge is going to be clean.
 class MergeDialog extends ConsumerStatefulWidget {
-
   const MergeDialog({
     required this.repo,
     required this.sourceRef,
     required this.targetRef,
+    this.sourceLabel,
     super.key,
   });
   final RepoLocation repo;
   final String sourceRef;
   final String targetRef;
+  final String? sourceLabel;
 
   /// Returns the chosen [MergeStrategy], or `null` if the user cancelled.
   static Future<MergeStrategy?> show(
@@ -28,6 +29,7 @@ class MergeDialog extends ConsumerStatefulWidget {
     required RepoLocation repo,
     required String sourceRef,
     required String targetRef,
+    String? sourceLabel,
   }) {
     return showDialog<MergeStrategy>(
       context: context,
@@ -35,6 +37,7 @@ class MergeDialog extends ConsumerStatefulWidget {
         repo: repo,
         sourceRef: sourceRef,
         targetRef: targetRef,
+        sourceLabel: sourceLabel,
       ),
     );
   }
@@ -74,7 +77,7 @@ class _MergeDialogState extends ConsumerState<MergeDialog> {
               children: [
                 _RefRow(
                   label: 'Merge:',
-                  ref: widget.sourceRef,
+                  ref: widget.sourceLabel ?? widget.sourceRef,
                   palette: palette,
                 ),
                 const SizedBox(height: 8),

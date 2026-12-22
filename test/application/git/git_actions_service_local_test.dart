@@ -49,6 +49,7 @@ class _FakeWrite implements GitWriteOperations {
     RepoLocation r,
     String ref, {
     bool force = false,
+    bool detach = false,
   }) async => voidResult;
 
   @override

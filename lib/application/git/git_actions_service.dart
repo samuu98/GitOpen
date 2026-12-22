@@ -157,7 +157,7 @@ final class GitActionsService {
       (auth) => _write.push(
         repo,
         remote: remote,
-        branch: branch,
+        ref: branch == null ? null : 'refs/heads/$branch',
         forceWithLease: forceWithLease,
         pushTags: pushTags,
         auth: auth,
@@ -180,7 +180,12 @@ final class GitActionsService {
       OpKind.push,
       'Pushing tag $tagName',
       repo,
-      (auth) => _write.push(repo, remote: remote, branch: tagName, auth: auth),
+      (auth) => _write.push(
+        repo,
+        remote: remote,
+        ref: 'refs/tags/$tagName',
+        auth: auth,
+      ),
       prompt: prompt,
       progress: progress,
     );
@@ -384,9 +389,12 @@ final class GitActionsService {
   // Pure bookkeeping ops: success refreshes reads; failure surfaces the git
   // error (these call sites used to ignore it).
 
-  /// `git checkout <ref>`.
-  Future<ActionResult> checkout(RepoLocation repo, String ref) =>
-      _simple('Checkout', _write.checkout(repo, ref));
+  /// Switches branches or detaches at an explicit tag or commit.
+  Future<ActionResult> checkout(
+    RepoLocation repo,
+    String ref, {
+    bool detach = false,
+  }) => _simple('Checkout', _write.checkout(repo, ref, detach: detach));
 
   /// `git checkout --track <remoteRef>` — checks a remote branch out as a
   /// new local tracking branch.

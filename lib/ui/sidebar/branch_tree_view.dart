@@ -309,13 +309,14 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
         final strategy = await MergeDialog.show(
           context,
           repo: widget.repo,
-          sourceRef: branchName,
+          sourceRef: branch.fullName,
+          sourceLabel: branchName,
           targetRef: current ?? 'HEAD',
         );
         if (strategy == null || !context.mounted) return;
         await ref
             .read(gitActionsControllerProvider)
-            .merge(widget.repo, branchName, strategy);
+            .merge(widget.repo, branch.fullName, strategy);
 
       case 'rebase':
         if (!context.mounted) return;
@@ -330,7 +331,7 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
         if (!confirmed || !context.mounted) return;
         await ref
             .read(gitActionsControllerProvider)
-            .rebase(widget.repo, branchName);
+            .rebase(widget.repo, branch.fullName);
 
       case 'interactive_rebase':
         final tip = branch.tipSha;

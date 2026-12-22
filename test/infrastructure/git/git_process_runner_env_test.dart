@@ -16,9 +16,16 @@ void main() {
       expect(env['LANG'], 'C');
     });
 
-    test('locale always wins over a conflicting extra value', () {
+    test('explicit command values override defaults', () {
       final env = buildGitEnvironment({'LC_ALL': 'it_IT.UTF-8'});
-      expect(env['LC_ALL'], 'C');
+      expect(env['LC_ALL'], 'it_IT.UTF-8');
+      expect(buildGitEnvironment()['GIT_EDITOR'], 'true');
+      expect(
+        buildGitEnvironment({
+          'GIT_INDEX_FILE': 'temporary-index',
+        })['GIT_INDEX_FILE'],
+        'temporary-index',
+      );
     });
   });
 }

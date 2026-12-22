@@ -93,6 +93,22 @@ final class GitCliReadOperations implements GitReadOperations {
   }
 
   @override
+  Future<bool> commitExists(RepoLocation repo, String ref) => _guard(() async {
+    if (invalidPaths([ref])) return false;
+    final args = [
+      'rev-parse',
+      '--verify',
+      '--quiet',
+      '--end-of-options',
+      '$ref^{commit}',
+    ];
+    final result = await _classifier.capture(repo.path, args);
+    if (result.exitCode == 0) return true;
+    if (result.exitCode == 1) return false;
+    throw GitProcessException(args, result.exitCode, result.stderr as String);
+  });
+
+  @override
   Future<String?> getCommitFullMessage(RepoLocation repo, CommitSha sha) =>
       _guard(() => _log.getCommitFullMessage(repo, sha));
 

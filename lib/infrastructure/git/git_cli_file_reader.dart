@@ -31,13 +31,16 @@ final class GitCliFileReader {
     String? path,
     bool ignoreWhitespace = false,
   }) async {
-    const config = ['-c', 'core.quotepath=false'];
+    const config = [
+      '--literal-pathspecs',
+      ...gitDiffConfig,
+      '-c',
+      'core.quotepath=false',
+    ];
     const patch = [
       '--raw',
       '-p',
-      '--no-color',
-      '--src-prefix=a/',
-      '--dst-prefix=b/',
+      ...gitDiffOptions,
     ];
     final args = switch (spec) {
       DiffSpecCommitVsParent(:final commitSha) => [
@@ -65,15 +68,11 @@ final class GitCliFileReader {
         'diff',
         '--cached',
         ...patch,
-        '--no-ext-diff',
-        '--no-textconv',
       ],
       DiffSpecWorkingTreeVsIndex() => [
         ...config,
         'diff',
         ...patch,
-        '--no-ext-diff',
-        '--no-textconv',
       ],
     };
     final stdout = await _runner.run(repo.path, [
@@ -90,40 +89,39 @@ final class GitCliFileReader {
     required bool staged,
   }) async {
     try {
-      final stdout = await _runner.run(repo.path, [
-        '-c',
-        'diff.suppressBlankEmpty=false',
+      final stdout = await _runner.runBytes(repo.path, [
+        '--literal-pathspecs',
+        ...gitDiffConfig,
         'diff',
         if (staged) '--cached',
         '--raw',
         '-p',
         '-U$wholeFilePatchContext',
-        '--no-ext-diff',
-        '--no-textconv',
-        '--no-color',
-        '--src-prefix=a/',
-        '--dst-prefix=b/',
+        ...gitDiffOptions,
         '--',
         path,
       ]);
-      final files = DiffParser(stdout).parse().files;
+      final files = DiffParser(utf8.decode(stdout)).parse().files;
       return files.length == 1 && files.single.path == path
           ? files.single
           : null;
     } on GitProcessException catch (error) {
       throw GitReadException(GitErrorKind.other, error.stderr);
+    } on FormatException {
+      return null;
     }
   }
 
   Future<DiffResult> getStashDiff(RepoLocation repo, int index) async {
-    const unquoted = ['-c', 'core.quotepath=false'];
     final stdout = await _runner.run(repo.path, [
-      ...unquoted,
+      ...gitDiffConfig,
+      '-c',
+      'core.quotepath=false',
       'stash',
       'show',
       '--raw',
       '-p',
-      '--no-color',
+      ...gitDiffOptions,
       'stash@{$index}',
     ]);
     return DiffParser(stdout).parse();
@@ -178,7 +176,12 @@ final class GitCliFileReader {
     String path, {
     CommitSha? at,
   }) async {
-    final args = <String>['blame', '--porcelain'];
+    final args = <String>[
+      '--literal-pathspecs',
+      'blame',
+      '--porcelain',
+      '--encoding=UTF-8',
+    ];
     if (at != null) args.add(at.value);
     args
       ..add('--')
@@ -234,12 +237,22 @@ final class GitCliFileReader {
   ) async {
     // Reads straight from disk (not via git) so we get the exact working-tree
     // bytes including any conflict markers git wrote during a failed merge.
-    // Decode lenient: a stray non-UTF-8 byte must not crash the editor — the
-    // parser simply won't find markers and the UI falls back to the external
-    // editor.
     final file = File(p.join(repo.path, relativePath));
     final bytes = await file.readAsBytes();
-    return utf8.decode(bytes, allowMalformed: true);
+    try {
+      final text = utf8.decode(bytes);
+      final hasBom =
+          bytes.length >= 3 &&
+          bytes[0] == 0xEF &&
+          bytes[1] == 0xBB &&
+          bytes[2] == 0xBF;
+      return hasBom ? '\uFEFF$text' : text;
+    } on FormatException {
+      throw const GitReadException(
+        GitErrorKind.invalidArgument,
+        'This file is not valid UTF-8.',
+      );
+    }
   }
 
   FileTreeKind _mapTreeKind(String type, String mode) {

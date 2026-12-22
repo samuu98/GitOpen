@@ -74,13 +74,16 @@ final class GitCliWorktreeWriter {
     String path, {
     String? newBranch,
     String? ref,
-  }) {
+  }) => _git.guard(() async {
     final args = <String>['worktree', 'add'];
-    if (newBranch != null) args.addAll(['-b', newBranch]);
-    args.add(path);
+    if (newBranch != null) {
+      await _git.checkBranchName(r, newBranch);
+      args.addAll(['-b', newBranch]);
+    }
+    args.addAll(['--', path]);
     if (newBranch == null && ref != null) args.add(ref);
     return _git.runVoid(r, args);
-  }
+  });
 
   Future<GitResult<void>> removeWorktree(
     RepoLocation r,
@@ -89,7 +92,7 @@ final class GitCliWorktreeWriter {
   }) {
     final args = <String>['worktree', 'remove'];
     if (force) args.add('--force');
-    args.add(path);
+    args.addAll(['--', path]);
     return _git.runVoid(r, args);
   }
 
@@ -97,7 +100,11 @@ final class GitCliWorktreeWriter {
     try {
       // Run from the system temp dir: the target may not exist yet (git
       // creates it), but Process.start needs an existing working directory.
-      await _git.runner.run(Directory.systemTemp.path, ['init', directory]);
+      await _git.runner.run(Directory.systemTemp.path, [
+        'init',
+        '--',
+        directory,
+      ]);
       return const GitSuccess(null);
     } on GitProcessException catch (e) {
       return GitFailure(_git.classify(e), e.stderr, e.stderr);
@@ -109,6 +116,7 @@ final class GitCliWorktreeWriter {
     String relativePath,
     String content,
   ) async {
+    if (invalidPaths([relativePath])) return invalidPathFailure;
     try {
       final file = File(p.join(r.path, relativePath));
       // Write the bytes verbatim (UTF-8) so the caller's chosen line endings
@@ -124,19 +132,13 @@ final class GitCliWorktreeWriter {
   Future<GitResult<void>> stageFiles(
     RepoLocation r,
     List<String> paths,
-  ) async {
-    if (paths.isEmpty) return const GitSuccess(null);
-    return _git.runVoid(r, ['add', '--', ...paths]);
-  }
+  ) => _git.runPaths(r, ['add'], paths);
 
+  // Path-based reset uses the empty tree on an unborn branch.
   Future<GitResult<void>> unstageFiles(
     RepoLocation r,
     List<String> paths,
-  ) async {
-    if (paths.isEmpty) return const GitSuccess(null);
-    // Path-based reset uses the empty tree on an unborn branch.
-    return _git.runVoid(r, ['reset', '-q', '--', ...paths]);
-  }
+  ) => _git.runPaths(r, ['reset', '-q'], paths);
 
   Future<GitResult<void>> stagePatch(RepoLocation r, String unifiedDiff) =>
       _applyPatch(r, unifiedDiff, index: true);
@@ -150,7 +152,7 @@ final class GitCliWorktreeWriter {
     required bool ours,
   }) async {
     final side = ours ? '--ours' : '--theirs';
-    final checkout = await _git.runVoid(r, ['checkout', side, '--', path]);
+    final checkout = await _git.runPaths(r, ['checkout', side], [path]);
     if (checkout is GitFailure<void>) return checkout;
     return stageFiles(r, [path]);
   }
@@ -222,18 +224,20 @@ final class GitCliWorktreeWriter {
   Future<GitResult<void>> discardChanges(
     RepoLocation r,
     List<String> paths,
-  ) async {
-    if (paths.isEmpty) return const GitSuccess(null);
-    return _git.runVoid(r, ['checkout', '--', ...paths]);
-  }
+  ) => _git.runPaths(r, ['checkout'], paths);
 
   Future<GitResult<void>> cleanUntracked(
     RepoLocation r,
     List<String> paths,
   ) async {
     if (paths.isEmpty) return const GitSuccess(null);
-    // `--` separates paths so leading dashes can't be mistaken for flags.
-    return _git.runVoid(r, ['clean', '-f', '--', ...paths]);
+    if (invalidPaths(paths)) return invalidPathFailure;
+    const args = ['--literal-pathspecs', 'clean', '-f', '--'];
+    for (final batch in pathBatches(args, paths)) {
+      final result = await _git.runVoid(r, [...args, ...batch]);
+      if (result is GitFailure<void>) return result;
+    }
+    return const GitSuccess(null);
   }
 
   Future<GitResult<CommitSha>> commit(RepoLocation r, CommitRequest req) {

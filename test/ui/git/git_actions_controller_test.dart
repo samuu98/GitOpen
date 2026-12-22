@@ -56,6 +56,7 @@ class _FakeWrite implements GitWriteOperations {
     RepoLocation r,
     String ref, {
     bool force = false,
+    bool detach = false,
   }) {
     checkoutRef = ref;
     return checkoutCompleter.future;

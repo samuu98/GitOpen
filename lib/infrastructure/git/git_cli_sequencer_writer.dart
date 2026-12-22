@@ -6,10 +6,17 @@ import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/application/git/rebase_plan.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/infrastructure/git/diff_parser.dart';
+import 'package:gitopen/infrastructure/git/git_cli_log_reader.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 import 'package:gitopen/infrastructure/git/io_git_dir_probe.dart';
 import 'package:path/path.dart' as p;
+
+const _unreadableCommitMessage = GitFailure<RebaseOutcome>(
+  GitErrorKind.invalidArgument,
+  'Could not read the original commit message as UTF-8.',
+);
 
 /// The conflict-bearing sequencing commands (merge, rebase, cherry-pick,
 /// revert) plus their abort/continue flow control and the merge preview.
@@ -24,7 +31,7 @@ final class GitCliSequencerWriter {
     RepoLocation r,
     String ref, {
     MergeStrategy strategy = MergeStrategy.defaultStrategy,
-  }) async {
+  }) => _git.guard(() async {
     final args = <String>['merge'];
     switch (strategy) {
       case MergeStrategy.defaultStrategy:
@@ -38,7 +45,7 @@ final class GitCliSequencerWriter {
       case MergeStrategy.noCommit:
         args.addAll(['--no-ff', '--no-commit']);
     }
-    args.add(ref);
+    args.addAll(['--', ref]);
     // Capture stdout+stderr so both can be inspected on failure.
     final result = await _git.capture(r.path, args);
     final out = result.stdout.toString();
@@ -65,7 +72,7 @@ final class GitCliSequencerWriter {
     }
     final exc = GitProcessException(args, result.exitCode, err);
     return GitFailure(_git.classify(exc), err, err);
-  }
+  });
 
   Future<GitResult<void>> mergeAbort(RepoLocation r) =>
       _git.runVoid(r, ['merge', '--abort']);
@@ -76,15 +83,14 @@ final class GitCliSequencerWriter {
   /// (which `cherry-pick`/`revert --continue` do accept) makes git bail out
   /// with "fatal: --continue expects no arguments", leaving the user stuck on
   /// the conflict panel. It does open the commit-message editor though, and
-  /// there is no terminal behind a desktop app, so the editor is neutralised
-  /// with `-c core.editor=true` — the same trick [rebaseContinue] uses.
+  /// the shared runner supplies a no-op editor.
   Future<GitResult<CommitSha>> mergeContinue(RepoLocation r) =>
-      _git.runThenHead(r, ['-c', 'core.editor=true', 'merge', '--continue']);
+      _git.runThenHead(r, ['merge', '--continue']);
 
   Future<GitResult<MergePreview>> previewMerge(
     RepoLocation r,
     String ref,
-  ) async {
+  ) => _git.guard(() async {
     // `git merge-tree --write-tree` is the modern (git 2.38+) dry-run form:
     // exits 0 on a clean merge, 1 on conflict, >1 on usage/error. With
     // `--name-only`, conflicted paths are printed after the tree OID and a
@@ -98,6 +104,7 @@ final class GitCliSequencerWriter {
         '--name-only',
         '-z',
         '--no-messages',
+        '--',
         head,
         ref,
       ],
@@ -114,13 +121,13 @@ final class GitCliSequencerWriter {
     final err = result.stderr.toString();
     final exc = GitProcessException(['merge-tree'], result.exitCode, err);
     return GitFailure(_git.classify(exc), err, err);
-  }
+  });
 
   Future<GitResult<RebaseOutcome>> rebase(
     RepoLocation r,
     String upstream,
-  ) async {
-    final args = ['rebase', upstream];
+  ) => _git.guard(() async {
+    final args = ['rebase', '--', upstream];
     final result = await _git.capture(r.path, args);
     final out = result.stdout.toString();
     final err = result.stderr.toString();
@@ -139,13 +146,22 @@ final class GitCliSequencerWriter {
     }
     final exc = GitProcessException(args, result.exitCode, err);
     return GitFailure(_git.classify(exc), err, err);
-  }
+  });
 
   Future<GitResult<RebaseOutcome>> interactiveRebase(
     RepoLocation r,
     CommitSha onto,
     List<RebaseTodoEntry> plan,
-  ) {
+  ) => _git.guard(() async {
+    try {
+      for (final entry in plan) {
+        if (entry.action == RebaseTodoAction.reword) {
+          await readEditableCommitMessage(_git.runner, r, entry.sha);
+        }
+      }
+    } on FormatException {
+      return _unreadableCommitMessage;
+    }
     // Build the todo text — one line per entry, oldest-first, exactly as git
     // writes its own todo file. `drop` is emitted explicitly so the rebase is
     // self-documenting (omitting the line would also drop the commit).
@@ -166,7 +182,7 @@ final class GitCliSequencerWriter {
       todo.toString(),
       editorMessages: plannedEditorMessages(plan),
     );
-  }
+  });
 
   Future<GitResult<RebaseOutcome>> rewordCommit(
     RepoLocation r,
@@ -175,6 +191,7 @@ final class GitCliSequencerWriter {
   ) async {
     final List<String> later;
     try {
+      await readEditableCommitMessage(_git.runner, r, sha);
       // Commits after the target, oldest-first — they are replayed as picks.
       final raw = await _git.runner.run(r.path, [
         'rev-list',
@@ -187,6 +204,8 @@ final class GitCliSequencerWriter {
       later = raw.split('\n').where((l) => l.isNotEmpty).toList();
     } on GitProcessException catch (e) {
       return GitFailure(_git.classify(e), e.stderr, e.stderr);
+    } on FormatException {
+      return _unreadableCommitMessage;
     }
     final todo = StringBuffer()..writeln('reword ${sha.value}');
     for (final c in later) {
@@ -233,7 +252,7 @@ final class GitCliSequencerWriter {
     String onto,
     String todoText, {
     List<String?> editorMessages = const [],
-  }) async {
+  }) => _git.guard(() async {
     // Write the scripted todo to a temp file. Git invokes
     //   sh -c "$GIT_SEQUENCE_EDITOR <git-todo-path>"
     // so we set GIT_SEQUENCE_EDITOR to a `cp` that overwrites git's todo file
@@ -269,18 +288,22 @@ final class GitCliSequencerWriter {
     }
 
     final args = <String>[
-      // `core.editor=true` is a no-op editor for any commit-message prompt
-      // squash would otherwise raise (we keep messages as-is).
-      '-c', 'core.editor=true',
-      'rebase', '-i', onto,
+      if (editorMessages.any((message) => message != null)) ...[
+        '-c',
+        'i18n.commitEncoding=UTF-8',
+      ],
+      'rebase',
+      '-i',
+      '--',
+      onto,
     ];
 
-    final env = buildGitEnvironment({
+    final env = {
       // The trailing space lets git append the todo path as a second argument:
       //   cp "<ourtodo>" <git-todo-path>
       'GIT_SEQUENCE_EDITOR': "cp '$todoPosix' ",
       'GIT_EDITOR': editor,
-    });
+    };
 
     try {
       final result = await _git.capture(r.path, args, environment: env);
@@ -315,13 +338,13 @@ final class GitCliSequencerWriter {
         // Best-effort cleanup; ignore failures (e.g. locked files on Windows).
       }
     }
-  }
+  });
 
   Future<GitResult<void>> rebaseAbort(RepoLocation r) =>
       _git.runVoid(r, ['rebase', '--abort']);
 
   Future<GitResult<CommitSha>> rebaseContinue(RepoLocation r) =>
-      _git.runThenHead(r, ['-c', 'core.editor=true', 'rebase', '--continue']);
+      _git.runThenHead(r, ['rebase', '--continue']);
 
   Future<GitResult<void>> rebaseSkip(RepoLocation r) =>
       _git.runVoid(r, ['rebase', '--skip']);
@@ -329,7 +352,7 @@ final class GitCliSequencerWriter {
   Future<GitResult<CherryPickOutcome>> cherryPick(
     RepoLocation r,
     CommitSha sha,
-  ) async {
+  ) => _git.guard(() async {
     // Capture stdout for conflict detection (git may write CONFLICT to
     // stdout).
     final result = await _git.capture(r.path, ['cherry-pick', sha.value]);
@@ -350,7 +373,7 @@ final class GitCliSequencerWriter {
       err,
     );
     return GitFailure(_git.classify(exc), err, err);
-  }
+  });
 
   Future<GitResult<void>> cherryPickAbort(RepoLocation r) =>
       _git.runVoid(r, ['cherry-pick', '--abort']);
@@ -361,7 +384,7 @@ final class GitCliSequencerWriter {
   Future<GitResult<RevertOutcome>> revert(
     RepoLocation r,
     CommitSha sha,
-  ) async {
+  ) => _git.guard(() async {
     final result = await _git.capture(r.path, [
       'revert',
       '--no-edit',
@@ -375,7 +398,14 @@ final class GitCliSequencerWriter {
     if (combined.contains('CONFLICT')) {
       final status = await _git.runner.run(
         r.path,
-        ['diff', '--name-only', '--diff-filter=U', '-z'],
+        [
+          ...gitDiffConfig,
+          'diff',
+          ...gitDiffOptions,
+          '--name-only',
+          '--diff-filter=U',
+          '-z',
+        ],
       );
       return GitSuccess(
         RevertConflict(
@@ -394,7 +424,7 @@ final class GitCliSequencerWriter {
       result.stderr.toString(),
       combined,
     );
-  }
+  });
 
   Future<GitResult<void>> revertAbort(RepoLocation r) =>
       _git.runVoid(r, ['revert', '--abort']);

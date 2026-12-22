@@ -10,6 +10,18 @@ enum PullStrategy { ffOnly, merge, rebase }
 
 enum ResetMode { soft, mixed, hard }
 
+/// Matches the longest configured remote prefix of a remote-tracking name.
+String? remoteNameForBranch(String branch, Iterable<String> remotes) {
+  String? match;
+  for (final remote in remotes) {
+    if (branch.startsWith('$remote/') &&
+        (match == null || remote.length > match.length)) {
+      match = remote;
+    }
+  }
+  return match;
+}
+
 /// A single action in an interactive-rebase todo list. `edit` is
 /// intentionally omitted — pausing for amend stays on the dedicated
 /// edit-at-commit flow.
@@ -112,6 +124,7 @@ abstract interface class GitWriteOperations {
     RepoLocation r,
     String ref, {
     bool force = false,
+    bool detach = false,
   });
 
   /// Creates and checks out a local branch tracking [remoteRef]
@@ -174,10 +187,12 @@ abstract interface class GitWriteOperations {
     PullStrategy strategy, {
     AuthSpec? auth,
   });
+
+  /// Pushes [ref], a full branch or tag ref, to the same ref on [remote].
   Stream<GitProgress> push(
     RepoLocation r, {
     String? remote,
-    String? branch,
+    String? ref,
     bool forceWithLease = false,
     bool pushTags = false,
     AuthSpec? auth,

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/diff/merge_conflict.dart';
@@ -51,6 +52,7 @@ class InlineMergeResolver extends ConsumerStatefulWidget {
 
 class _InlineMergeResolverState extends ConsumerState<InlineMergeResolver> {
   late Future<List<Segment>> _segmentsFuture;
+  String? _original;
 
   /// Choice per conflict, keyed by the conflict's index within the segment
   /// list (matching the contract of [assembleResolution]).
@@ -67,11 +69,20 @@ class _InlineMergeResolverState extends ConsumerState<InlineMergeResolver> {
 
   Future<List<Segment>> _load() async {
     final read = ref.read(gitReadOperationsProvider);
-    final content = await read.readWorkingFile(
-      widget.repo,
-      widget.relativePath,
-    );
-    return const MergeConflictParser().parse(content);
+    try {
+      final content = await read.readWorkingFile(
+        widget.repo,
+        widget.relativePath,
+      );
+      _original = content;
+      final text = content.startsWith('\uFEFF')
+          ? content.substring(1)
+          : content;
+      return const MergeConflictParser().parse(text);
+    } on GitReadException catch (error) {
+      if (error.kind != GitErrorKind.invalidArgument) rethrow;
+      return [];
+    }
   }
 
   /// Indices (into the segment list) of every conflict, in document order.
@@ -88,7 +99,33 @@ class _InlineMergeResolverState extends ConsumerState<InlineMergeResolver> {
       _saving = true;
       _error = null;
     });
-    final resolved = assembleResolution(segments, _choices);
+    final original = _original;
+    try {
+      final current = await ref
+          .read(gitReadOperationsProvider)
+          .readWorkingFile(
+            widget.repo,
+            widget.relativePath,
+          );
+      if (!mounted) return;
+      if (current != original) {
+        setState(() {
+          _saving = false;
+          _error =
+              'The file changed. Reopen it to review the current conflicts.';
+        });
+        return;
+      }
+    } on GitReadException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = error.message;
+      });
+      return;
+    }
+    final bom = (original?.startsWith('\uFEFF') ?? false) ? '\uFEFF' : '';
+    final resolved = bom + assembleResolution(segments, _choices);
     final write = ref.read(gitWriteOperationsProvider);
     final writeResult = await write.writeWorkingFile(
       widget.repo,
@@ -103,6 +140,7 @@ class _InlineMergeResolverState extends ConsumerState<InlineMergeResolver> {
       });
       return;
     }
+    _original = resolved;
     final stageResult = await write.stageFiles(widget.repo, [
       widget.relativePath,
     ]);

@@ -67,10 +67,14 @@ class GitCliBranchDeletionInspector implements BranchDeletionInspector {
   /// git then refused, after the dialog had already removed its worktree.
   Future<bool> _merged(RepoLocation repo, Branch branch) async {
     if (branch.upstreamFullName case final upstream?) {
-      final mergedIntoUpstream = await _mergedInto(repo, branch.name, upstream);
+      final mergedIntoUpstream = await _mergedInto(
+        repo,
+        branch.fullName,
+        upstream,
+      );
       if (mergedIntoUpstream != null) return mergedIntoUpstream;
     }
-    return await _mergedInto(repo, branch.name, 'HEAD') ?? false;
+    return await _mergedInto(repo, branch.fullName, 'HEAD') ?? false;
   }
 
   /// Null when [reference] does not resolve — a deleted upstream, for which
@@ -85,7 +89,7 @@ class GitCliBranchDeletionInspector implements BranchDeletionInspector {
         'branch',
         '--merged',
         reference,
-        '--format=%(refname:short)',
+        '--format=%(refname)',
       ]);
       return output.split('\n').map((s) => s.trim()).contains(branch);
     } on GitProcessException {

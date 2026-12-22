@@ -24,7 +24,13 @@ class _PlanRow {
   /// Lazily created when the action first becomes reword/squash; kept
   /// afterwards so switching away and back preserves the draft.
   TextEditingController? messageController;
-  bool messageLoaded = false;
+  String? originalMessage;
+  bool loadingMessage = false;
+  bool messageUnavailable = false;
+
+  bool get blocksReword =>
+      action == RebaseTodoAction.reword &&
+      (loadingMessage || messageUnavailable);
 
   bool get wantsMessage =>
       action == RebaseTodoAction.reword || action == RebaseTodoAction.squash;
@@ -115,16 +121,53 @@ class _InteractiveRebaseDialogState
   /// squash starts empty (= keep git's combined message).
   Future<void> _onActionChanged(_PlanRow row, RebaseTodoAction action) async {
     setState(() => row.action = action);
-    if (!row.wantsMessage || row.messageLoaded) return;
+    if (!row.wantsMessage) return;
     row.messageController ??= TextEditingController();
-    row.messageLoaded = true;
-    if (action == RebaseTodoAction.reword) {
-      final original = await ref
+    if (action != RebaseTodoAction.reword || row.loadingMessage) return;
+    if (row.originalMessage case final original?) {
+      if (row.messageController!.text.isEmpty) {
+        row.messageController!.text = original;
+      }
+      return;
+    }
+    setState(() {
+      row
+        ..loadingMessage = true
+        ..messageUnavailable = false;
+    });
+    String? original;
+    try {
+      original = await ref
           .read(gitReadOperationsProvider)
           .getCommitFullMessage(widget.repo, row.commit.sha);
-      if (!mounted) return;
-      setState(() => row.messageController!.text = original ?? '');
+    } on GitReadException {
+      // The validation below uses the same message for an unreadable commit.
     }
+    if (!mounted) return;
+    setState(() {
+      row
+        ..originalMessage = original
+        ..loadingMessage = false
+        ..messageUnavailable = original == null;
+      if (row.action == RebaseTodoAction.reword &&
+          row.messageController!.text.isEmpty &&
+          original != null) {
+        row.messageController!.text = original;
+      }
+    });
+  }
+
+  String? _validationError(List<_PlanRow> plan) {
+    if (plan.any((row) => row.blocksReword && row.messageUnavailable)) {
+      return 'Could not read the original commit message as UTF-8.';
+    }
+    if (plan.any((row) => row.blocksReword && row.loadingMessage)) {
+      return 'Loading the original commit message…';
+    }
+    return validateRebasePlan([
+      for (final row in plan.reversed)
+        RebaseTodoEntry(row.commit.sha, row.action),
+    ]);
   }
 
   /// Oldest-first entries as currently configured (dialog list is
@@ -191,10 +234,7 @@ class _InteractiveRebaseDialogState
           }
           _ensurePlan(commits);
           final plan = _plan!;
-          final validationError = validateRebasePlan([
-            for (final row in plan.reversed)
-              RebaseTodoEntry(row.commit.sha, row.action),
-          ]);
+          final validationError = _validationError(plan);
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
@@ -252,11 +292,7 @@ class _InteractiveRebaseDialogState
           onPressed:
               (_plan == null ||
                   _plan!.isEmpty ||
-                  validateRebasePlan([
-                        for (final row in _plan!.reversed)
-                          RebaseTodoEntry(row.commit.sha, row.action),
-                      ]) !=
-                      null)
+                  _validationError(_plan!) != null)
               ? null
               : _confirm,
         ),
