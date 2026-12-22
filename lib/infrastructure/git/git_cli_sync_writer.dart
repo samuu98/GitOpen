@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:gitopen/application/auth/auth_spec.dart';
+import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/git/git_progress.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -35,7 +36,6 @@ final class GitCliSyncWriter {
       r.path,
       args,
       auth: auth,
-      remoteName: remote,
     )) {
       yield p;
     }
@@ -52,7 +52,6 @@ final class GitCliSyncWriter {
       r.path,
       args,
       auth: auth,
-      remoteName: remote,
     )) {
       yield p;
     }
@@ -108,7 +107,6 @@ final class GitCliSyncWriter {
       r.path,
       args,
       auth: auth,
-      remoteName: remote,
     )) {
       yield p;
     }
@@ -119,12 +117,18 @@ final class GitCliSyncWriter {
     String destination, {
     AuthSpec? auth,
   }) async* {
-    final args = ['clone', '--progress', '--', url, destination];
+    // A credential typed in the URL must reach neither the process list nor
+    // the new repository's configuration.
+    final (url: cleanUrl, auth: urlAuth) = splitUrlCredential(url);
+    final args = ['clone', '--progress', '--', cleanUrl, destination];
+    if (urlAuth != null && isPlainHttp(cleanUrl)) {
+      throw GitProcessException(args, 128, plainHttpMessage);
+    }
     await for (final p in _runProgressStream(
       '.',
       args,
-      auth: auth,
-      remoteUrl: url,
+      auth: urlAuth ?? auth,
+      url: cleanUrl,
     )) {
       yield p;
     }
@@ -151,7 +155,6 @@ final class GitCliSyncWriter {
       r.path,
       args,
       auth: auth,
-      remoteName: target.remote,
     )) {
       yield p;
     }
@@ -161,27 +164,15 @@ final class GitCliSyncWriter {
     String cwd,
     List<String> args, {
     AuthSpec? auth,
-    String? remoteName,
-    String? remoteUrl,
+    String? url,
   }) async* {
-    // Scope the injected auth header to the remote git will contact, so
-    // git-lfs does not leak it onto the S3 storage host (see CredentialHelper).
-    final url = remoteUrl ?? await _remoteUrlFor(cwd, auth, remoteName);
-    final helper = await CredentialHelper.setup(auth, remoteUrl: url);
-    // The helper-supplied `-c key=value` overrides must come BEFORE the
-    // git subcommand. They inject the Authorization header and reset
-    // inherited credential helpers (so GCM is bypassed).
-    final effectiveArgs = helper.extraArgs.isEmpty
-        ? args
-        : <String>[...helper.extraArgs, ...args];
-    // Log the effective argv with the Authorization secret redacted so we
-    // can see whether the helper actually injected the header (and which
-    // auth kind reached this layer) without leaking the token.
-    final redacted = effectiveArgs.map(redactExtraheaderArg).join(' ');
+    final helper = CredentialHelper.setup(auth, url: url);
+    // The helper's `-c key=value` overrides must come before the subcommand.
+    final effectiveArgs = [...helper.extraArgs, ...args];
     appLog.d(
       'git[progress] auth=${auth?.runtimeType ?? 'none'} '
       'env_keys=${helper.env.keys.toList()} '
-      'cmd: git $redacted',
+      'cmd: git ${redactSecrets(effectiveArgs.join(' '))}',
     );
     final stderrBuf = StringBuffer();
     Process? proc;
@@ -206,42 +197,15 @@ final class GitCliSyncWriter {
       await stdoutDrained;
       final exit = await proc.exitCode;
       if (exit != 0) {
-        final stderr = stderrBuf.toString().trim();
+        final stderr = redactSecrets(stderrBuf.toString().trim());
         appLog.w('git[progress] exit=$exit stderr=$stderr');
         throw GitProcessException(effectiveArgs, exit, stderr);
       }
       appLog.d('git[progress] exit=0');
     } finally {
-      helper.dispose();
       // If the consumer cancelled the stream mid-flight (the user hit Cancel),
       // the process is still running — kill it. No-op if it already exited.
       proc?.kill();
-    }
-  }
-
-  /// Reads the configured URL of the remote [remoteName] (default `origin`) so
-  /// the credential header can be scoped to its host. Only HTTPS-style specs
-  /// carry a header, so for anything else (null / SSH / system-default) the git
-  /// read is skipped. Returns null when the remote is unset or the read fails —
-  /// the caller then falls back to a global header rather than failing auth.
-  Future<String?> _remoteUrlFor(
-    String cwd,
-    AuthSpec? auth,
-    String? remoteName,
-  ) async {
-    final needsHeader = auth is AuthHttpsPat ||
-        auth is AuthHttpsBasic ||
-        auth is AuthGitHubOauth;
-    if (!needsHeader) return null;
-    try {
-      final out = await _runner.run(
-        cwd,
-        ['config', '--get', 'remote.${remoteName ?? 'origin'}.url'],
-      );
-      final url = out.trim();
-      return url.isEmpty ? null : url;
-    } on Object {
-      return null;
     }
   }
 }

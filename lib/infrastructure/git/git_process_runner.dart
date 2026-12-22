@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:gitopen/infrastructure/git/credential_helper.dart';
+import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/infrastructure/logging/app_logger.dart';
 
 // The error classifier matches English diagnostics.
@@ -64,19 +64,17 @@ typedef GitProcessStarter =
     );
 
 final class GitProcessException implements Exception {
-  GitProcessException(this.args, this.exitCode, this.stderr);
+  /// The error text and the message are shown and logged, so neither keeps a
+  /// credential that git or the user put in a URL.
+  GitProcessException(this.args, this.exitCode, String stderr)
+    : stderr = redactSecrets(stderr);
   final List<String> args;
   final int exitCode;
   final String stderr;
 
-  /// Args with any `http.[<url>.]extraheader=Authorization: Basic …` value
-  /// redacted, so the exception message (and any logs derived from it) never
-  /// leaks the in-app credential.
-  List<String> get _safeArgs =>
-      args.map(redactExtraheaderArg).toList(growable: false);
-
   @override
-  String toString() => 'git ${_safeArgs.join(' ')} failed ($exitCode): $stderr';
+  String toString() =>
+      'git ${redactSecrets(args.join(' '))} failed ($exitCode): $stderr';
 }
 
 class GitProcessRunner {

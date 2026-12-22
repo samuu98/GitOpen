@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:gitopen/application/auth/account_emails.dart';
@@ -40,6 +42,7 @@ import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/refs/submodule.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
+import 'package:gitopen/infrastructure/auth/auth_storage.dart';
 import 'package:gitopen/infrastructure/auth/github_credential_tester.dart';
 import 'package:gitopen/infrastructure/auth/github_device_flow.dart';
 import 'package:gitopen/infrastructure/auth/github_user_service.dart';
@@ -197,8 +200,8 @@ final gitLfsOperationsProvider = Provider<GitLfsOperations>((ref) {
 final gitLfsServiceProvider = Provider<GitLfsService>((ref) {
   return GitLfsService(
     lfs: ref.watch(gitLfsOperationsProvider),
-    resolveProfile: (repo) =>
-        ref.read(authResolverProvider).resolveForRepo(repo),
+    resolveProfile: (request) =>
+        ref.read(authResolverProvider).resolve(request),
     errorText: ref.watch(gitErrorTextProvider),
   );
 });
@@ -241,8 +244,8 @@ final gitErrorTextProvider = Provider<String Function(Object error)>(
 final gitActionsServiceProvider = Provider<GitActionsService>((ref) {
   return GitActionsService(
     write: ref.watch(gitWriteOperationsProvider),
-    resolveProfile: (repo) =>
-        ref.read(authResolverProvider).resolveForRepo(repo),
+    resolveProfile: (request) =>
+        ref.read(authResolverProvider).resolve(request),
     errorText: ref.watch(gitErrorTextProvider),
   );
 });
@@ -266,9 +269,10 @@ final busyProvider = StateNotifierProvider<BusyNotifier, BusyState>((ref) {
   );
 });
 
-final authProfileStoreProvider = Provider<AuthProfileStore>(
-  (ref) => SecureAuthProfileStore(),
-);
+final authProfileStoreProvider = Provider<AuthProfileStore>((ref) {
+  final storage = platformAuthStorage(windows: Platform.isWindows);
+  return SecureAuthProfileStore(storage: storage.secrets, index: storage.index);
+});
 
 final repoIdentityReaderProvider = Provider<RepoIdentityReader>((ref) {
   return GitRepoIdentityReader(identity: ref.watch(gitIdentityServiceProvider));
@@ -394,12 +398,16 @@ final updaterProvider = Provider<GitHubReleaseUpdater>((ref) {
     // (5000 req/h vs the shared 60/h unauthenticated per-IP limit — the latter
     // is easily exhausted behind a corporate NAT).
     token: () async {
-      final profiles = await ref
-          .read(authProfileStoreProvider)
-          .forHost('github.com');
-      for (final p in profiles) {
-        final t = githubApiToken(p.spec);
-        if (t != null && t.isNotEmpty) return t;
+      try {
+        final profiles = await ref
+            .read(authProfileStoreProvider)
+            .forHost('github.com');
+        for (final p in profiles) {
+          final t = githubApiToken(p.spec);
+          if (t != null && t.isNotEmpty) return t;
+        }
+      } on Object catch (e) {
+        appLog.w('updates: saved accounts unavailable: $e');
       }
       return null;
     },

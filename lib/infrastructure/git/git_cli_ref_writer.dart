@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -115,8 +116,18 @@ final class GitCliRefWriter {
     ]);
   });
 
-  Future<GitResult<void>> addRemote(RepoLocation r, String name, String url) =>
-      _git.runVoid(r, ['remote', 'add', name, url]);
+  Future<GitResult<void>> addRemote(
+    RepoLocation r,
+    String name,
+    String url,
+  ) async => splitUrlCredential(url).auth == null
+      ? _git.runVoid(r, ['remote', 'add', name, url])
+      : _urlWithCredential;
+
+  static const _urlWithCredential = GitFailure<void>(
+    GitErrorKind.invalidArgument,
+    urlCredentialMessage,
+  );
 
   Future<GitResult<void>> removeRemote(RepoLocation r, String name) =>
       _git.runVoid(r, ['remote', 'remove', name]);
@@ -131,7 +142,9 @@ final class GitCliRefWriter {
     RepoLocation r,
     String name,
     String url,
-  ) => _git.runVoid(r, ['remote', 'set-url', name, url]);
+  ) async => splitUrlCredential(url).auth == null
+      ? _git.runVoid(r, ['remote', 'set-url', name, url])
+      : _urlWithCredential;
 
   Future<GitResult<void>> createTag(
     RepoLocation r,

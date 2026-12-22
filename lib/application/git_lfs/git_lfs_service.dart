@@ -1,7 +1,8 @@
 import 'dart:async';
 
-import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
+import 'package:gitopen/application/auth/git_url.dart';
+import 'package:gitopen/application/auth/remote_auth.dart';
 import 'package:gitopen/application/git/auth_failure_classifier.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
@@ -18,7 +19,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 final class GitLfsService {
   GitLfsService({
     required GitLfsOperations lfs,
-    required Future<AuthProfile?> Function(RepoLocation repo) resolveProfile,
+    required Future<RemoteAuth?> Function(RemoteRequest request) resolveProfile,
     required String Function(Object error) errorText,
     AuthFailureClassifier classifier = const AuthFailureClassifier(),
   }) : _lfs = lfs,
@@ -27,7 +28,7 @@ final class GitLfsService {
        _classifier = classifier;
 
   final GitLfsOperations _lfs;
-  final Future<AuthProfile?> Function(RepoLocation repo) _resolveProfile;
+  final Future<RemoteAuth?> Function(RemoteRequest request) _resolveProfile;
   final String Function(Object error) _errorText;
   final AuthFailureClassifier _classifier;
 
@@ -51,7 +52,7 @@ final class GitLfsService {
   }) => _runStream(
     OpKind.fetch,
     'Git LFS fetch',
-    repo,
+    RemoteRequest(repo),
     (auth) => _lfs.fetch(repo, auth: auth),
     prompt: prompt,
     progress: progress,
@@ -65,13 +66,13 @@ final class GitLfsService {
   }) => _runStream(
     OpKind.pull,
     'Git LFS pull',
-    repo,
+    RemoteRequest(repo),
     (auth) => _lfs.pull(repo, auth: auth),
     prompt: prompt,
     progress: progress,
   );
 
-  /// `git lfs push origin` with progress + auth-retry.
+  /// `git lfs push` of the current branch with progress + auth-retry.
   Future<ActionResult> push(
     RepoLocation repo, {
     required AuthPrompt prompt,
@@ -79,7 +80,7 @@ final class GitLfsService {
   }) => _runStream(
     OpKind.push,
     'Git LFS push',
-    repo,
+    RemoteRequest(repo, push: true),
     (auth) => _lfs.push(repo, auth: auth),
     prompt: prompt,
     progress: progress,
@@ -108,12 +109,12 @@ final class GitLfsService {
   Future<ActionResult> _runStream(
     OpKind kind,
     String label,
-    RepoLocation repo,
+    RemoteRequest request,
     Stream<GitProgress> Function(AuthSpec? auth) streamFactory, {
     required AuthPrompt prompt,
     required ProgressSink progress,
-    AuthProfile? profile,
-    bool profileResolved = false,
+    RemoteAuth? auth,
+    bool authResolved = false,
   }) async {
     StreamSubscription<GitProgress>? sub;
     final done = Completer<void>();
@@ -121,7 +122,7 @@ final class GitLfsService {
     final id = progress.start(
       kind,
       label,
-      repo: repo,
+      repo: request.repo,
       onCancel: () {
         cancelled = true;
         final active = sub;
@@ -136,8 +137,9 @@ final class GitLfsService {
         }
       },
     );
+    var resolved = auth;
     try {
-      final resolved = profileResolved ? profile : await _resolveProfile(repo);
+      if (!authResolved) resolved = await _resolveProfile(request);
       if (cancelled) return const ActionResult(ActionOutcome.failed);
       sub = streamFactory(resolved?.spec).listen(
         (ev) => progress.progress(id, ev.fraction, ev.phase),
@@ -158,26 +160,35 @@ final class GitLfsService {
     } on Object catch (e) {
       if (cancelled) return const ActionResult(ActionOutcome.failed);
       // Classify ONLY the extracted error text — the full exception string
-      // embeds the argv (with `Authorization`) and would false-positive.
-      final reason = _classifier.classify(_errorText(e));
+      // embeds the argv and could false-positive.
+      final error = _errorText(e);
+      final reason = _classifier.classify(error);
       if (reason != null) {
+        if (resolved?.failedOnPlainHttp(error) ?? false) {
+          progress.failure(id, plainHttpMessage);
+          return const ActionResult(ActionOutcome.failed);
+        }
         progress.failure(
           id,
           reason == AuthFailureReason.wrongAccount
               ? 'Repository not visible to current account'
               : 'Authentication required',
         );
-        final chosen = await prompt.forAccount(repo, reason);
+        final chosen = await prompt.forAccount(
+          request.repo,
+          reason,
+          host: resolved?.failedHost(error),
+        );
         if (chosen == null) return const ActionResult(ActionOutcome.failed);
         return _runStream(
           kind,
           label,
-          repo,
+          request,
           streamFactory,
           prompt: prompt,
           progress: progress,
-          profile: chosen,
-          profileResolved: true,
+          auth: resolved?.withAccount(chosen),
+          authResolved: true,
         );
       }
       progress.failure(id, e.toString());

@@ -1,7 +1,8 @@
 import 'dart:async';
 
-import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
+import 'package:gitopen/application/auth/git_url.dart';
+import 'package:gitopen/application/auth/remote_auth.dart';
 import 'package:gitopen/application/git/auth_failure_classifier.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_progress.dart';
@@ -82,7 +83,7 @@ final class ActionResult {
 final class GitActionsService {
   GitActionsService({
     required GitWriteOperations write,
-    required Future<AuthProfile?> Function(RepoLocation repo) resolveProfile,
+    required Future<RemoteAuth?> Function(RemoteRequest request) resolveProfile,
     required String Function(Object error) errorText,
     AuthFailureClassifier classifier = const AuthFailureClassifier(),
     LoggerPort? log,
@@ -93,7 +94,7 @@ final class GitActionsService {
        _log = log;
 
   final GitWriteOperations _write;
-  final Future<AuthProfile?> Function(RepoLocation repo) _resolveProfile;
+  final Future<RemoteAuth?> Function(RemoteRequest request) _resolveProfile;
   final String Function(Object error) _errorText;
   final AuthFailureClassifier _classifier;
   final LoggerPort? _log;
@@ -107,7 +108,7 @@ final class GitActionsService {
     return _runStream(
       OpKind.fetch,
       'Fetching origin',
-      repo,
+      RemoteRequest(repo),
       (auth) => _write.fetch(repo, auth: auth),
       prompt: prompt,
       progress: progress,
@@ -124,7 +125,7 @@ final class GitActionsService {
     return _runStream(
       OpKind.pull,
       'Pulling',
-      repo,
+      RemoteRequest(repo),
       (auth) => _write.pull(repo, strategy, auth: auth),
       prompt: prompt,
       progress: progress,
@@ -153,7 +154,7 @@ final class GitActionsService {
     return _runStream(
       OpKind.push,
       label,
-      repo,
+      RemoteRequest(repo, remote: remote, push: true),
       (auth) => _write.push(
         repo,
         remote: remote,
@@ -179,7 +180,7 @@ final class GitActionsService {
     return _runStream(
       OpKind.push,
       'Pushing tag $tagName',
-      repo,
+      RemoteRequest(repo, remote: remote, push: true),
       (auth) => _write.push(
         repo,
         remote: remote,
@@ -202,7 +203,7 @@ final class GitActionsService {
     return _runStream(
       OpKind.push,
       'Deleting $remoteRef',
-      repo,
+      RemoteRequest(repo, remoteRef: remoteRef, push: true),
       (auth) => _write.deleteRemoteBranch(repo, remoteRef, auth: auth),
       prompt: prompt,
       progress: progress,
@@ -219,7 +220,7 @@ final class GitActionsService {
     return _runStream(
       OpKind.fetch,
       'Fetching $remote',
-      repo,
+      RemoteRequest(repo, remote: remote),
       (auth) => _write.fetch(repo, remote: remote, auth: auth),
       prompt: prompt,
       progress: progress,
@@ -239,7 +240,7 @@ final class GitActionsService {
     final fetched = await _runStream(
       OpKind.fetch,
       'Fetching PR #$number',
-      repo,
+      RemoteRequest(repo, remote: 'origin'),
       (auth) => _write.fetchRefspec(
         repo,
         'origin',
@@ -606,12 +607,12 @@ final class GitActionsService {
   Future<ActionResult> _runStream(
     OpKind kind,
     String label,
-    RepoLocation repo,
+    RemoteRequest request,
     Stream<GitProgress> Function(AuthSpec? auth) streamFactory, {
     required AuthPrompt prompt,
     required ProgressSink progress,
-    AuthProfile? profile,
-    bool profileResolved = false,
+    RemoteAuth? auth,
+    bool authResolved = false,
   }) async {
     StreamSubscription<GitProgress>? sub;
     final done = Completer<void>();
@@ -624,7 +625,7 @@ final class GitActionsService {
     final id = progress.start(
       kind,
       label,
-      repo: repo,
+      repo: request.repo,
       onCancel: () {
         cancelled = true;
         final active = sub;
@@ -639,8 +640,9 @@ final class GitActionsService {
         }
       },
     );
+    var resolved = auth;
     try {
-      final resolved = profileResolved ? profile : await _resolveProfile(repo);
+      if (!authResolved) resolved = await _resolveProfile(request);
       // Cancelled while resolving auth — don't start the git stream.
       if (cancelled) {
         return const ActionResult(ActionOutcome.failed);
@@ -668,25 +670,34 @@ final class GitActionsService {
       if (cancelled) return const ActionResult(ActionOutcome.failed);
       // Classify ONLY git's stderr (via the injected extractor) — never the
       // full exception string, which embeds the argv and would false-positive.
-      final reason = _classifier.classify(_errorText(e));
+      final error = _errorText(e);
+      final reason = _classifier.classify(error);
       if (reason != null) {
+        if (resolved?.failedOnPlainHttp(error) ?? false) {
+          progress.failure(id, plainHttpMessage);
+          return const ActionResult(ActionOutcome.failed);
+        }
         progress.failure(
           id,
           reason == AuthFailureReason.wrongAccount
               ? 'Repository not visible to current account'
               : 'Authentication required',
         );
-        final chosen = await prompt.forAccount(repo, reason);
+        final chosen = await prompt.forAccount(
+          request.repo,
+          reason,
+          host: resolved?.failedHost(error),
+        );
         if (chosen == null) return const ActionResult(ActionOutcome.failed);
         return _runStream(
           kind,
           label,
-          repo,
+          request,
           streamFactory,
           prompt: prompt,
           progress: progress,
-          profile: chosen,
-          profileResolved: true,
+          auth: resolved?.withAccount(chosen),
+          authResolved: true,
         );
       }
       _log?.w('git $label failed: $e');

@@ -57,6 +57,7 @@ Priority: optional
 Architecture: amd64
 Installed-Size: ${INSTALLED_SIZE}
 Depends: libgtk-3-0, libstdc++6, libc6, git
+Recommends: libsecret-tools
 Maintainer: s.porta & zN3utr4l <zN3utr4l@users.noreply.github.com>
 Homepage: https://github.com/samuu98/GitOpen
 Description: Cross-platform desktop git client

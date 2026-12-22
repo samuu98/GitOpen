@@ -4,6 +4,8 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/auth/auth_profile.dart';
+import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/git/git_progress.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
@@ -205,16 +207,13 @@ class _State extends ConsumerState<CloneDialog> {
     final errorText = ref.read(gitErrorTextProvider);
     var cloneFinished = false;
     try {
-      final host = Uri.tryParse(url)?.host ?? '';
-      final profiles = host.isEmpty
-          ? null
-          : await ref.read(authProfileStoreProvider).forHost(host);
+      final profiles = await _savedAccounts(url);
       if (!_cancelled) {
         _subscription = write
             .clone(
               url,
               dest,
-              auth: profiles?.length == 1 ? profiles!.single.spec : null,
+              auth: profiles.length == 1 ? profiles.single.spec : null,
             )
             .listen(
               (ev) => ops.updateProgress(id, ev.fraction, ev.phase),
@@ -270,6 +269,18 @@ class _State extends ConsumerState<CloneDialog> {
       await _subscription?.cancel();
       _subscription = null;
       _operationId = null;
+    }
+  }
+
+  /// Unreadable saved accounts must not stop a clone that may not need one.
+  Future<List<AuthProfile>> _savedAccounts(String url) async {
+    final host = remoteHost(url);
+    if (host == null) return const [];
+    try {
+      return await ref.read(authProfileStoreProvider).forHost(host);
+    } on Object catch (error) {
+      ref.read(loggerProvider).w('clone: saved accounts unavailable: $error');
+      return const [];
     }
   }
 

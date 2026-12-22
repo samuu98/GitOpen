@@ -1,88 +1,77 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/infrastructure/git/credential_helper.dart';
 
-String _basic(String user, String secret) =>
-    base64.encode(utf8.encode('$user:$secret'));
+import '../../_helpers/git_http_host.dart';
 
 void main() {
-  group('CredentialHelper — host-scoped extraheader', () {
-    test('PAT scopes the Authorization header to the remote host', () async {
-      final h = await CredentialHelper.setup(
-        const AuthHttpsPat(username: 'octocat', token: 'ghp_secret'),
-        remoteUrl: 'https://github.com/Owner/repo.git',
-      );
-      final basic = _basic('octocat', 'ghp_secret');
-      // Host-scoped key so git-lfs does NOT apply the header to the S3
-      // storage host (github-cloud.s3.amazonaws.com), which rejects it (501).
-      expect(
-        h.extraArgs,
-        containsAllInOrder(<String>[
-          '-c',
-          'http.https://github.com/.extraheader=Authorization: Basic $basic',
-        ]),
-      );
-      // The unscoped global key must NOT be emitted — that is the leak.
-      expect(
-        h.extraArgs,
-        isNot(contains('http.extraheader=Authorization: Basic $basic')),
-      );
-      // Still resets inherited credential helpers (e.g. GCM).
-      expect(
-        h.extraArgs,
-        containsAllInOrder(<String>['-c', 'credential.helper=']),
-      );
-    });
+  const url = 'https://github.com/o/r.git';
 
-    test('GitHub OAuth uses x-access-token and scopes to host', () async {
-      final h = await CredentialHelper.setup(
+  group('CredentialHelper for HTTPS', () {
+    test('answers for its own origin with the values from the environment', () {
+      final h = CredentialHelper.setup(
         const AuthGitHubOauth('gho_token'),
-        remoteUrl: 'https://github.com/o/r.git',
+        url: url,
       );
-      final basic = _basic('x-access-token', 'gho_token');
-      expect(
-        h.extraArgs,
-        contains('http.https://github.com/.extraheader=Authorization: Basic $basic'),
-      );
+      expect(h.env, {
+        'GITOPEN_CRED_USER': 'x-access-token',
+        'GITOPEN_CRED_SECRET': 'gho_token',
+        'GIT_TERMINAL_PROMPT': '0',
+      });
+      final keys = [for (final arg in h.extraArgs) arg.split('=').first];
+      const helper = 'credential.https://github.com.helper';
+      expect(keys, ['-c', helper, '-c', helper]);
+      // The first value drops the system helpers, for this origin only.
+      expect(h.extraArgs[1], '$helper=');
+      expect(h.extraArgs.join(), isNot(contains('gho_token')));
     });
 
-    test('honours the actual scheme and host of the remote', () async {
-      final h = await CredentialHelper.setup(
-        const AuthHttpsBasic(username: 'u', password: 'p'),
-        remoteUrl: 'https://gitlab.example.com:8443/group/proj.git',
-      );
-      final basic = _basic('u', 'p');
-      expect(
-        h.extraArgs,
-        contains(
-          'http.https://gitlab.example.com:8443/.extraheader=Authorization: Basic $basic',
-        ),
-      );
+    test('is not used without a URL or over plain HTTP', () {
+      const auth = AuthHttpsPat(username: 'u', token: 't');
+      for (final h in [
+        CredentialHelper.setup(auth),
+        CredentialHelper.setup(auth, url: 'http://git.example.com/r.git'),
+      ]) {
+        expect(h.env, isEmpty);
+        expect(h.extraArgs, isEmpty);
+      }
     });
+  });
 
-    test('falls back to a global header when the remote URL is unknown',
-        () async {
-      final h = await CredentialHelper.setup(
-        const AuthHttpsPat(username: 'u', token: 't'),
-      );
-      final basic = _basic('u', 't');
-      // Without a URL we cannot scope; keep authenticating (global) rather
-      // than silently failing auth.
-      expect(
-        h.extraArgs,
-        contains('http.extraheader=Authorization: Basic $basic'),
-      );
-    });
+  test('an SSH key path reaches ssh as one argument', () async {
+    final home = Directory.systemTemp.createTempSync('gitopen-ssh-');
+    addTearDown(() => home.deleteSync(recursive: true));
+    final path = Platform.isWindows
+        ? r"C:\Users\Jo O'Neil\my keys\id_ed25519"
+        : r'''/home/Jo O'Neil/my "keys"/$id\1''';
+    final h = CredentialHelper.setup(
+      AuthSsh(privateKeyPath: path),
+      url: 'git@github.com:o/r.git',
+    );
+    expect(h.extraArgs, isEmpty);
 
-    test('SSH is unaffected by remoteUrl (uses GIT_SSH_COMMAND)', () async {
-      final h = await CredentialHelper.setup(
-        const AuthSsh(privateKeyPath: '/home/u/.ssh/id_ed25519'),
-        remoteUrl: 'https://github.com/o/r.git',
-      );
-      expect(h.extraArgs, isEmpty);
-      expect(h.env['GIT_SSH_COMMAND'], contains('id_ed25519'));
-    });
+    // An alias runs in the same shell git uses for GIT_SSH_COMMAND.
+    const alias =
+        r'''alias.probe=!ssh() { printf '%s\n' "$@"; }; '''
+        r'eval "$GIT_SSH_COMMAND host"; :';
+    final result = await IsolatedGitRunner(home).capture(
+      home.path,
+      ['-c', alias, 'probe'],
+      environment: h.env,
+    );
+    expect(const LineSplitter().convert(result.stdout as String), [
+      '-i',
+      if (Platform.isWindows) path.replaceAll(r'\', '/') else path,
+      '-F',
+      '/dev/null',
+      '-o',
+      'IdentitiesOnly=yes',
+      '-o',
+      'BatchMode=yes',
+      'host',
+    ]);
   });
 }

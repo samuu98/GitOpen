@@ -49,8 +49,9 @@ final class _NoPrompt implements AuthPrompt {
   @override
   Future<AuthProfile?> forAccount(
     RepoLocation repo,
-    AuthFailureReason reason,
-  ) async => null;
+    AuthFailureReason reason, {
+    required String? host,
+  }) async => null;
 }
 
 final class _NullSink implements ProgressSink {

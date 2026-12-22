@@ -206,4 +206,37 @@ void main() {
     expect(reloaded.state.single.errorMessage, isNull);
     await db.close();
   });
+
+  test('no URL credential is shown or stored', () async {
+    final db = newInMemoryDb();
+    final store = ActivityLogRepository(db);
+    const url = 'https://user:token@host/x.git';
+    // A row written before labels were redacted.
+    await store.upsert(
+      RunningOperation(
+        id: 'old',
+        kind: OpKind.clone,
+        label: 'Cloning $url',
+        status: OperationStatus.failed,
+        startedAt: DateTime(2026),
+        errorMessage: 'fatal: $url',
+      ),
+    );
+    final notifier = OperationsNotifier(store);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    final id = notifier.start(OpKind.clone, 'Cloning $url');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    notifier
+      ..updateProgress(id, null, 'From $url')
+      ..finishFailure(id, 'fatal: $url');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    for (final op in [...notifier.state, ...await store.recent()]) {
+      expect(op.label, 'Cloning https://host/x.git');
+      expect(op.errorMessage, 'fatal: https://host/x.git');
+      expect(op.phase, isNot(contains('token')));
+    }
+    expect(notifier.state, hasLength(2));
+    await db.close();
+  });
 }
