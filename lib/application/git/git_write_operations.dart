@@ -75,7 +75,11 @@ abstract interface class GitWriteOperations {
 
   Future<GitResult<void>> stageFiles(RepoLocation r, List<String> paths);
   Future<GitResult<void>> unstageFiles(RepoLocation r, List<String> paths);
+
+  /// Applies a single-file patch carrying the complete index preimage.
   Future<GitResult<void>> stagePatch(RepoLocation r, String unifiedDiff);
+
+  /// Reverse-applies a single-file patch carrying the current index content.
   Future<GitResult<void>> unstagePatch(RepoLocation r, String unifiedDiff);
   Future<GitResult<void>> discardChanges(RepoLocation r, List<String> paths);
 
@@ -92,8 +96,8 @@ abstract interface class GitWriteOperations {
     required bool ours,
   });
 
-  /// Reverses [unifiedDiff] in the working tree (`git apply --reverse`, no
-  /// `--cached`) — backs per-hunk discard.
+  /// Reverses [unifiedDiff], carrying its complete worktree preimage, in the
+  /// working tree.
   Future<GitResult<void>> discardPatch(RepoLocation r, String unifiedDiff);
 
   Future<GitResult<CommitSha>> commit(RepoLocation r, CommitRequest req);

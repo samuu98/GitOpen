@@ -46,6 +46,7 @@ import 'package:gitopen/infrastructure/auth/github_user_service.dart';
 import 'package:gitopen/infrastructure/auth/secure_auth_profile_store.dart';
 import 'package:gitopen/infrastructure/git/git_cli_branch_deletion_inspector.dart';
 import 'package:gitopen/infrastructure/git/git_cli_commit_template_reader.dart';
+import 'package:gitopen/infrastructure/git/git_cli_file_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_read_operations.dart';
 import 'package:gitopen/infrastructure/git/git_cli_stash_safety_operations.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
@@ -124,6 +125,11 @@ final loggerProvider = Provider<LoggerPort>((ref) => const AppLoggerPort());
 final gitReadOperationsProvider = Provider<GitReadOperations>((ref) {
   return GitCliReadOperations(runner: ref.watch(gitProcessRunnerProvider));
 });
+
+/// Re-reads the whole-file diff a hunk or line action is built from.
+final workingCopyPatchReaderProvider = Provider(
+  (ref) => GitCliFileReader(ref.watch(gitProcessRunnerProvider)).getPatchDiff,
+);
 
 final gitCommitTemplateReaderProvider = Provider<GitCliCommitTemplateReader>(
   (ref) =>

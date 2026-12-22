@@ -31,6 +31,7 @@ final _fullWorkingFileProvider = FutureProvider.family
       final spec = key.staged
           ? const DiffSpecIndexVsHead()
           : const DiffSpecWorkingTreeVsIndex();
+      await ref.watch(repoStatusProvider(key.repo).future);
       final result = await git.getDiffForFile(key.repo, spec, key.path);
       return result.files.isEmpty ? null : result.files.first;
     });

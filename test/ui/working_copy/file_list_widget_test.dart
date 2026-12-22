@@ -54,6 +54,28 @@ Widget _host(
 }
 
 void main() {
+  testWidgets('Unstage all sends both sides of a staged rename', (
+    tester,
+  ) async {
+    final repo = RepoLocation(RepoId.newId(), 'unused', 'repo');
+    final write = _FailingWrite();
+    const renamed = WorkingFileEntry(
+      path: 'new.txt',
+      oldPath: 'old.txt',
+      indexState: WorkingFileState.renamed,
+      workingTreeState: WorkingFileState.unmodified,
+    );
+    await tester.pumpWidget(
+      _host(
+        FileList(repo: repo, unstaged: const [], staged: const [renamed]),
+        write: write,
+      ),
+    );
+    await tester.tap(find.text('Unstage all'));
+    await tester.pumpAndSettle();
+    expect(write.unstaged, unorderedEquals(['old.txt', 'new.txt']));
+  });
+
   testWidgets('stage all reports failure and disables repeat submission', (
     tester,
   ) async {
@@ -225,6 +247,7 @@ void main() {
 final class _FailingWrite implements GitWriteOperations {
   final _done = Completer<GitResult<void>>();
   int calls = 0;
+  final unstaged = <String>[];
 
   void finish() => _done.complete(
     const GitFailure(GitErrorKind.other, 'locked index'),
@@ -234,6 +257,15 @@ final class _FailingWrite implements GitWriteOperations {
   Future<GitResult<void>> stageFiles(RepoLocation repo, List<String> paths) {
     calls++;
     return _done.future;
+  }
+
+  @override
+  Future<GitResult<void>> unstageFiles(
+    RepoLocation repo,
+    List<String> paths,
+  ) async {
+    unstaged.addAll(paths);
+    return const GitSuccess(null);
   }
 
   @override

@@ -15,9 +15,36 @@ import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/toolbar/toolbar_buttons.dart';
-import 'package:gitopen/ui/toolbar/toolbar_prompt.dart';
 import 'package:gitopen/ui/working_copy/diff_preview_pane.dart';
 import 'package:gitopen/ui/working_copy/working_copy_providers.dart';
+
+Future<String?> promptStashFileMessage(BuildContext context, String title) {
+  var message = '';
+  return showDialog<String>(
+    context: context,
+    builder: (context) => AppDialog(
+      title: title,
+      width: 420,
+      content: TextField(
+        autofocus: true,
+        style: TextStyle(color: AppPalette.of(context).fg0, fontSize: 13),
+        decoration: appInputDecoration(context, label: 'Message (optional)'),
+        onChanged: (value) => message = value,
+        onSubmitted: (value) => Navigator.pop(context, value),
+      ),
+      actions: [
+        AppButton.secondary(
+          label: 'Cancel',
+          onPressed: () => Navigator.pop(context),
+        ),
+        AppButton.primary(
+          label: 'OK',
+          onPressed: () => Navigator.pop(context, message),
+        ),
+      ],
+    ),
+  );
+}
 
 /// Toolbar dropdown with the stash actions: save, apply, pop, list.
 class StashDropdown extends ConsumerStatefulWidget {
@@ -137,7 +164,7 @@ class _StashDropdownState extends ConsumerState<StashDropdown> {
           (entry) => entry.indexState != WorkingFileState.unmodified,
         ) ??
         false;
-    final ctl = TextEditingController();
+    var message = '';
     var stagedOnly = false;
     final choice = await showDialog<({String message, bool stagedOnly})>(
       context: context,
@@ -149,8 +176,8 @@ class _StashDropdownState extends ConsumerState<StashDropdown> {
             mainAxisSize: MainAxisSize.min,
             children: [
               TextField(
-                controller: ctl,
                 autofocus: true,
+                onChanged: (value) => message = value,
                 decoration: appInputDecoration(
                   ctx,
                   label: 'Message (optional)',
@@ -175,14 +202,13 @@ class _StashDropdownState extends ConsumerState<StashDropdown> {
               label: 'Stash',
               onPressed: () => Navigator.pop(
                 ctx,
-                (message: ctl.text.trim(), stagedOnly: stagedOnly),
+                (message: message.trim(), stagedOnly: stagedOnly),
               ),
             ),
           ],
         ),
       ),
     );
-    ctl.dispose();
     if (!mounted || choice == null) return;
     if (choice.stagedOnly) {
       final run = await ref
@@ -223,17 +249,13 @@ class _StashDropdownState extends ConsumerState<StashDropdown> {
     String path, {
     required bool includeUntracked,
   }) async {
-    final msg = await appPromptText(
-      context,
-      'Stash selected file',
-      label: 'Message (optional)',
-    );
-    if (!mounted) return;
+    final msg = await promptStashFileMessage(context, 'Stash selected file');
+    if (msg == null || !mounted) return;
     await ref
         .read(gitActionsControllerProvider)
         .stashSave(
           repo,
-          msg?.trim() ?? '',
+          msg.trim(),
           includeUntracked: includeUntracked,
           paths: [path],
         );

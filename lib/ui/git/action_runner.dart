@@ -295,7 +295,8 @@ class ActionRunner {
     GitHubRefreshTarget? gitHub,
   ) async {
     final wantStatus =
-        scopes.contains(RefreshScope.status) &&
+        (scopes.contains(RefreshScope.status) ||
+            scopes.contains(RefreshScope.workingCopy)) &&
         _ref.exists(repoStatusProvider(repo));
     final wantBranches =
         scopes.contains(RefreshScope.branches) &&
@@ -312,18 +313,14 @@ class ActionRunner {
     final wantWorkingCopy =
         scopes.contains(RefreshScope.workingCopy) &&
         _ref.exists(workingCopyStatusProvider(repo));
-    final selected =
-        scopes.contains(RefreshScope.workingCopy) &&
-            _ref.exists(selectedFileProvider)
-        ? _ref.read(selectedFileProvider)
-        : null;
 
     // One read-cache bust covers every `git`-backed provider; the family
     // invalidations below are for the providers this scope waits on.
     if (scopes.any(_readsGit)) {
       _ref.invalidate(gitReadOperationsProvider);
     }
-    if (scopes.contains(RefreshScope.status)) {
+    if (scopes.contains(RefreshScope.status) ||
+        scopes.contains(RefreshScope.workingCopy)) {
       _ref.invalidate(repoStatusProvider(repo));
     }
     if (scopes.contains(RefreshScope.branches)) {
@@ -342,14 +339,6 @@ class ActionRunner {
         ..invalidate(repoStateProvider(repo))
         ..invalidate(bisectStateProvider(repo));
     }
-    if (selected != null) {
-      _ref.invalidate(
-        selected.staged
-            ? stagedFileDiffProvider((repo, selected.path))
-            : unstagedFileDiffProvider((repo, selected.path)),
-      );
-    }
-
     await Future.wait<void>([
       if (wantStatus) _ref.read(repoStatusProvider(repo).future),
       if (wantBranches) _ref.read(branchesProvider(repo).future),
@@ -357,13 +346,6 @@ class ActionRunner {
       if (wantGraph) _ref.read(commitGraphDataProvider(repo).future),
       if (wantState) _ref.read(repoStateProvider(repo).future),
       if (wantWorkingCopy) _ref.read(workingCopyStatusProvider(repo).future),
-      if (selected != null)
-        _ref.read(
-          (selected.staged
-                  ? stagedFileDiffProvider((repo, selected.path))
-                  : unstagedFileDiffProvider((repo, selected.path)))
-              .future,
-        ),
       ..._lfsPending(repo, scopes),
       ..._gitHubPending(scopes, gitHub),
     ]);

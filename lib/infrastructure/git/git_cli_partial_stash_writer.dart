@@ -1,8 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:gitopen/application/diff/build_patch_for_selection.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/infrastructure/git/diff_parser.dart';
+import 'package:gitopen/infrastructure/git/git_cli_worktree_writer.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 import 'package:path/path.dart' as p;
@@ -20,37 +23,72 @@ final class GitCliPartialStashWriter {
     List<String>? worktreePatches,
   }) async {
     final toRemove = worktreePatches ?? patches;
-    if (patches.isEmpty ||
-        toRemove.length != patches.length ||
-        patches.any((patch) => patch.trim().isEmpty) ||
-        toRemove.any((patch) => patch.trim().isEmpty)) {
+    if (patches.length != 1 || toRemove.length != 1) {
       return const GitFailure(
         GitErrorKind.invalidArgument,
         'No patch selected',
       );
     }
+    final recordPatch = patches.single;
+    final removePatch = toRemove.single;
+    final recording = DiffParser(recordPatch).parse().files;
+    final removal = DiffParser(removePatch).parse().files;
+    if (recording.length != 1 ||
+        removal.length != 1 ||
+        recording.single.path != removal.single.path) {
+      return const GitFailure(
+        GitErrorKind.invalidArgument,
+        'Invalid stash patch',
+      );
+    }
+    final path = recording.single.path;
+    final oldContent = wholeFilePatchPreimage(recording.single, reverse: false);
+    final workingContent = wholeFilePatchPreimage(
+      removal.single,
+      reverse: true,
+    );
+    final remainingContent = wholeFilePatchPreimage(
+      removal.single,
+      reverse: false,
+    );
+    if (oldContent == null ||
+        workingContent == null ||
+        remainingContent == null) {
+      return const GitFailure(GitErrorKind.invalidArgument, patchReviewMessage);
+    }
+    const stagedChanges = GitFailure<void>(
+      GitErrorKind.invalidArgument,
+      'This file has staged changes: unstage them or stash the whole file',
+    );
     Directory? temp;
-    var removed = 0;
+    String? removedCommit;
     try {
       final head = (await _run(repo, ['rev-parse', 'HEAD'])).trim();
-      for (final patch in toRemove) {
-        await _run(repo, ['apply', '--reverse', '--check', '-'], input: patch);
+      if (await _hasStagedChanges(repo, head, path)) return stagedChanges;
+      if (!await matchesBlobPreimage(
+        _git.runner,
+        repo,
+        '$head:$path',
+        oldContent,
+      )) {
+        return const GitFailure(
+          GitErrorKind.invalidArgument,
+          patchReviewMessage,
+        );
       }
       temp = await Directory.systemTemp.createTemp('gitopen-stash-');
       final env = {'GIT_INDEX_FILE': p.join(temp.path, 'index')};
       await _run(repo, ['read-tree', head], extraEnv: env);
-      for (final patch in patches) {
-        await _run(
-          repo,
-          ['apply', '--cached', '--whitespace=nowarn', '-'],
-          input: patch,
-          extraEnv: env,
-        );
-      }
+      await _run(
+        repo,
+        ['apply', '--cached', ...patchApplyOptions, '-'],
+        input: recordPatch,
+        extraEnv: env,
+      );
       final worktreeTree = (await _run(repo, [
         'write-tree',
       ], extraEnv: env)).trim();
-      final headTree = (await _run(repo, ['rev-parse', 'HEAD^{tree}'])).trim();
+      final headTree = (await _run(repo, ['rev-parse', '$head^{tree}'])).trim();
       if (worktreeTree == headTree) {
         return const GitFailure(
           GitErrorKind.invalidArgument,
@@ -68,30 +106,59 @@ final class GitCliPartialStashWriter {
         input: 'On HEAD: $message\n',
       )).trim();
 
-      // All fallible object construction and patch validation precedes any
-      // worktree edit. The real index is never passed to a mutating command.
-      for (final patch in toRemove) {
-        await _run(
-          repo,
-          ['apply', '--reverse', '--whitespace=nowarn', '-'],
-          input: patch,
+      if ((await _run(repo, ['rev-parse', 'HEAD'])).trim() != head) {
+        return const GitFailure(
+          GitErrorKind.invalidArgument,
+          patchReviewMessage,
         );
-        removed++;
       }
+      if (await _hasStagedChanges(repo, head, path)) return stagedChanges;
+      if (!await matchesWorktreePreimage(
+        _git.runner,
+        repo,
+        path,
+        workingContent,
+      )) {
+        return const GitFailure(
+          GitErrorKind.invalidArgument,
+          patchReviewMessage,
+        );
+      }
+      await _run(
+        repo,
+        ['apply', '--reverse', ...patchApplyOptions, '-'],
+        input: removePatch,
+      );
+      removedCommit = stashCommit;
       await _run(repo, ['stash', 'store', '-m', message, stashCommit]);
       return const GitSuccess(null);
     } on GitProcessException catch (e) {
-      for (final patch in toRemove.take(removed).toList().reversed) {
+      if (removedCommit != null) {
         try {
-          await _run(repo, ['apply', '--whitespace=nowarn', '-'], input: patch);
+          if (!await matchesWorktreePreimage(
+            _git.runner,
+            repo,
+            path,
+            remainingContent,
+          )) {
+            throw const FormatException(patchReviewMessage);
+          }
+          await _run(
+            repo,
+            ['apply', ...patchApplyOptions, '-'],
+            input: removePatch,
+          );
         } on Object {
           return GitFailure(
             GitErrorKind.other,
-            'Stash failed and worktree restoration failed: ${e.stderr}',
+            'Stash and worktree restoration failed. The selection is in '
+            'commit $removedCommit. ${e.stderr}',
           );
         }
       }
-      return GitFailure(_git.classify(e), e.stderr, e.stderr);
+      return patchApplyFailure(_git.classify(e), e.stderr);
+    } on FormatException {
+      return const GitFailure(GitErrorKind.invalidArgument, patchReviewMessage);
     } on FileSystemException catch (e) {
       return GitFailure(GitErrorKind.other, e.message, '$e');
     } finally {
@@ -103,6 +170,23 @@ final class GitCliPartialStashWriter {
         }
       }
     }
+  }
+
+  Future<bool> _hasStagedChanges(
+    RepoLocation repo,
+    String head,
+    String path,
+  ) async {
+    final staged = await _run(repo, [
+      'diff',
+      '--cached',
+      '--name-only',
+      '--no-renames',
+      head,
+      '--',
+      path,
+    ]);
+    return staged.isNotEmpty;
   }
 
   Future<String> _run(
