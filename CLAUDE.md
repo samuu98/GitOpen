@@ -60,6 +60,10 @@ See `.claude/memory/project-map.md` for the module map and
   hand-edit them — change the source and re-run `build_runner`.
 - **Tests:** `flutter test` (unit + widget). Widgets that watch
   `appSettingsProvider` must override it in tests or the real drift DB is built.
+- **UI:** for Flutter UI work (screens, widgets, animations, state-connected
+  widgets) invoke the `flutter-ui` skill (Claude Code only). The rules in this
+  file win where they differ; keep the app's existing navigation (no
+  `go_router` here).
 
 ## Build & packaging
 
