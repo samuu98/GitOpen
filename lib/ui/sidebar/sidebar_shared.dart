@@ -49,6 +49,29 @@ const double kSidebarLabelIndent =
     kSidebarRowGlyphIndent + kSidebarGlyphColumnWidth + kSidebarGlyphGap;
 const double kSidebarRowIndent = kSidebarLabelIndent;
 
+/// Whether the section or folder [key] of the drawer is open.
+bool isDrawerItemOpen(WidgetRef ref, String key, {bool atFirst = true}) =>
+    ref.watch(drawerToggledProvider.select((s) => s.contains(key))) != atFirst;
+
+void toggleDrawerItem(WidgetRef ref, String key) => ref
+    .read(drawerToggledProvider.notifier)
+    .update((s) => s.contains(key) ? ({...s}..remove(key)) : {...s, key});
+
+/// Lazily built rows of one kind: a section can have thousands.
+class SidebarRows extends StatelessWidget {
+  const SidebarRows({required this.count, required this.row, super.key});
+
+  final int count;
+  final Widget Function(BuildContext context, int index) row;
+
+  @override
+  Widget build(BuildContext context) => SliverFixedExtentList.builder(
+    itemExtent: AppSpacing.of(context).listRowHeight,
+    itemCount: count,
+    itemBuilder: row,
+  );
+}
+
 /// Shared density and interaction for section headers and sidebar rows.
 class SidebarRowSurface extends StatelessWidget {
   const SidebarRowSurface({
@@ -61,6 +84,7 @@ class SidebarRowSurface extends StatelessWidget {
     this.semanticLabel,
     this.selected = false,
     this.padding,
+    this.focusNode,
   });
 
   final Widget child;
@@ -74,6 +98,7 @@ class SidebarRowSurface extends StatelessWidget {
   final String? semanticLabel;
   final bool selected;
   final EdgeInsetsGeometry? padding;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -85,6 +110,8 @@ class SidebarRowSurface extends StatelessWidget {
       selected: selected,
       height: AppSpacing.of(context).listRowHeight,
       padding: padding,
+      focusNode: focusNode,
+      focusOnTap: true,
       child: (context, visual) => child,
     );
     // Always wrapped, so toggling the callback keeps the element tree (and
@@ -119,6 +146,32 @@ class SidebarData {
   final List<Stash> stashes;
   final List<Submodule> submodules;
   final List<Worktree> worktrees;
+
+  /// What has [text] in its name, or everything when it is empty. The remotes
+  /// left keep only their matching branches, unless their own name matches.
+  SidebarData matching(String text) {
+    final wanted = text.trim().toLowerCase();
+    if (wanted.isEmpty) return this;
+    bool has(String name) => name.toLowerCase().contains(wanted);
+    return SidebarData(
+      branches.where((b) => has(b.name)).toList(),
+      tags.where((t) => has(t.name)).toList(),
+      [
+        for (final r in remotes)
+          if (has(r.name))
+            r
+          else if (r.branches.any((b) => has(b.name)))
+            Remote(
+              name: r.name,
+              url: r.url,
+              branches: r.branches.where((b) => has(b.name)).toList(),
+            ),
+      ],
+      stashes.where((s) => has('stash@{${s.index}} ${s.message}')).toList(),
+      submodules.where((s) => has(s.path)).toList(),
+      worktrees.where((w) => has('${w.path} ${w.branch ?? ''}')).toList(),
+    );
+  }
 }
 
 final sidebarDataProvider = FutureProvider.family<SidebarData, RepoLocation>((

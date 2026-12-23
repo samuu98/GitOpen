@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/git/branch_deletion_flow.dart';
@@ -81,6 +82,30 @@ void main() {
     expect(find.textContaining('C:/feature'), findsWidgets);
     expect(find.textContaining('Uncommitted or untracked'), findsOneWidget);
     expect(find.text('Also delete the branch'), findsOneWidget);
+  });
+
+  testWidgets('the row of this checkout opens its menu from the keyboard', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: ThemeData(extensions: [AppPalette.dark()]),
+          home: const Scaffold(
+            body: WorktreeRow(
+              worktree: Worktree(path: 'C:/main', branch: 'main'),
+              repo: RepoLocation(RepoId('test'), 'C:/main', 'test'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.f10);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('Open as workspace'), findsOneWidget);
   });
 
   testWidgets('remove dialog opens after sidebar row is replaced', (

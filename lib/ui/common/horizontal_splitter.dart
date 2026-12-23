@@ -18,6 +18,8 @@ class HorizontalSplitter extends StatefulWidget {
     this.minLeft = 380,
     this.minRight = 320,
     this.handleWidth = 5,
+    this.initialLeft,
+    this.onResized,
   });
   final Widget left;
   final Widget right;
@@ -26,12 +28,17 @@ class HorizontalSplitter extends StatefulWidget {
   final double minRight;
   final double handleWidth;
 
+  /// The width to start with, when it is not [defaultLeft]: one that
+  /// [onResized] reported before.
+  final double? initialLeft;
+  final ValueChanged<double>? onResized;
+
   @override
   State<HorizontalSplitter> createState() => _HorizontalSplitterState();
 }
 
 class _HorizontalSplitterState extends State<HorizontalSplitter> {
-  late double _left = widget.defaultLeft;
+  late double _left = widget.initialLeft ?? widget.defaultLeft;
   bool _hover = false;
   bool _dragging = false;
 
@@ -65,10 +72,14 @@ class _HorizontalSplitterState extends State<HorizontalSplitter> {
                     );
                   });
                 },
-                onHorizontalDragEnd: (_) =>
-                    setState(() => _dragging = false),
-                onDoubleTap: () =>
-                    setState(() => _left = widget.defaultLeft),
+                onHorizontalDragEnd: (_) {
+                  setState(() => _dragging = false);
+                  widget.onResized?.call(_left);
+                },
+                onDoubleTap: () {
+                  setState(() => _left = widget.defaultLeft);
+                  widget.onResized?.call(_left);
+                },
                 child: Container(
                   width: widget.handleWidth,
                   color: _dragging

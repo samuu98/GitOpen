@@ -6,6 +6,7 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/folder.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// Left padding for a row at [depth] in the tree.
@@ -47,11 +48,9 @@ class FolderRow extends ConsumerWidget {
               child: Text(
                 folder.name,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: palette.fg0,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                ),
+                style: AppTypography.of(
+                  context,
+                ).bodyStrong.copyWith(color: palette.fg0),
               ),
             ),
             _DeleteButton(onRemove: onRemove, tooltip: 'Remove folder'),
@@ -84,6 +83,7 @@ class RepoRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     return InkWell(
+      autofocus: isActive,
       onTap: onSelect,
       child: Padding(
         padding: EdgeInsets.fromLTRB(rowIndent(depth), 5, 4, 5),
@@ -104,15 +104,16 @@ class RepoRow extends StatelessWidget {
                   Text(
                     location.displayName,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
+                    style: AppTypography.of(context).body.copyWith(
                       color: isActive ? palette.fg0 : palette.fg2,
-                      fontSize: 12.5,
                     ),
                   ),
                   Text(
                     location.path,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: palette.fg2, fontSize: 11),
+                    style: AppTypography.of(
+                      context,
+                    ).caption.copyWith(color: palette.fg2),
                   ),
                 ],
               ),

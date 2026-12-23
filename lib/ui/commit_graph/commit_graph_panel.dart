@@ -18,7 +18,6 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/checkout/safe_checkout.dart';
 import 'package:gitopen/ui/commit_graph/bisect_banner.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
-import 'package:gitopen/ui/commit_graph/commit_graph_search_field.dart';
 import 'package:gitopen/ui/commit_graph/commit_row.dart';
 import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
@@ -129,14 +128,15 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       });
     });
 
-    final searchActive = !ref.watch(commitSearchProvider).isEmpty;
+    final searchActive = !ref.watch(
+      commitSearchProvider(repo.id),
+    ).isEmpty;
 
     return ColoredBox(
       color: palette.bg1,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const CommitGraphSearchField(),
           if (bisectAsync.value case final state?)
             BisectBanner(
               state: state,

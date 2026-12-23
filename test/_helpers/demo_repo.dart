@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 /// A throwaway "meridian" git repository (a TypeScript weather-station
@@ -10,25 +11,36 @@ class DemoRepo {
 
   final Directory _root;
 
+  /// The folder of the repository, which gives it its name.
+  String _name = 'meridian';
+
   late final Map<String, String> _env = {
     'GIT_CONFIG_GLOBAL': '${_root.path}/gitconfig',
     'GIT_CONFIG_NOSYSTEM': '1',
   };
 
-  String get path => '${_root.path}/meridian';
+  String get path => '${_root.path}/$_name';
 
   String get _origin => '${_root.path}/origin.git';
 
   /// With [conflicted] the working copy is instead left stopped in a merge
   /// with two conflicted files.
-  static DemoRepo create({bool conflicted = false}) {
+  static DemoRepo create({bool conflicted = false}) => _create((repo) {
+    repo._build();
+    conflicted ? repo._conflict() : repo._dirty();
+  });
+
+  /// The history, branches and stashes of the approved mockup, on top of
+  /// enough older commits to reach its count.
+  static DemoRepo asInTheMockup() => _create((repo) => repo._buildMockup());
+
+  static DemoRepo _create(void Function(DemoRepo repo) build) {
     final repo = DemoRepo._(
       Directory.systemTemp.createTempSync('gitopen_demo'),
     );
     try {
       File('${repo._root.path}/gitconfig').createSync();
-      repo._build();
-      conflicted ? repo._conflict() : repo._dirty();
+      build(repo);
     } on Object {
       repo.dispose();
       rethrow;
@@ -44,6 +56,28 @@ class DemoRepo {
     'origin',
     'https://github.com/meridian-labs/meridian.git',
   ]);
+
+  /// Leaves nothing to push or pull on the current branch.
+  void pushEverything() =>
+      _git(['push', '-q', '--force', '-u', 'origin', 'HEAD']);
+
+  void detachHead() => _git(['switch', '-q', '--detach']);
+
+  /// Goes on in a clone with this [name], on a new [branch].
+  void continueAs({required String name, required String branch}) {
+    _git(['clone', '-q', '.', '../$name']);
+    _name = name;
+    _switch(branch, from: 'develop');
+  }
+
+  /// From the merge a conflicted one is stopped in, to a rebase stopped at the
+  /// first of three commits.
+  void rebaseInstead() {
+    _git(['merge', '--abort']);
+    _commit('lu', 'Show the units of the gusts', ['docs/units.md']);
+    _commit('lu', 'Explain the thresholds', ['docs/alerts.md']);
+    _git(['rebase', 'feature/alert-tuning'], allowFailure: true);
+  }
 
   void dispose() {
     if (!_root.existsSync()) return;
@@ -481,4 +515,142 @@ export function scheduleRefresh(refresh: Refresh): number {
       allowFailure: true,
     );
   }
+
+  void _buildMockup() {
+    Directory(path).createSync();
+    _git(['init', '-q', '-b', 'main']);
+    for (final entry in {
+      'user.name': 'Nora Lindqvist',
+      'user.email': 'nora@meridian.dev',
+      'core.autocrlf': 'false',
+      'commit.gpgsign': 'false',
+    }.entries) {
+      _git(['config', entry.key, entry.value]);
+    }
+    const people = {
+      'N': 'Nora Lindqvist',
+      'T': 'Tomas Reyes',
+      'I': 'Ines Moreau',
+      'K': 'Kofi Mensah',
+      'Y': 'Yuki Arai',
+    };
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final stream = StringBuffer();
+    var mark = 0;
+    int commit(
+      String who,
+      int hoursAgo,
+      String message, [
+      List<int> parents = const [],
+    ]) {
+      final name = people[who]!;
+      final email = '${name.split(' ').first.toLowerCase()}@meridian.dev';
+      final stamp = '$name <$email> ${now - hoursAgo * 3600} +0000';
+      stream
+        ..writeln('commit refs/heads/main')
+        ..writeln('mark :${++mark}')
+        ..writeln('author $stamp')
+        ..writeln('committer $stamp')
+        ..writeln('data ${utf8.encode(message).length}')
+        ..writeln(message);
+      if (parents.isNotEmpty) stream.writeln('from :${parents.first}');
+      for (final parent in parents.skip(1)) {
+        stream.writeln('merge :$parent');
+      }
+      // Something for the working copy to change.
+      if (parents.isEmpty) {
+        for (final (file, _) in _mockupChanges) {
+          stream
+            ..writeln('M 644 inline $file')
+            ..writeln('data 1')
+            ..writeln('x');
+        }
+      }
+      return mark;
+    }
+
+    var older = commit('K', 24 * 1300, 'Start the dashboard');
+    for (var i = 1; i < 1268; i++) {
+      older = commit(
+        people.keys.elementAt(i % people.length),
+        24 * (1300 - i),
+        'Tune the readings of station $i',
+        [older],
+      );
+    }
+    final q = commit('T', 216, 'Load the map tiles after the readings', [
+      older,
+    ]);
+    final o = commit('I', 192, 'Move unit labels next to the values', [q]);
+    final n = commit('T', 168, 'Update the station list', [o]);
+    final m = commit('K', 144, 'Round pressure to one decimal', [n]);
+    final l = commit('Y', 120, 'Store readings in IndexedDB', [m]);
+    final k = commit('T', 97, 'Speed up the map when zoomed out', [m]);
+    final j = commit('Y', 96, 'Keep readings when the network drops', [l]);
+    final i = commit('K', 72, 'Merge feature/offline-cache', [k, j]);
+    final h = commit('I', 49, 'Reproduce the drift with a failing test', [i]);
+    final g = commit('K', 48, 'Release 2.4.0', [i]);
+    final f = commit('N', 27, 'Add the wind sensor to the station model', [g]);
+    final e = commit('I', 26, 'Read sunrise in the station\u2019s time zone', [
+      h,
+    ]);
+    final d = commit('I', 25, 'Merge fix/timezone-drift', [g, e]);
+    final c = commit('N', 5, 'Group wind samples by sector', [f]);
+    final b = commit('N', 3, 'Draw the wind rose from hourly averages', [c]);
+    final a = commit('T', 2, 'Show the station name in the tab title', [d]);
+    for (final (ref, target) in [
+      ('refs/heads/main', a),
+      ('refs/heads/feature/wind-rose', b),
+      ('refs/heads/fix/timezone-drift', e),
+      ('refs/tags/v2.4.0', g),
+    ]) {
+      stream
+        ..writeln('reset $ref')
+        ..writeln('from :$target')
+        ..writeln();
+    }
+    final history = File('${_root.path}/history')..writeAsStringSync('$stream');
+    final import = Process.runSync(
+      'git',
+      ['-c', 'alias.load=!git fast-import --quiet < "$_shellHistory"', 'load'],
+      workingDirectory: path,
+      environment: _env,
+    );
+    if (import.exitCode != 0) throw StateError('${import.stderr}');
+    history.deleteSync();
+    _git(['switch', '-q', 'feature/wind-rose']);
+
+    _git(['init', '-q', '--bare', _origin], dir: _root.path);
+    _git(['remote', 'add', 'origin', _origin]);
+    _git(['push', '-q', '-u', 'origin', 'main']);
+    // The three commits of the branch wait to be pushed.
+    _git([
+      'push',
+      '-q',
+      'origin',
+      'v2.4.0^{commit}:refs/heads/feature/wind-rose',
+    ]);
+    _git(['fetch', '-q', 'origin']);
+    _git(['branch', '-q', '-u', 'origin/feature/wind-rose']);
+    useGitHubOrigin();
+    for (final message in ['Try hourly buckets', 'Compass labels']) {
+      _write(_mockupChanges.first.$1, message);
+      _git(['stash', 'push', '-q', '-m', message]);
+    }
+    for (final (file, content) in _mockupChanges) {
+      _write(file, content);
+    }
+  }
+
+  String get _shellHistory => '${_root.path}/history'.replaceAll(r'\', '/');
+
+  static const _mockupChanges = [
+    ('src/wind/rose.ts', 'a'),
+    ('src/wind/sectors.ts', 'b'),
+    ('src/wind/rose.test.ts', 'c'),
+    ('src/units.ts', 'd'),
+    ('src/station/panel.vue', 'e'),
+    ('docs/wind.md', 'f'),
+    ('src/wind/old-rose.ts', 'g'),
+  ];
 }

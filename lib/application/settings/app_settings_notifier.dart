@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/legacy.dart';
@@ -19,6 +20,21 @@ const _defaultBindings = <String, List<LogicalKeyboardKey>>{
   'openRepoSelector': [LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyT],
   'openSettings': [LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.comma],
   'commandPalette': [LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyP],
+  'searchCommits': [LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyF],
+  'toggleBranches': [LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyB],
+  'showStashes': [
+    LogicalKeyboardKey.controlLeft,
+    LogicalKeyboardKey.shiftLeft,
+    LogicalKeyboardKey.keyB,
+  ],
+  'viewHistory': [LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.digit1],
+  'viewChanges': [LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.digit2],
+  'viewPullRequests': [
+    LogicalKeyboardKey.controlLeft,
+    LogicalKeyboardKey.digit3,
+  ],
+  'viewActivity': [LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.digit4],
+  'viewLfs': [LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.digit5],
 };
 
 class AppSettingsNotifier extends StateNotifier<AppSettingsState> {
@@ -60,10 +76,11 @@ class AppSettingsNotifier extends StateNotifier<AppSettingsState> {
         GraphDensity.comfortable,
       ),
       reduceMotion: (all['reduce_motion'] as bool?) ?? false,
-      keybindings: _decodeBindings(all['keybindings']) ?? state.keybindings,
+      keybindings: _withNewDefaults(_decodeBindings(all['keybindings'])),
       gitIdentities: _decodeIdentities(all['git_identities']),
       authRepoBindings: _decodeStringMap(all['auth_repo_bindings']),
       pinnedBranches: _decodeStringListMap(all['pinned_branches']),
+      branchDrawerPinned: (all['branch_drawer_pinned'] as bool?) ?? false,
     );
   }
 
@@ -90,6 +107,12 @@ class AppSettingsNotifier extends StateNotifier<AppSettingsState> {
       }
     });
     return result;
+  }
+
+  Future<void> toggleBranchDrawerPin() async {
+    final next = !state.branchDrawerPinned;
+    state = state.copyWith(branchDrawerPinned: next);
+    await _repo.put('branch_drawer_pinned', next);
   }
 
   Future<void> setAuthBinding(String repoId, String? profileId) async {
@@ -203,8 +226,11 @@ class AppSettingsNotifier extends StateNotifier<AppSettingsState> {
     await _repo.put('auto_update_check', v);
   }
 
+  /// Gives [action] the combination [keys]. An action that had it is left
+  /// without one, because a combination can only do one thing.
   Future<void> setKeybinding(String action, LogicalKeySet keys) async {
-    final next = Map<String, LogicalKeySet>.from(state.keybindings);
+    final next = Map<String, LogicalKeySet>.from(state.keybindings)
+      ..removeWhere((_, other) => _sameKeys(other, keys));
     next[action] = keys;
     state = state.copyWith(keybindings: next);
     await _repo.put('keybindings', _encodeBindings(next));
@@ -247,8 +273,8 @@ class AppSettingsNotifier extends StateNotifier<AppSettingsState> {
     final result = <String, LogicalKeySet>{};
     v.forEach((key, value) {
       if (key is String && value is List) {
-        final ids = value.cast<int>();
-        final keys = ids
+        final keys = value
+            .whereType<int>()
             .map(LogicalKeyboardKey.findKeyByKeyId)
             .whereType<LogicalKeyboardKey>()
             .toSet();
@@ -257,6 +283,27 @@ class AppSettingsNotifier extends StateNotifier<AppSettingsState> {
     });
     return result;
   }
+
+  /// Adds to the [saved] bindings the defaults of actions they do not know,
+  /// because they come from an older version. A default whose keys the user
+  /// already uses is left out: theirs stays, and the action has none.
+  Map<String, LogicalKeySet> _withNewDefaults(
+    Map<String, LogicalKeySet>? saved,
+  ) {
+    final result = {...?saved};
+    for (final entry in _defaults().keybindings.entries) {
+      if (result.containsKey(entry.key)) continue;
+      if (result.values.any((keys) => _sameKeys(keys, entry.value))) continue;
+      result[entry.key] = entry.value;
+    }
+    return result;
+  }
+
+  /// Left and right modifiers count as the same key.
+  static bool _sameKeys(LogicalKeySet a, LogicalKeySet b) => setEquals(
+    LogicalKeyboardKey.collapseSynonyms(a.keys),
+    LogicalKeyboardKey.collapseSynonyms(b.keys),
+  );
 
   Map<String, List<int>> _encodeBindings(Map<String, LogicalKeySet> b) {
     return {

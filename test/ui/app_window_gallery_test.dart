@@ -7,18 +7,38 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/main_view_provider.dart';
+import 'package:gitopen/application/operations/running_operation.dart';
+import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/application/settings/settings_open_provider.dart';
 import 'package:gitopen/main.dart';
+import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/common/diff_prefs.dart';
+import 'package:gitopen/ui/common/line_icon.dart';
+import 'package:gitopen/ui/sidebar/sidebar.dart';
 
 import '../_helpers/app_window.dart';
 import '../_helpers/demo_repo.dart';
 import '../_helpers/screenshot.dart';
 
-enum _Fixture { working, github, conflicted, none }
+enum _Fixture {
+  working,
+  github,
+  conflicted,
+  mockup,
+  pushed,
+  detached,
+  rebasing,
+  longNames,
+  none,
+}
 
-const _sizes = [Size(1000, 700), Size(1440, 900), Size(2200, 1200)];
+const _sizes = [
+  Size(1000, 700),
+  Size(1180, 760),
+  Size(1440, 900),
+  Size(2200, 1200),
+];
 
 /// The commit the scenes select: it changes several files.
 const _commit = 'Debounce the dashboard refresh';
@@ -54,7 +74,61 @@ Future<void> _conflict(AppWindow app, DemoRepo? repo) async {
   await app.waitFor(find.textContaining('windGust'));
 }
 
+/// Loads the graph first: the drawer covers its left side.
+Future<void> _drawer(AppWindow app, DemoRepo? repo) async {
+  await _shown(app, repo);
+  await app.press(LogicalKeyboardKey.keyB, control: true);
+  await app.waitFor(find.textContaining('Local branches'));
+}
+
+Future<void> _pinnedDrawer(AppWindow app, DemoRepo? repo) async {
+  await _drawer(app, repo);
+  await app.tap(find.byTooltip('Keep open beside the content'));
+  final stashes = find.textContaining('Stashes');
+  if (stashes.evaluate().isEmpty) {
+    await app.tester.drag(
+      find.descendant(
+        of: find.byType(Sidebar),
+        matching: find.byType(CustomScrollView),
+      ),
+      const Offset(0, -250),
+    );
+    await app.settle();
+  }
+  await app.tap(stashes);
+}
+
+Future<void> _railFocus(AppWindow app, DemoRepo? repo) async {
+  await _shown(app, repo);
+  while (!app.hasFocus(LineIcons.history)) {
+    await app.press(LogicalKeyboardKey.tab);
+  }
+  await app.press(LogicalKeyboardKey.arrowDown);
+}
+
+/// History, with nothing selected.
+Future<void> _shown(AppWindow app, DemoRepo? repo) =>
+    app.waitFor(find.byType(GraphMap));
+
+Future<void> _mockup(AppWindow app, DemoRepo? repo) async {
+  await app.waitFor(find.bySemanticsLabel('Stashes, 2 saved'));
+  await app.tap(find.text('Draw the wind rose from hourly averages'));
+  await app.waitFor(find.byTooltip('Copy full SHA'));
+}
+
+Future<void> _rebasing(AppWindow app, DemoRepo? repo) =>
+    app.waitFor(find.textContaining('Rebasing, step'));
+
+Future<void> _activity(AppWindow app, DemoRepo? repo) async {
+  final ops = app.container.read(operationsProvider.notifier);
+  final fetch = ops.start(OpKind.fetch, 'Fetch origin');
+  ops.finishFailure(fetch, 'Could not resolve host: github.com');
+  app.container.read(mainViewProvider.notifier).state = MainView.activity;
+  await app.waitFor(find.text('Clear completed'));
+}
+
 Future<void> _branchMenu(AppWindow app, String branch, String item) async {
+  await _drawer(app, null);
   await app.rightClick(find.text(branch));
   await app.tap(find.text(item));
 }
@@ -70,6 +144,8 @@ Future<void> _interactiveRebase(AppWindow app, DemoRepo? repo) async {
   if (commit.evaluate().isEmpty) {
     await app.tester.drag(find.text(_commit), const Offset(0, -250));
   }
+  await app.tester.ensureVisible(commit);
+  await app.settle();
   await app.rightClick(commit);
   await app.tap(find.text('Interactive rebase from here…'));
   await app.waitFor(find.text('Interactive rebase'));
@@ -77,9 +153,7 @@ Future<void> _interactiveRebase(AppWindow app, DemoRepo? repo) async {
 
 Future<void> _commandPalette(AppWindow app, DemoRepo? repo) async {
   await app.waitFor(find.text(_commit));
-  await app.tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-  await app.tester.sendKeyEvent(LogicalKeyboardKey.keyP);
-  await app.tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+  await app.press(LogicalKeyboardKey.keyP, control: true);
   await app.waitFor(find.byType(Dialog));
 }
 
@@ -130,6 +204,17 @@ void main() {
     return repos[fixture] ??= switch (fixture) {
       // Its own repository: repointing origin would show in the other scenes.
       _Fixture.github => DemoRepo.create()..useGitHubOrigin(),
+      _Fixture.mockup => DemoRepo.asInTheMockup(),
+      // Building one takes long, so these change the one of the scenes above.
+      _Fixture.pushed => repoFor(_Fixture.working)!..pushEverything(),
+      _Fixture.detached => repoFor(_Fixture.working)!..detachHead(),
+      _Fixture.longNames =>
+        repoFor(_Fixture.working)!..continueAs(
+          name: 'meridian-weather-station-dashboard-monorepo',
+          branch:
+              'feature/draw-the-wind-rose-from-hourly-averages-of-every-station',
+        ),
+      _Fixture.rebasing => repoFor(_Fixture.conflicted)!..rebaseInstead(),
       _ => DemoRepo.create(conflicted: fixture == _Fixture.conflicted),
     };
   }
@@ -155,18 +240,40 @@ void main() {
         ('welcome', _welcome, _Fixture.none),
         ('file_history', _fileHistory, _Fixture.working),
         ('github_signed_out', _githubSignedOut, _Fixture.github),
+        ('mockup', _mockup, _Fixture.mockup),
+        ('drawer', _drawer, _Fixture.working),
+        ('drawer_pinned', _pinnedDrawer, _Fixture.working),
+        ('rail_focus', _railFocus, _Fixture.working),
+        ('activity', _activity, _Fixture.working),
+        ('nothing_to_push', _shown, _Fixture.pushed),
+        ('detached', _shown, _Fixture.detached),
+        ('rebasing', _rebasing, _Fixture.rebasing),
+        ('long_names', _shown, _Fixture.longNames),
       ];
 
+  // The frame with larger text too, from the smallest window on.
+  const largeText = {'drawer', 'drawer_pinned', 'rebasing', 'long_names'};
+
   for (final (name, scene, fixture) in scenes) {
-    for (final size in _sizes) {
+    for (final (size, textScale) in [
+      for (final size in _sizes) (size, 1.0),
+      if (largeText.contains(name)) ...const [
+        (Size(800, 500), 1.3),
+        (Size(1280, 800), 1.3),
+      ],
+    ]) {
       for (final theme in [AppTheme.light, AppTheme.dark]) {
-        final shot = '${name}_${theme.name}_${size.width.toInt()}';
+        final shot =
+            '${name}_${theme.name}_${size.width.toInt()}'
+            '${textScale == 1 ? '' : '_large_text'}';
         testWidgets(
           shot,
           (tester) async {
             final previousComparator = goldenFileComparator;
             goldenFileComparator = PipelineScreenshotComparator('window');
             debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+            // Tests paint shadows as solid bands otherwise.
+            debugDisableShadows = false;
             // Overflows are reported in the log and stay visible in the PNG.
             final previousOnError = FlutterError.onError;
             FlutterError.onError = (details) {
@@ -179,6 +286,10 @@ void main() {
             };
             try {
               final repo = repoFor(fixture);
+              tester.platformDispatcher.textScaleFactorTestValue = textScale;
+              addTearDown(
+                tester.platformDispatcher.clearTextScaleFactorTestValue,
+              );
               final app = await AppWindow.open(
                 tester,
                 size: size,
@@ -195,6 +306,7 @@ void main() {
             } finally {
               FlutterError.onError = previousOnError;
               debugDefaultTargetPlatformOverride = null;
+              debugDisableShadows = true;
               goldenFileComparator = previousComparator;
             }
           },

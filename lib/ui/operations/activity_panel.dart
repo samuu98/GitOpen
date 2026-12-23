@@ -2,11 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
-import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
+/// The operations of this session, with what git said about each.
 class ActivityPanel extends ConsumerWidget {
   const ActivityPanel({super.key});
 
@@ -15,50 +16,45 @@ class ActivityPanel extends ConsumerWidget {
     final ops = ref.watch(operationsProvider);
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
-    return Dialog(
-      backgroundColor: palette.bg1,
-      child: SizedBox(
-        width: 560,
-        height: 600,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: spacing.panel,
-              child: Row(
-                children: [
-                  Text(
-                    'Activity',
-                    style: TextStyle(
-                      color: palette.fg0,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const Spacer(),
-                  AppButton.secondary(
-                    label: 'Clear completed',
-                    onPressed: () =>
-                        ref.read(operationsProvider.notifier).clearCompleted(),
-                  ),
-                  AppIconButton(
-                    icon: Icons.close,
-                    tooltip: 'Close activity',
-                    onPressed: () => Navigator.of(context).pop(),
-                  ),
-                ],
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: spacing.panel,
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Activity',
+                  style: AppTypography.of(
+                    context,
+                  ).title.copyWith(color: palette.fg0),
+                ),
               ),
-            ),
-            Divider(height: 1, color: palette.border),
-            Expanded(
-              child: ListView.builder(
-                itemCount: ops.length,
-                itemBuilder: (_, i) => _Row(op: ops[i]),
+              AppButton.secondary(
+                label: 'Clear completed',
+                onPressed: ops.isEmpty
+                    ? null
+                    : () => ref
+                          .read(operationsProvider.notifier)
+                          .clearCompleted(),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
-      ),
+        Divider(height: 1, color: palette.border),
+        Expanded(
+          child: ops.isEmpty
+              ? const AppEmptyState(
+                  icon: Icons.done_all,
+                  title: 'Nothing has run yet',
+                )
+              : ListView.builder(
+                  itemCount: ops.length,
+                  itemBuilder: (_, i) => _Row(op: ops[i]),
+                ),
+        ),
+      ],
     );
   }
 }
@@ -112,12 +108,16 @@ class _RowState extends State<_Row> {
                 Expanded(
                   child: Text(
                     op.label,
-                    style: TextStyle(color: palette.fg0, fontSize: 12.5),
+                    style: AppTypography.of(
+                      context,
+                    ).body.copyWith(color: palette.fg0),
                   ),
                 ),
                 Text(
                   op.startedAt.toLocal().toString().substring(11, 19),
-                  style: TextStyle(color: palette.fg2, fontSize: 11),
+                  style: AppTypography.of(
+                    context,
+                  ).caption.copyWith(color: palette.fg2),
                 ),
               ],
             ),
@@ -143,7 +143,9 @@ class _RowState extends State<_Row> {
                 padding: EdgeInsets.only(top: spacing.xs, left: 22),
                 child: Text(
                   op.errorMessage!,
-                  style: TextStyle(color: palette.accentErr, fontSize: 11),
+                  style: AppTypography.of(
+                    context,
+                  ).caption.copyWith(color: palette.accentErr),
                 ),
               ),
           ],

@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
+import 'package:gitopen/domain/repositories/repo_id.dart';
 
 /// Parsed commit-graph search terms.
 ///
@@ -77,8 +79,14 @@ class CommitSearch {
   int get hashCode => Object.hash(grep, author, touchingContent);
 }
 
-/// Holds the active commit-graph search terms.  Defaults to [CommitSearch.none]
-/// so the graph renders identically to the pre-search behaviour until the user
-/// types something.
-final commitSearchProvider =
-    StateProvider<CommitSearch>((_) => CommitSearch.none);
+/// The text of the search field, one per repository. It outlives the views, so
+/// the field and the graph can never disagree.
+final commitSearchTextProvider = StateProvider.family<String, RepoId>(
+  (ref, repo) => '',
+);
+
+/// The active search terms of a repository: [CommitSearch.none], and the graph
+/// as it was before search existed, until the user types something.
+final commitSearchProvider = Provider.family<CommitSearch, RepoId>(
+  (ref, repo) => CommitSearch.parse(ref.watch(commitSearchTextProvider(repo))),
+);

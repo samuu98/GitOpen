@@ -18,6 +18,14 @@ class KeybindingsSection extends ConsumerWidget {
     ('openRepoSelector', 'Open Repo Selector'),
     ('openSettings', 'Open Settings'),
     ('commandPalette', 'Command Palette'),
+    ('searchCommits', 'Search Commits'),
+    ('viewHistory', 'Show History'),
+    ('viewChanges', 'Show Changes'),
+    ('viewPullRequests', 'Show Pull Requests'),
+    ('viewActivity', 'Show Activity'),
+    ('viewLfs', 'Show Git LFS'),
+    ('toggleBranches', 'Open or Close Branches'),
+    ('showStashes', 'Show Stashes'),
   ];
 
   @override

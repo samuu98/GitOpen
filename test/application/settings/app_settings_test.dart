@@ -127,9 +127,9 @@ void main() {
       );
     });
 
-    test('props enumerates all eighteen fields', () {
+    test('props enumerates all nineteen fields', () {
       const state = AppSettingsState();
-      expect(state.props, hasLength(18));
+      expect(state.props, hasLength(19));
     });
 
     test('pinnedBranches defaults empty and copyWith overrides it', () {
@@ -237,6 +237,77 @@ void main() {
     final fresh = AppSettingsNotifier(SettingsRepository(db));
     await Future<void>.delayed(const Duration(milliseconds: 50));
     expect(fresh.state.keybindings['commit'], combo);
+    await db.close();
+  });
+
+  group('shortcuts saved by an older version', () {
+    LogicalKeySet ctrl(LogicalKeyboardKey key) =>
+        LogicalKeySet(LogicalKeyboardKey.controlLeft, key);
+
+    /// The settings after a start with [saved] in the database.
+    Future<Map<String, LogicalKeySet>> startedWith(
+      Map<String, LogicalKeySet> saved,
+    ) async {
+      final db = newInMemoryDb();
+      addTearDown(db.close);
+      await SettingsRepository(db).put('keybindings', {
+        for (final MapEntry(:key, :value) in saved.entries)
+          key: [for (final k in value.keys) k.keyId],
+      });
+      final notifier = AppSettingsNotifier(SettingsRepository(db));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      return notifier.state.keybindings;
+    }
+
+    test('keep working, and the new actions get theirs', () async {
+      final bindings = await startedWith({
+        'fetch': ctrl(LogicalKeyboardKey.keyG),
+      });
+      expect(bindings['fetch'], ctrl(LogicalKeyboardKey.keyG));
+      expect(bindings['searchCommits'], ctrl(LogicalKeyboardKey.keyF));
+      expect(bindings['toggleBranches'], ctrl(LogicalKeyboardKey.keyB));
+      expect(bindings['viewHistory'], ctrl(LogicalKeyboardKey.digit1));
+    });
+
+    test('win over a new default with the same keys', () async {
+      final bindings = await startedWith({
+        // The right key counts as the left one.
+        'fetch': LogicalKeySet(
+          LogicalKeyboardKey.controlRight,
+          LogicalKeyboardKey.keyF,
+        ),
+      });
+      expect(bindings['fetch'], isNotNull);
+      expect(bindings.containsKey('searchCommits'), isFalse);
+      expect(bindings['toggleBranches'], isNotNull);
+    });
+  });
+
+  test('a combination given to an action is taken from the other', () async {
+    final db = newInMemoryDb();
+    final notifier = AppSettingsNotifier(SettingsRepository(db));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    final keys = notifier.state.keybindings['searchCommits']!;
+    await notifier.setKeybinding('fetch', keys);
+    expect(notifier.state.keybindings['fetch'], keys);
+    expect(notifier.state.keybindings.containsKey('searchCommits'), isFalse);
+
+    final fresh = AppSettingsNotifier(SettingsRepository(db));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(fresh.state.keybindings['fetch'], keys);
+    expect(fresh.state.keybindings.containsKey('searchCommits'), isFalse);
+    await db.close();
+  });
+
+  test('the pin of the branch drawer survives a restart', () async {
+    final db = newInMemoryDb();
+    final notifier = AppSettingsNotifier(SettingsRepository(db));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(notifier.state.branchDrawerPinned, isFalse);
+    await notifier.toggleBranchDrawerPin();
+    final fresh = AppSettingsNotifier(SettingsRepository(db));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(fresh.state.branchDrawerPinned, isTrue);
     await db.close();
   });
 

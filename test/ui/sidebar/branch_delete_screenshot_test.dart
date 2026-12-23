@@ -181,9 +181,13 @@ void main() {
         alignment: Alignment.topLeft,
         child: SizedBox(
           width: 320,
-          child: BranchTreeView(
-            nodes: BranchTree.build(const [_one, _two, _linked]),
-            repo: _repo,
+          child: CustomScrollView(
+            slivers: [
+              BranchTreeView(
+                nodes: BranchTree.build(const [_one, _two, _linked]),
+                repo: _repo,
+              ),
+            ],
           ),
         ),
       ),

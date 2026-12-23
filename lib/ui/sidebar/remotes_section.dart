@@ -18,7 +18,7 @@ import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
-/// The "+" affordance in the REMOTES section header.
+/// The "+" affordance in the header of the Remotes section.
 class AddRemoteIconButton extends ConsumerWidget {
   const AddRemoteIconButton({
     required this.repo,
@@ -37,7 +37,7 @@ class AddRemoteIconButton extends ConsumerWidget {
       icon: Icons.add,
       tooltip: 'Add remote…',
       size: AppSpacing.of(context).compactControlHeight,
-      onPressed: pending ? null : () => _addRemote(context, ref, repo),
+      onPressed: pending ? null : () => addRemote(context, ref, repo),
     );
   }
 }
@@ -62,7 +62,7 @@ class AddRemoteEmptyState extends ConsumerWidget {
       child: Align(
         alignment: Alignment.centerLeft,
         child: AppButton.secondary(
-          onPressed: pending ? null : () => _addRemote(context, ref, repo),
+          onPressed: pending ? null : () => addRemote(context, ref, repo),
           icon: Icons.add,
           label: 'Add remote…',
           compact: true,
@@ -73,24 +73,32 @@ class AddRemoteEmptyState extends ConsumerWidget {
 }
 
 /// One remote with its collapsible branch tree and a fetch/edit/rename/remove
-/// context menu.
+/// context menu. A sliver, as its branches are.
 class RemoteGroup extends ConsumerStatefulWidget {
   const RemoteGroup({
     required this.remote,
     required this.repo,
     required this.onChanged,
     super.key,
+    this.filter = '',
+    this.firstFocus,
   });
   final Remote remote;
   final RepoLocation repo;
   final VoidCallback onChanged;
+
+  /// The text the branches were filtered by: the remote is open then.
+  final String filter;
+
+  /// Goes to the first branch, or to the remote when it has none.
+  final FocusNode? firstFocus;
 
   @override
   ConsumerState<RemoteGroup> createState() => _RemoteGroupState();
 }
 
 class _RemoteGroupState extends ConsumerState<RemoteGroup> {
-  bool _open = true;
+  String get _key => '${widget.repo.id.value}/remote/${widget.remote.name}';
 
   @override
   Widget build(BuildContext context) {
@@ -101,72 +109,72 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
       (key) =>
           busy.isRunning('${widget.repo.id.value}/$key${widget.remote.name}'),
     );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SidebarRowSurface(
-          tooltip: widget.remote.url,
-          semanticLabel: 'Remote ${widget.remote.name}',
-          onTap: pending ? null : () => setState(() => _open = !_open),
-          onSecondaryTapDown: pending
-              ? null
-              : (details) => _showMenu(context, ref, details.globalPosition),
-          child: Padding(
-            padding: const EdgeInsets.only(
-              left: kSidebarRowGlyphIndent - 1,
-              right: 6,
-            ),
-            child: Row(
-              children: [
-                // Same glyph column + gap as a branch-tree folder, so the
-                // remote name lands in the shared label column and its
-                // branches nest exactly one step past it. (The cloud icon
-                // that used to sit between chevron and name pushed the
-                // label 17px right of every other level-1 row.)
-                Icon(
-                  _open ? Icons.expand_more : Icons.chevron_right,
-                  size: kSidebarGlyphColumnWidth,
-                  color: palette.fg3,
-                ),
-                const SizedBox(width: kSidebarGlyphGap),
-                Expanded(
-                  child: Text(
-                    widget.remote.name,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: palette.fg2,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ),
-                if (pending)
-                  const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                else
+    final open = isDrawerItemOpen(ref, _key) || widget.filter.isNotEmpty;
+    return SliverMainAxisGroup(
+      slivers: [
+        SliverToBoxAdapter(
+          child: SidebarRowSurface(
+            focusNode: branchCount == 0 ? widget.firstFocus : null,
+            tooltip: widget.remote.url,
+            semanticLabel: 'Remote ${widget.remote.name}',
+            onTap: pending ? null : () => toggleDrawerItem(ref, _key),
+            onSecondaryTapDown: pending
+                ? null
+                : (details) => _showMenu(context, ref, details.globalPosition),
+            child: Padding(
+              padding: const EdgeInsets.only(
+                left: kSidebarRowGlyphIndent - 1,
+                right: 6,
+              ),
+              child: Row(
+                children: [
+                  // Same glyph column + gap as a branch-tree folder, so the
+                  // remote name lands in the shared label column and its
+                  // branches nest exactly one step past it. (The cloud icon
+                  // that used to sit between chevron and name pushed the
+                  // label 17px right of every other level-1 row.)
                   Icon(
-                    Icons.cloud_outlined,
-                    size: AppSpacing.of(context).compactIconSize,
+                    open ? Icons.expand_more : Icons.chevron_right,
+                    size: kSidebarGlyphColumnWidth,
                     color: palette.fg3,
                   ),
-                if (branchCount > 0) ...[
-                  const SizedBox(width: 6),
-                  Text(
-                    '$branchCount',
-                    style: TextStyle(
-                      color: palette.fg2,
-                      fontSize: 11,
+                  const SizedBox(width: kSidebarGlyphGap),
+                  Expanded(
+                    child: Text(
+                      widget.remote.name,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTypography.of(
+                        context,
+                      ).body.copyWith(color: palette.fg2),
                     ),
                   ),
+                  if (pending)
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  else
+                    Icon(
+                      Icons.cloud_outlined,
+                      size: AppSpacing.of(context).compactIconSize,
+                      color: palette.fg3,
+                    ),
+                  if (branchCount > 0) ...[
+                    const SizedBox(width: 6),
+                    Text(
+                      '$branchCount',
+                      style: AppTypography.of(
+                        context,
+                      ).caption.copyWith(color: palette.fg2),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ),
-        if (_open)
+        if (open)
           BranchTreeView(
             // Remote branches are named "origin/main"; the header above
             // already says "origin", so strip it or the tree renders a second
@@ -177,6 +185,8 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
             ),
             depth: 1,
             repo: widget.repo,
+            filter: widget.filter,
+            firstBranchFocus: widget.firstFocus,
           ),
       ],
     );
@@ -268,7 +278,7 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
   }
 }
 
-Future<void> _addRemote(
+Future<void> addRemote(
   BuildContext context,
   WidgetRef ref,
   RepoLocation repo,

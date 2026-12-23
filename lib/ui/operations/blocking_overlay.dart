@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// Full-screen modal shown while a git operation runs. Absorbs all input so
@@ -37,7 +38,7 @@ class BlockingOverlay extends ConsumerWidget {
               padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
               decoration: BoxDecoration(
                 color: palette.bg2,
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: AppRadii.of(context).dialogRadius,
                 border: Border.all(color: palette.border),
               ),
               child: Column(
@@ -51,7 +52,9 @@ class BlockingOverlay extends ConsumerWidget {
                   const SizedBox(height: 14),
                   Text(
                     label,
-                    style: TextStyle(color: palette.fg0, fontSize: 13),
+                    style: AppTypography.of(
+                      context,
+                    ).body.copyWith(color: palette.fg0),
                   ),
                   if (cancelable != null) ...[
                     const SizedBox(height: 14),

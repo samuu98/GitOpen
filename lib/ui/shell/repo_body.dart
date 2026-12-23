@@ -1,0 +1,62 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/commit_search_provider.dart';
+import 'package:gitopen/application/git/repo_state_provider.dart';
+import 'package:gitopen/application/main_view_provider.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/bottom_panel/bottom_panel.dart';
+import 'package:gitopen/ui/commit_graph/commit_graph_panel.dart';
+import 'package:gitopen/ui/commit_graph/detached_head_banner.dart';
+import 'package:gitopen/ui/common/vertical_splitter.dart';
+import 'package:gitopen/ui/conflicts/conflict_resolution_panel.dart';
+import 'package:gitopen/ui/github/github_panel.dart';
+import 'package:gitopen/ui/lfs/lfs_panel.dart';
+import 'package:gitopen/ui/operations/activity_panel.dart';
+import 'package:gitopen/ui/working_copy/working_copy_panel.dart';
+
+/// The main repo content area shown once a workspace is active and the
+/// settings page is closed.
+class RepoBody extends ConsumerWidget {
+  const RepoBody({required this.repo, super.key});
+
+  final RepoLocation repo;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final view = ref.watch(mainViewProvider);
+    final inProgressOp = ref.watch(repoStateProvider(repo)).value;
+    // Every in-progress sequencer op (merge, cherry-pick, revert AND rebase)
+    // routes to the conflict panel — a paused `git rebase` previously left
+    // the user with no continue/abort UI at all.
+    // A bisect is not a conflict: it keeps the normal views, and the graph
+    // shows its banner.
+    final hasConflict =
+        inProgressOp != null &&
+        inProgressOp != InProgressOp.none &&
+        inProgressOp != InProgressOp.bisect;
+    final searching = !ref.watch(commitSearchProvider(repo.id)).isEmpty;
+    return Column(
+      children: [
+        DetachedHeadBanner(repo: repo),
+        Expanded(
+          child: switch (view) {
+            MainView.changes when hasConflict => ConflictResolutionPanel(
+              repo: repo,
+            ),
+            // A search must show its results, whatever is in progress.
+            MainView.graph when hasConflict && !searching =>
+              ConflictResolutionPanel(repo: repo),
+            MainView.changes => WorkingCopyPanel(repo: repo),
+            MainView.github => GitHubPanel(repo: repo),
+            MainView.lfs => LfsPanel(repo: repo),
+            MainView.activity => const ActivityPanel(),
+            MainView.graph => VerticalSplitter(
+              top: CommitGraphPanel(repo: repo),
+              bottom: BottomPanel(repo: repo),
+            ),
+          },
+        ),
+      ],
+    );
+  }
+}

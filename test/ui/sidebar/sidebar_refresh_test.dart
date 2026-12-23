@@ -99,12 +99,16 @@ void main() {
     addTearDown(container.dispose);
     await container.read(workspaceManagerProvider.notifier).open('/r');
 
+    final filterFocus = FocusNode();
+    addTearDown(filterFocus.dispose);
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
         child: MaterialApp(
           theme: ThemeData(extensions: [AppPalette.dark()]),
-          home: const Scaffold(body: Sidebar()),
+          home: Scaffold(
+            body: Sidebar(repo: repo, filterFocus: filterFocus),
+          ),
         ),
       ),
     );

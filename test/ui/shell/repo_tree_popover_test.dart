@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
@@ -30,6 +31,7 @@ class _FakeTreeStore implements RepoTreeStore {
   _FakeTreeStore(this.folders, this.repos);
   final List<Folder> folders;
   final List<PlacedRepo> repos;
+  final moves = <(String, int, String?)>[];
 
   @override
   Future<List<Folder>> loadFolders() async => List.of(folders);
@@ -54,13 +56,13 @@ class _FakeTreeStore implements RepoTreeStore {
     RepoId id, {
     required int atIndex,
     FolderId? toParent,
-  }) => throw UnimplementedError();
+  }) async => moves.add((id.value, atIndex, toParent?.value));
   @override
   Future<void> moveFolder(
     FolderId id, {
     required int atIndex,
     FolderId? toParent,
-  }) => throw UnimplementedError();
+  }) async => moves.add((id.value, atIndex, toParent?.value));
 }
 
 /// Folder picker whose result the test completes manually, so the popover can
@@ -343,5 +345,50 @@ void main() {
 
       expect(registry.added, contains(r'C:\repos\demo'));
     });
+  });
+
+  testWidgets('Alt and the arrows do what dragging does', (tester) async {
+    const top = FolderId('top');
+    PlacedRepo placed(String id, {FolderId? parent, int at = 0}) => PlacedRepo(
+      location: RepoLocation(RepoId(id), '/p/$id', id),
+      parentId: parent,
+      sortOrder: at,
+    );
+    final store = _FakeTreeStore(
+      [
+        const Folder(
+          id: top,
+          name: 'Work',
+          parentId: null,
+          sortOrder: 0,
+          collapsed: false,
+        ),
+      ],
+      [placed('inside', parent: top), placed('a', at: 1), placed('b', at: 2)],
+    );
+    await _pumpPopover(tester, store);
+    await tester.pumpAndSettle();
+
+    Future<void> move(String row, LogicalKeyboardKey key) async {
+      Focus.of(tester.element(find.text(row))).requestFocus();
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await tester.sendKeyEvent(key);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      await tester.pumpAndSettle();
+    }
+
+    await move('b', LogicalKeyboardKey.arrowUp);
+    await move('a', LogicalKeyboardKey.arrowDown);
+    await move('a', LogicalKeyboardKey.arrowRight);
+    await move('inside', LogicalKeyboardKey.arrowLeft);
+    // The first of the folder has nowhere further up to go.
+    await move('inside', LogicalKeyboardKey.arrowUp);
+    expect(store.moves, [
+      ('b', 1, null),
+      ('a', 2, null),
+      ('a', 1 << 20, 'top'),
+      ('inside', 1, null),
+    ]);
   });
 }

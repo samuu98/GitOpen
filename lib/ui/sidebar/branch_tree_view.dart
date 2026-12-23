@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/branch_visibility_provider.dart';
+import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -27,30 +28,66 @@ import 'package:gitopen/ui/toolbar/branch_picker_dialog.dart';
 
 /// Renders a [BranchTreeNode] forest with collapsible folders, the
 /// current-branch marker, per-ref visibility toggles and the branch context
-/// menu (checkout / merge / rebase / rename / upstream / delete).
+/// menu (checkout / merge / rebase / rename / upstream / delete). A sliver, so
+/// that thousands of branches build only the rows in view.
 class BranchTreeView extends ConsumerStatefulWidget {
   const BranchTreeView({
     required this.nodes,
     required this.repo,
     super.key,
     this.depth = 0,
+    this.filter = '',
+    this.firstBranchFocus,
   });
   final List<BranchTreeNode> nodes;
   final int depth;
   final RepoLocation repo;
+
+  /// The text [nodes] were filtered by. While there is one, folders start open
+  /// whatever their state was.
+  final String filter;
+
+  /// Goes to the row of the first branch.
+  final FocusNode? firstBranchFocus;
 
   @override
   ConsumerState<BranchTreeView> createState() => _BranchTreeViewState();
 }
 
 class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
-  final Set<String> _collapsed = {};
+  /// Folders closed while a filter shows.
+  final Set<String> _collapsedInFilter = {};
   final Set<String> _selected = {};
-  final FocusNode _focus = FocusNode();
+  final FocusNode _focus = FocusNode(skipTraversal: true);
   String? _anchor;
   String? _lastTapBranch;
   DateTime? _lastTapAt;
   List<String> _pinned = const [];
+
+  @override
+  void didUpdateWidget(BranchTreeView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.filter != widget.filter) _collapsedInFilter.clear();
+  }
+
+  String _keyOf(BranchTreeNode node) =>
+      '${widget.repo.id.value}/${node.fullPath}';
+
+  bool _isCollapsed(BranchTreeNode node) => widget.filter.isEmpty
+      ? ref.read(drawerToggledProvider).contains(_keyOf(node))
+      : _collapsedInFilter.contains(node.fullPath);
+
+  void _toggleFolder(BranchTreeNode node) {
+    if (widget.filter.isEmpty) {
+      toggleDrawerItem(ref, _keyOf(node));
+      return;
+    }
+    setState(() {
+      if (!_collapsedInFilter.add(node.fullPath)) {
+        _collapsedInFilter.remove(node.fullPath);
+      }
+    });
+  }
 
   @override
   void dispose() {
@@ -61,17 +98,24 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
   @override
   Widget build(BuildContext context) {
     // Watch hidden refs + pinned branches so the tree re-renders on change.
-    ref.watch(hiddenRefsProvider);
+    ref
+      ..watch(hiddenRefsProvider)
+      ..watch(drawerToggledProvider);
     _pinned = ref.watch(
       appSettingsProvider.select(
         (s) => s.pinnedBranches[widget.repo.id.value] ?? const [],
       ),
     );
+    final rows = _visibleRows();
+    final firstBranch = rows.indexWhere((row) => row.$1.children.isEmpty);
     return Focus(
       focusNode: _focus,
+      // A Semantics box cannot hold a sliver.
+      includeSemantics: false,
       onKeyEvent: (node, event) {
         if (event is! KeyDownEvent) return KeyEventResult.ignored;
-        if (event.logicalKey == LogicalKeyboardKey.escape) {
+        if (event.logicalKey == LogicalKeyboardKey.escape &&
+            _selected.isNotEmpty) {
           setState(_selected.clear);
           return KeyEventResult.handled;
         }
@@ -87,28 +131,41 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
         }
         return KeyEventResult.ignored;
       },
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [for (final n in widget.nodes) _renderNode(n, widget.depth)],
+      child: SidebarRows(
+        count: rows.length,
+        row: (context, i) => _renderNode(
+          rows[i].$1,
+          rows[i].$2,
+          focusNode: i == firstBranch ? widget.firstBranchFocus : null,
+        ),
       ),
     );
   }
 
-  List<Branch> _visibleBranches() {
-    final branches = <Branch>[];
-    void visit(BranchTreeNode node) {
-      if (node.branch case final b?) branches.add(b);
-      if (!_collapsed.contains(node.fullPath)) {
-        node.children.forEach(visit);
+  /// The nodes on screen with their depth, top to bottom.
+  List<(BranchTreeNode, int)> _visibleRows() {
+    final rows = <(BranchTreeNode, int)>[];
+    void visit(BranchTreeNode node, int depth) {
+      rows.add((node, depth));
+      if (!_isCollapsed(node)) {
+        for (final child in node.children) {
+          visit(child, depth + 1);
+        }
       }
     }
 
-    widget.nodes.forEach(visit);
-    return branches;
+    for (final node in widget.nodes) {
+      visit(node, widget.depth);
+    }
+    return rows;
   }
 
+  List<Branch> _visibleBranches() => [
+    for (final (node, _) in _visibleRows())
+      ?node.branch,
+  ];
+
   void _select(Branch branch) {
-    _focus.requestFocus();
     final keyboard = HardwareKeyboard.instance;
     final toggle = keyboard.isControlPressed || keyboard.isMetaPressed;
     final shift = keyboard.isShiftPressed;
@@ -462,7 +519,7 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
     return result;
   }
 
-  Widget _renderNode(BranchTreeNode n, int depth) {
+  Widget _renderNode(BranchTreeNode n, int depth, {FocusNode? focusNode}) {
     // Base indent puts a top-level row one step inside its section header;
     // each further level nests one more step. See sidebar_shared.dart.
     final indent = kSidebarRowGlyphIndent + depth * kSidebarIndentStep;
@@ -476,6 +533,8 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
         opacity: isHidden ? 0.5 : 1.0,
         child: AppInteractiveSurface(
           height: AppSpacing.of(context).listRowHeight,
+          focusNode: focusNode,
+          focusOnTap: true,
           selected: fullName != null && _selected.contains(fullName),
           onSecondaryTapDown: (details) => _handleContextMenu(
             context,
@@ -504,9 +563,8 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
                   child: current
                       ? Text(
                           '✓',
-                          style: TextStyle(
+                          style: AppTypography.of(context).caption.copyWith(
                             color: AppPalette.of(context).onAdded,
-                            fontSize: 11,
                           ),
                         )
                       : null,
@@ -516,13 +574,13 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
                   child: Text(
                     n.name,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: current
-                          ? AppPalette.of(context).onAdded
-                          : visual.foreground,
-                      fontSize: 12.5,
-                      fontWeight: current ? FontWeight.w600 : FontWeight.normal,
-                    ),
+                    style: current
+                        ? AppTypography.of(context).bodyStrong.copyWith(
+                            color: AppPalette.of(context).onAdded,
+                          )
+                        : AppTypography.of(
+                            context,
+                          ).body.copyWith(color: visual.foreground),
                   ),
                 ),
                 // Ahead/behind badge for local branches with an upstream.
@@ -539,7 +597,7 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
                     },
                   ),
                 // Pin (favourite) star for local branches — always shown,
-                // faint when off; click toggles the PINNED sidebar section.
+                // faint when off; click toggles the Pinned section.
                 if (branch != null && !branch.isRemote && fullName != null)
                   AppIconButton(
                     tooltip: _pinned.contains(fullName)
@@ -578,59 +636,45 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
         ),
       );
     }
-    final open = !_collapsed.contains(n.fullPath);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        AppInteractiveSurface(
-          height: AppSpacing.of(context).listRowHeight,
-          onSecondaryTapDown: (details) => _handleContextMenu(
-            context,
-            n,
-            details.globalPosition,
-          ),
-          onTap: () {
-            setState(() {
-              if (!_collapsed.add(n.fullPath)) {
-                _collapsed.remove(n.fullPath);
-              }
-            });
-          },
-          child: (context, visual) => Padding(
-            // The surface's 1 px border already insets the content; take it
-            // out of the padding so labels stay on the sidebar column.
-            padding: EdgeInsets.only(
-              left: indent - 1,
-              right: 11,
-              top: 2,
-              bottom: 2,
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  open ? Icons.expand_more : Icons.chevron_right,
-                  size: kSidebarGlyphColumnWidth,
-                  color: AppPalette.of(context).fg3,
-                ),
-                const SizedBox(width: kSidebarGlyphGap),
-                Expanded(
-                  child: Text(
-                    n.name,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: visual.foreground,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
+    final open = !_isCollapsed(n);
+    return AppInteractiveSurface(
+      height: AppSpacing.of(context).listRowHeight,
+      focusOnTap: true,
+      onSecondaryTapDown: (details) => _handleContextMenu(
+        context,
+        n,
+        details.globalPosition,
+      ),
+      onTap: () => _toggleFolder(n),
+      child: (context, visual) => Padding(
+        // The surface's 1 px border already insets the content; take it
+        // out of the padding so labels stay on the sidebar column.
+        padding: EdgeInsets.only(
+          left: indent - 1,
+          right: 11,
+          top: 2,
+          bottom: 2,
         ),
-        if (open)
-          for (final child in n.children) _renderNode(child, depth + 1),
-      ],
+        child: Row(
+          children: [
+            Icon(
+              open ? Icons.expand_more : Icons.chevron_right,
+              size: kSidebarGlyphColumnWidth,
+              color: AppPalette.of(context).fg3,
+            ),
+            const SizedBox(width: kSidebarGlyphGap),
+            Expanded(
+              child: Text(
+                n.name,
+                overflow: TextOverflow.ellipsis,
+                style: AppTypography.of(
+                  context,
+                ).body.copyWith(color: visual.foreground),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

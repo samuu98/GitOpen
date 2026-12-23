@@ -19,6 +19,7 @@ import 'package:gitopen/application/operations/activity_log_store.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/settings/app_settings_notifier.dart';
 import 'package:gitopen/application/workspaces/repository_registry.dart';
 import 'package:gitopen/application/workspaces/repository_validator.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
@@ -26,16 +27,20 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
+import 'package:gitopen/ui/common/line_icon.dart';
 import 'package:gitopen/ui/dialogs/add_worktree_dialog.dart';
 import 'package:gitopen/ui/dialogs/clone_dialog.dart';
 import 'package:gitopen/ui/lfs/lfs_actions_controller.dart';
 import 'package:gitopen/ui/lfs/lfs_panel.dart';
+import 'package:gitopen/ui/shell/side_rail.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/status_bar/status_bar.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/welcome/welcome_screen.dart';
 
+import '../../_helpers/fake_repo_overview_reader.dart';
+import '../../_helpers/fake_settings_store.dart';
 import '../../_helpers/screenshot.dart';
 
 final _screenshots = PipelineScreenshotComparator('ux-l7-shell-lfs');
@@ -87,6 +92,20 @@ List<Override> _repositoryOverrides({
   commitGraphDataProvider.overrideWith((ref, repo) => graph()),
   branchesProvider.overrideWith((ref, repo) async => []),
   repoStateProvider.overrideWith((ref, repo) async => InProgressOp.none),
+  repoOverviewReaderProvider.overrideWithValue(const FakeRepoOverviewReader()),
+  localBranchesProvider.overrideWith((ref, repo) async => []),
+  appSettingsProvider.overrideWith(
+    (_) => AppSettingsNotifier(FakeSettingsStore()),
+  ),
+  githubSlugProvider.overrideWith((ref, repo) async => null),
+  gitLfsStatusProvider.overrideWith(
+    (ref, repo) async => const GitLfsStatus(
+      isInstalled: true,
+      version: '3.6.1',
+      isRepoConfigured: true,
+      hasAttributes: true,
+    ),
+  ),
   repoActiveProfileProvider.overrideWith((ref, repo) async => null),
 ];
 
@@ -146,14 +165,6 @@ void main() {
           ..._repositoryOverrides(graph: () => graph.future, operations: ops),
           gitWriteOperationsProvider.overrideWithValue(write),
           authProfileStoreProvider.overrideWithValue(_Profiles()),
-          gitLfsStatusProvider.overrideWith(
-            (ref, repo) async => const GitLfsStatus(
-              isInstalled: true,
-              version: '3.6.1',
-              isRepoConfigured: true,
-              hasAttributes: true,
-            ),
-          ),
           gitLfsTrackedPatternsProvider.overrideWith((ref, repo) async => []),
           gitLfsFilesProvider.overrideWith((ref, repo) async => []),
         ],
@@ -183,7 +194,7 @@ void main() {
                             refreshed: true,
                           ),
                         ),
-                        const StatusBar(),
+                        const StatusBar(repo: _repo),
                       ],
                     ),
             ),
@@ -295,7 +306,7 @@ void main() {
       await _capture('${name}_add_worktree_pending', key);
     });
 
-    testWidgets('$name status hover and focus render StatusBar', (
+    testWidgets('$name rail hover and focus render SideRail', (
       tester,
     ) async {
       await tester.binding.setSurfaceSize(const Size(900, 520));
@@ -321,17 +332,19 @@ void main() {
             palette,
             key,
             const Align(
-              alignment: Alignment.bottomCenter,
-              child: StatusBar(),
+              alignment: Alignment.centerLeft,
+              child: SideRail(repo: _repo),
             ),
           ),
         ),
       );
       await tester.pumpAndSettle();
       final surfaces = [
-        find.widgetWithText(AppInteractiveSurface, _repo.path),
-        find.widgetWithText(AppInteractiveSurface, 'no account'),
-        find.widgetWithText(AppInteractiveSurface, '1 op'),
+        for (final item in ['Changes', 'Stashes', 'Activity, 1 running'])
+          find.ancestor(
+            of: find.bySemanticsLabel(item),
+            matching: find.byType(AppInteractiveSurface),
+          ),
       ];
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await mouse.addPointer();
@@ -346,13 +359,20 @@ void main() {
         );
         expect(
           (box.decoration! as BoxDecoration).color,
-          palette.interactionHover,
+          palette.bg4,
         );
       }
-      await _capture('${name}_status_hover', key);
+      await _capture('${name}_rail_hover', key);
       await mouse.removePointer();
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
       for (final surface in surfaces) {
-        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        while (!Focus.of(
+          tester.element(
+            find.descendant(of: surface, matching: find.byType(LineIcon)),
+          ),
+        ).hasFocus) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        }
         await tester.pumpAndSettle();
         final box = tester.widget<AnimatedContainer>(
           find.descendant(
@@ -365,7 +385,7 @@ void main() {
           palette.interactionFocusRing,
         );
       }
-      await _capture('${name}_status_focus', key);
+      await _capture('${name}_rail_focus', key);
     });
 
     testWidgets('$name LFS states render LfsPanel', (tester) async {

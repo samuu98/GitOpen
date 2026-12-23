@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -43,6 +44,8 @@ class AppInteractiveSurface extends StatefulWidget {
     this.focusColor,
     this.visualStates = const {},
     this.alignment = Alignment.center,
+    this.focusNode,
+    this.focusOnTap = false,
   });
 
   final Widget Function(BuildContext context, AppInteractionVisual visual)
@@ -52,6 +55,9 @@ class AppInteractiveSurface extends StatefulWidget {
   final String? tooltip;
   final bool selected;
   final bool autofocus;
+
+  /// Opens the menu of the surface: a right click, and the menu key or
+  /// Shift+F10 while the surface or something in it has the focus.
   final GestureTapDownCallback? onSecondaryTapDown;
   final double? height;
   final double? width;
@@ -72,6 +78,11 @@ class AppInteractiveSurface extends StatefulWidget {
 
   /// Null lets the surface shrink-wrap its child, as buttons do.
   final AlignmentGeometry? alignment;
+  final FocusNode? focusNode;
+
+  /// Leaves the focus on the surface after a click, as the rows of a list do,
+  /// so the keys act on the row last clicked.
+  final bool focusOnTap;
 
   /// Resolve a state set for themed controls and deterministic previews.
   static AppInteractionVisual resolve(
@@ -127,9 +138,42 @@ class _AppInteractiveSurfaceState extends State<AppInteractiveSurface> {
   bool _pressed = false;
   bool _focused = false;
 
+  /// The focus came from a click: it needs no ring.
+  bool _clicked = false;
+  FocusNode? _ownNode;
+
+  FocusNode? get _node =>
+      widget.focusNode ?? (widget.focusOnTap ? _ownNode ??= FocusNode() : null);
+
+  @override
+  void dispose() {
+    _ownNode?.dispose();
+    super.dispose();
+  }
+
+  void _takeFocus() {
+    final node = _node!;
+    if (node.hasPrimaryFocus) return;
+    _clicked = true;
+    node.requestFocus();
+  }
+
+  void _openMenu() {
+    final box = context.findRenderObject()! as RenderBox;
+    widget.onSecondaryTapDown!(
+      TapDownDetails(
+        globalPosition: box.localToGlobal(
+          Offset(AppSpacing.of(context).xl, box.size.height),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final enabled = widget.onTap != null;
+    final onTap = widget.onTap;
+    final hasMenu = widget.onSecondaryTapDown != null;
+    final enabled = onTap != null || hasMenu;
     final states = <WidgetState>{
       if (!enabled) WidgetState.disabled,
       if (widget.selected) WidgetState.selected,
@@ -162,7 +206,15 @@ class _AppInteractiveSurfaceState extends State<AppInteractiveSurface> {
           child: Material(
             color: Colors.transparent,
             child: InkWell(
-              onTap: widget.onTap,
+              focusNode: _node,
+              // Set for a menu alone too: without it the ink takes no focus,
+              // and the menu keys have nothing to act on.
+              onTap: enabled
+                  ? () {
+                      if (widget.focusOnTap) _takeFocus();
+                      onTap?.call();
+                    }
+                  : null,
               autofocus: widget.autofocus,
               canRequestFocus: enabled,
               excludeFromSemantics: true,
@@ -173,9 +225,17 @@ class _AppInteractiveSurfaceState extends State<AppInteractiveSurface> {
               borderRadius: radius,
               onHover: (value) => setState(() => _hovered = value),
               onHighlightChanged: (value) => setState(() => _pressed = value),
-              onFocusChange: (value) => setState(() => _focused = value),
+              onFocusChange: (value) => setState(() {
+                _focused = value && !_clicked;
+                if (!value) _clicked = false;
+              }),
               child: GestureDetector(
-                onSecondaryTapDown: widget.onSecondaryTapDown,
+                onSecondaryTapDown: hasMenu
+                    ? (details) {
+                        if (widget.focusOnTap) _takeFocus();
+                        widget.onSecondaryTapDown!(details);
+                      }
+                    : null,
                 child: AnimatedContainer(
                   duration: AppMotion.of(context).fast,
                   curve: AppMotion.of(context).curve,
@@ -201,9 +261,18 @@ class _AppInteractiveSurfaceState extends State<AppInteractiveSurface> {
         ),
       ),
     );
+    final withMenuKeys = CallbackShortcuts(
+      bindings: {
+        if (hasMenu) ...{
+          const SingleActivator(LogicalKeyboardKey.contextMenu): _openMenu,
+          const SingleActivator(LogicalKeyboardKey.f10, shift: true): _openMenu,
+        },
+      },
+      child: surface,
+    );
     final tooltip = widget.tooltip;
     return tooltip == null
-        ? surface
-        : Tooltip(message: tooltip, child: surface);
+        ? withMenuKeys
+        : Tooltip(message: tooltip, child: withMenuKeys);
   }
 }

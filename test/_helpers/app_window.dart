@@ -17,6 +17,7 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/infrastructure/updates/github_release_updater.dart';
 import 'package:gitopen/main.dart';
+import 'package:gitopen/ui/common/line_icon.dart';
 import 'package:gitopen/ui/common/skeleton.dart';
 
 import 'in_memory_db.dart';
@@ -32,6 +33,9 @@ class AppWindow {
   final WidgetTester tester;
   final ProviderContainer container;
 
+  /// What the app asked the native window to do, by method name.
+  List<String> get nativeCalls => _FakeWindow.calls;
+
   static Future<AppWindow> open(
     WidgetTester tester, {
     required Size size,
@@ -39,6 +43,7 @@ class AppWindow {
     String? repoPath,
   }) async {
     BitsdojoWindowPlatform.instance = _FakeWindowPlatform();
+    _FakeWindow.calls.clear();
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -110,8 +115,31 @@ class AppWindow {
   Future<void> tap(Finder finder, {int buttons = kPrimaryButton}) async {
     await waitFor(finder);
     await tester.tap(finder.first, buttons: buttons);
+    await settle();
+  }
+
+  /// Lets what was just done show: its animations start with the first frame.
+  Future<void> settle() async {
+    await tester.pump(const Duration(milliseconds: 400));
     await tester.pump(const Duration(milliseconds: 400));
   }
+
+  Future<void> press(
+    LogicalKeyboardKey key, {
+    bool control = false,
+    bool shift = false,
+  }) async {
+    if (control) await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(key);
+    if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    if (control) await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await settle();
+  }
+
+  /// Whether the focus is on the item of the rail with this [icon].
+  bool hasFocus(LineIcons icon) =>
+      FocusManager.instance.primaryFocus?.debugLabel == 'rail ${icon.name}';
 
   Future<void> rightClick(Finder finder) =>
       tap(finder, buttons: kSecondaryButton);
@@ -119,7 +147,9 @@ class AppWindow {
   /// Does what the Windows engine does and the test engine does not: text
   /// with no family draws in Segoe UI (not as boxes, and logged, because
   /// every text should name a bundled font), and symbols such as
-  /// ✓ and ⌘ fall back to Segoe UI Symbol. Call right before a capture.
+  /// ✓ and ⌘ fall back to Segoe UI Symbol. Also moves the demo repository to
+  /// D:\work, so that no picture shows a real folder. Call right before a
+  /// capture.
   Future<void> applySystemFonts() async {
     for (final paragraph
         in tester.allRenderObjects.whereType<RenderParagraph>()) {
@@ -127,6 +157,10 @@ class AppWindow {
     }
     await tester.pump();
   }
+
+  static final RegExp _demoFolder = RegExp(
+    r'[A-Za-z]:[^\n]*?gitopen_demo\w*[\\/]',
+  );
 
   static InlineSpan _systemFonts(InlineSpan span, {bool root = false}) {
     if (span is! TextSpan) return span;
@@ -139,7 +173,7 @@ class AppWindow {
       style = style!.copyWith(fontFamilyFallback: ['Segoe UI Symbol']);
     }
     return TextSpan(
-      text: span.text,
+      text: span.text?.replaceAll(_demoFolder, r'D:\work\'),
       style: style,
       recognizer: span.recognizer,
       semanticsLabel: span.semanticsLabel,
@@ -213,6 +247,8 @@ class _FakeWindowPlatform extends BitsdojoWindowPlatform {
 }
 
 class _FakeWindow implements DesktopWindow {
+  static final List<String> calls = [];
+
   @override
   double get scaleFactor => 1;
 
@@ -227,6 +263,18 @@ class _FakeWindow implements DesktopWindow {
 
   @override
   bool get isMaximized => false;
+
+  @override
+  void startDragging() => calls.add('startDragging');
+
+  @override
+  void minimize() => calls.add('minimize');
+
+  @override
+  void maximizeOrRestore() => calls.add('maximizeOrRestore');
+
+  @override
+  void close() => calls.add('close');
 
   @override
   dynamic noSuchMethod(Invocation invocation) => null;

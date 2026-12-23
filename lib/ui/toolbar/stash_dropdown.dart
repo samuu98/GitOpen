@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
@@ -8,6 +10,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/bottom_panel/diff_syntax.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
+import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
@@ -15,7 +18,7 @@ import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
-import 'package:gitopen/ui/toolbar/toolbar_buttons.dart';
+import 'package:gitopen/ui/toolbar/repo_action.dart';
 import 'package:gitopen/ui/working_copy/diff_preview_pane.dart';
 import 'package:gitopen/ui/working_copy/working_copy_providers.dart';
 
@@ -47,118 +50,78 @@ Future<String?> promptStashFileMessage(BuildContext context, String title) {
   );
 }
 
-/// Toolbar dropdown with the stash actions: save, apply, pop, list.
-class StashDropdown extends ConsumerStatefulWidget {
-  const StashDropdown({
-    required this.enabled,
-    required this.repo,
-    super.key,
-    this.compact = false,
-  });
-  final bool enabled;
-  final RepoLocation? repo;
-  final bool compact;
-
-  @override
-  ConsumerState<StashDropdown> createState() => _StashDropdownState();
-}
-
-class _StashDropdownState extends ConsumerState<StashDropdown> {
-  final _menuController = MenuController();
-
-  @override
-  Widget build(BuildContext context) {
-    return MenuAnchor(
-      controller: _menuController,
-      style: appMenuStyle(context),
-      menuChildren: widget.enabled && widget.repo != null
-          ? _buildStashMenuItems(widget.repo!)
-          : const [],
-      child: ToolbarDropdownButton(
-        icon: Icons.inventory_2_outlined,
-        label: 'Stash',
-        enabled: widget.enabled,
-        compact: widget.compact,
-        onTap: () => _menuController.isOpen
-            ? _menuController.close()
-            : _menuController.open(),
-      ),
-    );
-  }
-
-  List<Widget> _buildStashMenuItems(RepoLocation repo) {
-    final selected = ref.watch(selectedFileProvider);
-    final status = ref.watch(workingCopyStatusProvider(repo)).value;
-    final selectedEntry = selected == null
-        ? null
-        : _entryForSelection(status ?? const [], selected.path);
-    return [
-      AppMenuButton(
+/// The stash actions that are not about one row of the drawer.
+/// [selectedFile] is the one selected in Changes, if any.
+List<RepoActionEntry> stashActions(RepoLocation repo, {String? selectedFile}) =>
+    [
+      AppMenuItem(
         icon: Icons.save_outlined,
         label: 'Stash changes…',
-        onPressed: () async {
-          _menuController.close();
-          if (!context.mounted) return;
-          await _stashSave(repo);
-        },
+        value: (context, ref) => StashActions(context, ref).stashSave(repo),
       ),
-      if (selected != null)
-        AppMenuButton(
+      if (selectedFile != null)
+        AppMenuItem(
           icon: Icons.inventory_outlined,
           label: 'Stash selected file…',
-          onPressed: () async {
-            _menuController.close();
-            if (!context.mounted) return;
-            await _stashSelectedFile(
+          value: (context, ref) {
+            final actions = StashActions(context, ref);
+            final entry = actions._entryForSelection(
+              ref.read(workingCopyStatusProvider(repo)).value ?? const [],
+              selectedFile,
+            );
+            return actions._stashSelectedFile(
               repo,
-              selected.path,
+              selectedFile,
               includeUntracked:
-                  selectedEntry?.workingTreeState == WorkingFileState.untracked,
+                  entry?.workingTreeState == WorkingFileState.untracked,
             );
           },
         ),
-      AppMenuButton(
+      AppMenuItem(
         icon: Icons.arrow_downward,
-        label: 'Apply latest',
-        onPressed: () async {
-          _menuController.close();
-          await ref
-              .read(gitActionsControllerProvider)
-              .stashApply(
-                context,
-                repo,
-                0,
-              );
-        },
+        label: 'Apply latest stash',
+        value: (context, ref) =>
+            ref.read(gitActionsControllerProvider).stashApply(context, repo, 0),
       ),
-      AppMenuButton(
+      AppMenuItem(
         icon: Icons.eject_outlined,
-        label: 'Pop latest',
-        onPressed: () async {
-          _menuController.close();
-          await ref
-              .read(gitActionsControllerProvider)
-              .stashPop(
-                context,
-                repo,
-                0,
-              );
-        },
+        label: 'Pop latest stash',
+        value: (context, ref) =>
+            ref.read(gitActionsControllerProvider).stashPop(context, repo, 0),
       ),
-      const AppMenuAnchorDivider(),
-      AppMenuButton(
+      const AppMenuDivider(),
+      AppMenuItem(
         icon: Icons.list_outlined,
         label: 'View stashes',
-        onPressed: () async {
-          _menuController.close();
-          if (!context.mounted) return;
-          await _viewStashes(repo);
-        },
+        value: (context, ref) => StashActions(context, ref)._viewStashes(repo),
       ),
     ];
-  }
 
-  Future<void> _stashSave(RepoLocation repo) async {
+/// "…" in the header of the stashes.
+class StashDropdown extends ConsumerWidget {
+  const StashDropdown({required this.repo, super.key});
+  final RepoLocation repo;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => AppIconButton(
+    icon: Icons.more_horiz,
+    tooltip: 'Stash actions',
+    onPressed: () => unawaited(
+      showActionMenu(
+        context,
+        ref,
+        stashActions(repo, selectedFile: ref.read(selectedFileProvider)?.path),
+      ),
+    ),
+  );
+}
+
+class StashActions {
+  const StashActions(this.context, this.ref);
+  final BuildContext context;
+  final WidgetRef ref;
+
+  Future<void> stashSave(RepoLocation repo) async {
     final status = ref.read(workingCopyStatusProvider(repo)).value;
     final hasStaged =
         status?.any(
@@ -210,7 +173,7 @@ class _StashDropdownState extends ConsumerState<StashDropdown> {
         ),
       ),
     );
-    if (!mounted || choice == null) return;
+    if (!context.mounted || choice == null) return;
     if (choice.stagedOnly) {
       final run = await ref
           .read(actionRunnerProvider)
@@ -251,7 +214,7 @@ class _StashDropdownState extends ConsumerState<StashDropdown> {
     required bool includeUntracked,
   }) async {
     final msg = await promptStashFileMessage(context, 'Stash selected file');
-    if (msg == null || !mounted) return;
+    if (msg == null || !context.mounted) return;
     await ref
         .read(gitActionsControllerProvider)
         .stashSave(
@@ -268,7 +231,7 @@ class _StashDropdownState extends ConsumerState<StashDropdown> {
 
   Future<void> _viewStashes(RepoLocation repo) async {
     final stashes = await ref.read(gitReadOperationsProvider).getStashes(repo);
-    if (!mounted) return;
+    if (!context.mounted) return;
     await showDialog<void>(
       context: context,
       builder: (_) => _StashListDialog(repo: repo, initialStashes: stashes),

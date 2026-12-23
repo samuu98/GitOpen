@@ -1,0 +1,159 @@
+import 'dart:async';
+
+import 'package:bitsdojo_window/bitsdojo_window.dart';
+import 'package:collection/collection.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/main_view_provider.dart';
+import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/settings/settings_open_provider.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/auto_refresh/repo_auto_refresh_scope.dart';
+import 'package:gitopen/ui/command_palette/command_palette.dart';
+import 'package:gitopen/ui/commit_graph/commit_graph_search_field.dart';
+import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/operations/activity_panel.dart';
+import 'package:gitopen/ui/operations/blocking_overlay.dart';
+import 'package:gitopen/ui/operations/toast_overlay.dart';
+import 'package:gitopen/ui/settings/settings_page.dart';
+import 'package:gitopen/ui/shell/branch_drawer.dart';
+import 'package:gitopen/ui/shell/repo_body.dart';
+import 'package:gitopen/ui/shell/repo_selector.dart';
+import 'package:gitopen/ui/shell/shell_body.dart';
+import 'package:gitopen/ui/shell/side_rail.dart';
+import 'package:gitopen/ui/shell/top_bar.dart';
+import 'package:gitopen/ui/status_bar/status_bar.dart';
+import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/ui/welcome/welcome_screen.dart';
+
+/// The window: bar, rail, content and foot, with the shortcuts of the app.
+class Shell extends ConsumerStatefulWidget {
+  const Shell({super.key});
+
+  @override
+  ConsumerState<Shell> createState() => _ShellState();
+}
+
+class _ShellState extends ConsumerState<Shell> {
+  /// Opens the command palette and runs the chosen command with the Shell's
+  /// own (live) context + ref, so actions outlive the dismissed palette.
+  Future<void> _openCommandPalette() async {
+    final cmd = await CommandPalette.show(context);
+    if (cmd == null || !mounted) return;
+    await cmd.run(context, ref);
+  }
+
+  /// What the shortcuts do, by their name in the settings.
+  Map<String, VoidCallback> _shortcuts(RepoLocation? repo) => {
+    'openRepoSelector': ref.read(repoPopoverProvider).toggle,
+    'openSettings': () => ref
+        .read(settingsOpenProvider.notifier)
+        .update((settingsOpen) => !settingsOpen),
+    'commandPalette': () => unawaited(_openCommandPalette()),
+    'viewHistory': () => showView(ref, MainView.graph),
+    'viewActivity': () => showView(ref, MainView.activity),
+    if (repo != null) ...{
+      'commit': () => ref.read(triggerCommitProvider.notifier).state++,
+      'commitAndPush': () =>
+          ref.read(triggerCommitAndPushProvider.notifier).state++,
+      // Through the shared git-actions controller, so it gets the same
+      // progress + auth-retry as the menu's Fetch.
+      'fetch': () => unawaited(
+        ref.read(gitActionsControllerProvider).fetch(context, repo),
+      ),
+      'refresh': () => ref.invalidate(gitReadOperationsProvider),
+      'searchCommits': () => focusCommitSearch(ref),
+      'viewChanges': () => showView(ref, MainView.changes),
+      if (isOnGitHub(ref, repo))
+        'viewPullRequests': () => showView(ref, MainView.github),
+      if (usesLfs(ref, repo)) 'viewLfs': () => showView(ref, MainView.lfs),
+      'toggleBranches': () => toggleBranchDrawer(ref),
+      'showStashes': () => showStashes(ref),
+    },
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final activeId = ref.watch(activeWorkspaceIdProvider);
+    final workspaces = ref.watch(workspaceManagerProvider);
+    final repo = activeId == null
+        ? null
+        : workspaces
+              .firstWhereOrNull((w) => w.location.id == activeId)
+              ?.location;
+    final shellBody = shellBodyFor(
+      settingsOpen: ref.watch(settingsOpenProvider),
+      hasActiveRepo: repo != null,
+    );
+    final view = ref.watch(mainViewProvider);
+    final bindings = ref.watch(
+      appSettingsProvider.select((s) => s.keybindings),
+    );
+    final palette = AppPalette.of(context);
+
+    final frame = Column(
+      children: [
+        TopBar(repo: repo),
+        Expanded(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SideRail(repo: repo),
+              Expanded(
+                child: ColoredBox(
+                  color: palette.bg1,
+                  // Settings must win over the empty/welcome state, else a
+                  // catalog with no repos makes the Settings button
+                  // unreachable.
+                  child: switch (shellBody) {
+                    ShellBody.settings => const SettingsPage(),
+                    ShellBody.welcome when view == MainView.activity =>
+                      const ActivityPanel(),
+                    ShellBody.welcome => const WelcomeScreen(),
+                    ShellBody.repo => BranchDrawer(
+                      repo: repo!,
+                      child: RepoBody(repo: repo),
+                    ),
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+        StatusBar(repo: repo),
+      ],
+    );
+
+    return CallbackShortcuts(
+      bindings: {
+        for (final MapEntry(key: action, value: run) in _shortcuts(
+          repo,
+        ).entries)
+          if (bindings[action] != null) bindings[action]!: run,
+      },
+      // A scope, not a node: the shortcuts keep working after a field lets the
+      // focus go.
+      child: FocusScope(
+        autofocus: true,
+        child: Scaffold(
+          backgroundColor: palette.bg1,
+          body: WindowBorder(
+            color: palette.border,
+            width: 1,
+            child: Stack(
+              children: [
+                if (repo == null)
+                  frame
+                else
+                  RepoAutoRefreshScope(repo: repo, child: frame),
+                const ToastOverlay(),
+                const BlockingOverlay(),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

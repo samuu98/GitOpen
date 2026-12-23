@@ -11,16 +11,18 @@ import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
-/// One submodule in the SUBMODULES section: status badge + update context
+/// One submodule in the Submodules section: status badge + update context
 /// menu.
 class SubmoduleRow extends ConsumerWidget {
   const SubmoduleRow({
     required this.submodule,
     required this.repo,
     super.key,
+    this.focusNode,
   });
   final Submodule submodule;
   final RepoLocation repo;
+  final FocusNode? focusNode;
 
   bool get _isUninitialized =>
       submodule.status == SubmoduleStatus.uninitialized;
@@ -32,6 +34,7 @@ class SubmoduleRow extends ConsumerWidget {
         .watch(busyProvider)
         .isRunning('${repo.id.value}/submodule-update:${submodule.path}');
     return SidebarRowSurface(
+      focusNode: focusNode,
       semanticLabel: 'Submodule ${submodule.path}, ${submodule.status.name}',
       onSecondaryTapDown: pending
           ? null
@@ -50,7 +53,9 @@ class SubmoduleRow extends ConsumerWidget {
               child: Text(
                 submodule.path,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: palette.fg2, fontSize: 12.5),
+                style: AppTypography.of(
+                  context,
+                ).body.copyWith(color: palette.fg2),
               ),
             ),
             const SizedBox(width: 6),
@@ -147,11 +152,11 @@ class _SubmoduleStatusBadge extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
       decoration: BoxDecoration(
         color: ground,
-        borderRadius: BorderRadius.circular(3),
+        borderRadius: AppRadii.of(context).signRadius,
       ),
       child: Text(
         label,
-        style: TextStyle(color: color, fontSize: 10),
+        style: AppTypography.of(context).caption.copyWith(color: color),
       ),
     );
   }

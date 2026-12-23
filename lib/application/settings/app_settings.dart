@@ -30,6 +30,7 @@ final class AppSettingsState extends Equatable {
     this.gitIdentities = const [],
     this.authRepoBindings = const {},
     this.pinnedBranches = const {},
+    this.branchDrawerPinned = false,
   });
   final AppTheme theme;
   final String? externalEditorPath;
@@ -70,8 +71,11 @@ final class AppSettingsState extends Equatable {
   final Map<String, String> authRepoBindings;
 
   /// Per-repository pinned (favourite) local branches: `RepoLocation.id` →
-  /// list of branch `fullName`s, surfaced in a "PINNED" sidebar section.
+  /// list of branch `fullName`s, surfaced in the "Pinned" drawer section.
   final Map<String, List<String>> pinnedBranches;
+
+  /// Keeps the branch drawer open as a column beside the content.
+  final bool branchDrawerPinned;
 
   AppSettingsState copyWith({
     AppTheme? theme,
@@ -92,6 +96,7 @@ final class AppSettingsState extends Equatable {
     List<GitIdentity>? gitIdentities,
     Map<String, String>? authRepoBindings,
     Map<String, List<String>>? pinnedBranches,
+    bool? branchDrawerPinned,
   }) {
     return AppSettingsState(
       theme: theme ?? this.theme,
@@ -112,6 +117,7 @@ final class AppSettingsState extends Equatable {
       gitIdentities: gitIdentities ?? this.gitIdentities,
       authRepoBindings: authRepoBindings ?? this.authRepoBindings,
       pinnedBranches: pinnedBranches ?? this.pinnedBranches,
+      branchDrawerPinned: branchDrawerPinned ?? this.branchDrawerPinned,
     );
   }
 
@@ -135,5 +141,6 @@ final class AppSettingsState extends Equatable {
     gitIdentities,
     authRepoBindings,
     pinnedBranches,
+    branchDrawerPinned,
   ];
 }

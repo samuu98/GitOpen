@@ -6,12 +6,14 @@ import 'package:gitopen/application/auth/auth_profile_store.dart';
 import 'package:gitopen/application/auth/auth_resolver.dart';
 import 'package:gitopen/application/auth/credential_tester.dart';
 import 'package:gitopen/application/auth/device_flow_controller.dart';
+import 'package:gitopen/application/branch_visibility_provider.dart';
 import 'package:gitopen/application/git/branch_deletion_flow.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_dir_probe.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
+import 'package:gitopen/application/git/repo_overview_reader.dart';
 import 'package:gitopen/application/git/stash_safety_operations.dart';
 import 'package:gitopen/application/git_lfs/git_lfs_models.dart';
 import 'package:gitopen/application/git_lfs/git_lfs_operations.dart';
@@ -48,6 +50,7 @@ import 'package:gitopen/infrastructure/git/git_cli_branch_deletion_inspector.dar
 import 'package:gitopen/infrastructure/git/git_cli_commit_template_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_file_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_read_operations.dart';
+import 'package:gitopen/infrastructure/git/git_cli_repo_overview_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_stash_safety_operations.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
 import 'package:gitopen/infrastructure/git/git_identity_service.dart';
@@ -467,3 +470,39 @@ final deviceFlowPortProvider =
 final availableEditorsProvider = FutureProvider<List<EditorTarget>>((ref) {
   return ref.watch(repoLauncherProvider).detectAvailableEditors();
 });
+
+/// What the window frame shows besides the status: commit count, last fetch,
+/// step of an operation.
+final repoOverviewReaderProvider = Provider<RepoOverviewReader>((ref) {
+  return GitCliRepoOverviewReader(runner: ref.watch(gitProcessRunnerProvider));
+});
+
+/// How many commits History can show, over the same refs. Counted again only
+/// when one of them moves, appears or is hidden.
+final commitCountProvider = FutureProvider.autoDispose
+    .family<int, RepoLocation>((ref, repo) async {
+      final hidden = ref.watch(hiddenRefsProvider);
+      final tips = await ref.watch(
+        branchesProvider(repo).selectAsync(
+          (branches) => [
+            for (final b in branches)
+              if (!hidden.contains(b.fullName))
+                '${b.fullName} ${b.tipSha?.value}',
+          ].join('\n'),
+        ),
+      );
+      return ref.watch(repoOverviewReaderProvider).countCommits(
+        repo,
+        refs: [
+          for (final tip in tips.split('\n'))
+            if (tip.isNotEmpty) tip.split(' ').first,
+        ],
+      );
+    });
+
+/// Read again after the branches, which every fetch reloads.
+final lastFetchProvider = FutureProvider.autoDispose
+    .family<DateTime?, RepoLocation>((ref, repo) async {
+      await ref.watch(localBranchesProvider(repo).future);
+      return ref.watch(repoOverviewReaderProvider).lastFetch(repo);
+    });

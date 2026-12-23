@@ -86,9 +86,7 @@ Future<GraphData> _load({bool detached = false, String search = ''}) async {
     ],
   );
   addTearDown(container.dispose);
-  container.read(commitSearchProvider.notifier).state = CommitSearch.parse(
-    search,
-  );
+  container.read(commitSearchTextProvider(_repo.id).notifier).state = search;
   container.listen(commitGraphDataProvider(_repo), (_, _) {});
   return container.read(commitGraphDataProvider(_repo).future);
 }

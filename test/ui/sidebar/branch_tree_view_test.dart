@@ -90,11 +90,10 @@ Widget _host(List<Branch> branches) => ProviderScope(
   child: MaterialApp(
     theme: ThemeData(extensions: [AppPalette.dark()]),
     home: Scaffold(
-      body: SingleChildScrollView(
-        child: BranchTreeView(
-          nodes: BranchTree.build(branches),
-          repo: _repo,
-        ),
+      body: CustomScrollView(
+        slivers: [
+          BranchTreeView(nodes: BranchTree.build(branches), repo: _repo),
+        ],
       ),
     ),
   ),

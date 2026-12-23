@@ -105,7 +105,11 @@ void main() {
           repo,
           read,
           write,
-          RemoteGroup(remote: _Read.remote, repo: repo, onChanged: () {}),
+          CustomScrollView(
+            slivers: [
+              RemoteGroup(remote: _Read.remote, repo: repo, onChanged: () {}),
+            ],
+          ),
         ),
       );
       await tester.pumpAndSettle();
@@ -199,7 +203,7 @@ Widget _host(RepoLocation repo, _Read read, _Write write, Widget child) =>
                     return const SizedBox.shrink();
                   },
                 ),
-                child,
+                Expanded(child: child),
               ],
             ),
           ),

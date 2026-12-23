@@ -1,17 +1,34 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/commit_search_provider.dart';
-import 'package:gitopen/ui/common/app_icon_button.dart';
-import 'package:gitopen/ui/dialogs/app_dialog.dart';
-import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/application/main_view_provider.dart';
+import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/common/search_box.dart';
+import 'package:gitopen/ui/common/shortcut_label.dart';
+import 'package:intl/intl.dart';
 
-/// The commit-graph search field. Owns its text controller and debounce so a
-/// keystroke doesn't fire a `git log` per character; an empty field restores
-/// the unfiltered graph via [commitSearchProvider].
+final _focusProvider = Provider<FocusNode>((ref) {
+  final node = FocusNode(debugLabel: 'commit search');
+  ref.onDispose(node.dispose);
+  return node;
+});
+
+/// Goes to the commit search, from the shortcut or the palette.
+void focusCommitSearch(WidgetRef ref) =>
+    ref.read(_focusProvider).requestFocus();
+
+/// Searches the commits of [repo] from any view, and shows History as soon as
+/// there is something to look for. The text belongs to its repository and
+/// stays in the field across the views.
 class CommitGraphSearchField extends ConsumerStatefulWidget {
-  const CommitGraphSearchField({super.key});
+  const CommitGraphSearchField({required this.repo, super.key});
+
+  /// Null while no repository is open: the field is off then.
+  final RepoLocation? repo;
 
   @override
   ConsumerState<CommitGraphSearchField> createState() =>
@@ -20,69 +37,97 @@ class CommitGraphSearchField extends ConsumerStatefulWidget {
 
 class _CommitGraphSearchFieldState
     extends ConsumerState<CommitGraphSearchField> {
-  final TextEditingController _searchController = TextEditingController();
-  Timer? _searchDebounce;
+  final TextEditingController _text = TextEditingController();
+
+  /// Runs while the last keystrokes are not in the provider yet, so that
+  /// typing doesn't fire a `git log` per character.
+  Timer? _debounce;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(CommitGraphSearchField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final old = oldWidget.repo;
+    if (old?.id == widget.repo?.id) return;
+    if (old != null && (_debounce?.isActive ?? false)) {
+      _debounce!.cancel();
+      final notifier = ref.read(commitSearchTextProvider(old.id).notifier);
+      final typed = _text.text;
+      // A provider cannot change while the widgets build.
+      scheduleMicrotask(() => notifier.state = typed);
+    }
+    _load();
+  }
+
+  void _load() {
+    final repo = widget.repo;
+    _text.text = repo == null
+        ? ''
+        : ref.read(commitSearchTextProvider(repo.id));
+  }
 
   @override
   void dispose() {
-    _searchDebounce?.cancel();
-    _searchController.dispose();
+    _debounce?.cancel();
+    _text.dispose();
     super.dispose();
   }
 
-  /// Debounce search input so typing doesn't fire a `git log` per keystroke.
-  /// An empty field resolves to [CommitSearch.none], restoring the unfiltered
-  /// graph.
-  void _onSearchChanged(String raw) {
-    // Rebuild now so the clear (x) affordance toggles with the field content;
-    // the expensive provider update (which triggers `git log`) is debounced.
-    setState(() {});
-    _searchDebounce?.cancel();
-    _searchDebounce = Timer(const Duration(milliseconds: 300), () {
-      final parsed = CommitSearch.parse(raw);
-      if (ref.read(commitSearchProvider) != parsed) {
-        ref.read(commitSearchProvider.notifier).state = parsed;
-      }
-    });
+  void _onChanged(String text) {
+    _debounce?.cancel();
+    if (text.isEmpty) return _apply();
+    _debounce = Timer(const Duration(milliseconds: 300), _apply);
+  }
+
+  void _apply() {
+    _debounce?.cancel();
+    ref.read(commitSearchTextProvider(widget.repo!.id).notifier).state =
+        _text.text;
+    if (_text.text.trim().isNotEmpty) showView(ref, MainView.graph);
+  }
+
+  void _onEscape() {
+    if (_text.text.isEmpty) {
+      ref.read(_focusProvider).unfocus();
+      return;
+    }
+    _text.clear();
+    _apply();
   }
 
   @override
   Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    final hasText = _searchController.text.isNotEmpty;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-      child: SizedBox(
-        height: 30,
-        child: TextField(
-          controller: _searchController,
-          style: TextStyle(color: palette.fg0, fontSize: 12),
-          onChanged: _onSearchChanged,
-          decoration:
-              appInputDecoration(
-                context,
-                label: 'Search commits',
-                hint: 'message · author:name · touches:text',
-              ).copyWith(
-                prefixIcon: Icon(Icons.search, size: 16, color: palette.fg2),
-                prefixIconConstraints: const BoxConstraints(
-                  minWidth: 32,
-                  minHeight: 30,
-                ),
-                suffixIcon: hasText
-                    ? AppIconButton(
-                        icon: Icons.close,
-                        tooltip: 'Clear search',
-                        onPressed: () {
-                          _searchDebounce?.cancel();
-                          _searchController.clear();
-                          ref.read(commitSearchProvider.notifier).state =
-                              CommitSearch.none;
-                          setState(() {});
-                        },
-                      )
-                    : null,
-              ),
+    final repo = widget.repo;
+    final count = repo == null
+        ? null
+        : ref.watch(commitCountProvider(repo)).value;
+    final binding = ref.watch(
+      appSettingsProvider.select((s) => s.keybindings['searchCommits']),
+    );
+    return CallbackShortcuts(
+      bindings: {const SingleActivator(LogicalKeyboardKey.escape): _onEscape},
+      child: Tooltip(
+        message:
+            '${withShortcut('Search the messages', binding)}\n'
+            'author:name and touches:text narrow it down',
+        child: SearchBox(
+          controller: _text,
+          focusNode: ref.watch(_focusProvider),
+          enabled: repo != null,
+          hint: switch (count) {
+            null => 'Search commits',
+            1 => 'Search 1 commit',
+            _ =>
+              'Search ${NumberFormat.decimalPattern('en').format(count)} '
+                  'commits',
+          },
+          onChanged: _onChanged,
+          onSubmitted: _apply,
         ),
       ),
     );

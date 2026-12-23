@@ -11,12 +11,18 @@ import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:path/path.dart' as p;
 
-/// One worktree in the WORKTREES section. Tapping opens it as a workspace;
+/// One worktree in the Worktrees section. Tapping opens it as a workspace;
 /// the context menu can also remove a linked worktree.
 class WorktreeRow extends ConsumerWidget {
-  const WorktreeRow({required this.worktree, required this.repo, super.key});
+  const WorktreeRow({
+    required this.worktree,
+    required this.repo,
+    super.key,
+    this.focusNode,
+  });
   final Worktree worktree;
   final RepoLocation repo;
+  final FocusNode? focusNode;
 
   bool get _isThisCheckout => p.equals(worktree.path, repo.path);
 
@@ -29,6 +35,7 @@ class WorktreeRow extends ConsumerWidget {
             ? (worktree.headSha?.short() ?? 'detached')
             : 'bare');
     return SidebarRowSurface(
+      focusNode: focusNode,
       semanticLabel: 'Worktree ${p.basename(worktree.path)} on $label',
       onSecondaryTapDown: (details) =>
           _showContextMenu(context, ref, details.globalPosition),
@@ -47,10 +54,9 @@ class WorktreeRow extends ConsumerWidget {
               child: _isThisCheckout
                   ? Text(
                       '✓',
-                      style: TextStyle(
-                        color: palette.onAdded,
-                        fontSize: 11,
-                      ),
+                      style: AppTypography.of(
+                        context,
+                      ).caption.copyWith(color: palette.onAdded),
                     )
                   : null,
             ),
@@ -62,7 +68,9 @@ class WorktreeRow extends ConsumerWidget {
                 child: Text(
                   p.basename(worktree.path),
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: palette.fg2, fontSize: 12.5),
+                  style: AppTypography.of(
+                    context,
+                  ).body.copyWith(color: palette.fg2),
                 ),
               ),
             ),

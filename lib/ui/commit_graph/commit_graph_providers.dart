@@ -110,7 +110,7 @@ final commitGraphDataProvider =
   // When empty, the CommitQuery below carries null search fields and the
   // graph behaves exactly as before search existed.
   final logger = ref.read(loggerProvider);
-  final search = ref.watch(commitSearchProvider);
+  final search = ref.watch(commitSearchProvider(repo.id));
   final takeCommits = ref.watch(graphLimitProvider(repo));
 
   logger.i('graph: start load for ${repo.displayName}');

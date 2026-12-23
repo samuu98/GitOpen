@@ -44,8 +44,8 @@ class _RecordingWrite implements GitWriteOperations {
 void main() {
   for (final (source, toolbar, allFiles) in [
     ('row', false, false),
-    ('toolbar selected file', true, false),
-    ('toolbar all changes', true, true),
+    ('menu selected file', true, false),
+    ('menu all changes', true, true),
   ]) {
     testWidgets(
       '$source distinguishes Cancel from empty confirmation',
@@ -67,6 +67,10 @@ void main() {
           ],
         );
         addTearDown(container.dispose);
+        // As the rail does while a repository is open.
+        container
+          ..listen(selectedFileProvider, (_, _) {})
+          ..listen(workingCopyStatusProvider(repo), (_, _) {});
         await tester.pumpWidget(
           UncontrolledProviderScope(
             container: container,
@@ -74,7 +78,7 @@ void main() {
               theme: ThemeData(extensions: [AppPalette.dark()]),
               home: Scaffold(
                 body: toolbar
-                    ? StashDropdown(enabled: true, repo: repo)
+                    ? StashDropdown(repo: repo)
                     : Consumer(
                         builder: (context, ref, _) => TextButton(
                           onPressed: () =>
@@ -96,7 +100,7 @@ void main() {
 
         Future<void> openPrompt() async {
           if (toolbar) {
-            await tester.tap(find.text('Stash'));
+            await tester.tap(find.byTooltip('Stash actions'));
             await tester.pumpAndSettle();
             await tester.tap(
               find.text(allFiles ? 'Stash changes…' : 'Stash selected file…'),
