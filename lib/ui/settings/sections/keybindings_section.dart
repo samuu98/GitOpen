@@ -24,6 +24,7 @@ class KeybindingsSection extends ConsumerWidget {
     ('viewPullRequests', 'Show Pull Requests'),
     ('viewActivity', 'Show Activity'),
     ('viewLfs', 'Show Git LFS'),
+    ('viewRepositories', 'Show All Repositories'),
     ('toggleBranches', 'Open or Close Branches'),
     ('showStashes', 'Show Stashes'),
   ];

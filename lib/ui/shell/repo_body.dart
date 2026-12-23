@@ -12,6 +12,7 @@ import 'package:gitopen/ui/conflicts/conflict_resolution_panel.dart';
 import 'package:gitopen/ui/github/github_panel.dart';
 import 'package:gitopen/ui/lfs/lfs_panel.dart';
 import 'package:gitopen/ui/operations/activity_panel.dart';
+import 'package:gitopen/ui/repositories/repositories_page.dart';
 import 'package:gitopen/ui/working_copy/working_copy_panel.dart';
 
 /// The main repo content area shown once a workspace is active and the
@@ -50,6 +51,7 @@ class RepoBody extends ConsumerWidget {
             MainView.github => GitHubPanel(repo: repo),
             MainView.lfs => LfsPanel(repo: repo),
             MainView.activity => const ActivityPanel(),
+            MainView.repositories => const RepositoriesPage(),
             MainView.graph => VerticalSplitter(
               top: CommitGraphPanel(repo: repo),
               bottom: BottomPanel(repo: repo),

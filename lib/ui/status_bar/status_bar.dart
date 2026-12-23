@@ -103,7 +103,7 @@ class _StatusBarState extends ConsumerState<StatusBar> {
         .value
         ?.where((b) => b.isCurrent)
         .firstOrNull;
-    final operation = _operationInWords(
+    final operation = operationInWords(
       ref.watch(repoStateProvider(repo)).value,
       ref.watch(_operationStepProvider(repo)).value,
     );
@@ -200,7 +200,8 @@ String _pendingInWords(RepoStatus status, Branch? current) {
   };
 }
 
-String? _operationInWords(InProgressOp? operation, OperationStep? step) {
+/// "Rebasing, step 2 of 5", or null with no [operation] in progress.
+String? operationInWords(InProgressOp? operation, OperationStep? step) {
   final name = switch (operation) {
     null || InProgressOp.none => null,
     InProgressOp.merge => 'Merging',

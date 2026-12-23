@@ -3,7 +3,7 @@ import 'package:flutter_riverpod/legacy.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/settings_open_provider.dart';
 
-enum MainView { graph, changes, github, activity, lfs }
+enum MainView { graph, changes, github, activity, lfs, repositories }
 
 final mainViewProvider = StateProvider<MainView>((_) => MainView.graph);
 

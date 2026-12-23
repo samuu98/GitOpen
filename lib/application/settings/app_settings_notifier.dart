@@ -35,6 +35,11 @@ const _defaultBindings = <String, List<LogicalKeyboardKey>>{
   ],
   'viewActivity': [LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.digit4],
   'viewLfs': [LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.digit5],
+  'viewRepositories': [
+    LogicalKeyboardKey.controlLeft,
+    LogicalKeyboardKey.shiftLeft,
+    LogicalKeyboardKey.keyT,
+  ],
 };
 
 class AppSettingsNotifier extends StateNotifier<AppSettingsState> {

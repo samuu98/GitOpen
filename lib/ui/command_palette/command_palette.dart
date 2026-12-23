@@ -130,6 +130,12 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
         'viewActivity',
         (ref) => showView(ref, MainView.activity),
       ),
+      view(
+        'All repositories',
+        Icons.table_rows_outlined,
+        'viewRepositories',
+        (ref) => showView(ref, MainView.repositories),
+      ),
       PaletteCommand(
         label: 'Switch repository…',
         category: 'App',

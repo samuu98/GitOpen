@@ -17,6 +17,7 @@ class ButtonWork {
     this.phase = '',
     this.fraction,
     this.onCancel,
+    this.cancelLabel = 'Cancel',
   });
 
   /// What is going on: "Pulling".
@@ -30,6 +31,9 @@ class ButtonWork {
 
   /// Null when it cannot be stopped.
   final VoidCallback? onCancel;
+
+  /// What [onCancel] is called.
+  final String cancelLabel;
 }
 
 /// Why the work of a [ProgressButton] ended badly.
@@ -316,8 +320,9 @@ class _ProgressButtonState extends State<ProgressButton>
             ? null
             : AppInteractiveSurface(
                 onTap: onCancel,
-                tooltip: 'Cancel',
-                semanticLabel: 'Cancel ${work.name.toLowerCase()}',
+                tooltip: work.cancelLabel,
+                semanticLabel:
+                    '${work.cancelLabel} ${work.name.toLowerCase()}',
                 height: double.infinity,
                 hoverColor: AppPalette.of(context).bg4,
                 borderRadius: AppRadii.of(context).controlRadius,

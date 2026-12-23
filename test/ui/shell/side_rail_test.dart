@@ -258,7 +258,15 @@ void main() {
   });
 
   testWidgets('without a repository only what needs none', (tester) async {
-    await _pump(tester, repo: null);
+    final container = await _pump(tester, repo: null);
     expect(_labels(tester), ['Welcome', 'Activity', 'Settings']);
+    bool welcome() => tester
+        .widgetList<AppInteractiveSurface>(find.byType(AppInteractiveSurface))
+        .singleWhere((surface) => surface.semanticLabel == 'Welcome')
+        .selected;
+    expect(welcome(), isTrue);
+    container.read(mainViewProvider.notifier).state = MainView.repositories;
+    await tester.pumpAndSettle();
+    expect(welcome(), isFalse);
   });
 }

@@ -143,7 +143,10 @@ class _SideRailState extends ConsumerState<SideRail> {
           icon: LineIcons.history,
           label: 'Welcome',
           binding: 'viewHistory',
-          selected: !settingsOpen && view != MainView.activity,
+          selected:
+              !settingsOpen &&
+              view != MainView.activity &&
+              view != MainView.repositories,
           count: 0,
           inWords: '',
           onTap: () => showView(ref, MainView.graph),
