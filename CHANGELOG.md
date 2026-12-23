@@ -11,8 +11,9 @@ All notable changes to GitOpen are documented here. The format is based on
 - **Restore points.** Before discarding changes, a hard reset, a rebase,
   applying, popping or dropping a stash, or deleting branches and worktrees,
   GitOpen saves what the action can lose and keeps it for 30 days. Open them
-  from the branch menu, **Restore points…**. Ignored files and the contents of
-  submodules are not covered; files too large to save are named first.
+  from the branch menu, **Restore points…**. The contents of submodules are not
+  covered, nor are ignored files, except those a restored file or folder would
+  replace; files too large to save are named first.
 - **Force push shows what it replaces**: the branch, the server and the commit.
   Before it removes commits your branch does not know, it lists them and asks
   again.
@@ -48,6 +49,12 @@ All notable changes to GitOpen are documented here. The format is based on
 - **Passwords and tokens** no longer appear in logs, activity or messages.
 - **SHA-256 repositories open**, and text that is not UTF-8 no longer breaks
   the graph, diffs and blame.
+- **A branch being rebased, bisected or used by another worktree** cannot be
+  deleted, and deleting an alias of a branch never deletes the branch.
+- **Branches of a remote whose name has a slash**, such as `team/origin`, are
+  paired with yours again.
+- **Git settings such as `status.showStash`** no longer break GitOpen, and it
+  works with git older than 2.38 too.
 - Folders with special characters in their name open safely in the terminal.
 
 ## [1.14.1] — 2026-09-25
