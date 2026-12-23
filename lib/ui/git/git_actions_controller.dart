@@ -16,6 +16,7 @@ import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_action_bridges.dart';
 import 'package:gitopen/ui/git/restore_point_prompt.dart';
@@ -71,7 +72,34 @@ class GitActionsController {
     );
   }
 
-  /// Force-pushes the [target] the user confirmed.
+  Future<bool> _confirmUnknown(
+    BuildContext context,
+    ForcePushTarget target,
+    UnknownCommits commits,
+  ) async {
+    if (!context.mounted) return false;
+    final UnknownCommits(:count, :first) = commits;
+    final list = [
+      ...first,
+      if (count > first.length) 'and ${count - first.length} more',
+    ].join('\n');
+    return ConfirmDialog.show(
+      context,
+      title: 'Remove commits from the server?',
+      body:
+          '"${target.destination}" on "${target.remote}" has '
+          '${count == 1 ? '1 commit' : '$count commits'} your branch '
+          '"${target.branch}" does not know. A colleague can have pushed '
+          'them, or you did, before the branch was created again or its '
+          'history was cleaned. The force push removes them from the '
+          'server branch:\n\n$list',
+      confirmLabel: 'Remove them',
+      dangerous: true,
+    );
+  }
+
+  /// Force-pushes the [target] the user confirmed, and asks a second time
+  /// before that removes commits the branch does not know.
   Future<ActionResult> forcePush(
     BuildContext context,
     RepoLocation repo,
@@ -84,7 +112,14 @@ class GitActionsController {
       scopes: _refScopes,
       (prompt, progress) => _ref
           .read(gitActionsServiceProvider)
-          .forcePush(repo, target, prompt: prompt, progress: progress),
+          .forcePush(
+            repo,
+            target,
+            confirmUnknown: (commits) =>
+                _confirmUnknown(context, target, commits),
+            prompt: prompt,
+            progress: progress,
+          ),
     );
   }
 

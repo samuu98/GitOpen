@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:gitopen/application/auth/auth_profile.dart';
+import 'package:gitopen/application/auth/remote_auth.dart';
 import 'package:gitopen/application/git/auth_failure_classifier.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
@@ -87,18 +88,27 @@ class RemoteSandbox {
   final Directory _root;
   final String dir;
   final RepoLocation repo;
-  final runner = GitProcessRunner();
+
+  /// Set before the first use of [ops] or [service].
+  GitProcessRunner runner = GitProcessRunner();
+
+  /// The saved accounts for the server.
+  RemoteAuth? account;
   final points = GitCliRestorePoints();
   final sink = OperationsSink();
   late final ops = GitCliWriteOperations(runner: runner);
-  late final service = GitActionsService(
+  late final service = newService();
+
+  /// The service of an app that was just started.
+  GitActionsService newService() => GitActionsService(
     write: ops,
     restorePoints: points,
-    resolveProfile: (_) async => null,
+    resolveProfile: (_) async => account,
     errorText: (error) =>
         error is GitProcessException ? error.stderr : '$error',
   );
 
+  Directory get root => _root;
   String get server => p.join(_root.path, 's').replaceAll(r'\', '/');
   String get colleague => p.join(_root.path, 'colleague');
 
