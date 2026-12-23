@@ -9,8 +9,10 @@ import 'package:gitopen/application/git/git_progress.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
+import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 
 /// How an action finished, from the caller's point of view.
@@ -83,17 +85,20 @@ final class ActionResult {
 final class GitActionsService {
   GitActionsService({
     required GitWriteOperations write,
+    required RestorePoints restorePoints,
     required Future<RemoteAuth?> Function(RemoteRequest request) resolveProfile,
     required String Function(Object error) errorText,
     AuthFailureClassifier classifier = const AuthFailureClassifier(),
     LoggerPort? log,
   }) : _write = write,
+       _restorePoints = restorePoints,
        _resolveProfile = resolveProfile,
        _errorText = errorText,
        _classifier = classifier,
        _log = log;
 
   final GitWriteOperations _write;
+  final RestorePoints _restorePoints;
   final Future<RemoteAuth?> Function(RemoteRequest request) _resolveProfile;
   final String Function(Object error) _errorText;
   final AuthFailureClassifier _classifier;
@@ -193,10 +198,12 @@ final class GitActionsService {
   }
 
   /// `git push <remote> --delete <branch>` — deletes [remoteRef]
-  /// (`<remote>/<branch>`) on the server, with progress + auth-retry.
+  /// (`<remote>/<branch>`) on the server while it is at [sha], with progress +
+  /// auth-retry.
   Future<ActionResult> deleteRemoteBranch(
     RepoLocation repo,
     String remoteRef, {
+    required String sha,
     required AuthPrompt prompt,
     required ProgressSink progress,
   }) {
@@ -204,7 +211,28 @@ final class GitActionsService {
       OpKind.push,
       'Deleting $remoteRef',
       RemoteRequest(repo, remoteRef: remoteRef, push: true),
-      (auth) => _write.deleteRemoteBranch(repo, remoteRef, auth: auth),
+      (auth) =>
+          _write.deleteRemoteBranch(repo, remoteRef, sha: sha, auth: auth),
+      prompt: prompt,
+      progress: progress,
+    );
+  }
+
+  /// Puts back a server branch a restore point holds. Always a step of its
+  /// own, because everyone who uses the server sees it.
+  Future<ActionResult> restoreRemoteBranch(
+    RepoLocation repo,
+    String remoteRef, {
+    required String sha,
+    required AuthPrompt prompt,
+    required ProgressSink progress,
+  }) {
+    return _runStream(
+      OpKind.push,
+      'Restoring $remoteRef',
+      RemoteRequest(repo, remoteRef: remoteRef, push: true),
+      (auth) =>
+          _write.restoreRemoteBranch(repo, remoteRef, sha: sha, auth: auth),
       prompt: prompt,
       progress: progress,
     );
@@ -330,7 +358,15 @@ final class GitActionsService {
     RepoLocation repo,
     CommitSha to,
     ResetMode mode,
-  ) => _simple('Reset', _write.reset(repo, to, mode));
+  ) => _simple(
+    'Reset',
+    _restorePoints.protect(
+      repo,
+      'Reset to ${to.short()}',
+      RestoreWriteSet.reset(to, mode),
+      () => _write.reset(repo, to, mode),
+    ),
+  );
 
   /// `git rebase -i` driven by a scripted [plan] (no editor). Conflict-bearing,
   /// like [rebase].
@@ -420,13 +456,6 @@ final class GitActionsService {
     String newName,
   ) => _simple('Rename branch', _write.renameBranch(repo, oldName, newName));
 
-  /// `git branch -d/-D <name>`.
-  Future<ActionResult> deleteBranch(
-    RepoLocation repo,
-    String name, {
-    bool force = false,
-  }) => _simple('Delete branch', _write.deleteBranch(repo, name, force: force));
-
   /// `git branch --set-upstream-to=<upstream> <branch>`.
   Future<ActionResult> setUpstream(
     RepoLocation repo,
@@ -477,17 +506,38 @@ final class GitActionsService {
     _write.stashPatch(repo, patches, message, worktreePatches: worktreePatches),
   );
 
-  /// `git stash apply stash@{index}`.
-  Future<ActionResult> stashApply(RepoLocation repo, int index) =>
-      _simple('Stash apply', _write.stashApply(repo, index));
+  /// Applies exactly [stash].
+  Future<ActionResult> stashApply(RepoLocation repo, Stash stash) => _simple(
+    'Stash apply',
+    _restorePoints.protect(
+      repo,
+      'Apply stash "${stash.message}"',
+      RestoreWriteSet.stashApply(stash.sha),
+      () => _write.stashApply(repo, stash),
+    ),
+  );
 
-  /// `git stash pop stash@{index}`.
-  Future<ActionResult> stashPop(RepoLocation repo, int index) =>
-      _simple('Stash pop', _write.stashPop(repo, index));
+  /// Applies [stash], then drops it.
+  Future<ActionResult> stashPop(RepoLocation repo, Stash stash) => _simple(
+    'Stash pop',
+    _restorePoints.protect(
+      repo,
+      'Pop stash "${stash.message}"',
+      RestoreWriteSet.stashApply(stash.sha),
+      () => _write.stashPop(repo, stash),
+    ),
+  );
 
-  /// `git stash drop stash@{index}`.
-  Future<ActionResult> stashDrop(RepoLocation repo, int index) =>
-      _simple('Stash drop', _write.stashDrop(repo, index));
+  /// Drops exactly [stash].
+  Future<ActionResult> stashDrop(RepoLocation repo, Stash stash) => _simple(
+    'Stash drop',
+    _restorePoints.protect(
+      repo,
+      'Drop stash "${stash.message}"',
+      const RestoreWriteSet.stashDrop(),
+      () => _write.stashDrop(repo, stash),
+    ),
+  );
 
   /// Resolves a conflicted file by taking one side wholesale.
   Future<ActionResult> takeConflictSide(

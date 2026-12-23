@@ -62,7 +62,7 @@ final class GitCliPartialStashWriter {
       'This file has staged changes: unstage them or stash the whole file',
     );
     Directory? temp;
-    String? removedCommit;
+    var stored = false;
     try {
       final head = (await _run(repo, ['rev-parse', 'HEAD'])).trim();
       if (await _hasStagedChanges(repo, head, path)) return stagedChanges;
@@ -114,6 +114,9 @@ final class GitCliPartialStashWriter {
         );
       }
       if (await _hasStagedChanges(repo, head, path)) return stagedChanges;
+      // Stored first: whatever happens to the file, the selection is safe.
+      await _run(repo, ['stash', 'store', '-m', message, stashCommit]);
+      stored = true;
       if (!await matchesWorktreePreimage(
         _git.runner,
         repo,
@@ -122,7 +125,8 @@ final class GitCliPartialStashWriter {
       )) {
         return const GitFailure(
           GitErrorKind.invalidArgument,
-          patchReviewMessage,
+          'The selection was saved in a new stash, but not removed from the '
+          'file, which changed meanwhile.',
         );
       }
       await _run(
@@ -130,38 +134,23 @@ final class GitCliPartialStashWriter {
         ['apply', '--reverse', ...patchApplyOptions, '-'],
         input: removePatch,
       );
-      removedCommit = stashCommit;
-      await _run(repo, ['stash', 'store', '-m', message, stashCommit]);
       return const GitSuccess(null);
     } on GitProcessException catch (e) {
-      if (removedCommit != null) {
-        try {
-          if (!await matchesWorktreePreimage(
-            _git.runner,
-            repo,
-            path,
-            remainingContent,
-          )) {
-            throw const FormatException(patchReviewMessage);
-          }
-          await _run(
-            repo,
-            ['apply', ...patchApplyOptions, '-'],
-            input: removePatch,
-          );
-        } on Object {
-          return GitFailure(
-            GitErrorKind.other,
-            'Stash and worktree restoration failed. The selection is in '
-            'commit $removedCommit. ${e.stderr}',
-          );
-        }
+      if (stored) {
+        return GitFailure(
+          _git.classify(e),
+          'The selection was saved in a new stash. '
+          '${await _leftIn(repo, path, workingContent, remainingContent)} '
+          '${e.stderr}',
+          e.stderr,
+        );
       }
       return patchApplyFailure(_git.classify(e), e.stderr);
     } on FormatException {
       return const GitFailure(GitErrorKind.invalidArgument, patchReviewMessage);
     } on FileSystemException catch (e) {
-      return GitFailure(GitErrorKind.other, e.message, '$e');
+      final saved = stored ? 'The selection was saved in a new stash. ' : '';
+      return GitFailure(GitErrorKind.other, '$saved${e.message}', '$e');
     } finally {
       if (temp != null) {
         try {
@@ -171,6 +160,27 @@ final class GitCliPartialStashWriter {
         }
       }
     }
+  }
+
+  /// What a failed removal left in the file.
+  Future<String> _leftIn(
+    RepoLocation repo,
+    String path,
+    String whole,
+    String remaining,
+  ) async {
+    try {
+      if (await matchesWorktreePreimage(_git.runner, repo, path, whole)) {
+        return 'Nothing was removed from the file.';
+      }
+      if (await matchesWorktreePreimage(_git.runner, repo, path, remaining)) {
+        return 'It was removed from the file.';
+      }
+    } on Exception {
+      // The file cannot be read: say so below.
+    }
+    return 'The file may be partly changed: a restore point holds it as it '
+        'was.';
   }
 
   Future<bool> _hasStagedChanges(

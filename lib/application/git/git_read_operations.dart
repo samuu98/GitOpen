@@ -111,8 +111,8 @@ abstract interface class GitReadOperations {
   Future<List<Remote>> getRemotes(RepoLocation repo);
   Future<List<Stash>> getStashes(RepoLocation repo);
 
-  /// Patch stored in `stash@{index}`, parsed through the normal diff model.
-  Future<DiffResult> getStashDiff(RepoLocation repo, int index);
+  /// Patch stored in the commit [stash], parsed through the normal diff model.
+  Future<DiffResult> getStashDiff(RepoLocation repo, CommitSha stash);
 
   /// HEAD's reflog, newest first (`git reflog`), capped at [limit] entries.
   /// An empty/unborn repository yields an empty list.

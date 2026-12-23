@@ -4,9 +4,12 @@ import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/infrastructure/git/git_cli_restore_points.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
+import 'package:gitopen/infrastructure/git/stash_list.dart';
 
 /// Ref bookkeeping (branch/remote/tag/stash CRUD, reset, submodule update)
 /// for the write-operations facade.  Every command is a classified
@@ -89,6 +92,38 @@ final class GitCliRefWriter {
     await _git.checkBranchName(r, name);
     final flag = force ? '-D' : '-d';
     return _git.runVoid(r, ['branch', flag, '--', name]);
+  });
+
+  Future<GitResult<void>> deleteBranchAt(
+    RepoLocation r,
+    String name,
+    String sha, {
+    String? worktree,
+  }) => _git.guard(() async {
+    await _git.checkBranchName(r, name);
+    final ref = 'refs/heads/$name';
+    var detached = false;
+    try {
+      if (worktree != null) {
+        // Detached, its files are still compared with the same commit.
+        await _git.runner.run(worktree, [
+          'update-ref',
+          '--no-deref',
+          'HEAD',
+          sha,
+          sha,
+        ]);
+        detached = true;
+      }
+      await _git.runner.run(r.path, ['update-ref', '-d', ref, sha]);
+    } on GitProcessException catch (error) {
+      if (detached) {
+        await _git.runner.capture(worktree!, ['symbolic-ref', 'HEAD', ref]);
+      }
+      return GitFailure(_git.classify(error), error.stderr, error.stderr);
+    }
+    await removeBranchConfig(_git.runner, r, name);
+    return const GitSuccess(null);
   });
 
   Future<GitResult<void>> renameBranch(
@@ -219,14 +254,40 @@ final class GitCliRefWriter {
     return const GitSuccess(null);
   }
 
-  Future<GitResult<void>> stashPop(RepoLocation r, int index) =>
-      _git.runVoid(r, ['stash', 'pop', 'stash@{$index}']);
+  Future<GitResult<void>> stashPop(RepoLocation r, Stash stash) async {
+    var applied = false;
+    try {
+      final stashes = StashList(_git.runner);
+      await stashes.locate(r.path, stash.sha.value, shown: stash.index);
+      await _git.runner.run(r.path, ['stash', 'apply', stash.sha.value]);
+      applied = true;
+      await stashes.drop(r.path, stash.sha.value, shown: stash.index);
+      return const GitSuccess(null);
+    } on GitProcessException catch (error) {
+      return GitFailure(
+        _git.classify(error),
+        applied
+            ? 'The stash was applied, but not removed from the list. '
+                  '${error.stderr}'
+            : error.stderr,
+        error.stderr,
+      );
+    }
+  }
 
-  Future<GitResult<void>> stashApply(RepoLocation r, int index) =>
-      _git.runVoid(r, ['stash', 'apply', 'stash@{$index}']);
+  Future<GitResult<void>> stashApply(RepoLocation r, Stash stash) =>
+      _git.runVoid(r, ['stash', 'apply', stash.sha.value]);
 
-  Future<GitResult<void>> stashDrop(RepoLocation r, int index) =>
-      _git.runVoid(r, ['stash', 'drop', 'stash@{$index}']);
+  Future<GitResult<void>> stashDrop(RepoLocation r, Stash stash) async {
+    try {
+      await StashList(
+        _git.runner,
+      ).drop(r.path, stash.sha.value, shown: stash.index);
+      return const GitSuccess(null);
+    } on GitProcessException catch (error) {
+      return GitFailure(_git.classify(error), error.stderr, error.stderr);
+    }
+  }
 
   Future<GitResult<void>> reset(RepoLocation r, CommitSha to, ResetMode mode) {
     final flag = switch (mode) {

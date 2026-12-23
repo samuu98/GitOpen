@@ -119,10 +119,11 @@ void main() {
           prompt: prompt,
           progress: progress,
         ),
-        'delete remote branch': (remote, prompt) =>
+        'delete remote branch': (remote, prompt) async =>
             service().deleteRemoteBranch(
               repo,
               '$remote/feature',
+              sha: (await run(['rev-parse', 'feature'])).trim(),
               prompt: prompt,
               progress: progress,
             ),

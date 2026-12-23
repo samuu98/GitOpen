@@ -112,7 +112,7 @@ final class GitCliFileReader {
     }
   }
 
-  Future<DiffResult> getStashDiff(RepoLocation repo, int index) async {
+  Future<DiffResult> getStashDiff(RepoLocation repo, CommitSha stash) async {
     final stdout = await _runner.run(repo.path, [
       ...gitDiffConfig,
       '-c',
@@ -122,7 +122,7 @@ final class GitCliFileReader {
       '--raw',
       '-p',
       ...gitDiffOptions,
-      'stash@{$index}',
+      stash.value,
     ]);
     return DiffParser(stdout).parse();
   }

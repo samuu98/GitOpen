@@ -12,7 +12,9 @@ import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/application/git/stash_safety_operations.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/branch.dart';
+import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
@@ -21,19 +23,22 @@ import 'package:gitopen/ui/operations/toast_overlay.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 import '../../_helpers/operations.dart';
+import '../../_helpers/restore_points.dart';
 
 class _StashSafetyFake implements StashSafetyOperations {
   int preserveCalls = 0;
   bool? pop;
 
   @override
-  Future<GitResult<List<String>>> overlap(RepoLocation repo, int index) async =>
-      const GitSuccess(['same file.txt', 'other.txt']);
+  Future<GitResult<List<String>>> overlap(
+    RepoLocation repo,
+    Stash stash,
+  ) async => const GitSuccess(['same file.txt', 'other.txt']);
 
   @override
   Future<GitResult<StashRestoreResult>> applyPreservingLocal(
     RepoLocation repo,
-    int index, {
+    Stash stash, {
     required bool pop,
   }) async {
     preserveCalls++;
@@ -124,6 +129,7 @@ void main() {
 
   GitActionsService service(_FakeWrite write) => GitActionsService(
     write: write,
+    restorePoints: FakeRestorePoints(),
     resolveProfile: (_) async => null,
     errorText: (e) => e.toString(),
   );
@@ -164,8 +170,9 @@ void main() {
     ),
   );
 
-  testWidgets('merge conflict surfaces a conflict failure toast',
-      (tester) async {
+  testWidgets('merge conflict surfaces a conflict failure toast', (
+    tester,
+  ) async {
     final write = _FakeWrite()
       ..mergeResult = const GitSuccess<MergeOutcome>(
         MergeConflict(['a.txt', 'b.txt']),
@@ -251,10 +258,18 @@ void main() {
     tester,
   ) async {
     final safety = _StashSafetyFake();
+    final points = FakeRestorePoints()..uncovered = const ['huge.bin'];
+    final stash = Stash(
+      index: 0,
+      sha: CommitSha('abcd1234'),
+      message: 'wip',
+      createdAt: DateTime(2026),
+    );
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           stashSafetyOperationsProvider.overrideWithValue(safety),
+          restorePointsProvider.overrideWithValue(points),
         ],
         child: MaterialApp(
           theme: ThemeData(extensions: [AppPalette.dark()]),
@@ -263,7 +278,7 @@ void main() {
               builder: (context, ref, _) => ElevatedButton(
                 onPressed: () => ref
                     .read(gitActionsControllerProvider)
-                    .stashPop(context, repo, 0),
+                    .stashPop(context, repo, stash),
                 child: const Text('Pop stash'),
               ),
             ),
@@ -283,6 +298,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Stash my changes and pop'));
     await tester.pumpAndSettle();
+    expect(find.textContaining('huge.bin'), findsOneWidget);
+    expect(safety.preserveCalls, 0, reason: 'waits for the uncovered file');
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(points.actions, ['Pop stash "wip"']);
+    expect(points.completed, 1);
     expect(safety.preserveCalls, 1);
     expect(safety.pop, isTrue);
   });

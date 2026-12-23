@@ -3,23 +3,23 @@ import 'package:gitopen/application/git/branch_deletion.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 
 Branch _local(String name, {bool current = false, String? upstream}) => Branch(
-      name: name,
-      fullName: 'refs/heads/$name',
-      isRemote: false,
-      isCurrent: current,
-      ahead: 0,
-      behind: 0,
-      upstreamFullName: upstream,
-    );
+  name: name,
+  fullName: 'refs/heads/$name',
+  isRemote: false,
+  isCurrent: current,
+  ahead: 0,
+  behind: 0,
+  upstreamFullName: upstream,
+);
 
 Branch _remote(String shortWithRemote) => Branch(
-      name: shortWithRemote, // e.g. "origin/feature"
-      fullName: 'refs/remotes/$shortWithRemote',
-      isRemote: true,
-      isCurrent: false,
-      ahead: 0,
-      behind: 0,
-    );
+  name: shortWithRemote, // e.g. "origin/feature"
+  fullName: 'refs/remotes/$shortWithRemote',
+  isRemote: true,
+  isCurrent: false,
+  ahead: 0,
+  behind: 0,
+);
 
 void main() {
   group('branchDeletionTargets', () {
@@ -75,15 +75,12 @@ void main() {
     });
   });
 
-  group('isNotFullyMergedError', () {
-    test('matches git not-fully-merged message', () {
-      expect(
-        isNotFullyMergedError("error: the branch 'x' is not fully merged."),
-        isTrue,
-      );
-    });
-    test('false for other errors', () {
-      expect(isNotFullyMergedError('error: branch not found'), isFalse);
-    });
+  test('a branch tracking another name has no side on the other', () {
+    final all = [
+      _local('feature', upstream: 'refs/remotes/origin/main'),
+      _remote('origin/main'),
+    ];
+    expect(branchDeletionTargets(all[0], all).remoteRef, isNull);
+    expect(branchDeletionTargets(all[1], all).localName, isNull);
   });
 }

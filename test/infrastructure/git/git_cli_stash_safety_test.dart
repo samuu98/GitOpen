@@ -9,6 +9,7 @@ import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:path/path.dart' as p;
 
+import '../../_helpers/git_sandbox.dart' show stashAt;
 import '../../_helpers/repo_fixture.dart';
 
 Future<ProcessResult> git(String cwd, List<String> args) =>
@@ -30,11 +31,15 @@ void main() {
       await file.writeAsString('local edit\n');
 
       final safety = GitCliStashSafetyOperations();
-      final overlap = await safety.overlap(repo, 0);
+      final overlap = await safety.overlap(repo, await stashAt(repo.path));
       expect(overlap, isA<GitSuccess<List<String>>>());
       expect((overlap as GitSuccess<List<String>>).value, ['file_0.txt']);
 
-      final result = await safety.applyPreservingLocal(repo, 0, pop: true);
+      final result = await safety.applyPreservingLocal(
+        repo,
+        await stashAt(repo.path),
+        pop: true,
+      );
       expect(result, isA<GitSuccess<StashRestoreResult>>());
       final restored = (result as GitSuccess<StashRestoreResult>).value;
       final contents = await file.readAsString();
@@ -69,7 +74,7 @@ void main() {
 
     final result = await GitCliStashSafetyOperations(
       runner: _FailApplyRunner(),
-    ).applyPreservingLocal(repo, 0, pop: true);
+    ).applyPreservingLocal(repo, await stashAt(repo.path), pop: true);
     expect(result, isA<GitFailure<StashRestoreResult>>());
     final list = await git(fixture.path, ['stash', 'list']);
     expect(list.stdout.toString(), contains('target'));
@@ -98,9 +103,15 @@ void main() {
       p.join(fixture.path, 'file_1.txt'),
     ).writeAsString('local edit\n');
 
-    final overlap = await GitCliStashSafetyOperations().overlap(repo, 0);
+    final overlap = await GitCliStashSafetyOperations().overlap(
+      repo,
+      await stashAt(repo.path),
+    );
     expect((overlap as GitSuccess<List<String>>).value, isEmpty);
-    final popped = await GitCliWriteOperations().stashPop(repo, 0);
+    final popped = await GitCliWriteOperations().stashPop(
+      repo,
+      await stashAt(repo.path),
+    );
     expect(popped, isA<GitSuccess<void>>());
     expect(
       (await File(
@@ -138,7 +149,10 @@ void main() {
     await file.parent.create();
     await file.writeAsString('local version\n');
 
-    final overlap = await GitCliStashSafetyOperations().overlap(repo, 0);
+    final overlap = await GitCliStashSafetyOperations().overlap(
+      repo,
+      await stashAt(repo.path),
+    );
     expect((overlap as GitSuccess<List<String>>).value, ['folder/new.txt']);
   });
 
@@ -164,7 +178,7 @@ void main() {
 
     final result = await GitCliStashSafetyOperations().applyPreservingLocal(
       repo,
-      0,
+      await stashAt(repo.path),
       pop: true,
     );
     expect(result, isA<GitSuccess<StashRestoreResult>>());
@@ -210,7 +224,7 @@ void main() {
 
     final result = await GitCliStashSafetyOperations(
       runner: _FailSecondDropRunner(),
-    ).applyPreservingLocal(repo, 0, pop: true);
+    ).applyPreservingLocal(repo, await stashAt(repo.path), pop: true);
     expect(result, isA<GitFailure<StashRestoreResult>>());
     expect(
       (result as GitFailure<StashRestoreResult>).message,

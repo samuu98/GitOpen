@@ -136,20 +136,41 @@ final class GitCliSyncWriter {
 
   /// `git push <remote> --delete <branch>` with progress + in-app credential
   /// injection (deleting a remote branch is a push and needs auth). [remoteRef]
-  /// is `<remote>/<branch>` (e.g. "origin/feature").
+  /// is `<remote>/<branch>` (e.g. "origin/feature"). The server refuses when
+  /// the branch is no longer at [sha].
   Stream<GitProgress> deleteRemoteBranch(
     RepoLocation r,
     String remoteRef, {
+    required String sha,
+    AuthSpec? auth,
+  }) => _pushBranch(r, remoteRef, from: '', expected: sha, auth: auth);
+
+  /// Creates [remoteRef] on the server again at [sha]. The server refuses when
+  /// a branch with that name is there.
+  Stream<GitProgress> restoreRemoteBranch(
+    RepoLocation r,
+    String remoteRef, {
+    required String sha,
+    AuthSpec? auth,
+  }) => _pushBranch(r, remoteRef, from: sha, expected: '', auth: auth);
+
+  /// Pushes [from], or a deletion when it is empty, over [expected].
+  Stream<GitProgress> _pushBranch(
+    RepoLocation r,
+    String remoteRef, {
+    required String from,
+    required String expected,
     AuthSpec? auth,
   }) async* {
     final target = await GitResultRunner(_runner).remoteBranch(r, remoteRef);
+    final ref = 'refs/heads/${target.branch}';
     final args = [
       'push',
       '--progress',
-      '--delete',
+      '--force-with-lease=$ref:$expected',
       '--',
       target.remote,
-      'refs/heads/${target.branch}',
+      '$from:$ref',
     ];
     await for (final p in _runProgressStream(
       r.path,

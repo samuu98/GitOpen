@@ -427,16 +427,22 @@ final class GitCliRefReader {
   }
 
   Future<List<Worktree>> getWorktrees(RepoLocation repo) async {
-    // Porcelain output is blank-line-separated records of
-    //   worktree <path> / HEAD <sha> / branch refs/heads/x | detached | bare.
-    final stdout =
-        await _runner.run(repo.path, ['worktree', 'list', '--porcelain']);
+    // Porcelain output is records of NUL-terminated fields, separated by an
+    // empty one:
+    //   worktree <path> / HEAD <sha> / branch refs/heads/x | detached | bare
+    //   / locked [reason] / prunable [reason].
+    final stdout = await _runner.run(
+      repo.path,
+      ['worktree', 'list', '--porcelain', '-z'],
+    );
     final trees = <Worktree>[];
     String? path;
     String? sha;
     String? branch;
     var bare = false;
     var detached = false;
+    var locked = false;
+    var prunable = false;
 
     void flush() {
       if (path != null) {
@@ -446,6 +452,8 @@ final class GitCliRefReader {
           headSha: sha != null ? CommitSha(sha!) : null,
           isBare: bare,
           isDetached: detached,
+          isLocked: locked,
+          isPrunable: prunable,
         ));
       }
       path = null;
@@ -453,9 +461,11 @@ final class GitCliRefReader {
       branch = null;
       bare = false;
       detached = false;
+      locked = false;
+      prunable = false;
     }
 
-    for (final line in const LineSplitter().convert(stdout)) {
+    for (final line in stdout.split('\x00')) {
       if (line.isEmpty) {
         flush();
       } else if (line.startsWith('worktree ')) {
@@ -468,6 +478,10 @@ final class GitCliRefReader {
         bare = true;
       } else if (line == 'detached') {
         detached = true;
+      } else if (line == 'locked' || line.startsWith('locked ')) {
+        locked = true;
+      } else if (line == 'prunable' || line.startsWith('prunable ')) {
+        prunable = true;
       }
     }
     flush();

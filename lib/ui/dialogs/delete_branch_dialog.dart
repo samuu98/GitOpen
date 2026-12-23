@@ -12,115 +12,8 @@ import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
-
-/// What the user chose to delete in [DeleteBranchDialog].
-class DeleteBranchSelection {
-  const DeleteBranchSelection({
-    required this.deleteLocal,
-    required this.deleteRemote,
-  });
-  final bool deleteLocal;
-  final bool deleteRemote;
-
-  bool get any => deleteLocal || deleteRemote;
-}
-
-/// Confirms deletion of a branch's local and/or remote side. Each present side
-/// is a checkbox, checked by default; the local side is disabled when it is the
-/// checked-out branch.
-class DeleteBranchDialog extends StatefulWidget {
-  const DeleteBranchDialog({required this.targets, super.key});
-  final BranchDeletionTargets targets;
-
-  static Future<DeleteBranchSelection?> show(
-    BuildContext context, {
-    required BranchDeletionTargets targets,
-  }) {
-    return showDialog<DeleteBranchSelection>(
-      context: context,
-      builder: (_) => DeleteBranchDialog(targets: targets),
-    );
-  }
-
-  @override
-  State<DeleteBranchDialog> createState() => _DeleteBranchDialogState();
-}
-
-class _DeleteBranchDialogState extends State<DeleteBranchDialog> {
-  late bool _local =
-      widget.targets.localName != null && !widget.targets.localIsCurrent;
-  late bool _remote = widget.targets.remoteRef != null;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    final t = widget.targets;
-    return AppDialog(
-      title: 'Delete branch',
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (t.localName != null)
-            CheckboxListTile(
-              value: _local,
-              onChanged: t.localIsCurrent
-                  ? null
-                  : (v) => setState(() => _local = v ?? false),
-              dense: true,
-              contentPadding: EdgeInsets.zero,
-              controlAffinity: ListTileControlAffinity.leading,
-              title: Text(
-                'Local branch ${t.localName}',
-                style: TextStyle(color: palette.fg0, fontSize: 13),
-              ),
-              subtitle: t.localIsCurrent
-                  ? Text(
-                      'Current branch — checkout another first',
-                      style: TextStyle(color: palette.fg3, fontSize: 11),
-                    )
-                  : null,
-            ),
-          if (t.remoteRef != null)
-            CheckboxListTile(
-              value: _remote,
-              onChanged: (v) => setState(() => _remote = v ?? false),
-              dense: true,
-              contentPadding: EdgeInsets.zero,
-              controlAffinity: ListTileControlAffinity.leading,
-              title: Text(
-                'Remote branch ${t.remoteRef}',
-                style: TextStyle(color: palette.fg0, fontSize: 13),
-              ),
-              subtitle: Text(
-                'Deletes it on the server (push --delete)',
-                style: TextStyle(color: palette.fg3, fontSize: 11),
-              ),
-            ),
-        ],
-      ),
-      actions: [
-        AppButton.secondary(
-          label: 'Cancel',
-          onPressed: () => Navigator.pop(context),
-        ),
-        AppButton.danger(
-          label: 'Delete',
-          onPressed: (_local || _remote)
-              ? () => Navigator.pop(
-                  context,
-                  DeleteBranchSelection(
-                    deleteLocal: _local,
-                    deleteRemote: _remote,
-                  ),
-                )
-              : null,
-        ),
-      ],
-    );
-  }
-}
 
 /// Keeps confirmation, progress and per-branch failures in the same modal.
 class DeleteBranchesDialog extends ConsumerStatefulWidget {
@@ -168,11 +61,18 @@ class _DeleteEntry {
   bool selected;
   bool removeWorktree = false;
 
-  /// Set when the last run ended with git refusing `branch -d`, so the row
-  /// keeps offering force after a partial outcome.
-  bool needsForce = false;
+  /// Set when the last run left it alone and it can be tried again: it would
+  /// lose commits, or something was no longer as shown.
+  bool retry = false;
   BranchDeleteStatus? status;
+  ServerBranchStatus? server;
   String? inspectError;
+
+  /// Commits only it holds, given what else is selected; null until counted.
+  int? lost;
+
+  String? get sha => remote ? server?.sha : status?.sha;
+  WorktreeDeleteStatus? get worktree => status?.worktree;
 }
 
 class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
@@ -184,6 +84,8 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
   int _total = 0;
   List<BranchDeleteResult>? _results;
   String? _error;
+  RepositoryTips _tips = const RepositoryTips();
+  int _counting = 0;
 
   List<_DeleteEntry> _makeEntries() {
     final entries = <String, _DeleteEntry>{};
@@ -196,19 +98,22 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
             name,
             remote: false,
             current: targets.localIsCurrent,
+            // Picking only the server side must not take the local one along.
+            selected: widget.branches.any(
+              (b) => !b.isRemote && b.name == name,
+            ),
           ),
         );
       }
       if (targets.remoteRef case final name?) {
         entries.putIfAbsent(
           'remote:$name',
-          // A server-side delete is opt-in in a batch unless the user picked
-          // the remote row itself; a single branch keeps both sides checked.
+          // A server-side delete reaches everyone, so it is always opt-in.
           () => _DeleteEntry(
             name,
             remote: true,
             current: false,
-            selected: branch.isRemote || widget.branches.length == 1,
+            selected: false,
           ),
         );
       }
@@ -224,69 +129,151 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
 
   Future<void> _load() async {
     final flow = ref.read(branchDeletionFlowProvider);
-    for (final entry in _entries.where((e) => !e.remote)) {
+    try {
+      _tips = await flow.inspector.readTips(widget.repo);
+    } on Object catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.toString();
+          for (final entry in _entries) {
+            entry
+              ..inspectError = 'Not checked'
+              ..selected = false;
+          }
+          _loading = false;
+        });
+      }
+      return;
+    }
+    for (final entry in _entries) {
+      if (!mounted) return;
+      entry.inspectError = null;
       try {
-        final status = await flow.inspect(widget.repo, entry.name);
-        entry.status = status;
-        if (status.isMainWorktree || status.worktreeLocked) {
-          entry.selected = false;
+        if (entry.remote) {
+          entry.server = await flow.inspector.inspectServer(
+            widget.repo,
+            entry.name,
+            _tips,
+          );
+        } else {
+          entry.status = await flow.inspector.inspect(widget.repo, entry.name);
         }
+      } on Object catch (e) {
+        entry.inspectError = e.toString();
+      }
+      if (_blocked(entry)) entry.selected = false;
+      if (mounted) setState(() {});
+    }
+    if (!mounted) return;
+    await _count();
+    if (mounted) setState(() => _loading = false);
+  }
+
+  BranchDeleteRequest _request(_DeleteEntry e, {bool forceWorktree = false}) =>
+      BranchDeleteRequest(
+        e.name,
+        sha: e.sha,
+        remote: e.remote,
+        worktree: e.worktree,
+        lostCommits: e.lost ?? 0,
+        forceBranch: _forceBranch,
+        removeWorktree: e.removeWorktree,
+        forceWorktree: forceWorktree && e.worktree?.dirty == true,
+      );
+
+  /// Counts what each row would lose together with the selected ones.
+  Future<void> _count() async {
+    final turn = ++_counting;
+    final flow = ref.read(branchDeletionFlowProvider);
+    final selected = [
+      for (final e in _entries)
+        if (e.selected) e,
+    ];
+    for (final entry in _entries) {
+      entry.lost = null;
+    }
+    for (final entry in _entries.where((e) => e.sha != null)) {
+      try {
+        final own = _request(entry);
+        final lost = await flow.lostCommits(widget.repo, _tips, [
+          for (final e in selected) e == entry ? own : _request(e),
+        ], own);
+        if (turn != _counting) return;
+        entry.lost = lost;
       } on Object catch (e) {
         entry
           ..inspectError = e.toString()
           ..selected = false;
       }
-      if (mounted) setState(() {});
     }
-    if (mounted) setState(() => _loading = false);
+    if (mounted) setState(() {});
   }
 
-  /// True once a run left a branch git refused: the dialog stays interactive
-  /// for exactly that retry instead of ending on a dead result list.
-  bool get _canRetry => _entries.any((e) => e.needsForce);
+  void _toggle(void Function() change) {
+    setState(change);
+    unawaited(_count());
+  }
+
+  /// True once a run left a branch that can be tried again: the dialog stays
+  /// interactive for exactly that instead of ending on a dead result list.
+  bool get _canRetry => _entries.any((e) => e.retry);
 
   /// Rows and checkboxes are frozen while a run is in flight and after a final
-  /// result — but not when a refused branch can still be force deleted.
+  /// result — but not when a refused branch can still be deleted.
   bool get _locked => _busy || (_results != null && !_canRetry);
 
   /// After a result only a refused branch can be picked again: every other
   /// row is already deleted or reported.
-  bool _frozen(_DeleteEntry e) => _busy || (_results != null && !e.needsForce);
+  bool _frozen(_DeleteEntry e) => _busy || (_results != null && !e.retry);
 
   bool _blocked(_DeleteEntry e) =>
       e.current ||
       e.inspectError != null ||
-      e.status?.isMainWorktree == true ||
-      e.status?.worktreeLocked == true;
+      e.status?.exists == false ||
+      e.server?.exists == false ||
+      e.worktree?.isMain == true ||
+      e.worktree?.locked == true ||
+      e.worktree?.hasSubmodules == true;
 
   /// A selected row that would only fail as configured does not count.
   bool _ready(_DeleteEntry e) {
-    if (e.remote) return true;
-    final state = e.status;
-    if (state == null || !state.exists) return false;
-    if (e.needsForce && !_forceBranch) return false;
-    return (state.merged || _forceBranch) &&
-        (state.worktreePath == null || e.removeWorktree);
+    final lost = e.lost;
+    if (e.sha == null || lost == null) return false;
+    return (lost == 0 || _forceBranch) &&
+        (e.worktree == null || e.removeWorktree);
   }
+
+  bool _losesCommits(_DeleteEntry e) => (e.lost ?? 0) > 0;
 
   String _status(_DeleteEntry e) {
     if (e.inspectError != null) return e.inspectError!;
     if (e.current) return 'Current branch — skipped';
-    if (e.status?.isMainWorktree == true) {
+    final worktree = e.worktree;
+    if (worktree?.isMain == true) {
       return 'Checked out in the main worktree — skipped';
     }
-    if (e.status?.worktreeLocked == true) return 'Locked worktree — skipped';
-    if (e.remote) return 'Remote branch on the server';
-    final state = e.status;
-    if (state == null) return 'Checking branch…';
-    if (!state.exists) return 'Branch no longer exists';
-    final details = <String>[
-      if (!state.merged || e.needsForce) 'Unmerged — force delete required',
-      if (state.worktreePath != null) 'Checked out in ${state.worktreePath}',
-      if (state.worktreeDirty)
+    if (worktree?.locked == true) return 'Locked worktree — skipped';
+    if (worktree?.hasSubmodules == true) {
+      return 'Worktree with submodules — skipped';
+    }
+    if (e.server?.exists == false) return 'Already deleted on the server';
+    if (e.status?.exists == false) return 'Branch no longer exists';
+    final lost = e.lost;
+    if (lost == null) return 'Checking branch…';
+    return [
+      if (e.remote) 'Remote branch on the server',
+      if (e.server?.verified == false) 'The server did not answer',
+      if (lost > 0)
+        '${commitCount(lost)} only here — force delete required'
+      else
+        'No commits are lost',
+      if (worktree != null) 'Checked out in ${worktree.path}',
+      if (worktree?.missing == true) 'Its folder is missing',
+      if (worktree?.dirty == true)
         'Uncommitted or untracked changes will be lost if removed',
-    ];
-    return details.isEmpty ? 'Merged branch' : details.join(' · ');
+      if (worktree != null && worktree.ignored.isNotEmpty)
+        'Ignored files deleted with it: ${shortList(worktree.ignored)}',
+    ].join(' · ');
   }
 
   @override
@@ -306,7 +293,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
             AppInteractiveSurface(
               onTap: _frozen(entry) || _blocked(entry)
                   ? null
-                  : () => setState(() => entry.selected = !entry.selected),
+                  : () => _toggle(() => entry.selected = !entry.selected),
               selected: entry.selected,
               semanticLabel: 'Delete ${entry.name}',
               padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 8),
@@ -335,13 +322,11 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
                 ],
               ),
             ),
-            if (entry.selected &&
-                entry.status?.worktreePath != null &&
-                !_blocked(entry))
+            if (entry.selected && entry.worktree != null && !_blocked(entry))
               AppInteractiveSurface(
                 onTap: _frozen(entry)
                     ? null
-                    : () => setState(
+                    : () => _toggle(
                         () => entry.removeWorktree = !entry.removeWorktree,
                       ),
                 selected: entry.removeWorktree,
@@ -365,9 +350,12 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
                 ),
               ),
           ],
-          if (_entries.any(
-            (e) => !e.remote && (e.status?.merged == false || e.needsForce),
-          ))
+          for (final remote in _tips.silentServers)
+            Text(
+              '$remote did not answer, so its branches do not count as copies.',
+              style: TextStyle(color: palette.accentErr, fontSize: 11.5),
+            ),
+          if (_entries.any(_losesCommits))
             AppInteractiveSurface(
               onTap: _locked
                   ? null
@@ -375,7 +363,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
                       () => _forceBranch = !_forceBranch,
                     ),
               selected: _forceBranch,
-              semanticLabel: 'Force delete unmerged branches',
+              semanticLabel: 'Delete commits that exist only here',
               padding: const EdgeInsets.symmetric(vertical: 8),
               child: (context, visual) => Row(
                 children: [
@@ -388,7 +376,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
                   ),
                   const SizedBox(width: 8),
                   Text(
-                    'Force delete unmerged branches',
+                    'Delete commits that exist only here',
                     style: TextStyle(color: visual.foreground, fontSize: 12),
                   ),
                 ],
@@ -426,7 +414,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
         ),
         // A refused branch keeps the action available: the force option above
         // is only an offer if the user can act on it.
-        if (_results == null || _entries.any((e) => e.needsForce))
+        if (_results == null || _canRetry)
           AppButton.danger(
             label: count == 1 ? 'Delete' : 'Delete $count branches',
             onPressed:
@@ -442,36 +430,43 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
 
   Future<void> _run() async {
     final selected = _entries.where((e) => e.selected).toList();
-    final unmerged = selected
-        .where((e) => !e.remote && (e.status?.merged == false || e.needsForce))
-        .toList();
-    if (_forceBranch && unmerged.isNotEmpty) {
-      final names = unmerged.map((e) => e.name).join(', ');
+    if (_forceBranch && selected.any(_losesCommits)) {
+      final int lost;
+      try {
+        lost = await ref
+            .read(branchDeletionFlowProvider)
+            .lostCommits(widget.repo, _tips, selected.map(_request));
+      } on Object catch (e) {
+        if (mounted) setState(() => _error = e.toString());
+        return;
+      }
+      if (!mounted) return;
+      final names = selected.where(_losesCommits).map((e) => e.name).join(', ');
       final confirmed = await ConfirmDialog.show(
         context,
-        title: unmerged.length == 1
+        title: selected.length == 1
             ? 'Force delete branch?'
             : 'Force delete branches?',
-        body: 'Unmerged commits on $names will be lost.',
+        body: '${commitCount(lost)} only on $names. $restorePointNote',
         confirmLabel: 'Force delete',
         dangerous: true,
       );
       if (!confirmed || !mounted) return;
     }
     final dirty = selected
-        .where((e) => e.removeWorktree && e.status?.worktreeDirty == true)
+        .where((e) => e.removeWorktree && e.worktree?.dirty == true)
         .toList();
     var forceWorktree = false;
     if (dirty.isNotEmpty) {
       final paths = dirty
-          .map((e) => '${e.name}: ${e.status!.worktreePath}')
+          .map((e) => '${e.name}: ${e.worktree!.path}')
           .join('\n');
       forceWorktree = await ConfirmDialog.show(
         context,
         title: 'Force remove dirty worktree?',
         body:
             'Uncommitted changes and untracked files will be lost in:\n'
-            '$paths',
+            '$paths\n$restorePointNote',
         confirmLabel: 'Force remove',
         dangerous: true,
       );
@@ -488,13 +483,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
     });
     final requests = [
       for (final entry in selected)
-        BranchDeleteRequest(
-          entry.name,
-          remote: entry.remote,
-          forceBranch: _forceBranch,
-          removeWorktree: entry.removeWorktree,
-          forceWorktree: forceWorktree && entry.status?.worktreeDirty == true,
-        ),
+        _request(entry, forceWorktree: forceWorktree),
     ];
     final run = await ref
         .read(gitActionsControllerProvider)
@@ -518,11 +507,11 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
     for (final entry in _entries) {
       final result = results.where((r) => r.name == entry.name).firstOrNull;
       if (result == null) continue;
-      // Only a branch git refused stays selected: the retry is the force
-      // delete, not a second attempt at everything.
+      // Only what was left alone stays selected: the retry is not a second
+      // attempt at everything.
       entry
-        ..needsForce = result.needsForce
-        ..selected = result.needsForce;
+        ..retry = result.needsForce || result.changed
+        ..selected = entry.retry;
     }
     setState(() {
       _busy = false;
@@ -531,8 +520,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
       if (run.status == ActionRunStatus.skipped) {
         _error = 'A deletion is already running.';
       }
-      // What the refused rows say must match what git now sees: the worktree
-      // of a refused branch is already gone.
+      // What the refused rows say must match what git now sees.
       if (_canRetry) _loading = true;
     });
     if (_canRetry) unawaited(_load());

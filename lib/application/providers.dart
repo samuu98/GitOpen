@@ -8,12 +8,14 @@ import 'package:gitopen/application/auth/auth_profile_store.dart';
 import 'package:gitopen/application/auth/auth_resolver.dart';
 import 'package:gitopen/application/auth/credential_tester.dart';
 import 'package:gitopen/application/auth/device_flow_controller.dart';
+import 'package:gitopen/application/auth/remote_auth.dart';
 import 'package:gitopen/application/git/branch_deletion_flow.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_dir_probe.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
+import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/git/stash_safety_operations.dart';
 import 'package:gitopen/application/git_lfs/git_lfs_models.dart';
 import 'package:gitopen/application/git_lfs/git_lfs_operations.dart';
@@ -51,6 +53,7 @@ import 'package:gitopen/infrastructure/git/git_cli_branch_deletion_inspector.dar
 import 'package:gitopen/infrastructure/git/git_cli_commit_template_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_file_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_read_operations.dart';
+import 'package:gitopen/infrastructure/git/git_cli_restore_points.dart';
 import 'package:gitopen/infrastructure/git/git_cli_stash_safety_operations.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
 import 'package:gitopen/infrastructure/git/git_identity_service.dart';
@@ -91,9 +94,18 @@ final branchDeletionFlowProvider = Provider<BranchDeletionFlow>((ref) {
   return BranchDeletionFlow(
     inspector: GitCliBranchDeletionInspector(
       runner: ref.watch(gitProcessRunnerProvider),
+      auth: (repo, remote) async => (await ref
+              .read(authResolverProvider)
+              .resolve(RemoteRequest(repo, remote: remote)))
+          .spec,
     ),
     write: ref.watch(gitWriteOperationsProvider),
+    restorePoints: ref.watch(restorePointsProvider),
   );
+});
+
+final restorePointsProvider = Provider<RestorePoints>((ref) {
+  return GitCliRestorePoints(runner: ref.watch(gitProcessRunnerProvider));
 });
 
 final stashSafetyOperationsProvider = Provider<StashSafetyOperations>((ref) {
@@ -244,6 +256,7 @@ final gitErrorTextProvider = Provider<String Function(Object error)>(
 final gitActionsServiceProvider = Provider<GitActionsService>((ref) {
   return GitActionsService(
     write: ref.watch(gitWriteOperationsProvider),
+    restorePoints: ref.watch(restorePointsProvider),
     resolveProfile: (request) =>
         ref.read(authResolverProvider).resolve(request),
     errorText: ref.watch(gitErrorTextProvider),

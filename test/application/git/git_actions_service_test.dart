@@ -14,6 +14,8 @@ import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 
+import '../../_helpers/restore_points.dart';
+
 const _chosen = AuthProfile(
   id: 'chosen',
   host: 'github.com',
@@ -78,6 +80,7 @@ class _FakeWrite implements GitWriteOperations {
   Stream<GitProgress> deleteRemoteBranch(
     RepoLocation r,
     String remoteRef, {
+    required String sha,
     AuthSpec? auth,
   }) {
     lastDeleteRemoteRef = remoteRef;
@@ -147,6 +150,7 @@ void main() {
   }) {
     return GitActionsService(
       write: write,
+      restorePoints: FakeRestorePoints(),
       resolveProfile: (_) async =>
           RemoteAuth({url: null}),
       errorText: (e) => e.toString(),
@@ -178,6 +182,7 @@ void main() {
     final allowResolve = Completer<RemoteAuth?>();
     final svc = GitActionsService(
       write: write,
+      restorePoints: FakeRestorePoints(),
       resolveProfile: (_) {
         resolveEntered.complete();
         return allowResolve.future;
@@ -208,6 +213,7 @@ void main() {
     final progress = _FakeProgress();
     final result = await GitActionsService(
       write: _FakeWrite([_ok]),
+      restorePoints: FakeRestorePoints(),
       resolveProfile: (_) async => throw StateError('store unavailable'),
       errorText: (e) => e.toString(),
     ).fetch(repo, prompt: _FakePrompt(null), progress: progress);
@@ -290,6 +296,7 @@ void main() {
     final result = await service(write).deleteRemoteBranch(
       repo,
       'origin/feature',
+      sha: 'abcd1234',
       prompt: _FakePrompt(null),
       progress: _FakeProgress(),
     );
@@ -305,6 +312,7 @@ void main() {
     final result = await service(write).deleteRemoteBranch(
       repo,
       'origin/feature',
+      sha: 'abcd1234',
       prompt: prompt,
       progress: _FakeProgress(),
     );

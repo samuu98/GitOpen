@@ -20,12 +20,18 @@ class BranchDeletionTargets {
 
 const _remotePrefix = 'refs/remotes/';
 
+/// Whether the tracking ref [remote] and the local branch [local] have the same
+/// name: a branch that only tracks another one is not its server side.
+bool _sameName(String remote, String local) =>
+    remote.startsWith(_remotePrefix) &&
+    remote.split('/').skip(3).join('/') == local;
+
 /// Maps the right-clicked [clicked] branch (plus the full [all] branch list)
 /// to its local and remote deletion targets.
 BranchDeletionTargets branchDeletionTargets(Branch clicked, List<Branch> all) {
   if (!clicked.isRemote) {
     final up = clicked.upstreamFullName;
-    final remoteRef = (up != null && up.startsWith(_remotePrefix))
+    final remoteRef = up != null && _sameName(up, clicked.name)
         ? up.substring(_remotePrefix.length)
         : null;
     return BranchDeletionTargets(
@@ -37,7 +43,9 @@ BranchDeletionTargets branchDeletionTargets(Branch clicked, List<Branch> all) {
   // Clicked a remote branch: find the local branch tracking it.
   Branch? trackingLocal;
   for (final b in all) {
-    if (!b.isRemote && b.upstreamFullName == clicked.fullName) {
+    if (!b.isRemote &&
+        b.upstreamFullName == clicked.fullName &&
+        _sameName(clicked.fullName, b.name)) {
       trackingLocal = b;
       break;
     }
@@ -48,8 +56,3 @@ BranchDeletionTargets branchDeletionTargets(Branch clicked, List<Branch> all) {
     localIsCurrent: trackingLocal?.isCurrent ?? false,
   );
 }
-
-/// True when [stderr] is git refusing `branch -d` because the branch has
-/// commits not reachable from its upstream/HEAD.
-bool isNotFullyMergedError(String stderr) =>
-    stderr.toLowerCase().contains('not fully merged');

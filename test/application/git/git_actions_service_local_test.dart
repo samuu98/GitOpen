@@ -4,8 +4,11 @@ import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+
+import '../../_helpers/restore_points.dart';
 
 /// Fake write op for the local (non-streaming) actions: returns canned
 /// GitResults so the mapping to [ActionResult] can be asserted without git.
@@ -88,7 +91,7 @@ class _FakeWrite implements GitWriteOperations {
   }) async => voidResult;
 
   @override
-  Future<GitResult<void>> stashPop(RepoLocation r, int index) async =>
+  Future<GitResult<void>> stashPop(RepoLocation r, Stash stash) async =>
       voidResult;
 
   @override
@@ -142,6 +145,7 @@ void main() {
 
   GitActionsService service(_FakeWrite write) => GitActionsService(
     write: write,
+    restorePoints: FakeRestorePoints(),
     resolveProfile: (_) async => null,
     errorText: (e) => e.toString(),
   );
@@ -260,7 +264,15 @@ void main() {
         'clash',
         'clash',
       );
-    final r = await service(write).stashPop(repo, 0);
+    final r = await service(write).stashPop(
+      repo,
+      Stash(
+        index: 0,
+        sha: CommitSha('abcd1234'),
+        message: 'wip',
+        createdAt: DateTime(2026),
+      ),
+    );
     expect(r.outcome, ActionOutcome.failed);
     expect(r.message, contains('Stash pop failed'));
   });

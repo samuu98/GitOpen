@@ -22,6 +22,7 @@ import 'package:gitopen/ui/working_copy/state_badge.dart';
 import 'package:gitopen/ui/working_copy/working_copy_providers.dart';
 
 import '../../_helpers/operations.dart';
+import '../../_helpers/restore_points.dart';
 
 class _FakeWrite implements GitWriteOperations {
   final staged = <String>[];
@@ -155,7 +156,10 @@ final _wholeTwoHunks = FileDiff(
 );
 
 Widget _host(_FakeWrite write, {required bool isStaged}) => ProviderScope(
-  overrides: [gitWriteOperationsProvider.overrideWithValue(write)],
+  overrides: [
+    gitWriteOperationsProvider.overrideWithValue(write),
+    restorePointsProvider.overrideWithValue(FakeRestorePoints()),
+  ],
   child: MaterialApp(
     theme: ThemeData(extensions: [AppPalette.dark()]),
     home: Scaffold(
@@ -178,6 +182,7 @@ void main() {
       ProviderScope(
         overrides: [
           gitWriteOperationsProvider.overrideWithValue(write),
+          restorePointsProvider.overrideWithValue(FakeRestorePoints()),
           workingCopyPatchReaderProvider.overrideWithValue(
             (_, _, {required staged}) async => _wholeTwoHunks,
           ),
@@ -218,7 +223,10 @@ void main() {
     );
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [gitWriteOperationsProvider.overrideWithValue(write)],
+        overrides: [
+          gitWriteOperationsProvider.overrideWithValue(write),
+          restorePointsProvider.overrideWithValue(FakeRestorePoints()),
+        ],
         child: MaterialApp(
           theme: ThemeData(extensions: [AppPalette.dark()]),
           home: Scaffold(
@@ -245,6 +253,7 @@ void main() {
         ProviderScope(
           overrides: [
             gitWriteOperationsProvider.overrideWithValue(write),
+            restorePointsProvider.overrideWithValue(FakeRestorePoints()),
             repoStatusProvider(repo).overrideWith((ref) {
               loads++;
               if (loads > 1) return refreshed.future;
@@ -299,6 +308,7 @@ void main() {
       ProviderScope(
         overrides: [
           gitWriteOperationsProvider.overrideWithValue(write),
+          restorePointsProvider.overrideWithValue(FakeRestorePoints()),
           workingCopyPatchReaderProvider.overrideWithValue(
             (_, _, {required staged}) async => _wholeTwoHunks,
           ),
@@ -358,6 +368,7 @@ void main() {
         ProviderScope(
           overrides: [
             gitWriteOperationsProvider.overrideWithValue(write),
+            restorePointsProvider.overrideWithValue(FakeRestorePoints()),
             operationsProvider.overrideWith(
               (ref) => OperationsNotifier(InMemoryActivityLog()),
             ),
@@ -457,6 +468,7 @@ void main() {
           ProviderScope(
             overrides: [
               gitWriteOperationsProvider.overrideWithValue(write),
+              restorePointsProvider.overrideWithValue(FakeRestorePoints()),
               unstagedFileDiffProvider(
                 (repo, diff.path),
               ).overrideWith((ref) async => diff),
@@ -493,6 +505,7 @@ void main() {
         ProviderScope(
           overrides: [
             gitWriteOperationsProvider.overrideWithValue(write),
+            restorePointsProvider.overrideWithValue(FakeRestorePoints()),
             stagedFileDiffProvider(
               (repo, 'file.txt'),
             ).overrideWith((_) async => _twoHunks),
@@ -538,6 +551,7 @@ void main() {
         ProviderScope(
           overrides: [
             gitWriteOperationsProvider.overrideWithValue(write),
+            restorePointsProvider.overrideWithValue(FakeRestorePoints()),
             workingCopyPatchReaderProvider.overrideWithValue(
               (_, _, {required staged}) async => _wholeTwoHunks,
             ),
@@ -645,6 +659,7 @@ void main() {
       ProviderScope(
         overrides: [
           gitWriteOperationsProvider.overrideWithValue(write),
+          restorePointsProvider.overrideWithValue(FakeRestorePoints()),
           workingCopyPatchReaderProvider.overrideWithValue(
             (_, _, {required staged}) async => _stagedDiff,
           ),
@@ -689,6 +704,7 @@ void main() {
       ProviderScope(
         overrides: [
           gitWriteOperationsProvider.overrideWithValue(write),
+          restorePointsProvider.overrideWithValue(FakeRestorePoints()),
           unstagedFileDiffProvider(
             (repo, 'lib/app.dart'),
           ).overrideWith((ref) async => _stagedDiff),

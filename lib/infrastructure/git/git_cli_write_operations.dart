@@ -5,6 +5,7 @@ import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_cli_bisect.dart';
 import 'package:gitopen/infrastructure/git/git_cli_partial_stash_writer.dart';
@@ -162,6 +163,14 @@ final class GitCliWriteOperations implements GitWriteOperations {
   }) => _refs.deleteBranch(r, name, force: force, remote: remote);
 
   @override
+  Future<GitResult<void>> deleteBranchAt(
+    RepoLocation r,
+    String name,
+    String sha, {
+    String? worktree,
+  }) => _refs.deleteBranchAt(r, name, sha, worktree: worktree);
+
+  @override
   Future<GitResult<void>> renameBranch(
     RepoLocation r,
     String oldName,
@@ -238,16 +247,16 @@ final class GitCliWriteOperations implements GitWriteOperations {
   );
 
   @override
-  Future<GitResult<void>> stashPop(RepoLocation r, int index) =>
-      _refs.stashPop(r, index);
+  Future<GitResult<void>> stashPop(RepoLocation r, Stash stash) =>
+      _refs.stashPop(r, stash);
 
   @override
-  Future<GitResult<void>> stashApply(RepoLocation r, int index) =>
-      _refs.stashApply(r, index);
+  Future<GitResult<void>> stashApply(RepoLocation r, Stash stash) =>
+      _refs.stashApply(r, stash);
 
   @override
-  Future<GitResult<void>> stashDrop(RepoLocation r, int index) =>
-      _refs.stashDrop(r, index);
+  Future<GitResult<void>> stashDrop(RepoLocation r, Stash stash) =>
+      _refs.stashDrop(r, stash);
 
   @override
   Future<GitResult<void>> reset(RepoLocation r, CommitSha to, ResetMode mode) =>
@@ -399,6 +408,15 @@ final class GitCliWriteOperations implements GitWriteOperations {
   Stream<GitProgress> deleteRemoteBranch(
     RepoLocation r,
     String remoteRef, {
+    required String sha,
     AuthSpec? auth,
-  }) => _sync.deleteRemoteBranch(r, remoteRef, auth: auth);
+  }) => _sync.deleteRemoteBranch(r, remoteRef, sha: sha, auth: auth);
+
+  @override
+  Stream<GitProgress> restoreRemoteBranch(
+    RepoLocation r,
+    String remoteRef, {
+    required String sha,
+    AuthSpec? auth,
+  }) => _sync.restoreRemoteBranch(r, remoteRef, sha: sha, auth: auth);
 }

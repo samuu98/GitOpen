@@ -4,6 +4,7 @@ import 'package:gitopen/application/git/git_progress.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 
 enum PullStrategy { ffOnly, merge, rebase }
@@ -137,6 +138,15 @@ abstract interface class GitWriteOperations {
     bool force = false,
     bool remote = false,
   });
+
+  /// Deletes the local branch [name] only while it is at [sha]. When it is
+  /// checked out in [worktree], that one is left detached at [sha].
+  Future<GitResult<void>> deleteBranchAt(
+    RepoLocation r,
+    String name,
+    String sha, {
+    String? worktree,
+  });
   Future<GitResult<void>> renameBranch(
     RepoLocation r,
     String oldName,
@@ -199,10 +209,20 @@ abstract interface class GitWriteOperations {
   });
 
   /// `git push <remote> --delete <branch>` — deletes [remoteRef]
-  /// (`<remote>/<branch>`) on the server, with progress + auth.
+  /// (`<remote>/<branch>`) on the server while it is at [sha], with progress +
+  /// auth.
   Stream<GitProgress> deleteRemoteBranch(
     RepoLocation r,
     String remoteRef, {
+    required String sha,
+    AuthSpec? auth,
+  });
+
+  /// Creates [remoteRef] on the server again at [sha], unless it is there.
+  Stream<GitProgress> restoreRemoteBranch(
+    RepoLocation r,
+    String remoteRef, {
+    required String sha,
     AuthSpec? auth,
   });
 
@@ -219,9 +239,13 @@ abstract interface class GitWriteOperations {
     String message, {
     List<String>? worktreePatches,
   });
-  Future<GitResult<void>> stashPop(RepoLocation r, int index);
-  Future<GitResult<void>> stashApply(RepoLocation r, int index);
-  Future<GitResult<void>> stashDrop(RepoLocation r, int index);
+
+  /// Applies [stash], then drops it; it stays when it does not apply cleanly.
+  Future<GitResult<void>> stashPop(RepoLocation r, Stash stash);
+  Future<GitResult<void>> stashApply(RepoLocation r, Stash stash);
+
+  /// Drops exactly [stash], or refuses when it is not in the list any more.
+  Future<GitResult<void>> stashDrop(RepoLocation r, Stash stash);
 
   Future<GitResult<MergeOutcome>> merge(
     RepoLocation r,

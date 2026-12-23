@@ -11,6 +11,7 @@ import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 class RemoveWorktreeDialog extends ConsumerStatefulWidget {
@@ -43,17 +44,31 @@ class _RemoveWorktreeState extends ConsumerState<RemoveWorktreeDialog> {
   bool _busy = false;
   bool _deleteBranch = false;
   bool _forceBranch = false;
-  BranchDeleteStatus? _branchStatus;
   String? _error;
+  RepositoryTips _tips = const RepositoryTips();
 
-  /// Set when the worktree went but git refused its branch: what is left to do
-  /// is the force delete of that branch alone.
-  String? _refusedBranch;
+  /// Commits lost with the worktree, and with its branch when it goes too.
+  int _lost = 0;
 
-  /// Set when the last run ended on a branch only `branch -D` deletes.
-  bool _needsForce = false;
-
-  bool get _branchUnmerged => _branchStatus?.merged == false || _needsForce;
+  BranchDeleteRequest _request(
+    WorktreeDeleteStatus status, {
+    bool force = false,
+  }) => _deleteBranch
+      ? BranchDeleteRequest(
+          status.branch!,
+          sha: status.headSha,
+          worktree: status,
+          removeWorktree: true,
+          lostCommits: _lost,
+          forceBranch: _forceBranch,
+          forceWorktree: force,
+        )
+      : BranchDeleteRequest.worktree(
+          status,
+          lostCommits: _lost,
+          forceBranch: _forceBranch,
+          forceWorktree: force,
+        );
 
   @override
   void initState() {
@@ -63,23 +78,41 @@ class _RemoveWorktreeState extends ConsumerState<RemoveWorktreeDialog> {
 
   Future<void> _load() async {
     try {
-      final status = await ref
-          .read(branchDeletionFlowProvider)
-          .inspectWorktree(widget.repo, widget.worktree.path);
-      BranchDeleteStatus? branchStatus;
-      if (status?.branch case final branch?) {
-        branchStatus = await ref
-            .read(branchDeletionFlowProvider)
-            .inspect(widget.repo, branch);
-      }
-      if (mounted) {
-        setState(() {
-          _status = status;
-          _branchStatus = branchStatus;
-        });
-      }
+      final flow = ref.read(branchDeletionFlowProvider);
+      final status = await flow.inspector.inspectWorktree(
+        widget.repo,
+        widget.worktree.path,
+      );
+      if (status == null) throw StateError('Worktree no longer exists.');
+      _tips = await flow.inspector.readTips(widget.repo);
+      _status = status;
+      await _count();
     } on Object catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      _error = e is StateError ? e.message : e.toString();
+    }
+    if (mounted) setState(() => _loading = false);
+  }
+
+  Future<void> _count() async {
+    final status = _status;
+    if (status == null) return;
+    _lost = await ref.read(branchDeletionFlowProvider).lostCommits(
+      widget.repo,
+      _tips,
+      [_request(status)],
+    );
+  }
+
+  Future<void> _toggleBranch() async {
+    setState(() {
+      _deleteBranch = !_deleteBranch;
+      _loading = true;
+    });
+    try {
+      await _count();
+    } on Object catch (e) {
+      _error = e.toString();
+      _status = null;
     }
     if (mounted) setState(() => _loading = false);
   }
@@ -113,22 +146,43 @@ class _RemoveWorktreeState extends ConsumerState<RemoveWorktreeDialog> {
               style: TextStyle(color: palette.accentErr),
             ),
           ],
-          if (status?.locked == true || status?.isMain == true) ...[
+          if (status?.missing == true) ...[
             const SizedBox(height: 10),
             Text(
-              status!.isMain
-                  ? 'The main worktree cannot be removed.'
-                  : 'This worktree is locked and cannot be removed.',
+              'Its folder is missing: only the record of it is removed.',
+              style: TextStyle(color: palette.fg1),
+            ),
+          ],
+          if (status != null && status.ignored.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(
+              'Ignored files deleted with it: ${shortList(status.ignored)}',
               style: TextStyle(color: palette.accentErr),
             ),
           ],
-          if (widget.worktree.branch != null)
+          if (_lost > 0) ...[
+            const SizedBox(height: 10),
+            Text(
+              '${commitCount(_lost)} only here.',
+              style: TextStyle(color: palette.accentErr),
+            ),
+            for (final remote in _tips.silentServers)
+              Text(
+                '$remote did not answer, so its branches do not count as '
+                'copies.',
+                style: TextStyle(color: palette.accentErr, fontSize: 11.5),
+              ),
+          ],
+          if (status != null && _refusal(status) != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              _refusal(status)!,
+              style: TextStyle(color: palette.accentErr),
+            ),
+          ],
+          if (status?.branch != null)
             AppInteractiveSurface(
-              onTap: _busy || _refusedBranch != null
-                  ? null
-                  : () => setState(
-                      () => _deleteBranch = !_deleteBranch,
-                    ),
+              onTap: _busy || _loading ? null : _toggleBranch,
               selected: _deleteBranch,
               semanticLabel: 'Also delete the branch',
               padding: const EdgeInsets.symmetric(vertical: 10),
@@ -149,7 +203,7 @@ class _RemoveWorktreeState extends ConsumerState<RemoveWorktreeDialog> {
                 ],
               ),
             ),
-          if (_deleteBranch && _branchUnmerged)
+          if (_lost > 0)
             AppInteractiveSurface(
               onTap: _busy
                   ? null
@@ -157,7 +211,7 @@ class _RemoveWorktreeState extends ConsumerState<RemoveWorktreeDialog> {
                       () => _forceBranch = !_forceBranch,
                     ),
               selected: _forceBranch,
-              semanticLabel: 'Force delete unmerged branch',
+              semanticLabel: 'Delete commits that exist only here',
               padding: const EdgeInsets.symmetric(vertical: 8),
               child: (context, visual) => Row(
                 children: [
@@ -173,7 +227,7 @@ class _RemoveWorktreeState extends ConsumerState<RemoveWorktreeDialog> {
                   // edge at this width.
                   Expanded(
                     child: Text(
-                      'Force delete unmerged branch',
+                      'Delete commits that exist only here',
                       style: TextStyle(color: visual.foreground),
                     ),
                   ),
@@ -191,13 +245,13 @@ class _RemoveWorktreeState extends ConsumerState<RemoveWorktreeDialog> {
           autofocus: true,
         ),
         AppButton.danger(
-          label: _refusedBranch == null ? 'Remove worktree' : 'Delete branch',
+          label: 'Remove worktree',
           onPressed:
               _busy ||
                   _loading ||
                   status == null ||
-                  status.isMain ||
-                  status.locked
+                  _refusal(status) != null ||
+                  (_lost > 0 && !_forceBranch)
               ? null
               : _remove,
         ),
@@ -205,26 +259,36 @@ class _RemoveWorktreeState extends ConsumerState<RemoveWorktreeDialog> {
     );
   }
 
+  String? _refusal(WorktreeDeleteStatus status) => status.isMain
+      ? 'The main worktree cannot be removed.'
+      : status.locked
+      ? 'This worktree is locked and cannot be removed.'
+      : status.hasSubmodules
+      ? 'This worktree has submodules, whose contents would be lost.'
+      : null;
+
   Future<void> _remove() async {
     final status = _status!;
-    if (_deleteBranch && _forceBranch && _branchUnmerged) {
+    if (_lost > 0) {
       final confirmed = await ConfirmDialog.show(
         context,
-        title: 'Force delete branch?',
-        body: 'Unmerged commits on "${status.branch}" will be lost.',
-        confirmLabel: 'Force delete',
+        title: _deleteBranch
+            ? 'Force delete branch?'
+            : 'Remove worktree with its commits?',
+        body: '${commitCount(_lost)} only here. $restorePointNote',
+        confirmLabel: _deleteBranch ? 'Force delete' : 'Remove',
         dangerous: true,
       );
       if (!confirmed || !mounted) return;
     }
     var force = false;
-    if (status.dirty && _refusedBranch == null) {
+    if (status.dirty) {
       force = await ConfirmDialog.show(
         context,
         title: 'Force remove dirty worktree?',
         body:
             'Uncommitted changes and untracked files in '
-            '"${status.path}" will be lost.',
+            '"${status.path}" will be lost. $restorePointNote',
         confirmLabel: 'Force remove',
         dangerous: true,
       );
@@ -234,23 +298,13 @@ class _RemoveWorktreeState extends ConsumerState<RemoveWorktreeDialog> {
       _busy = true;
       _error = null;
     });
-    final controller = ref.read(gitActionsControllerProvider);
-    final ActionRun<BranchDeleteResult> run;
-    if (_refusedBranch case final branch?) {
-      // The worktree is already gone; the refused branch is all that is left.
-      final batch = await controller.deleteBranches(context, widget.repo, [
-        BranchDeleteRequest(branch, forceBranch: _forceBranch),
-      ]);
-      run = ActionRun(batch.status, value: batch.value?.firstOrNull);
-    } else {
-      run = await controller.removeWorktreeWithBranch(
-        widget.repo,
-        widget.worktree.path,
-        force: force,
-        deleteBranch: _deleteBranch,
-        forceBranch: _forceBranch,
-      );
-    }
+    final run = await ref
+        .read(gitActionsControllerProvider)
+        .removeWorktreeWithBranch(
+          context,
+          widget.repo,
+          _request(status, force: force),
+        );
     if (!mounted) return;
     final result = run.value;
     // A refresh failure is the runner's toast: git did the work, so the dialog
@@ -261,19 +315,16 @@ class _RemoveWorktreeState extends ConsumerState<RemoveWorktreeDialog> {
       Navigator.pop(context);
       return;
     }
-    final needsForce = result?.needsForce ?? false;
     setState(() {
       _busy = false;
-      _needsForce = needsForce;
-      // Only a refusal after the removal leaves the branch as all there is to
-      // do; one before it keeps this a worktree removal.
-      if (result != null && result.worktreeRemoved) {
-        _refusedBranch = result.name;
-      }
-      _error = _refusedBranch != null && needsForce
-          ? 'The worktree was removed, but branch "$_refusedBranch" is not '
-                'fully merged and was kept. Enable force delete.'
-          : result?.error ?? 'Removal could not complete.';
+      _loading = true;
+      _forceBranch = false;
+      _deleteBranch = false;
+      _error = result?.error ?? 'Removal could not complete.';
     });
+    // What is shown must match what git now sees before another attempt.
+    final error = _error;
+    await _load();
+    if (mounted) setState(() => _error = error);
   }
 }

@@ -11,6 +11,8 @@ import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 
+import '../../_helpers/restore_points.dart';
+
 final class _FakeWrite implements GitWriteOperations {
   final calls = <String>[];
   bool failFetch = false;
@@ -79,6 +81,7 @@ void main() {
 
   GitActionsService service(_FakeWrite write) => GitActionsService(
     write: write,
+    restorePoints: FakeRestorePoints(),
     resolveProfile: (_) async => null,
     errorText: (e) => e.toString(),
   );

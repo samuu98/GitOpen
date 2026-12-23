@@ -6,6 +6,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -83,10 +84,10 @@ class StashRow extends ConsumerWidget {
 
     switch (selected) {
       case 'apply':
-        await actions.stashApply(context, repo, stash.index);
+        await actions.stashApply(context, repo, stash);
 
       case 'pop':
-        await actions.stashPop(context, repo, stash.index);
+        await actions.stashPop(context, repo, stash);
 
       case 'drop':
         if (!context.mounted) return;
@@ -94,13 +95,13 @@ class StashRow extends ConsumerWidget {
           context,
           title: 'Drop stash?',
           body:
-              '"stash@{${stash.index}}" will be dropped. This cannot be '
-              'undone.',
+              '"stash@{${stash.index}}: ${stash.message}" will be dropped. '
+              '$restorePointNote',
           confirmLabel: 'Drop',
           dangerous: true,
         );
         if (!confirmed || !context.mounted) return;
-        await actions.stashDrop(repo, stash.index);
+        await actions.stashDrop(repo, stash);
     }
   }
 }

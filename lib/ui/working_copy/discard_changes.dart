@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/git/git_result.dart';
+import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
+import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 
 /// Discards working-tree changes for the supplied entries.
@@ -37,17 +39,25 @@ Future<bool> discardEntries(
         scopes: const {RefreshScope.status, RefreshScope.workingCopy},
         label: 'Discard',
         failed: (result) => result is GitFailure<void>,
-        action: () async {
-          if (tracked.isNotEmpty) {
-            final result = await write.discardChanges(repo, tracked);
-            if (result is GitFailure<void>) return result;
-          }
-          if (untracked.isNotEmpty) {
-            final result = await write.cleanUntracked(repo, untracked);
-            if (result is GitFailure<void>) return result;
-          }
-          return const GitSuccess<void>(null);
-        },
+        action: () => ref.read(restorePointsProvider).protect(
+          repo,
+          entries.length == 1
+              ? 'Discard ${entries.single.path}'
+              : 'Discard ${entries.length} files',
+          RestoreWriteSet.files([...tracked, ...untracked]),
+          () async {
+            if (tracked.isNotEmpty) {
+              final result = await write.discardChanges(repo, tracked);
+              if (result is GitFailure<void>) return result;
+            }
+            if (untracked.isNotEmpty) {
+              final result = await write.cleanUntracked(repo, untracked);
+              if (result is GitFailure<void>) return result;
+            }
+            return const GitSuccess<void>(null);
+          },
+          confirmUncovered: (files) => confirmUncoveredFiles(context, files),
+        ),
       );
   if (run.value case final GitFailure<void> failure) {
     ref
@@ -86,7 +96,7 @@ Future<void> confirmAndDiscardAll(
   final confirmed = await ConfirmDialog.show(
     context,
     title: 'Discard all unstaged changes?',
-    body: 'This will ${parts.join(' and ')}. This cannot be undone.',
+    body: 'This will ${parts.join(' and ')}. $restorePointNote',
     confirmLabel: 'Discard all',
     dangerous: true,
   );

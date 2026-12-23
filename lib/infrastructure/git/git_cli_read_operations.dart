@@ -156,8 +156,8 @@ final class GitCliReadOperations implements GitReadOperations {
       _guard(() => _refs.getStashes(repo));
 
   @override
-  Future<DiffResult> getStashDiff(RepoLocation repo, int index) =>
-      _guard(() async => capDiffResult(await _files.getStashDiff(repo, index)));
+  Future<DiffResult> getStashDiff(RepoLocation repo, CommitSha stash) =>
+      _guard(() async => capDiffResult(await _files.getStashDiff(repo, stash)));
 
   @override
   Future<List<ReflogEntry>> getReflog(RepoLocation repo, {int limit = 100}) =>

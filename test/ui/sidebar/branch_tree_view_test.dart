@@ -18,6 +18,8 @@ import 'package:gitopen/ui/sidebar/branch_tree_view.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
+import '../../_helpers/restore_points.dart';
+
 const _local = Branch(
   name: 'develop',
   fullName: 'refs/heads/develop',
@@ -55,10 +57,10 @@ final class _FakeSettingsStore implements SettingsStore {
   Future<void> put(String key, dynamic value) async {}
 }
 
-class _Inspector implements BranchDeletionInspector {
+class _Inspector with NoServers {
   @override
   Future<BranchDeleteStatus> inspect(RepoLocation repo, String name) async =>
-      const BranchDeleteStatus(exists: true, merged: true);
+      const BranchDeleteStatus(exists: true, sha: 'tip');
 
   @override
   Future<WorktreeDeleteStatus?> inspectWorktree(
@@ -76,7 +78,11 @@ Widget _host(List<Branch> branches) => ProviderScope(
   overrides: [
     branchesProvider(_repo).overrideWith((ref) async => branches),
     branchDeletionFlowProvider.overrideWithValue(
-      BranchDeletionFlow(inspector: _Inspector(), write: _Write()),
+      BranchDeletionFlow(
+        inspector: _Inspector(),
+        write: _Write(),
+        restorePoints: FakeRestorePoints(),
+      ),
     ),
     // The ahead/behind badge watches this; stub it so the widget test does
     // not spawn a real `git for-each-ref` (which hangs FakeAsync).
