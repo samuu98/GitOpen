@@ -400,6 +400,9 @@ final class GitCliSequencerWriter {
 
       final args = [
         ...stage.config,
+        // `--no-update-refs` needs git 2.38, which brought this setting.
+        '-c',
+        'rebase.updateRefs=false',
         'rebase',
         '-i',
         // None of the user's settings may add, drop or move a commit, or
@@ -407,7 +410,6 @@ final class GitCliSequencerWriter {
         '--no-fork-point',
         '--no-autosquash',
         '--no-autostash',
-        '--no-update-refs',
         '--no-rebase-merges',
         '--reapply-cherry-picks',
         '--keep-empty',

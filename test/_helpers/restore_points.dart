@@ -75,6 +75,9 @@ mixin NoServers implements BranchDeletionInspector {
   int get lost => 0;
 
   @override
+  Future<List<String>> remotes(RepoLocation repo) async => const ['origin'];
+
+  @override
   Future<RepositoryTips> readTips(RepoLocation repo) async =>
       const RepositoryTips();
 

@@ -47,10 +47,19 @@ class WorktreeDeleteStatus {
 
 /// Snapshot used for both the warning shown to the user and the final guard.
 class BranchDeleteStatus {
-  const BranchDeleteStatus({required this.exists, this.sha, this.worktree});
+  const BranchDeleteStatus({
+    required this.exists,
+    this.sha,
+    this.worktree,
+    this.inUse,
+  });
 
   final bool exists;
   final String? sha;
+
+  /// Why git still needs the branch although no worktree has it checked out,
+  /// such as `Being rebased in the main worktree`.
+  final String? inUse;
 
   /// The worktree the branch is checked out in.
   final WorktreeDeleteStatus? worktree;
@@ -96,6 +105,9 @@ class RepositoryTips {
 }
 
 abstract interface class BranchDeletionInspector {
+  /// Names of the configured remotes.
+  Future<List<String>> remotes(RepoLocation repo);
+
   Future<BranchDeleteStatus> inspect(RepoLocation repo, String branch);
   Future<WorktreeDeleteStatus?> inspectWorktree(
     RepoLocation repo,
@@ -332,6 +344,8 @@ class BranchDeletionFlow {
           worktree = state.worktree;
           if (!state.exists) {
             error = 'Branch no longer exists.';
+          } else if (state.inUse case final use?) {
+            error = '$use.';
           } else if (state.sha != r.sha) {
             changed.add(r.name);
           }
