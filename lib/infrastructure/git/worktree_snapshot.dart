@@ -5,6 +5,7 @@ import 'package:collection/collection.dart';
 import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
+import 'package:gitopen/infrastructure/git/junction.dart';
 import 'package:gitopen/infrastructure/git/restore_point_store.dart';
 import 'package:path/path.dart' as p;
 
@@ -39,7 +40,8 @@ abstract final class SavedFile {
   /// A folder: no file of its own.
   static const folder = 'folder';
 
-  /// Reached through a link to a folder, so not a path of this worktree.
+  /// Reached through a symbolic link to a folder, so not a path of this
+  /// worktree.
   static const behindLink = 'behind-link';
 
   /// A submodule, whose content is not saved.
@@ -54,6 +56,10 @@ abstract final class SavedFile {
 
   /// `link <target>`.
   static const link = 'link';
+
+  /// `junction <target>`: a folder of Windows whose content is elsewhere. Git
+  /// writes through it, so the paths behind it are saved as well.
+  static const junction = 'junction';
 
   /// `clean <mode> <blob>`: git writes it again from that index entry.
   static const clean = 'clean';
@@ -147,6 +153,7 @@ final class PathStatus {
     this.index, {
     this.submodule = false,
     this.file = false,
+    this.modified = false,
     this.untracked = false,
   });
 
@@ -157,6 +164,9 @@ final class PathStatus {
 
   /// A file or link in HEAD or in the index.
   final bool file;
+
+  /// What is on disk differs from the index.
+  final bool modified;
 
   /// On disk and not in the index. When [index] is `D`, the file is there
   /// again after its deletion was staged.
@@ -209,13 +219,13 @@ final class WorktreeSnapshotReader {
 
   /// Resolves the scopes of [writes] to the paths they stand for now.
   Future<WrittenPaths> resolve(String dir, RestoreWriteSet writes) async {
-    final target = writes.target == null
-        ? const <String, String>{}
-        : await _changedBy(dir, writes.target!);
+    final modes = [
+      if (writes.stash case final stash?) ...await _stashed(dir, stash),
+      if (writes.target case final target?) await _changedBy(dir, target),
+    ];
     final named = <String>{
       ...writes.paths,
-      if (writes.stash case final stash?) ...await _stashed(dir, stash),
-      ...target.keys,
+      for (final source in modes) ...source.keys,
     };
     final whole = [
       writes.index,
@@ -224,8 +234,20 @@ final class WorktreeSnapshotReader {
     final reported = whole || named.isNotEmpty
         ? await status(dir, whole ? null : named)
         : const <String, PathStatus>{};
+    bool isEntry(String path) =>
+        reported.containsKey(path) ||
+        modes.any((source) => source.containsKey(path));
+    final unknown = await _notInIndex(dir, {
+      for (final path in writes.paths)
+        if (!path.endsWith('/') &&
+            !isEntry(path) &&
+            gitType(p.join(dir, path)) == FileSystemEntityType.directory)
+          path,
+    });
     bool fileGoes(String path) =>
-        _isFileMode(target[path] ?? _noMode) || (reported[path]?.file ?? false);
+        modes.any((source) => _isFileMode(source[path] ?? _noMode)) ||
+        (reported[path]?.file ?? false) ||
+        unknown.contains(path);
     // A named folder, or a file that became one, stands for what is in it. Git
     // leaves the folder of a submodule alone.
     final expanded = <String>{};
@@ -233,14 +255,8 @@ final class WorktreeSnapshotReader {
       final bare = name.endsWith('/')
           ? name.substring(0, name.length - 1)
           : name;
-      final type = FileSystemEntity.typeSync(
-        p.join(dir, bare),
-        followLinks: false,
-      );
-      if (type == FileSystemEntityType.directory &&
-          (name.endsWith('/') ||
-              fileGoes(bare) ||
-              !target.containsKey(bare) && !reported.containsKey(bare))) {
+      if (gitType(p.join(dir, bare)) == FileSystemEntityType.directory &&
+          (name.endsWith('/') || fileGoes(bare) || !isEntry(bare))) {
         expanded.addAll(reported.keys.where((k) => k.startsWith('$bare/')));
       }
       if (!name.endsWith('/')) expanded.add(name);
@@ -262,9 +278,17 @@ final class WorktreeSnapshotReader {
       for (final MapEntry(key: path, value: status) in reported.entries)
         if (status.untracked && otherCase(dir, path, folded) != null) path,
     }.difference(files);
+    final lossless = {
+      if (writes.files != RestoreScope.everything)
+        for (final path in {...files, ...more})
+          if (path.endsWith('/') &&
+              !writes.paths.contains(path) &&
+              await _isCleanSubmodule(dir, path, reported))
+            path,
+    };
     return (
       index: paths(writes.index).where((path) => !path.endsWith('/')).toSet(),
-      files: {...files, ...more},
+      files: {...files, ...more}.difference(lossless),
       status: {
         for (final path in more) path: const PathStatus('?', untracked: true),
         ...reported,
@@ -272,30 +296,44 @@ final class WorktreeSnapshotReader {
     );
   }
 
+  /// Those of [folders], which are on disk, that no index entry is or is in:
+  /// a file an action names there has yet to be written.
+  Future<Set<String>> _notInIndex(String dir, Set<String> folders) async {
+    if (folders.isEmpty) return const {};
+    const args = ['--literal-pathspecs', 'ls-files', '-z'];
+    final entries = await _names(dir, [...args, ..._limit(args, folders)]);
+    return {
+      for (final folder in folders)
+        if (!entries.any((e) => e == folder || e.startsWith('$folder/')))
+          folder,
+    };
+  }
+
   /// Untracked files git removes to write [paths]: a file or link where one of
   /// their folders goes, and what a folder holds where [fileGoes]. The disk is
   /// asked, because git replaces what is there: it also knows ignored files and
-  /// names in another case.
+  /// names in another case. With them, the junctions on the way.
   Set<String> _inTheWay(
     String dir,
     Set<String> paths,
     bool Function(String path) fileGoes,
   ) {
     final known = <String, String?>{};
+    final junctions = <String>{};
     String? above(String path) {
       final parent = p.posix.dirname(path);
       if (parent == '.') return null;
       if (known.containsKey(parent)) return known[parent];
-      final type = FileSystemEntity.typeSync(
-        p.join(dir, parent),
-        followLinks: false,
-      );
+      if (above(parent) case final file?) return known[parent] = file;
+      final full = p.join(dir, parent);
+      final type = gitType(full);
+      if (type == FileSystemEntityType.directory && isJunction(full)) {
+        junctions.add(_nameOnDisk(dir, parent));
+      }
       return known[parent] =
-          above(parent) ??
-          (type == FileSystemEntityType.file ||
-                  type == FileSystemEntityType.link
-              ? _nameOnDisk(dir, parent)
-              : null);
+          type == FileSystemEntityType.file || type == FileSystemEntityType.link
+          ? _nameOnDisk(dir, parent)
+          : null;
     }
 
     return {
@@ -303,9 +341,9 @@ final class WorktreeSnapshotReader {
         if (above(path) case final file?)
           file
         else if (fileGoes(path) &&
-            FileSystemEntity.typeSync(p.join(dir, path), followLinks: false) ==
-                FileSystemEntityType.directory)
+            gitType(p.join(dir, path)) == FileSystemEntityType.directory)
           ..._filesIn(dir, _nameOnDisk(dir, path)),
+      ...junctions,
     };
   }
 
@@ -331,18 +369,31 @@ final class WorktreeSnapshotReader {
   }
 
   /// Files and links in [folder]; a repository in it stays whole, and ends
-  /// with a slash as in `git status`.
-  Iterable<String> _filesIn(String dir, String folder) sync* {
+  /// with a slash as in `git status`. A junction comes with what is behind it,
+  /// unless it leads back to one of [behind].
+  Iterable<String> _filesIn(
+    String dir,
+    String folder, [
+    Set<String> behind = const {},
+  ]) sync* {
     final full = p.join(dir, folder);
     if (FileSystemEntity.typeSync(p.join(full, '.git')) !=
         FileSystemEntityType.notFound) {
       yield '$folder/';
       return;
     }
+    var inside = behind;
+    if (isJunction(full)) {
+      yield folder;
+      if (!Directory(full).existsSync()) return;
+      final target = Directory(full).resolveSymbolicLinksSync();
+      if (behind.contains(target)) return;
+      inside = {...behind, target};
+    }
     for (final entity in Directory(full).listSync(followLinks: false)) {
       final path = p.posix.join(folder, p.basename(entity.path));
-      if (entity is Directory) {
-        yield* _filesIn(dir, path);
+      if (gitType(entity.path) == FileSystemEntityType.directory) {
+        yield* _filesIn(dir, path, inside);
       } else {
         yield path;
       }
@@ -416,10 +467,11 @@ final class WorktreeSnapshotReader {
           ?.split(' ');
       if (uncovered.contains(path)) {
         files[path] = SavedFile.uncovered;
-      } else if ((status?.submodule ?? false) || entry?.first == '160000') {
+      } else if (status?.submodule ?? false) {
         files[path] = SavedFile.submodule;
       } else if (status == null &&
           entry != null &&
+          entry.first != '160000' &&
           !entries[path]!.contains(skipWorktreeFlag)) {
         files[path] = '${SavedFile.clean} ${entry[0]} ${entry[1]}';
       } else {
@@ -467,13 +519,15 @@ final class WorktreeSnapshotReader {
     final links = <String, bool>{};
     for (final path in paths) {
       final full = p.join(dir, path);
-      final type = FileSystemEntity.typeSync(full, followLinks: false);
+      final type = gitType(full);
       if (_behindLink(dir, p.posix.dirname(path), links)) {
         result[path] = SavedFile.behindLink;
       } else if (type == FileSystemEntityType.notFound) {
         result[path] = SavedFile.absent;
       } else if (type == FileSystemEntityType.directory) {
-        result[path] = SavedFile.folder;
+        result[path] = isJunction(full)
+            ? '${SavedFile.junction} ${Link(full).targetSync()}'
+            : SavedFile.folder;
       } else if (type == FileSystemEntityType.link) {
         result[path] = '${SavedFile.link} ${Link(full).targetSync()}';
       } else if (type == FileSystemEntityType.file) {
@@ -519,16 +573,62 @@ final class WorktreeSnapshotReader {
   Future<bool> hasSubmodules(String dir) async {
     final modules = Directory(p.join((await gitDirs(dir)).own, 'modules'));
     if (modules.existsSync() && modules.listSync().isNotEmpty) return true;
-    final entries = await _run(dir, ['ls-files', '-s', '-z']);
-    return entries
-        .split('\x00')
-        .where((line) => line.startsWith('160000 '))
-        .map((line) => line.substring(line.indexOf('\t') + 1))
-        .any(
-          (path) =>
-              FileSystemEntity.typeSync(p.join(dir, path, '.git')) !=
-              FileSystemEntityType.notFound,
-        );
+    return (await _submodules(dir)).isNotEmpty;
+  }
+
+  /// Submodules of the worktree at [dir] that have their files.
+  Future<List<String>> _submodules(String dir) async => [
+    for (final line in await _names(dir, ['ls-files', '-s', '-z']))
+      if (line.startsWith('160000 '))
+        if (line.substring(line.indexOf('\t') + 1) case final path
+            when FileSystemEntity.typeSync(p.join(dir, path, '.git')) !=
+                FileSystemEntityType.notFound)
+          path,
+  ];
+
+  /// Whether nothing is lost with the folder of [path], which ends with a
+  /// slash: its repository stays in the git folder of the worktree at [dir],
+  /// and it holds nothing else.
+  Future<bool> _isCleanSubmodule(
+    String dir,
+    String path,
+    Map<String, PathStatus> reported,
+  ) async {
+    final bare = path.substring(0, path.length - 1);
+    if (reported[bare]?.modified ?? false) return false;
+    return _isClean(
+      p.join(dir, bare),
+      p.join((await gitDirs(dir)).own, 'modules'),
+    );
+  }
+
+  Future<bool> _isClean(String folder, String modules) async {
+    // A repository of its own has a folder there.
+    if (FileSystemEntity.typeSync(p.join(folder, '.git'), followLinks: false) !=
+        FileSystemEntityType.file) {
+      return false;
+    }
+    try {
+      if (!p.isWithin(modules, (await gitDirs(folder)).own)) return false;
+      final changes = await _run(folder, [
+        '--no-optional-locks',
+        '-c',
+        'status.showStash=false',
+        'status',
+        '--porcelain=v2',
+        '-z',
+        '--untracked-files=all',
+        '--ignored=matching',
+        '--ignore-submodules=none',
+      ]);
+      if (changes.isNotEmpty) return false;
+      for (final inner in await _submodules(folder)) {
+        if (!await _isClean(p.join(folder, inner), modules)) return false;
+      }
+      return true;
+    } on GitProcessException {
+      return false; // Git cannot read it, so nobody knows what it holds.
+    }
   }
 
   /// Why git still needs [branch] in some worktree of the repository at [dir],
@@ -537,7 +637,7 @@ final class WorktreeSnapshotReader {
   /// branch behind an alias.
   Future<String?> branchUse(String dir, String branch) async {
     final common = (await gitDirs(dir)).common;
-    final same = await sameBranch(dir);
+    final same = _sameBranch(common);
     final ref = 'refs/heads/$branch';
     final alias = await _runner.capture(dir, ['symbolic-ref', '-q', ref]);
     List<String> lines(String gitDir, String name) {
@@ -589,15 +689,17 @@ final class WorktreeSnapshotReader {
     return null;
   }
 
-  /// How git compares branch names in the repository at [dir]: where branches
-  /// are files, names in another case can be the same one.
-  Future<bool Function(String a, String b)> sameBranch(String dir) async {
-    Future<String> config(List<String> args) async =>
-        ((await _runner.capture(dir, ['config', ...args])).stdout as String)
-            .trim();
+  /// How git compares branch names in the repository at [dir].
+  Future<bool Function(String a, String b)> sameBranch(String dir) async =>
+      _sameBranch((await gitDirs(dir)).common);
+
+  /// Branches are files in the folder [common], so names in another case are
+  /// the same one where the disk says so, whatever `core.ignorecase` is. A
+  /// reftable keeps them apart.
+  bool Function(String a, String b) _sameBranch(String common) {
     final ignoreCase =
-        await config(['--type=bool', '--get', 'core.ignorecase']) == 'true' &&
-        await config(['--get', 'extensions.refStorage']) != 'reftable';
+        Directory(p.join(common, 'REFS')).existsSync() &&
+        !Directory(p.join(common, 'reftable')).existsSync();
     bool same(String a, String b) =>
         a == b || ignoreCase && a.toLowerCase() == b.toLowerCase();
     return same;
@@ -625,32 +727,12 @@ final class WorktreeSnapshotReader {
   /// Paths [target] changes, compared with HEAD, with their mode in it.
   Future<Map<String, String>> _changedBy(String dir, String target) async {
     final sha = (await head(dir)).sha;
-    if (sha == null) {
-      // `<mode> <type> <object>`, a tab and the path.
-      return {
-        for (final entry in await _names(dir, ['ls-tree', '-r', '-z', target]))
-          entry.substring(entry.indexOf('\t') + 1): entry.split(' ').first,
-      };
-    }
-    // `:<old mode> <new mode> <old> <new> <status>`, then the path.
-    final records = await _names(dir, [
-      'diff-tree',
-      '--no-renames',
-      '-r',
-      '-z',
-      sha,
-      target,
-    ]);
-    return {
-      for (final [change, path] in records.slices(2))
-        path: change.split(' ')[1],
-    };
+    return sha == null ? _tree(dir, target) : _diff(dir, sha, target);
   }
 
-  /// Paths in [stash], with its untracked files: `git stash show` lists those
-  /// only from git 2.32.
-  Future<Iterable<String>> _stashed(String dir, String stash) async {
-    const args = ['-r', '--name-only', '-z'];
+  /// Paths in [stash] with their modes, and its untracked files: `git stash
+  /// show` lists those only from git 2.32.
+  Future<List<Map<String, String>>> _stashed(String dir, String stash) async {
     final untracked = await _runner.capture(dir, [
       ...gitArgs,
       'rev-parse',
@@ -659,17 +741,34 @@ final class WorktreeSnapshotReader {
       '$stash^3',
     ]);
     return [
-      ...await _names(dir, [
-        'diff-tree',
-        '--no-renames',
-        ...args,
-        '$stash^1',
-        stash,
-      ]),
-      if (untracked.exitCode == 0)
-        ...await _names(dir, ['ls-tree', ...args, '$stash^3']),
+      await _diff(dir, '$stash^1', stash),
+      if (untracked.exitCode == 0) await _tree(dir, '$stash^3'),
     ];
   }
+
+  /// Paths that differ between two commits, with their mode in [to].
+  Future<Map<String, String>> _diff(String dir, String from, String to) async {
+    // `:<old mode> <new mode> <old> <new> <status>`, then the path.
+    final records = await _names(dir, [
+      'diff-tree',
+      '--no-renames',
+      '-r',
+      '-z',
+      from,
+      to,
+    ]);
+    return {
+      for (final [change, path] in records.slices(2))
+        path: change.split(' ')[1],
+    };
+  }
+
+  /// Paths of [commit] with their mode.
+  Future<Map<String, String>> _tree(String dir, String commit) async => {
+    // `<mode> <type> <object>`, a tab and the path.
+    for (final entry in await _names(dir, ['ls-tree', '-r', '-z', commit]))
+      entry.substring(entry.indexOf('\t') + 1): entry.split(' ').first,
+  };
 
   Future<Iterable<String>> _names(String dir, List<String> args) async =>
       (await _run(
@@ -714,12 +813,14 @@ final class WorktreeSnapshotReader {
             fields[1][0],
             submodule: fields.sublist(3, 6).contains('160000'),
             file: fields.sublist(3, 5).any(_isFileMode),
+            modified: fields[1][1] != '.',
           );
         case 'u':
           result[fields.sublist(10).join(' ')] = PathStatus(
             'u',
             submodule: fields.sublist(3, 7).contains('160000'),
             file: fields.sublist(3, 6).any(_isFileMode),
+            modified: true,
           );
         case '?':
           final path = record.substring(2);
@@ -780,7 +881,7 @@ final class WorktreeSnapshotReader {
     if (parent == '.') return false;
     return known[parent] ??=
         _behindLink(dir, p.posix.dirname(parent), known) ||
-        FileSystemEntity.isLinkSync(p.join(dir, parent));
+        gitType(p.join(dir, parent)) == FileSystemEntityType.link;
   }
 
   String? _base64(String gitDir, String name) {

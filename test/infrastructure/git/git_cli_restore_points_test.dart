@@ -15,6 +15,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_cli_read_operations.dart';
 import 'package:gitopen/infrastructure/git/git_cli_restore_points.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
+import 'package:gitopen/infrastructure/git/junction.dart';
 import 'package:path/path.dart' as p;
 
 import '../../_helpers/git_sandbox.dart';
@@ -41,6 +42,19 @@ final class _NoStoreRunner extends GitProcessRunner {
   }) => args.any((arg) => arg.startsWith('--git-dir='))
       ? throw GitProcessException(args, 128, 'disk full')
       : super.runWithInput(cwd, args, input, environment: environment);
+}
+
+/// Whether links can be created: Windows asks for a privilege.
+bool _canLink() {
+  final folder = Directory.systemTemp.createTempSync('gitopen-link-');
+  try {
+    Link(p.join(folder.path, 'link')).createSync(folder.path);
+    return true;
+  } on FileSystemException {
+    return false;
+  } finally {
+    folder.deleteSync(recursive: true);
+  }
 }
 
 void main() {
@@ -80,6 +94,9 @@ void main() {
     }
     folders.clear();
   });
+
+  Future<void> update() async =>
+      git(dir, ['submodule', '--quiet', 'update', '--init']);
 
   Future<String> capture(String action, RestoreWriteSet writes) async =>
       ok(await points.capture(repo, action, writes)).id!;
@@ -526,6 +543,332 @@ void main() {
       await git(dir, ['reset', '-q', '--hard']);
       expect(read(dir, 'sub'), 'a file\n');
       expect(saved.uncovered, ['sub/']);
+    });
+
+    test('applying a stash keeps the ignored files it replaces', () async {
+      write(dir, 'build', 'stashed\n');
+      await git(dir, ['add', 'build']);
+      await git(dir, ['stash', 'push', '-q']);
+      final stash = await sha(dir, 'stash@{0}');
+      write(dir, '.git/info/exclude', '/build/\n');
+      write(dir, 'build/out', 'only here\n');
+      final before = await stateOf(dir);
+      final id = await capture(
+        'Apply stash',
+        RestoreWriteSet.stashApply(CommitSha(stash)),
+      );
+      await git(dir, ['stash', 'apply', '-q', stash]);
+      await points.complete(repo, id);
+      expect(read(dir, 'build'), 'stashed\n');
+
+      ok(await points.restore(repo, id));
+      expect(await stateOf(dir), before);
+    });
+
+    test('a rebase keeps what only a commit in the middle replaces', () async {
+      final base = await sha(dir, 'HEAD');
+      await commit(dir, {'build': 'for a while\n'});
+      await git(dir, ['rm', '-q', 'build']);
+      await git(dir, ['commit', '-q', '-m', 'without it']);
+      await git(dir, ['checkout', '-q', '-b', 'onto', base]);
+      final onto = await commit(dir, {'other.txt': 'one\n'});
+      await git(dir, ['checkout', '-q', 'master']);
+      write(dir, '.git/info/exclude', '/build/\n');
+      write(dir, 'build/out', 'only here\n');
+      final id = await capture(
+        'Rebase',
+        RestoreWriteSet(
+          head: true,
+          index: RestoreScope.changed,
+          files: RestoreScope.changed,
+          target: onto,
+          paths: const ['build'],
+        ),
+      );
+      await git(dir, ['rebase', '-q', onto]);
+      await points.complete(repo, id);
+      expect(exists(dir, 'build/out'), isFalse);
+
+      ok(await points.restore(repo, id));
+      expect(read(dir, 'build/out'), 'only here\n');
+    });
+
+    group('a junction', () {
+      late String linked;
+
+      /// Makes [path] a junction to [linked], which gets the files it had.
+      Future<void> junction(String path) async {
+        final folder = Directory(p.join(dir, path));
+        linked = p.join(temp().path, 'linked & 100%');
+        if (folder.existsSync()) {
+          folder.renameSync(linked);
+        } else {
+          Directory(linked).createSync();
+        }
+        await createJunction(folder.path, linked);
+        write(linked, 'mine.txt', 'only here\n');
+        write(linked, 'deep/mine.txt', 'only here too\n');
+      }
+
+      Future<void> check(
+        RestoreWriteSet writes,
+        List<String> command, {
+        required String path,
+        required bool stays,
+      }) async {
+        final before = await stateOf(dir);
+        final behind = bytesOf(linked);
+        final id = await capture('Action', writes);
+        expect(bytesOf(linked), behind);
+        await git(dir, command);
+        await points.complete(repo, id);
+        expect(bytesOf(linked), isNot(behind));
+        expect(isJunction(p.join(dir, path)), stays);
+        final after = [await stateOf(dir), bytesOf(linked)];
+
+        final redo = ok(await points.restore(repo, id));
+        expect(isJunction(p.join(dir, path)), isTrue);
+        expect(Link(p.join(dir, path)).targetSync(), linked);
+        expect(await stateOf(dir), before);
+        expect(bytesOf(linked), behind);
+
+        ok(await points.restore(repo, redo));
+        expect([await stateOf(dir), bytesOf(linked)], after);
+      }
+
+      test('is written through by a discard', () async {
+        await commit(dir, {'dir/a.txt': 'one\n', 'dir/b.txt': 'one\n'});
+        await junction('dir');
+        write(linked, 'a.txt', 'changed\n');
+        await check(
+          const RestoreWriteSet.files(['dir/a.txt']),
+          ['checkout', '-q', '--', 'dir/a.txt'],
+          path: 'dir',
+          stays: true,
+        );
+      });
+
+      Future<String> withoutFolder() async {
+        final target = await sha(dir, 'HEAD');
+        await commit(dir, {'dir/a.txt': 'one\n', 'dir/b.txt': 'one\n'});
+        await junction('dir');
+        write(linked, 'a.txt', 'changed\n');
+        return target;
+      }
+
+      test('goes with the last file behind it, and comes back', () async {
+        final target = await withoutFolder();
+        await check(
+          RestoreWriteSet.reset(CommitSha(target), ResetMode.hard),
+          ['reset', '-q', '--hard', target],
+          path: 'dir',
+          stays: false,
+        );
+      });
+
+      for (final (place, path) in [
+        ('where a file goes', 'build'),
+        ('in a folder where a file goes', 'build/inner'),
+      ]) {
+        test('$place is emptied, and comes back', () async {
+          final old = await sha(dir, 'HEAD');
+          final target = await commit(dir, {'build': 'theirs\n'});
+          await git(dir, ['reset', '-q', '--hard', old]);
+          write(dir, '.git/info/exclude', '/build\n');
+          if (path != 'build') Directory(p.join(dir, 'build')).createSync();
+          await junction(path);
+          await check(
+            RestoreWriteSet.reset(CommitSha(target), ResetMode.hard),
+            ['reset', '-q', '--hard', target],
+            path: path,
+            stays: false,
+          );
+        });
+      }
+
+      test('is not made again over files that changed meanwhile', () async {
+        final target = await withoutFolder();
+        final id = await capture(
+          'Reset',
+          RestoreWriteSet.reset(CommitSha(target), ResetMode.hard),
+        );
+        await git(dir, ['reset', '-q', '--hard', target]);
+        await points.complete(repo, id);
+        write(linked, 'a.txt', 'new\n');
+        final after = [await stateOf(dir), bytesOf(linked)];
+        expect(
+          refusal(await points.restore(repo, id)),
+          contains('dir/a.txt'),
+        );
+        expect([await stateOf(dir), bytesOf(linked)], after);
+
+        final folder = p.join(temp().path, 'recovered');
+        ok(await points.recover(repo, id, folder));
+        expect(read(folder, 'dir/a.txt'), 'changed\n');
+        expect(isJunction(p.join(folder, 'dir')), isFalse);
+        expect(bytesOf(linked), after[1]);
+      });
+    }, skip: Platform.isWindows ? false : 'only Windows has junctions');
+
+    group('a symbolic link', () {
+      late String linked;
+
+      setUp(() async {
+        await commit(dir, {'dir/a.txt': 'one\n', 'dir/b.txt': 'one\n'});
+        linked = p.join(temp().path, 'linked');
+        Directory(p.join(dir, 'dir')).renameSync(linked);
+        Link(p.join(dir, 'dir')).createSync(linked);
+        write(linked, 'a.txt', 'not of this repository\n');
+      });
+
+      Future<void> check(
+        RestoreWriteSet writes,
+        List<String> command, {
+        required bool stays,
+      }) async {
+        final link = p.join(dir, 'dir');
+        final before = await stateOf(dir);
+        final behind = bytesOf(linked);
+        final id = await capture('Action', writes);
+        await git(dir, command);
+        await points.complete(repo, id);
+        expect(FileSystemEntity.isLinkSync(link), stays);
+        final after = await stateOf(dir);
+
+        final redo = ok(await points.restore(repo, id));
+        expect(Link(link).targetSync(), linked);
+        expect(await stateOf(dir), before);
+        ok(await points.restore(repo, redo));
+        expect(await stateOf(dir), after);
+        expect(FileSystemEntity.isLinkSync(link), stays);
+        expect(bytesOf(linked), behind);
+      }
+
+      test('that a discard replaces comes back', () async {
+        await check(
+          const RestoreWriteSet.files(['dir/a.txt']),
+          ['checkout', '-q', '--', 'dir/a.txt'],
+          stays: false,
+        );
+      });
+
+      test('that a reset leaves stays', () async {
+        final target = await sha(dir, 'HEAD~1');
+        await check(
+          RestoreWriteSet.reset(CommitSha(target), ResetMode.hard),
+          ['reset', '-q', '--hard', target],
+          stays: true,
+        );
+      });
+    }, skip: _canLink() ? false : 'links need a privilege here');
+
+    group('a submodule replaced', () {
+      late RepoFixture outer;
+      late String withSub;
+
+      setUp(() async {
+        outer = await RepoFixture.withSubmodule();
+        dir = p.normalize(outer.path);
+        repo = at(dir);
+        await git(dir, ['config', 'core.autocrlf', 'false']);
+        await update();
+        withSub = await sha(dir, 'HEAD');
+      });
+
+      tearDown(() => outer.dispose());
+
+      /// A commit with [path] instead of the submodule.
+      Future<RestoreWriteSet> to(String path) async {
+        await git(dir, ['rm', '-q', 'sub']);
+        final target = await commit(dir, {path: 'theirs\n'});
+        await git(dir, ['reset', '-q', '--hard', withSub]);
+        await update();
+        return RestoreWriteSet.reset(CommitSha(target), ResetMode.hard);
+      }
+
+      for (final path in ['sub', 'sub/x.txt', 'sub/inner.txt']) {
+        test('by $path is not reported when it is clean', () async {
+          final writes = await to(path);
+          final before = await stateOf(dir);
+          final saved = ok(await points.capture(repo, 'Reset', writes));
+          expect(saved.uncovered, isEmpty);
+          await git(dir, ['reset', '-q', '--hard', writes.target!]);
+          await points.complete(repo, saved.id!);
+          expect(read(dir, path), 'theirs\n');
+
+          ok(await points.restore(repo, saved.id!));
+          expect((await stateOf(dir))['status'], before['status']);
+          await update();
+          expect(await stateOf(dir), before);
+        });
+      }
+
+      test('is not reported when a rebase names it', () async {
+        final saved = ok(
+          await points.capture(
+            repo,
+            'Rebase',
+            RestoreWriteSet(
+              head: true,
+              index: RestoreScope.changed,
+              files: RestoreScope.changed,
+              target: withSub,
+              paths: const ['sub'],
+            ),
+          ),
+        );
+        expect(saved.uncovered, isEmpty);
+      });
+
+      for (final (kind, change) in <(String, Future<void> Function(String))>[
+        ('a change', (sub) async => write(sub, 'inner.txt', 'mine\n')),
+        ('an untracked file', (sub) async => write(sub, 'new.txt', 'mine\n')),
+        (
+          'an ignored file',
+          (sub) async {
+            write(dir, '.git/modules/sub/info/exclude', '*.log\n');
+            write(sub, 'new.log', 'mine\n');
+          },
+        ),
+        (
+          'another commit',
+          (sub) async {
+            await git(sub, ['config', 'user.email', 'test@example.com']);
+            await git(sub, ['config', 'user.name', 'Test']);
+            await commit(sub, {'inner.txt': 'mine\n'});
+          },
+        ),
+        (
+          'a change its settings hide',
+          (sub) async {
+            await git(dir, ['config', 'submodule.sub.ignore', 'all']);
+            write(sub, 'inner.txt', 'mine\n');
+          },
+        ),
+        (
+          'a repository of its own',
+          (sub) async {
+            File(p.join(sub, '.git')).deleteSync();
+            Directory(
+              p.join(dir, '.git', 'modules', 'sub'),
+            ).renameSync(p.join(sub, '.git'));
+            await git(dir, [
+              'config',
+              '--file',
+              p.join(sub, '.git', 'config'),
+              '--unset',
+              'core.worktree',
+            ]);
+          },
+        ),
+      ]) {
+        test('by a file is reported when it has $kind', () async {
+          final writes = await to('sub');
+          await change(p.join(dir, 'sub'));
+          final saved = ok(await points.capture(repo, 'Reset', writes));
+          expect(saved.uncovered, ['sub/']);
+        });
+      }
     });
 
     for (final mode in [ResetMode.soft, ResetMode.mixed]) {
