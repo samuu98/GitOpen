@@ -476,7 +476,8 @@ final class GitCliSyncWriter {
   }
 
   /// Ignored files in the place of files [sha] adds. A merge writes what the
-  /// server added since the common commit; a rebase starts from all of it.
+  /// server added since the common commit; a rebase starts from all of it, and
+  /// then writes what each commit of the branch adds.
   Future<List<String>> _ignoredInTheWay(
     RepoLocation r,
     String? head,
@@ -503,10 +504,23 @@ final class GitCliSyncWriter {
       ?from,
       sha,
     ]);
+    final replayed = head == null || strategy != PullStrategy.rebase
+        ? ''
+        : await _runner.runWithStdin(root, [
+            'diff-tree',
+            '--stdin',
+            '--root',
+            '--no-commit-id',
+            '--no-renames',
+            '--diff-filter=A',
+            '-r',
+            '--name-only',
+            '-z',
+          ], await _runner.run(root, ['rev-list', '$sha..$head', '--']));
     return ignoredInTheWay(
       _runner,
       root,
-      added.split('\x00').where((path) => path.isNotEmpty),
+      '$added$replayed'.split('\x00').where((path) => path.isNotEmpty).toSet(),
     );
   }
 

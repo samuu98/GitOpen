@@ -141,6 +141,23 @@ void main() {
     expect(conflict.outcome, ActionOutcome.conflict);
   });
 
+  test('a rebase keeps an ignored folder its commits would replace', () async {
+    await commit(box.dir, {'build': 'a file\n'}, 'added');
+    await git(box.dir, ['rm', '-q', 'build']);
+    final own = await commit(box.dir, {'a.txt': 'own\n'}, 'removed');
+    write(box.dir, '.git/info/exclude', 'build/\n');
+    write(box.dir, 'build/out', 'mine\n');
+    await box.onServer(_master, base, {'new.txt': '1\n'});
+    final result = await pull(PullStrategy.rebase);
+    expect(result.outcome, ActionOutcome.failed);
+    expect(result.message, contains('build/'));
+    expect(read(box.dir, 'build/out'), 'mine\n');
+    expect(await sha(box.dir, 'HEAD'), own);
+
+    expect((await pull(PullStrategy.merge)).message, isNull);
+    expect(read(box.dir, 'build/out'), 'mine\n');
+  });
+
   for (final (key, values) in [
     ('pull.ff', ['no', '0', 'False']),
     ('pull.ff', ['', 'yes', 'only']),
