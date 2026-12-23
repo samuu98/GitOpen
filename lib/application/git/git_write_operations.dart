@@ -222,6 +222,7 @@ final class PullStart {
     required this.fetched,
     this.head,
     this.forkPoint,
+    this.submoduleUrls = const [],
   });
 
   /// Short name of the current branch, and its commit unless it has none.
@@ -239,9 +240,20 @@ final class PullStart {
   /// Commit of the upstream the branch was started from, before the fetch.
   final String? forkPoint;
 
+  /// The servers of the submodules here, which the fetch contacts too: only
+  /// when `submodule.recurse` is on.
+  final List<String> submoduleUrls;
+
   String get label =>
       '$remote/${source.replaceFirst(RegExp('^refs/[^/]+/'), '')}';
 }
+
+/// The URLs of the submodules a pull updates, and the paths of those without a
+/// repository by the worktree they are in.
+typedef SubmoduleUpdate = ({
+  List<String> urls,
+  Map<String, List<String>> missing,
+});
 
 /// A pull whose merge or rebase waits for Continue.
 final class PullStopped {
@@ -459,14 +471,25 @@ abstract interface class GitWriteOperations {
   /// same for two of them; the remote is the one of the branch in a rebase.
   Future<({String id, String? remote})?> openIntegration(RepoLocation r);
 
-  /// The URLs of the submodules when `git pull` would move some after the pull
-  /// of [start]; null when there is nothing to move.
-  Future<GitResult<List<String>?>> submodulesToUpdate(
+  /// The submodules when `git pull` would move some after the pull of [start];
+  /// null when there is nothing to move.
+  Future<GitResult<SubmoduleUpdate?>> submodulesToUpdate(
     RepoLocation r,
     PullStart start,
   );
 
-  /// Moves the submodules as `git pull` does once it has integrated.
+  /// Clones the submodules at [paths] in the worktree [folder], where they have
+  /// no repository yet. Stopping it removes the clones that are not complete.
+  Stream<GitProgress> cloneSubmodules(
+    RepoLocation r,
+    String folder,
+    List<String> paths,
+    PullStrategy strategy, {
+    AuthSpec? auth,
+  });
+
+  /// Moves the submodules as `git pull` does once it has integrated. Stopping
+  /// it can leave one half checked out, which git does not repair.
   Stream<GitProgress> updatePulledSubmodules(
     RepoLocation r,
     PullStrategy strategy, {

@@ -159,6 +159,37 @@ void main() {
       expect((await account({'gone'}))?.id, 'p1');
     });
 
+    test('the failed host is the one that refused', () {
+      const auth = RemoteAuth({
+        'https://example.com/a': null,
+        'https://git.example.com/b': null,
+        'https://git.example.com:8443/c': null,
+        'git@ssh.example.com:d': null,
+      });
+      const fetched = 'From https://example.com/a\n   1..2  main -> main\n';
+      expect(
+        auth.failedHost(
+          "${fetched}fatal: Authentication failed for 'https://git.example.com/b/'",
+        ),
+        'git.example.com',
+      );
+      expect(
+        auth.failedHost(
+          '${fetched}fatal: could not read Username for '
+          "'https://git.example.com:8443': terminal prompts disabled",
+        ),
+        'git.example.com:8443',
+      );
+      expect(
+        auth.failedHost(
+          '${fetched}git@ssh.example.com: Permission denied (publickey).\n'
+          'fatal: Could not read from remote repository.',
+        ),
+        'ssh.example.com',
+      );
+      expect(auth.failedHost('error: something'), 'example.com');
+    });
+
     test('a binding is not used for another host', () async {
       final r = resolver(
         FakeAuthProfileStore([profile('p1', 'github.com', 'alice')]),

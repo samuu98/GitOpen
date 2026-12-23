@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:gitopen/application/auth/auth_resolver.dart';
+import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/auth/remote_auth.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -43,11 +44,34 @@ class GitRemoteUrlReader implements RemoteUrlReader {
           ['remote', 'get-url', '--push', '--all', name],
         );
       }
+      if (remote != null && remoteHost(remote) != null) {
+        return [await _rewritten(repo, remote)];
+      }
       // Without a name git applies its own default for the current branch.
       return await _lines(repo, ['ls-remote', '--get-url', '--', ?remote]);
     } on GitProcessException {
       return const [];
     }
+  }
+
+  /// What git makes of [url] with the `insteadOf` settings. It is not asked,
+  /// because a URL can hold a password and other programs can read arguments.
+  Future<String> _rewritten(RepoLocation repo, String url) async {
+    final result = await _runner.capture(repo.path, [
+      ...['config', '-z', '--get-regexp', r'^url\..*\.insteadof$'],
+    ]);
+    var from = '';
+    var to = '';
+    for (final record in (result.stdout as String).split('\x00')) {
+      final end = record.indexOf('\n');
+      if (end < 0) continue;
+      final prefix = record.substring(end + 1);
+      // The longest one wins.
+      if (prefix.length <= from.length || !url.startsWith(prefix)) continue;
+      from = prefix;
+      to = record.substring('url.'.length, end - '.insteadof'.length);
+    }
+    return '$to${url.substring(from.length)}';
   }
 
   /// The remote a bare push of the current branch contacts.

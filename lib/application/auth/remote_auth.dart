@@ -38,9 +38,22 @@ final class RemoteAuth {
   /// The host that refused the command, given git's [error].
   String? failedHost(String error) {
     final hosts = accounts.keys.map(remoteHost).nonNulls;
-    return hosts.where(error.toLowerCase().contains).firstOrNull ??
+    final text = error.toLowerCase();
+    // Other lines name the servers that did answer.
+    final refusals = text
+        .split('\n')
+        .where((l) => l.startsWith('fatal:') || l.contains('permission denied'))
+        .join('\n');
+    return [refusals, text]
+            .expand((part) => hosts.where((host) => _names(part, host)))
+            .firstOrNull ??
         hosts.firstOrNull;
   }
+
+  /// Whether [text] has [host] itself, not a longer name or another port.
+  static bool _names(String text, String host) => RegExp(
+    '(?<![\\w.-])${RegExp.escape(host)}(?![\\w-]|\\.\\w|:\\d)',
+  ).hasMatch(text);
 
   /// Whether the server that refused the command cannot receive an account.
   bool failedOnPlainHttp(String error) {

@@ -165,6 +165,7 @@ final class GitActionsService {
         'Fetching ${start.remote}',
         RemoteRequest(repo, remote: start.remote),
         (auth) => _write.fetchForPull(repo, start, auth: auth),
+        others: start.submoduleUrls,
         prompt: prompt,
         progress: progress,
         onAuth: (auth) => used = auth,
@@ -225,7 +226,34 @@ final class GitActionsService {
           );
         case GitSuccess(value: null):
           return const ActionResult(ActionOutcome.success);
-        case GitSuccess(value: final urls?):
+        case GitSuccess(value: (:final urls, :final missing)?):
+          RemoteAuth? auth = await _savedAccounts(repo, urls, accounts);
+          for (final MapEntry(key: folder, value: paths) in missing.entries) {
+            final cloned = await _runStream(
+              OpKind.pull,
+              'Cloning submodules',
+              RemoteRequest(repo),
+              (auth) => _write.cloneSubmodules(
+                repo,
+                folder,
+                paths,
+                strategy,
+                auth: auth,
+              ),
+              prompt: prompt,
+              progress: progress,
+              auth: auth,
+              authResolved: true,
+              onAuth: (used) => auth = used,
+              stopped: const ActionResult(
+                ActionOutcome.failed,
+                message: 'Pulled. The update of the submodules was stopped.',
+                severity: MessageSeverity.info,
+              ),
+            );
+            if (cloned.outcome != ActionOutcome.success) return cloned;
+            if (cloned.operationId case final id?) progress.success(id);
+          }
           return await _runStream(
             OpKind.pull,
             'Updating submodules',
@@ -233,13 +261,9 @@ final class GitActionsService {
             (auth) => _write.updatePulledSubmodules(repo, strategy, auth: auth),
             prompt: prompt,
             progress: progress,
-            auth: await _savedAccounts(repo, urls, accounts),
+            auth: auth,
             authResolved: true,
-            stopped: const ActionResult(
-              ActionOutcome.failed,
-              message: 'Pulled. The update of the submodules was stopped.',
-              severity: MessageSeverity.info,
-            ),
+            cancelable: false,
           );
       }
     } finally {
@@ -291,11 +315,20 @@ final class GitActionsService {
   Future<AuthSpec?> _accountToContinue(RepoLocation repo) async {
     try {
       final open = await _write.openIntegration(repo);
-      final pull = _openPulls[repo.path];
-      final auth = pull != null && pull.id == open?.id
-          ? await _savedAccounts(repo, [pull.remote], pull.accounts)
-          : await _savedAccounts(repo, [open?.remote]);
-      return auth.spec;
+      final last = _openPulls[repo.path];
+      final pull = last?.id == open?.id ? last : null;
+      if (pull != null) {
+        final auth = await _savedAccounts(repo, [pull.remote], pull.accounts);
+        if (auth.accounts.keys.any((url) => remoteHost(url) != null)) {
+          return auth.spec;
+        }
+        // The remote can have another name by now.
+      }
+      return (await _savedAccounts(
+        repo,
+        [open?.remote],
+        pull?.accounts ?? const {},
+      )).spec;
     } on Object catch (e) {
       // Most steps need no account.
       _log?.w('no account to continue with: $e');
@@ -1177,7 +1210,8 @@ final class GitActionsService {
   /// prompts for an account and retries with the chosen credential. The user
   /// cancelling the prompt ends the loop; a non-auth failure ends it too. A
   /// cancelled operation returns [stopped] once its git process has ended.
-  /// [onAuth] gets the accounts of each attempt.
+  /// [others] are URLs it contacts besides [request], and [onAuth] gets the
+  /// accounts of each attempt.
   Future<ActionResult> _runStream(
     OpKind kind,
     String label,
@@ -1187,6 +1221,8 @@ final class GitActionsService {
     required ProgressSink progress,
     RemoteAuth? auth,
     bool authResolved = false,
+    bool cancelable = true,
+    List<String> others = const [],
     ActionResult stopped = const ActionResult(ActionOutcome.failed),
     void Function(RemoteAuth? auth)? onAuth,
   }) async {
@@ -1195,6 +1231,21 @@ final class GitActionsService {
     var cancelled = false;
     // Set when git has ended: a cancel then comes too late.
     var settled = false;
+    void stop() {
+      if (settled) return;
+      cancelled = true;
+      final active = sub;
+      if (active == null) {
+        if (!done.isCompleted) done.complete();
+      } else {
+        unawaited(
+          active.cancel().then((_) {
+            if (!done.isCompleted) done.complete();
+          }),
+        );
+      }
+    }
+
     // Register the operation BEFORE resolving auth so the overlay shows the
     // real label immediately (no generic "Working…" flash) and the cancel hook
     // is live during resolution. Cancelling the subscription tears down the git
@@ -1204,24 +1255,19 @@ final class GitActionsService {
       kind,
       label,
       repo: request.repo,
-      onCancel: () {
-        if (settled) return;
-        cancelled = true;
-        final active = sub;
-        if (active == null) {
-          if (!done.isCompleted) done.complete();
-        } else {
-          unawaited(
-            active.cancel().then((_) {
-              if (!done.isCompleted) done.complete();
-            }),
-          );
-        }
-      },
+      onCancel: cancelable ? stop : null,
     );
     var resolved = auth;
     try {
-      if (!authResolved) resolved = await _resolveProfile(request);
+      if (!authResolved) {
+        resolved = await _resolveProfile(request);
+        if (others.isNotEmpty) {
+          resolved = RemoteAuth({
+            ...?resolved?.accounts,
+            ...(await _savedAccounts(request.repo, others)).accounts,
+          });
+        }
+      }
       // Cancelled while resolving auth — don't start the git stream.
       if (cancelled) return stopped;
       onAuth?.call(resolved);
@@ -1276,6 +1322,7 @@ final class GitActionsService {
           progress: progress,
           auth: resolved?.withAccount(chosen),
           authResolved: true,
+          cancelable: cancelable,
           stopped: stopped,
           onAuth: onAuth,
         );
