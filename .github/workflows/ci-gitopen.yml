@@ -207,8 +207,17 @@ jobs:
             choco install innosetup -y --no-progress
             $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           }
-          & $iscc installer\windows\gitopen.iss
+          $version = (Select-String pubspec.yaml -Pattern '^version:\s*([0-9.]+)').Matches[0].Groups[1].Value
+          & $iscc /DAppVersion=$version installer\windows\gitopen.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed: $LASTEXITCODE" }
+          "APP_VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Update the published version with the installer
+        shell: pwsh
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/check-installer.ps1 "build/installer/GitOpen-Setup-$env:APP_VERSION.exe" $env:APP_VERSION
 
   build-linux:
     runs-on: ubuntu-latest
