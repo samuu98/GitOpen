@@ -378,6 +378,156 @@ void main() {
       expect(read(dir, 'large.bin'), 'not to be read\n');
     });
 
+    for (final ignored in [false, true]) {
+      final kind = ignored ? 'ignored' : 'untracked';
+
+      Future<void> discard(String path, Map<String, String> mine) async {
+        await commit(dir, {path: 'one\n'});
+        File(p.join(dir, path)).deleteSync();
+        if (path == 'file/a.txt') Directory(p.join(dir, 'file')).deleteSync();
+        for (final MapEntry(:key, :value) in mine.entries) {
+          write(dir, key, value);
+          if (ignored) write(dir, '.git/info/exclude', '/$key\n');
+        }
+        final before = await stateOf(dir);
+        final id = await capture('Discard', RestoreWriteSet.files([path]));
+        await git(dir, ['checkout', '-q', '--', path]);
+        await points.complete(repo, id);
+        expect(read(dir, path), 'one\n');
+        for (final name in mine.keys) {
+          expect(File(p.join(dir, name)).existsSync(), isFalse);
+        }
+
+        ok(await points.restore(repo, id));
+        expect(await stateOf(dir), before);
+      }
+
+      test('discarding a deletion keeps an $kind file in its folder', () async {
+        await discard('folder', {'folder/deep/inside.txt': 'only here\n'});
+      });
+
+      test('discarding a deletion keeps an $kind file above it', () async {
+        await discard('file/a.txt', {'file': 'only here\n'});
+      });
+    }
+
+    test(
+      'names that differ only in case are the same file',
+      () async {
+        await git(dir, ['checkout', '-q', '-b', 'target']);
+        final target = await commit(dir, {
+          'Docs/x': 'theirs\n',
+          'Build': 'theirs\n',
+          'Readme': 'theirs\n',
+        });
+        await git(dir, ['checkout', '-q', 'master']);
+        write(dir, 'docs', 'only here\n');
+        write(dir, 'build/out', 'only here too\n');
+        write(dir, 'README', 'and here\n');
+        final before = await stateOf(dir);
+        final id = await capture(
+          'Reset',
+          RestoreWriteSet.reset(CommitSha(target), ResetMode.hard),
+        );
+        await git(dir, ['reset', '-q', '--hard', target]);
+        await points.complete(repo, id);
+        final reset = await stateOf(dir);
+        expect(bytesOf(dir).keys, contains('Docs/x'));
+        expect(exists(dir, 'build/out'), isFalse);
+
+        final redo = ok(await points.restore(repo, id));
+        expect(await stateOf(dir), before);
+        ok(await points.restore(repo, redo));
+        expect((await stateOf(dir))['status'], reset['status']);
+        expect(read(dir, 'Docs/x'), 'theirs\n');
+        expect(read(dir, 'Build'), 'theirs\n');
+      },
+      skip: ignoresCase() ? false : 'the file system tells case apart',
+    );
+
+    group('a submodule folder git leaves alone is not in the way', () {
+      late String plain;
+      late String withSub;
+
+      setUp(() async {
+        plain = await sha(dir, 'HEAD');
+        final sub = p.join(dir, 'sub');
+        await git(dir, ['init', '-q', sub]);
+        await git(sub, ['config', 'user.email', 'test@example.com']);
+        await git(sub, ['config', 'user.name', 'Test']);
+        await commit(sub, {'inner.txt': 'inner\n'});
+        await git(dir, ['-c', 'advice.addEmbeddedRepo=false', 'add', 'sub']);
+        await git(dir, ['commit', '-q', '-m', 'submodule']);
+        withSub = await sha(dir, 'HEAD');
+        write(dir, 'sub/mine.txt', 'only here\n');
+      });
+
+      Future<void> check(
+        RestoreWriteSet writes,
+        List<String> command,
+      ) async {
+        final before = await stateOf(dir);
+        final saved = ok(await points.capture(repo, 'Action', writes));
+        expect(saved.uncovered, isEmpty);
+        await git(dir, command);
+        await points.complete(repo, saved.id!);
+        expect(read(dir, 'sub/mine.txt'), 'only here\n');
+
+        ok(await points.restore(repo, saved.id!));
+        expect(await stateOf(dir), before);
+      }
+
+      test('when a hard reset brings back its entry', () async {
+        await git(dir, ['rm', '-q', '--cached', 'sub']);
+        await check(
+          RestoreWriteSet.reset(CommitSha(withSub), ResetMode.hard),
+          ['reset', '-q', '--hard'],
+        );
+      });
+
+      test('when a hard reset goes to a commit that has it', () async {
+        await git(dir, ['reset', '-q', '--hard', plain]);
+        await check(
+          RestoreWriteSet.reset(CommitSha(withSub), ResetMode.hard),
+          ['reset', '-q', '--hard', withSub],
+        );
+      });
+
+      test('when a checkout goes to a commit that has it', () async {
+        await git(dir, ['reset', '-q', '--hard', plain]);
+        await check(
+          RestoreWriteSet(
+            head: true,
+            index: RestoreScope.listed,
+            files: RestoreScope.listed,
+            target: withSub,
+          ),
+          ['checkout', '-q', '--detach', withSub],
+        );
+      });
+    });
+
+    test('a submodule folder replaced by a file is reported', () async {
+      final target = await commit(dir, {'sub': 'a file\n'});
+      await git(dir, ['rm', '-q', 'sub']);
+      final sub = p.join(dir, 'sub');
+      await git(dir, ['init', '-q', sub]);
+      await git(sub, ['config', 'user.email', 'test@example.com']);
+      await git(sub, ['config', 'user.name', 'Test']);
+      await commit(sub, {'inner.txt': 'inner\n'});
+      await git(dir, ['-c', 'advice.addEmbeddedRepo=false', 'add', 'sub']);
+      final saved = ok(
+        await points.capture(
+          repo,
+          'Reset',
+          RestoreWriteSet.reset(CommitSha(target), ResetMode.hard),
+        ),
+      );
+      await git(dir, ['reset', '-q', '--hard']);
+      expect(read(dir, 'sub'), 'a file\n');
+      expect(saved.uncovered, ['sub/']);
+    });
+
     for (final mode in [ResetMode.soft, ResetMode.mixed]) {
       test('undoing a ${mode.name} reset leaves dirty files alone', () async {
         final old = await sha(dir, 'HEAD');

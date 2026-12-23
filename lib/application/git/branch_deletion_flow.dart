@@ -439,9 +439,7 @@ class BranchDeletionFlow {
             repo,
             name,
             request.sha!,
-            worktree: worktree == null || worktree.missing
-                ? null
-                : worktree.path,
+            worktree: worktree?.path,
           ),
         ),
       );

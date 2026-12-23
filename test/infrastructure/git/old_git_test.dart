@@ -15,6 +15,7 @@ import 'package:gitopen/infrastructure/git/git_cli_ref_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_restore_points.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
+import 'package:gitopen/infrastructure/git/worktree_snapshot.dart';
 import 'package:path/path.dart' as p;
 
 import '../../_helpers/git_sandbox.dart';
@@ -77,6 +78,19 @@ void main() {
       GitCliRefReader(old).getWorktrees(at(parent.path)),
       throwsA(isA<GitProcessException>()),
     );
+  });
+
+  test('an alias HEAD is on is still found', () async {
+    final branch = (await git(dir, ['symbolic-ref', 'HEAD'])).trim();
+    await git(dir, ['symbolic-ref', 'refs/heads/alias', branch]);
+    await git(dir, ['symbolic-ref', 'HEAD', 'refs/heads/alias']);
+    final reader = WorktreeSnapshotReader(old);
+    expect(
+      await reader.branchUse(dir, 'alias'),
+      'Checked out in the main worktree',
+    );
+    await git(dir, ['symbolic-ref', 'HEAD', branch]);
+    expect(await reader.branchUse(dir, 'alias'), isNull);
   });
 
   test('scripted rebases run and move no other branch', () async {

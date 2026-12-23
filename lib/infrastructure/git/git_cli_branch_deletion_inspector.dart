@@ -35,14 +35,16 @@ class GitCliBranchDeletionInspector implements BranchDeletionInspector {
     final sha = await _commit(repo, 'refs/heads/$branch');
     if (sha == null) return const BranchDeleteStatus(exists: false);
     final worktrees = await _worktrees(repo);
-    final match = worktrees.where((w) => w.branch == branch).firstOrNull;
+    final reader = WorktreeSnapshotReader(_runner);
+    final same = await reader.sameBranch(repo.path);
+    final match = worktrees
+        .where((w) => same(w.branch ?? '', branch))
+        .firstOrNull;
     return BranchDeleteStatus(
       exists: true,
       sha: sha,
       worktree: match == null ? null : await _status(repo, match, worktrees),
-      inUse: await WorktreeSnapshotReader(
-        _runner,
-      ).branchUse(repo.path, branch),
+      inUse: await reader.branchUse(repo.path, branch),
     );
   }
 

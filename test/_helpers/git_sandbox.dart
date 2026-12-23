@@ -34,6 +34,17 @@ bool exists(String dir, String path) =>
     FileSystemEntity.typeSync(p.join(dir, path)) !=
     FileSystemEntityType.notFound;
 
+/// Whether the temporary folder is on a file system that ignores case.
+bool ignoresCase() {
+  final folder = Directory.systemTemp.createTempSync('gitopen-Case-');
+  try {
+    return Directory(folder.path.toUpperCase()).existsSync() &&
+        Directory(folder.path.toLowerCase()).existsSync();
+  } finally {
+    folder.deleteSync();
+  }
+}
+
 /// Adds [files] and commits them; returns the commit.
 Future<String> commit(
   String dir,

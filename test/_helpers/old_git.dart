@@ -8,6 +8,7 @@ final class OldGitRunner extends GitProcessRunner {
     ['worktree', 'list', '-z'],
     ['rebase', '--no-update-refs'],
     ['stash', 'show', '--include-untracked'],
+    ['symbolic-ref', '--no-recurse'],
   ];
 
   @override

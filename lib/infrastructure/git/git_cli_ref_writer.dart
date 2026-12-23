@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/git/git_result.dart';
@@ -243,13 +244,21 @@ final class GitCliRefWriter {
   }) => _git.guard(() async {
     await _git.checkBranchName(r, name);
     final ref = 'refs/heads/$name';
-    final use = await WorktreeSnapshotReader(
-      _git.runner,
-    ).branchUse(r.path, name);
+    final reader = WorktreeSnapshotReader(_git.runner);
+    final use = await reader.branchUse(r.path, name);
     if (use != null) return GitFailure(GitErrorKind.other, '$use.');
+    final same = await reader.sameBranch(r.path);
+    for (final tree in await GitCliRefReader(_git.runner).getWorktrees(r)) {
+      if (!same(tree.branch ?? '', name)) continue;
+      if (worktree != null && p.equals(tree.path, worktree)) continue;
+      return GitFailure(
+        GitErrorKind.other,
+        'Checked out in the worktree ${tree.path}.',
+      );
+    }
     var detached = false;
     try {
-      if (worktree != null) {
+      if (worktree != null && Directory(worktree).existsSync()) {
         // Detached, its files are still compared with the same commit.
         await _git.runner.run(worktree, [
           'update-ref',
