@@ -25,9 +25,9 @@ All notable changes to GitOpen are documented here. The format is based on
   Accounts are not sent over plain HTTP, except to this computer.
 - **Accounts on Linux are kept in the desktop keyring.**
 - **Pull fetches first, then integrates exactly the commits it fetched**, so
-  cancelling never leaves a half-done merge. It signs in to Git LFS and
-  submodules with the same account, and updates submodules when
-  `submodule.recurse` is on, showing progress and with a way to stop.
+  cancelling never leaves a half-done merge. It signs in to Git LFS and to the
+  server of each submodule. When `submodule.recurse` is on it also updates the
+  submodules, and cloning new ones can be stopped.
 - **Continue and Skip after a pull** use the account of that pull.
 - **SSH keys with a passphrase** ask for it in a window when an askpass program
   is installed. When none is, GitOpen says what to do instead of waiting.
