@@ -1,10 +1,12 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:gitopen/application/diff/diff_cap.dart';
 import 'package:gitopen/application/git/bisect_state.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
+import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/domain/blame/blame_line.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -288,6 +290,26 @@ final class GitCliReadOperations implements GitReadOperations {
   );
 
   @override
-  Future<String> readWorkingFile(RepoLocation repo, String relativePath) =>
+  Future<Uint8List?> readWorkingFile(RepoLocation repo, String relativePath) =>
       _guard(() => _files.readWorkingFile(repo, relativePath));
+
+  @override
+  Future<StoppedOperation> getStoppedOperation(
+    RepoLocation repo,
+    InProgressOp op,
+  ) => _guard(() => _status.getStoppedOperation(repo, op));
+
+  @override
+  Future<int> conflictMarkerSize(RepoLocation repo, String path) =>
+      _guard(() => _files.conflictMarkerSize(repo, path));
+
+  @override
+  Future<Map<String, int?>> conflictMarkersLeft(
+    RepoLocation repo,
+    List<String> paths,
+  ) => _guard(() => _files.conflictMarkersLeft(repo, paths));
+
+  @override
+  Future<bool> isConflictEdited(RepoLocation repo, String path) =>
+      _guard(() => _files.isConflictEdited(repo, path));
 }

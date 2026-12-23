@@ -1,9 +1,13 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
+import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -17,7 +21,7 @@ const _conflictText = '<<<<<<< HEAD\n'
     'theirs\n'
     '>>>>>>> feature\n';
 
-/// Read port returning canned working-tree [content] with no real I/O.
+/// Read port returning canned working-tree [bytes] with no real I/O.
 ///
 /// The resolver only reads the file via `readWorkingFile`; everything else is
 /// unused and routed to a throwing [noSuchMethod] so an accidental call is
@@ -25,40 +29,56 @@ const _conflictText = '<<<<<<< HEAD\n'
 /// CLI and off disk — real async never completes under the `testWidgets`
 /// fake-async clock.
 class _FakeRead implements GitReadOperations {
-  _FakeRead(this.content);
-  String content;
+  _FakeRead(String content) : bytes = utf8.encode(content);
+  Uint8List? bytes;
+  int markerSize = 7;
   GitReadException? error;
 
   @override
-  Future<String> readWorkingFile(
+  Future<Uint8List?> readWorkingFile(
     RepoLocation repo,
     String relativePath,
   ) async {
     if (error case final GitReadException error) throw error;
-    return content;
+    return bytes;
   }
+
+  @override
+  Future<int> conflictMarkerSize(RepoLocation repo, String path) async =>
+      markerSize;
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnimplementedError('${invocation.memberName} is not faked');
 }
 
-/// Write port that records what the resolver asked it to write/stage and
-/// reports success, so the test asserts behaviour without running git.
+/// Write port that records what the resolver asked it to write/stage, so the
+/// test asserts behaviour without running git. Like the real one, it writes
+/// only over the bytes it is told to expect, when it knows the file in [disk].
 class _FakeWrite implements GitWriteOperations {
-  String? wroteContent;
+  _FakeWrite([this.disk]);
+  final _FakeRead? disk;
+  Uint8List? wrote;
+  String? get wroteContent => switch (wrote) {
+    final bytes? => const Utf8Codec().decode(bytes),
+    null => null,
+  };
   List<String>? stagedPaths;
-  GitResult<void> writeResult = const GitSuccess<void>(null);
   GitResult<void> stageResult = const GitSuccess<void>(null);
 
   @override
-  Future<GitResult<void>> writeWorkingFile(
+  Future<GitResult<bool>> writeWorkingFile(
     RepoLocation r,
     String relativePath,
-    String content,
-  ) async {
-    wroteContent = content;
-    return writeResult;
+    Uint8List content, {
+    required Uint8List? expected,
+  }) async {
+    if (disk case final disk? when !listEquals(disk.bytes, expected)) {
+      return const GitSuccess(false);
+    }
+    wrote = content;
+    disk?.bytes = content;
+    return const GitSuccess(true);
   }
 
   @override
@@ -76,6 +96,7 @@ Widget _host(
   _FakeRead read,
   _FakeWrite write, {
   String path = 'conflict.txt',
+  bool hasBothSides = true,
   VoidCallback? onResolved,
   VoidCallback? onOpenExternal,
 }) {
@@ -91,6 +112,11 @@ Widget _host(
         body: InlineMergeResolver(
           repo: repo,
           relativePath: path,
+          sides: const (
+            ours: ConflictSide('ours', detail: 'mine'),
+            theirs: ConflictSide('theirs', detail: 'incoming'),
+          ),
+          hasBothSides: hasBothSides,
           onResolved: onResolved ?? () {},
           onOpenExternal: onOpenExternal ?? () {},
         ),
@@ -124,21 +150,23 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('Save resolution'));
     await tester.pumpAndSettle();
-    expect(write.wroteContent, '\uFEFFours\n');
+    // A decoder drops the mark, so look at the bytes.
+    expect(write.wrote, [0xEF, 0xBB, 0xBF, ...utf8.encode('ours\n')]);
   });
 
-  testWidgets('invalid UTF-8 offers the external editor without saving', (
+  testWidgets('an unreadable file offers the external editor', (
     tester,
   ) async {
     final read = _FakeRead(_conflictText)
       ..error = const GitReadException(
         GitErrorKind.invalidArgument,
-        'This file is not valid UTF-8.',
+        'Access is denied.',
       );
     final write = _FakeWrite();
     await tester.pumpWidget(_host(read, write));
     await _pumpUntil(tester, find.text('Open external editor'));
     expect(find.text('Open external editor'), findsOneWidget);
+    expect(find.textContaining('Access is denied.'), findsOneWidget);
     expect(find.text('Save resolution'), findsNothing);
     expect(write.wroteContent, isNull);
   });
@@ -147,15 +175,154 @@ void main() {
     tester,
   ) async {
     final read = _FakeRead(_conflictText);
-    final write = _FakeWrite();
+    final write = _FakeWrite(read);
+    var resolved = false;
+    await tester.pumpWidget(
+      _host(read, write, onResolved: () => resolved = true),
+    );
+    await _pumpUntil(tester, find.text('Use ours'));
+    await tester.tap(find.text('Use ours'));
+    await tester.pump();
+    read.bytes = utf8.encode('new contents\n');
+    await tester.tap(find.text('Save resolution'));
+    await tester.pumpAndSettle();
+    expect(write.wrote, isNull);
+    expect(write.stagedPaths, isNull);
+    expect(resolved, isFalse);
+    expect(find.textContaining('File changed on disk'), findsOneWidget);
+    expect(find.textContaining('No conflict markers'), findsOneWidget);
+  });
+
+  testWidgets('a file edited outside is read again when the window is back, '
+      'and the choices on conflicts that did not change stay', (tester) async {
+    String conflict(String ours, String theirs) =>
+        '<<<<<<< HEAD\n$ours\n=======\n$theirs\n>>>>>>> feature\n';
+    final read = _FakeRead('${conflict('a', 'b')}mid\n${conflict('c', 'd')}');
+    final write = _FakeWrite(read);
+    await tester.pumpWidget(_host(read, write));
+    await _pumpUntil(tester, find.text('Use ours'));
+    await tester.tap(find.text('Use theirs').first);
+    await tester.tap(find.text('Use theirs').last);
+    await tester.pump();
+    expect(find.text('2 of 2 conflicts resolved'), findsOneWidget);
+
+    // Only the second conflict changes, and a line comes before the first.
+    read.bytes = utf8.encode(
+      'new\n${conflict('a', 'b')}mid\n${conflict('c', 'edited')}',
+    );
+    tester.binding
+      ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+      ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('File changed on disk'), findsOneWidget);
+    expect(find.text('1 of 2 conflicts resolved'), findsOneWidget);
+
+    await tester.tap(find.text('Use ours').last);
+    await tester.pump();
+    await tester.tap(find.text('Save resolution'));
+    await tester.pumpAndSettle();
+    expect(write.wroteContent, 'new\nb\nmid\nc\n');
+  });
+
+  testWidgets('coming back to an unchanged file says nothing', (tester) async {
+    final read = _FakeRead(_conflictText);
+    await tester.pumpWidget(_host(read, _FakeWrite(read)));
+    await _pumpUntil(tester, find.text('Use ours'));
+    await tester.tap(find.text('Use ours'));
+    tester.binding
+      ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+      ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('File changed on disk'), findsNothing);
+    expect(find.text('1 of 1 conflict resolved'), findsOneWidget);
+  });
+
+  testWidgets('Latin-1 and CRLF bytes outside the conflict are kept', (
+    tester,
+  ) async {
+    Uint8List bytes(String text) => latin1.encode(text);
+    final read = _FakeRead('')
+      ..bytes = bytes('caf\u00E9\r\n${_conflictText}na\u00EFve\nend');
+    final write = _FakeWrite(read);
+    await tester.pumpWidget(_host(read, write));
+    await _pumpUntil(tester, find.text('Use theirs'));
+    await tester.tap(find.text('Use theirs'));
+    await tester.pump();
+    await tester.tap(find.text('Save resolution'));
+    await tester.pumpAndSettle();
+    expect(write.wrote, bytes('caf\u00E9\r\ntheirs\nna\u00EFve\nend'));
+  });
+
+  testWidgets('a UTF-16 file is not edited here, and the card says why', (
+    tester,
+  ) async {
+    final read = _FakeRead('')
+      ..bytes = Uint8List.fromList([
+        0xFF,
+        0xFE,
+        for (final unit in _conflictText.codeUnits) ...[unit, 0],
+      ]);
+    await tester.pumpWidget(_host(read, _FakeWrite(read)));
+    await _pumpUntil(tester, find.text('Open external editor'));
+    expect(find.textContaining('UTF-16'), findsOneWidget);
+    expect(find.text('Save resolution'), findsNothing);
+  });
+
+  testWidgets('longer markers are the conflict, shorter ones are text', (
+    tester,
+  ) async {
+    final read = _FakeRead(
+      '<<<<<<<<<< HEAD\n<<<<<<< text\n==========\nb\n>>>>>>>>>> x\n',
+    )..markerSize = 10;
+    final write = _FakeWrite(read);
     await tester.pumpWidget(_host(read, write));
     await _pumpUntil(tester, find.text('Use ours'));
     await tester.tap(find.text('Use ours'));
     await tester.pump();
-    read.content = 'new contents\n';
     await tester.tap(find.text('Save resolution'));
     await tester.pumpAndSettle();
-    expect(write.wroteContent, isNull);
+    expect(write.wroteContent, '<<<<<<< text\n');
+  });
+
+  testWidgets('a conflict inside the chosen side comes next', (tester) async {
+    final read = _FakeRead(
+      '<<<<<<< HEAD\n<<<<<<<< a\nin\n========\nx\n>>>>>>>> b\n'
+      '=======\ny\n>>>>>>> topic\n',
+    );
+    final write = _FakeWrite(read);
+    await tester.pumpWidget(_host(read, write));
+    for (var i = 0; i < 2; i++) {
+      await _pumpUntil(tester, find.text('0 of 1 conflict resolved'));
+      expect(write.stagedPaths, isNull);
+      await tester.tap(find.text('Use ours'));
+      await tester.pump();
+      await tester.tap(find.text('Save resolution'));
+      await tester.pumpAndSettle();
+    }
+    expect(write.wroteContent, 'in\n');
+    expect(write.stagedPaths, ['conflict.txt']);
+  });
+
+  testWidgets('a file only one side has can be kept or deleted, not merged', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _host(_FakeRead('text\n'), _FakeWrite(), hasBothSides: false),
+    );
+    await _pumpUntil(tester, find.text('Open external editor'));
+    expect(find.textContaining('or delete it'), findsOneWidget);
+  });
+
+  testWidgets('fits a narrow window with large text', (tester) async {
+    tester.view
+      ..physicalSize = const Size(360, 640)
+      ..devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpWidget(_host(_FakeRead(_conflictText), _FakeWrite()));
+    await _pumpUntil(tester, find.text('Use ours'));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('renders ours/theirs sides and choice buttons', (tester) async {

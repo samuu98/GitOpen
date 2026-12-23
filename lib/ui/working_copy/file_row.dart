@@ -183,6 +183,7 @@ class _FileRowState extends ConsumerState<FileRow> {
 
   Future<void> _toggleStage() => _runAction(() async {
     await _actions.toggleStage(
+      context,
       widget.repo,
       widget.entry,
       isStaged: widget.isStaged,

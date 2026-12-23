@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:equatable/equatable.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/git/commit_request.dart';
@@ -263,15 +265,15 @@ abstract interface class GitWriteOperations {
     bool force = false,
   });
 
-  /// Overwrites the working-tree file at [relativePath] (relative to `r.path`)
-  /// with [content], creating it if absent.  Used by the in-app merge editor
-  /// to write a resolved file back before staging it.  Writes the string's
-  /// bytes verbatim (UTF-8) so the caller controls line endings.
-  Future<GitResult<void>> writeWorkingFile(
+  /// Writes [content] to the working-tree file at [relativePath] (relative to
+  /// `r.path`) while it still holds [expected], null meaning that there is no
+  /// file. Returns false, and writes nothing, when it holds something else.
+  Future<GitResult<bool>> writeWorkingFile(
     RepoLocation r,
     String relativePath,
-    String content,
-  );
+    Uint8List content, {
+    required Uint8List? expected,
+  });
 
   Future<GitResult<void>> stageFiles(RepoLocation r, List<String> paths);
   Future<GitResult<void>> unstageFiles(RepoLocation r, List<String> paths);
@@ -304,13 +306,18 @@ abstract interface class GitWriteOperations {
     required void Function() onStart,
   });
 
-  /// Resolves a conflicted [path] wholesale with
-  /// `git checkout --ours|--theirs -- <path>`, followed by staging it.
+  /// Resolves a conflicted [path] to what one side has there: its version, or
+  /// no file at all. A submodule changes in the index only. Refuses when the
+  /// path is not in conflict any more.
   Future<GitResult<void>> takeConflictSide(
     RepoLocation r,
     String path, {
     required bool ours,
   });
+
+  /// Resolves a conflicted [path] to the file as it is on disk, or to the
+  /// version a side has when there is none.
+  Future<GitResult<void>> keepConflictedFile(RepoLocation r, String path);
 
   /// Reverses [unifiedDiff], carrying its complete worktree preimage, in the
   /// working tree.
@@ -424,9 +431,9 @@ abstract interface class GitWriteOperations {
     PullStrategy strategy,
   );
 
-  /// Merges [sha] into the branch of [start], or rebases it, and returns the
-  /// files left in conflict.
-  Future<GitResult<List<String>>> integratePull(
+  /// Merges [sha] into the branch of [start], or rebases it. Returns null when
+  /// that ended, or the files in conflict when it stopped.
+  Future<GitResult<List<String>?>> integratePull(
     RepoLocation r,
     PullStart start,
     String sha,
@@ -526,10 +533,20 @@ abstract interface class GitWriteOperations {
   );
   Future<GitResult<void>> cherryPickAbort(RepoLocation r);
   Future<GitResult<CommitSha>> cherryPickContinue(RepoLocation r);
+  Future<GitResult<void>> cherryPickSkip(RepoLocation r);
 
   Future<GitResult<RevertOutcome>> revert(RepoLocation r, CommitSha sha);
   Future<GitResult<void>> revertAbort(RepoLocation r);
   Future<GitResult<CommitSha>> revertContinue(RepoLocation r);
+  Future<GitResult<void>> revertSkip(RepoLocation r);
+
+  /// Commits the rebased, picked or reverted commit git stopped at although it
+  /// changes nothing, with the message typed for it or its own, then goes on
+  /// with what is left.
+  Future<GitResult<void>> commitEmpty(
+    RepoLocation r, {
+    OnRebaseEnded? onEnded,
+  });
 
   /// Refuses when the worktree is not where [expected] says any more.
   Future<GitResult<void>> checkHistory(RepoLocation r, HistoryState expected);

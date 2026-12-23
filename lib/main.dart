@@ -7,7 +7,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
-import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
@@ -24,6 +23,7 @@ import 'package:gitopen/ui/common/app_scroll_configuration.dart';
 import 'package:gitopen/ui/common/horizontal_splitter.dart';
 import 'package:gitopen/ui/common/vertical_splitter.dart';
 import 'package:gitopen/ui/conflicts/conflict_resolution_panel.dart';
+import 'package:gitopen/ui/conflicts/operation_banner.dart';
 import 'package:gitopen/ui/dialogs/repo_info_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/github/github_panel.dart';
@@ -469,22 +469,18 @@ class _RepoBody extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final view = ref.watch(mainViewProvider);
-    final repoStateAsync = ref.watch(repoStateProvider(repo));
-    final inProgressOp = repoStateAsync.value;
-    // Every in-progress sequencer op (merge, cherry-pick, revert AND rebase)
-    // routes to the conflict panel — a paused `git rebase` previously left
-    // the user with no continue/abort UI at all.
-    // A bisect is not a conflict: it keeps the normal views, and the graph
-    // shows its banner.
-    final hasConflict = inProgressOp != null &&
-        inProgressOp != InProgressOp.none &&
-        inProgressOp != InProgressOp.bisect;
+    // The conflict panel takes over while a file is in conflict, whatever
+    // left it there. An operation without conflicts keeps the normal views,
+    // under a banner.
+    final hasConflict =
+        ref.watch(repoStatusProvider(repo)).value?.hasConflicts ?? false;
     return RepoAutoRefreshScope(
       repo: repo,
       child: Column(
         children: [
           ViewSelector(repo: repo),
           DetachedHeadBanner(repo: repo),
+          OperationBanner(repo: repo),
           Expanded(
             child: AnimatedSwitcher(
               duration: AppMotion.of(context).normal,

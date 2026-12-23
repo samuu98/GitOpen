@@ -20,6 +20,10 @@ final class RepoStatus extends Equatable {
   final bool isBare;
   final List<WorkingFileEntry> entries;
 
+  bool get hasConflicts => entries.any(
+    (entry) => entry.workingTreeState == WorkingFileState.conflicted,
+  );
+
   /// Ahead/behind of the current branch vs its upstream.  Parsed from the
   /// `# branch.ab +N -M` line in `git status --porcelain=v2 --branch`.
   /// Both default to 0 when the branch has no upstream.

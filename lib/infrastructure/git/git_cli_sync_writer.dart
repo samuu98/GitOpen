@@ -15,8 +15,10 @@ import 'package:gitopen/infrastructure/git/git_cli_worktree_writer.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_progress_parser.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
+import 'package:gitopen/infrastructure/git/scripted_rebase.dart';
 import 'package:gitopen/infrastructure/git/worktree_snapshot.dart';
 import 'package:gitopen/infrastructure/logging/app_logger.dart';
+import 'package:path/path.dart' as p;
 
 const _heads = 'refs/heads/';
 
@@ -172,13 +174,13 @@ final class GitCliSyncWriter {
       start.forkPoint != null &&
       !await isAncestor(_git, r, start.forkPoint!, sha);
 
-  Future<GitResult<List<String>>> integratePull(
+  Future<GitResult<List<String>?>> integratePull(
     RepoLocation r,
     PullStart start,
     String sha,
     PullStrategy strategy,
   ) => _git.guard(() async {
-    if (await _moved<List<String>>(r, start) case final failure?) {
+    if (await _moved<List<String>?>(r, start) case final failure?) {
       return failure;
     }
     // Neither command keeps ignored files, and no restore point has them.
@@ -215,19 +217,20 @@ final class GitCliSyncWriter {
       ];
     }
     final result = await _git.capture(r.path, args);
-    if (result.exitCode == 0) return const GitSuccess([]);
-    final error = result.stderr as String;
-    final output = '${result.stdout}$error';
-    if ([
-      'CONFLICT',
-      'Automatic merge failed',
-      'could not apply',
-      'Resolve all conflicts',
-    ].any(output.contains)) {
-      return GitSuccess(await _git.listUnmergedPaths(r));
+    if (result.exitCode == 0) return const GitSuccess(null);
+    final unmerged = await _git.listUnmergedPaths(r);
+    // A recorded resolution can leave no file in conflict.
+    if (unmerged.isNotEmpty || await _waitsForUser(r)) {
+      return GitSuccess(unmerged);
     }
-    throw GitProcessException(args, result.exitCode, error);
+    throw GitProcessException(args, result.exitCode, result.stderr as String);
   });
+
+  Future<bool> _waitsForUser(RepoLocation r) async {
+    final gitDir = (await _reader.gitDirs(r.path)).own;
+    return rebaseFolder(gitDir) != null ||
+        File(p.join(gitDir, 'MERGE_HEAD')).existsSync();
+  }
 
   /// Ignored files in the place of files [sha] adds. A merge writes what the
   /// server added since the common commit; a rebase starts from all of it.

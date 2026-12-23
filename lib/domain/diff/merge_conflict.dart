@@ -95,12 +95,15 @@ enum Choice {
 /// or unterminated markers are emitted as ordinary [PlainSegment] text so the
 /// caller can fall back to an external editor.
 class MergeConflictParser {
-  const MergeConflictParser();
+  const MergeConflictParser({this.markerSize = 7});
 
-  static const String _oursPrefix = '<<<<<<<';
-  static const String _basePrefix = '|||||||';
-  static const String _separator = '=======';
-  static const String _theirsPrefix = '>>>>>>>';
+  /// Characters in a marker, as the `conflict-marker-size` attribute sets it.
+  final int markerSize;
+
+  String get _oursPrefix => '<' * markerSize;
+  String get _basePrefix => '|' * markerSize;
+  String get _separator => '=' * markerSize;
+  String get _theirsPrefix => '>' * markerSize;
 
   /// Parses [content] into an ordered list of [Segment]s.
   ///
@@ -110,7 +113,17 @@ class MergeConflictParser {
   /// without a choice being applied.  CRLF (`\r\n`) and a missing trailing
   /// newline are both preserved because the parser splits on `\n` while
   /// keeping the terminator attached to each line.
+  ///
+  /// Git writes one more character in the conflicts of a file that both sides
+  /// renamed, so without a conflict of [markerSize] it looks for those.
   List<Segment> parse(String content) {
+    final segments = _parse(content);
+    return segments.any((segment) => segment is ConflictSegment)
+        ? segments
+        : MergeConflictParser(markerSize: markerSize + 1)._parse(content);
+  }
+
+  List<Segment> _parse(String content) {
     if (content.isEmpty) return const [PlainSegment('')];
 
     final lines = _splitKeepingTerminators(content);
@@ -215,7 +228,7 @@ class MergeConflictParser {
   }
 
   /// True when [line] begins with [prefix] at column 0 followed by a space or
-  /// the end of the line (the byte after the 7 marker chars). git always writes
+  /// the end of the line (the byte after the marker chars). git always writes
   /// `"<<<<<<< label"` or a bare `"======="`, so this rejects e.g. a literal
   /// `"<<<<<<<<"` (8 chars) appearing in code.
   bool _isMarker(String line, String prefix) {
@@ -226,7 +239,7 @@ class MergeConflictParser {
   }
 
   /// `=======` is the only marker with no trailing label, so it must be the
-  /// bare 7 chars optionally followed by a line terminator.
+  /// bare marker chars optionally followed by a line terminator.
   bool _isSeparator(String line) {
     if (!line.startsWith(_separator)) return false;
     final rest = line.substring(_separator.length);
@@ -264,6 +277,42 @@ class _ParsedBlock {
   _ParsedBlock(this.segment, this.nextIndex);
   final ConflictSegment segment;
   final int nextIndex;
+}
+
+/// The labels of the first conflict in [segments], or null without one.
+({String ours, String theirs})? conflictLabels(List<Segment> segments) =>
+    switch (segments.whereType<ConflictSegment>().firstOrNull) {
+      final conflict? => (
+        ours: conflict.oursLabel,
+        theirs: conflict.theirsLabel,
+      ),
+      null => null,
+    };
+
+/// The [choices] made on [before] that still hold for [after]: the ones on
+/// conflicts that are in both, as many times in one as in the other.
+Map<int, Choice> carryChoices(
+  List<Segment> before,
+  Map<int, Choice> choices,
+  List<Segment> after,
+) {
+  Map<Segment, List<int>> places(List<Segment> segments) {
+    final found = <Segment, List<int>>{};
+    for (final (i, segment) in segments.indexed) {
+      if (segment is ConflictSegment) {
+        found.putIfAbsent(segment, () => []).add(i);
+      }
+    }
+    return found;
+  }
+
+  final now = places(after);
+  return {
+    for (final MapEntry(key: conflict, value: old) in places(before).entries)
+      if (now[conflict] case final found? when found.length == old.length)
+        for (final (i, index) in old.indexed)
+          found[i]: ?choices[index],
+  };
 }
 
 /// Re-assembles the resolved file text from [segments] and a map of

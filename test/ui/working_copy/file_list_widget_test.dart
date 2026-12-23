@@ -4,6 +4,7 @@ import 'dart:ui' show Tristate;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/providers.dart';
@@ -35,6 +36,7 @@ Widget _host(
   Widget child, {
   Map<String, dynamic> settings = const {},
   GitWriteOperations? write,
+  GitReadOperations? read,
   double width = 520,
 }) {
   return ProviderScope(
@@ -43,6 +45,7 @@ Widget _host(
         (ref) => AppSettingsNotifier(_FakeSettingsStore(seed: settings)),
       ),
       if (write != null) gitWriteOperationsProvider.overrideWithValue(write),
+      if (read != null) gitReadOperationsProvider.overrideWithValue(read),
     ],
     child: MaterialApp(
       theme: ThemeData(extensions: [AppPalette.dark()]),
@@ -112,6 +115,67 @@ void main() {
       'Stage failed: locked index',
     );
     expect(write.calls, 1);
+  });
+
+  testWidgets('staging asks about the markers of files in conflict only', (
+    tester,
+  ) async {
+    final repo = RepoLocation(RepoId.newId(), 'unused', 'repo');
+    final write = _FailingWrite();
+    final read = _MarkersRead();
+    // A file with markers as text, and one in conflict.
+    const normal = WorkingFileEntry(
+      path: 'notes.md',
+      indexState: WorkingFileState.unmodified,
+      workingTreeState: WorkingFileState.modified,
+    );
+    const conflicted = WorkingFileEntry(
+      path: 'a.txt',
+      indexState: WorkingFileState.unmodified,
+      workingTreeState: WorkingFileState.conflicted,
+      unmerged: UnmergedKind.bothModified,
+    );
+    Future<void> show(List<WorkingFileEntry> unstaged) => tester.pumpWidget(
+      _host(
+        FileList(repo: repo, unstaged: unstaged, staged: const []),
+        write: write,
+        read: read,
+      ),
+    );
+    // The row shows a spinner while it asks, which never settles.
+    Future<void> settle() async {
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    await show([normal, conflicted]);
+    for (final target in [
+      find.text('Stage all'),
+      find.byIcon(Icons.check_box_outline_blank).last,
+    ]) {
+      await tester.tap(target);
+      await settle();
+      expect(read.asked, ['a.txt']);
+      expect(find.textContaining('a.txt: 3 conflict markers'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await settle();
+      expect(write.calls, 0);
+    }
+
+    // Nothing is left: no question.
+    read.left = 0;
+    await tester.tap(find.byIcon(Icons.check_box_outline_blank).last);
+    await tester.pump();
+    expect(find.text('Cancel'), findsNothing);
+    expect(write.calls, 1);
+    write.finish();
+    await settle();
+
+    read.asked = const [];
+    await tester.tap(find.byIcon(Icons.check_box_outline_blank).first);
+    await tester.pump();
+    expect(read.asked, isEmpty);
+    expect(write.calls, 2);
   });
 
   testWidgets('FileList renders staged and unstaged rows with semantics', (
@@ -242,6 +306,24 @@ void main() {
     );
     expect(find.byType(FileRow).evaluate().length, lessThan(50));
   });
+}
+
+final class _MarkersRead implements GitReadOperations {
+  List<String> asked = const [];
+  int left = 3;
+
+  @override
+  Future<Map<String, int?>> conflictMarkersLeft(
+    RepoLocation repo,
+    List<String> paths,
+  ) async {
+    asked = paths;
+    return {for (final path in paths) path: left};
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName} not faked');
 }
 
 final class _FailingWrite implements GitWriteOperations {

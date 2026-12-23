@@ -1,8 +1,44 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
+import 'package:gitopen/infrastructure/git/scripted_rebase.dart';
+import 'package:gitopen/infrastructure/git/worktree_snapshot.dart';
+import 'package:path/path.dart' as p;
+
+/// The mode of a submodule in the index.
+const submoduleMode = '160000';
+
+/// The stages of [path] in the index: 1 common ancestor, 2 ours, 3 theirs.
+/// Empty when it is not in conflict.
+Future<Map<int, ({String mode, String sha})>> unmergedStages(
+  GitProcessRunner runner,
+  RepoLocation repo,
+  String path,
+) async {
+  final out = await runner.run(repo.path, [
+    '--literal-pathspecs',
+    'ls-files',
+    '--unmerged',
+    '-z',
+    '--',
+    path,
+  ]);
+  return {
+    for (final record in out.split('\x00'))
+      if (record.split('\t') case [
+        final entry,
+        ...final name,
+      ] when name.join('\t') == path)
+        if (entry.split(' ') case [final mode, final sha, final stage])
+          int.parse(stage): (mode: mode, sha: sha),
+  };
+}
 
 /// Reads and parses `git status --porcelain=v2` for the read-operations
 /// facade.  Moved verbatim from `GitCliReadOperations`.
@@ -128,6 +164,8 @@ final class GitCliStatusReader {
             path: path,
             indexState: _mapIndex(xy[0]),
             workingTreeState: WorkingFileState.conflicted,
+            unmerged: UnmergedKind.of(xy),
+            isSubmodule: parts.sublist(3, 6).contains(submoduleMode),
           ),
         );
         i++;
@@ -168,6 +206,155 @@ final class GitCliStatusReader {
       ahead: ahead,
       behind: behind,
     );
+  }
+
+  Future<StoppedOperation> getStoppedOperation(
+    RepoLocation repo,
+    InProgressOp op,
+  ) async {
+    final dirs = await WorktreeSnapshotReader(_runner).gitDirs(repo.path);
+    String? read(String name) {
+      final file = File(p.join(dirs.own, name));
+      if (!file.existsSync()) return null;
+      return utf8.decode(file.readAsBytesSync(), allowMalformed: true).trim();
+    }
+
+    CommitSha? commitIn(String name) =>
+        switch (const LineSplitter().convert(read(name) ?? '')) {
+          [final sha, ...] => CommitSha(sha),
+          _ => null,
+        };
+
+    final rebasing = op == InProgressOp.rebase;
+    final folder = p.basename(rebaseFolder(dirs.own)?.path ?? '');
+    final commit = commitIn(switch (op) {
+      InProgressOp.rebase => 'REBASE_HEAD',
+      InProgressOp.cherryPick => 'CHERRY_PICK_HEAD',
+      InProgressOp.revert => 'REVERT_HEAD',
+      _ => 'MERGE_HEAD',
+    });
+    final onto = rebasing ? commitIn('$folder/onto') : null;
+    final named = switch (op) {
+      InProgressOp.rebase => onto,
+      InProgressOp.merge => commit,
+      _ => null,
+    };
+    final todo = rebasing || op == InProgressOp.merge
+        ? const <String>[]
+        : const LineSplitter().convert(read('sequencer/todo') ?? '');
+    final lastDone = const LineSplitter()
+        .convert(read('$folder/done') ?? '')
+        .lastOrNull;
+    return StoppedOperation(
+      op: op,
+      commit: commit,
+      subject: commit == null
+          ? ''
+          : (await _runner.run(repo.path, [
+              'log',
+              '-1',
+              '--encoding=UTF-8',
+              '--format=%s',
+              commit.value,
+              '--',
+            ])).trim(),
+      onto: onto,
+      name: named == null
+          ? null
+          : await _nameAt(repo, named, not: read('$folder/head-name')),
+      waiting: switch (op) {
+        InProgressOp.merge => false,
+        // Git keeps the message until the commit is made, by whoever does. The
+        // older rebase, over patches, has no such file.
+        InProgressOp.rebase when folder == 'rebase-merge' =>
+          commit != null &&
+              read('MERGE_MSG') != null &&
+              read('$folder/amend') == null,
+        _ => commit != null,
+      },
+      folds:
+          rebasing &&
+          const {
+            'f',
+            'fixup',
+            's',
+            'squash',
+          }.contains(lastDone?.split(' ').first),
+      empty: await _nothingStaged(repo),
+      sequence: todo.length > 1,
+      resolved: await _resolvedPaths(repo),
+      start: rebasing
+          ? commitIn('$folder/orig-head')
+          : commitIn('sequencer/head'),
+      paths: await _changedBy(repo, todo),
+    );
+  }
+
+  /// A branch, remote branch or tag at [commit].
+  Future<String?> _nameAt(
+    RepoLocation repo,
+    CommitSha commit, {
+    String? not,
+  }) async {
+    final out = await _runner.run(repo.path, [
+      'for-each-ref',
+      '--points-at=${commit.value}',
+      '--format=%(refname)%00%(refname:short)%00%(symref)',
+      'refs/heads',
+      'refs/remotes',
+      'refs/tags',
+    ]);
+    for (final line in const LineSplitter().convert(out)) {
+      if (line.split('\x00') case [
+        final ref,
+        final short,
+        '',
+      ] when ref != not) {
+        return short;
+      }
+    }
+    return null;
+  }
+
+  Future<bool> _nothingStaged(RepoLocation repo) async {
+    const args = ['diff-index', '--cached', '--quiet', 'HEAD', '--'];
+    return (await _runner.capture(repo.path, args)).exitCode == 0;
+  }
+
+  Future<List<String>> _resolvedPaths(RepoLocation repo) async {
+    final out = await _runner.run(repo.path, [
+      'ls-files',
+      '--resolve-undo',
+      '-z',
+    ]);
+    return {
+      for (final record in out.split('\x00'))
+        if (record.indexOf('\t') case final tab when tab > 0)
+          record.substring(tab + 1),
+    }.toList();
+  }
+
+  /// Files the commits of a sequencer [todo] list change.
+  Future<List<String>> _changedBy(RepoLocation repo, List<String> todo) async {
+    final commits = [
+      for (final line in todo)
+        if (line.split(' ') case ['pick' || 'revert', final commit, ...])
+          commit,
+    ];
+    if (commits.isEmpty) return const [];
+    final full = await _runner.run(repo.path, ['rev-parse', ...commits]);
+    final out = await _runner.runWithStdin(repo.path, [
+      'diff-tree',
+      '--stdin',
+      '-r',
+      '-m',
+      '-z',
+      '--name-only',
+      '--no-renames',
+      '--no-commit-id',
+      '--root',
+    ], full);
+    return out.split('\x00').where((path) => path.isNotEmpty).toSet().toList();
   }
 
   WorkingFileState _mapIndex(String c) {

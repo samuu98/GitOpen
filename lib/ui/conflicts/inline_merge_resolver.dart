@@ -1,7 +1,13 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/git/conflict_text.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
+import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/diff/merge_conflict.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -10,16 +16,14 @@ import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// In-place 3-way merge resolver for a single conflicted file.
 ///
-/// Loads the working-tree file (with conflict markers) via `readWorkingFile`,
-/// parses it with [MergeConflictParser], and renders each conflict region with
-/// per-conflict "Use ours / Use theirs / Use both" choices. Plain regions are
-/// shown as read-only context. Saving assembles the resolved text, writes it
-/// back with `writeWorkingFile`, then stages the path so git considers the
-/// conflict resolved — at which point [onResolved] fires so the host can drop
-/// the file from its conflict list.
+/// Reads the working-tree file (with conflict markers), parses it with
+/// [MergeConflictParser], and renders each conflict region with a choice per
+/// side. Plain regions are shown as read-only context. Saving writes the
+/// resolved file, as long as nothing else changed it, then stages the path so
+/// git considers the conflict resolved — at which point [onResolved] fires.
 ///
-/// When the file has no parseable markers (binary, unusual encoding) it shows
-/// an explanatory message and an "Open external editor" action that calls
+/// When the file has nothing to resolve here, or cannot be written back as it
+/// was, it says why and offers an "Open external editor" action that calls
 /// [onOpenExternal].
 ///
 /// This widget owns no chrome: it renders a bare [Column] sized to its content
@@ -29,20 +33,26 @@ class InlineMergeResolver extends ConsumerStatefulWidget {
   const InlineMergeResolver({
     required this.repo,
     required this.relativePath,
+    required this.sides,
     required this.onResolved,
     required this.onOpenExternal,
+    this.hasBothSides = true,
     super.key,
   });
 
   final RepoLocation repo;
   final String relativePath;
+  final ConflictSides sides;
+
+  /// False when a side has no file here.
+  final bool hasBothSides;
 
   /// Called after the resolved file is written and staged.
   final VoidCallback onResolved;
 
   /// Called when the user asks to edit the file in the external editor instead
-  /// (offered both as a manual action and as the fallback when the file has no
-  /// parseable conflict markers).
+  /// (offered both as a manual action and as the fallback when there is nothing
+  /// to resolve in the app).
   final VoidCallback onOpenExternal;
 
   @override
@@ -51,12 +61,21 @@ class InlineMergeResolver extends ConsumerStatefulWidget {
 }
 
 class _InlineMergeResolverState extends ConsumerState<InlineMergeResolver> {
-  late Future<List<Segment>> _segmentsFuture;
-  String? _original;
+  late final AppLifecycleListener _lifecycle;
+
+  /// What the file held when [_segments] was read from it.
+  Uint8List? _bytes;
+  ConflictText? _text;
+  int _markerSize = 7;
+  List<Segment> _segments = const [];
+  bool _loaded = false;
+
+  /// Why the file cannot be edited here.
+  String? _refusal;
 
   /// Choice per conflict, keyed by the conflict's index within the segment
   /// list (matching the contract of [assembleResolution]).
-  final Map<int, Choice> _choices = {};
+  Map<int, Choice> _choices = {};
 
   bool _saving = false;
   String? _error;
@@ -64,83 +83,103 @@ class _InlineMergeResolverState extends ConsumerState<InlineMergeResolver> {
   @override
   void initState() {
     super.initState();
-    _segmentsFuture = _load();
+    _lifecycle = AppLifecycleListener(onResume: _read);
+    unawaited(_read());
   }
 
-  Future<List<Segment>> _load() async {
-    final read = ref.read(gitReadOperationsProvider);
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  /// Reads the file, and shows it again when it is not what is on screen. The
+  /// choices on conflicts that did not change stay.
+  Future<void> _read() async {
+    final git = ref.read(gitReadOperationsProvider);
+    final Uint8List? bytes;
+    final int markerSize;
     try {
-      final content = await read.readWorkingFile(
+      bytes = await git.readWorkingFile(widget.repo, widget.relativePath);
+      markerSize = await git.conflictMarkerSize(
         widget.repo,
         widget.relativePath,
       );
-      _original = content;
-      final text = content.startsWith('\uFEFF')
-          ? content.substring(1)
-          : content;
-      return const MergeConflictParser().parse(text);
     } on GitReadException catch (error) {
-      if (error.kind != GitErrorKind.invalidArgument) rethrow;
-      return [];
+      if (!mounted) return;
+      final message = 'Could not read file: ${error.message}';
+      setState(() => _loaded ? _error = message : _refusal = message);
+      return;
     }
+    if (!mounted || _saving) return;
+    if (_loaded && const ListEquality<int>().equals(bytes, _bytes)) return;
+    ConflictText? text;
+    String? refusal;
+    if (bytes == null) {
+      refusal = 'There is no file to edit on disk.';
+    } else {
+      try {
+        text = ConflictText.decode(bytes);
+      } on FormatException catch (error) {
+        refusal = error.message;
+      }
+    }
+    final segments = text == null
+        ? const <Segment>[]
+        : MergeConflictParser(markerSize: markerSize).parse(text.text);
+    setState(() {
+      _error = _loaded
+          ? 'File changed on disk. It was read again: check your choices.'
+          : null;
+      _choices = carryChoices(_segments, _choices, segments);
+      _segments = segments;
+      _bytes = bytes;
+      _text = text;
+      _markerSize = markerSize;
+      _refusal = refusal;
+      _loaded = true;
+    });
   }
 
   /// Indices (into the segment list) of every conflict, in document order.
-  List<int> _conflictIndices(List<Segment> segments) => [
-    for (var i = 0; i < segments.length; i++)
-      if (segments[i] is ConflictSegment) i,
+  List<int> get _conflictIndices => [
+    for (var i = 0; i < _segments.length; i++)
+      if (_segments[i] is ConflictSegment) i,
   ];
 
-  bool _allResolved(List<Segment> segments) =>
-      _conflictIndices(segments).every(_choices.containsKey);
-
-  Future<void> _save(List<Segment> segments) async {
+  Future<void> _save() async {
     setState(() {
       _saving = true;
       _error = null;
     });
-    final original = _original;
-    try {
-      final current = await ref
-          .read(gitReadOperationsProvider)
-          .readWorkingFile(
-            widget.repo,
-            widget.relativePath,
-          );
-      if (!mounted) return;
-      if (current != original) {
-        setState(() {
-          _saving = false;
-          _error =
-              'The file changed. Reopen it to review the current conflicts.';
-        });
-        return;
-      }
-    } on GitReadException catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _saving = false;
-        _error = error.message;
-      });
-      return;
-    }
-    final bom = (original?.startsWith('\uFEFF') ?? false) ? '\uFEFF' : '';
-    final resolved = bom + assembleResolution(segments, _choices);
+    final resolved = _text!.encode(assembleResolution(_segments, _choices));
     final write = ref.read(gitWriteOperationsProvider);
-    final writeResult = await write.writeWorkingFile(
+    switch (await write.writeWorkingFile(
       widget.repo,
       widget.relativePath,
       resolved,
-    );
-    if (writeResult case GitFailure(:final message)) {
-      if (!mounted) return;
-      setState(() {
-        _saving = false;
-        _error = 'Failed to write file: $message';
-      });
-      return;
+      expected: _bytes,
+    )) {
+      case GitFailure(:final message):
+        if (!mounted) return;
+        setState(() {
+          _saving = false;
+          _error = 'Failed to write file: $message';
+        });
+        return;
+      case GitSuccess(value: false):
+        if (!mounted) return;
+        setState(() => _saving = false);
+        return _read();
+      case GitSuccess():
+        _bytes = resolved;
     }
-    _original = resolved;
+    if (countConflictMarkers(resolved, _markerSize) > 0) {
+      // A side had a conflict of its own: it is next.
+      if (!mounted) return;
+      setState(() => _saving = _loaded = false);
+      return _read();
+    }
     final stageResult = await write.stageFiles(widget.repo, [
       widget.relativePath,
     ]);
@@ -156,127 +195,122 @@ class _InlineMergeResolverState extends ConsumerState<InlineMergeResolver> {
     widget.onResolved();
   }
 
+  /// Why there is nothing to resolve in the app.
+  String get _nothingHere =>
+      _refusal ??
+      (widget.hasBothSides
+          ? 'No conflict markers were found in this file. It may already be '
+                'resolved: mark it resolved, or open it in the external '
+                'editor.'
+          : 'Keep the file as it is on disk, or delete it. To change it '
+                'first, open it in the external editor.');
+
+  Widget _errorRow(AppPalette palette) => Row(
+    children: [
+      Icon(Icons.error_outline, size: 14, color: palette.accentErr),
+      const SizedBox(width: 6),
+      Flexible(
+        child: Text(
+          _error!,
+          style: TextStyle(color: palette.accentErr, fontSize: 12),
+        ),
+      ),
+    ],
+  );
+
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    return FutureBuilder<List<Segment>>(
-      future: _segmentsFuture,
-      builder: (context, snap) {
-        if (snap.hasError) {
-          return _Message(
-            icon: Icons.error_outline,
-            color: palette.accentErr,
-            text: 'Could not read file: ${snap.error}',
+    if (!_loaded && _refusal == null) {
+      return SizedBox(
+        height: 80,
+        child: Center(
+          child: SizedBox(
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: palette.fg3,
+            ),
+          ),
+        ),
+      );
+    }
+    final conflictIndices = _conflictIndices;
+
+    // Graceful fallback: nothing to resolve in-app.
+    if (conflictIndices.isEmpty) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_error != null) ...[
+            _errorRow(palette),
+            const SizedBox(height: 8),
+          ],
+          _Message(
+            icon: Icons.info_outline,
+            color: palette.accentRemote,
+            text: _nothingHere,
             palette: palette,
-          );
-        }
-        if (!snap.hasData) {
-          return SizedBox(
-            height: 80,
-            child: Center(
-              child: SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: palette.fg3,
-                ),
-              ),
+          ),
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: AppButton.secondary(
+              label: 'Open external editor',
+              onPressed: widget.onOpenExternal,
             ),
-          );
-        }
+          ),
+        ],
+      );
+    }
 
-        final segments = snap.data!;
-        final conflictIndices = _conflictIndices(segments);
-
-        // Graceful fallback: nothing to resolve in-app.
-        if (conflictIndices.isEmpty) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _Message(
-                icon: Icons.info_outline,
-                color: palette.accentRemote,
-                text:
-                    'No conflict markers were found in this file. It may '
-                    'already be resolved, or use an encoding the in-app editor '
-                    "can't parse. Open it in the external editor instead.",
-                palette: palette,
-              ),
-              const SizedBox(height: 10),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: AppButton.secondary(
-                  label: 'Open external editor',
-                  onPressed: widget.onOpenExternal,
-                ),
-              ),
-            ],
-          );
-        }
-
-        final resolvedCount = conflictIndices
-            .where(_choices.containsKey)
-            .length;
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Text(
-                '$resolvedCount of ${conflictIndices.length} '
-                'conflict${conflictIndices.length == 1 ? '' : 's'} resolved',
-                style: TextStyle(color: palette.fg2, fontSize: 12),
-              ),
-            ),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 420),
-              child: SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (var i = 0; i < segments.length; i++)
-                      _segmentView(i, segments[i], palette),
-                  ],
-                ),
-              ),
-            ),
-            if (_error != null) ...[
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Icon(Icons.error_outline, size: 14, color: palette.accentErr),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      _error!,
-                      style: TextStyle(color: palette.accentErr, fontSize: 12),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-            const SizedBox(height: 10),
-            Row(
+    final resolvedCount = conflictIndices.where(_choices.containsKey).length;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Text(
+            '$resolvedCount of ${conflictIndices.length} '
+            'conflict${conflictIndices.length == 1 ? '' : 's'} resolved',
+            style: TextStyle(color: palette.fg2, fontSize: 12),
+          ),
+        ),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 420),
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                AppButton.secondary(
-                  label: 'Open external editor',
-                  onPressed: _saving ? null : widget.onOpenExternal,
-                ),
-                const Spacer(),
-                AppButton.primary(
-                  label: 'Save resolution',
-                  onPressed: (_saving || !_allResolved(segments))
-                      ? null
-                      : () => _save(segments),
-                ),
+                for (var i = 0; i < _segments.length; i++)
+                  _segmentView(i, _segments[i], palette),
               ],
             ),
+          ),
+        ),
+        if (_error != null) ...[const SizedBox(height: 8), _errorRow(palette)],
+        const SizedBox(height: 10),
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            AppButton.secondary(
+              label: 'Open external editor',
+              onPressed: _saving ? null : widget.onOpenExternal,
+            ),
+            AppButton.primary(
+              label: 'Save resolution',
+              onPressed: _saving || resolvedCount < conflictIndices.length
+                  ? null
+                  : _save,
+            ),
           ],
-        );
-      },
+        ),
+      ],
     );
   }
 
@@ -285,6 +319,7 @@ class _InlineMergeResolverState extends ConsumerState<InlineMergeResolver> {
       PlainSegment(:final text) => _PlainView(text: text, palette: palette),
       ConflictSegment() => _ConflictView(
         segment: seg,
+        sides: widget.sides,
         choice: _choices[index],
         palette: palette,
         onChoose: (c) => setState(() => _choices[index] = c),
@@ -325,18 +360,22 @@ class _PlainView extends StatelessWidget {
 class _ConflictView extends StatelessWidget {
   const _ConflictView({
     required this.segment,
+    required this.sides,
     required this.choice,
     required this.palette,
     required this.onChoose,
   });
 
   final ConflictSegment segment;
+  final ConflictSides sides;
   final Choice? choice;
   final AppPalette palette;
   final ValueChanged<Choice> onChoose;
 
   @override
   Widget build(BuildContext context) {
+    final ours = shortSideName(sides.ours.phrase);
+    final theirs = shortSideName(sides.theirs.phrase);
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 6),
       decoration: BoxDecoration(
@@ -350,9 +389,7 @@ class _ConflictView extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _SidePane(
-            label: segment.oursLabel.isEmpty
-                ? 'Ours'
-                : 'Ours (${segment.oursLabel})',
+            label: sides.ours.label,
             body: segment.ours,
             accent: palette.accentCurrent,
             palette: palette,
@@ -372,9 +409,7 @@ class _ConflictView extends StatelessWidget {
               highlighted: false,
             ),
           _SidePane(
-            label: segment.theirsLabel.isEmpty
-                ? 'Theirs'
-                : 'Theirs (${segment.theirsLabel})',
+            label: sides.theirs.label,
             body: segment.theirs,
             accent: palette.accentRemote,
             palette: palette,
@@ -392,13 +427,13 @@ class _ConflictView extends StatelessWidget {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 _ChoiceChip(
-                  label: 'Use ours',
+                  label: 'Use $ours',
                   selected: choice == Choice.ours,
                   palette: palette,
                   onTap: () => onChoose(Choice.ours),
                 ),
                 _ChoiceChip(
-                  label: 'Use theirs',
+                  label: 'Use $theirs',
                   selected: choice == Choice.theirs,
                   palette: palette,
                   onTap: () => onChoose(Choice.theirs),
@@ -410,7 +445,7 @@ class _ConflictView extends StatelessWidget {
                   onTap: () => onChoose(Choice.both),
                 ),
                 _ChoiceChip(
-                  label: 'Both (theirs first)',
+                  label: 'Both ($theirs first)',
                   selected: choice == Choice.bothReversed,
                   palette: palette,
                   onTap: () => onChoose(Choice.bothReversed),
@@ -470,12 +505,15 @@ class _SidePane extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 6),
-              Text(
-                label,
-                style: TextStyle(
-                  color: accent,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
+              Expanded(
+                child: Text(
+                  label,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: accent,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ],
