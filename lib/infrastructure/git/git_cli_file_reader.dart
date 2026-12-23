@@ -30,6 +30,7 @@ final class GitCliFileReader {
     DiffSpec spec, {
     String? path,
     bool ignoreWhitespace = false,
+    Future<void>? cancel,
   }) async {
     const config = [
       '--literal-pathspecs',
@@ -79,8 +80,28 @@ final class GitCliFileReader {
       ...args,
       if (ignoreWhitespace) '-w',
       if (path != null) ...['--', path],
-    ]);
+    ], cancel: cancel);
     return DiffParser(stdout).parse();
+  }
+
+  /// The files of the diff [getDiff] gives for a commit, without its patch.
+  Future<List<FileDiff>> getCommitFiles(
+    RepoLocation repo,
+    CommitSha sha, {
+    Future<void>? cancel,
+  }) async {
+    final stdout = await _runner.run(repo.path, [
+      'show',
+      sha.value,
+      '--first-parent',
+      '-m',
+      '--format=',
+      '--raw',
+      '--numstat',
+      '-z',
+      ...gitDiffOptions,
+    ], cancel: cancel);
+    return parseChangedFiles(stdout);
   }
 
   Future<FileDiff?> getPatchDiff(

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/commit_graph/graph_pages.dart';
 import 'package:gitopen/application/commit_search_provider.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/providers.dart';

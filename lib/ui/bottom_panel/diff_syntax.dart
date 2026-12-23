@@ -146,7 +146,14 @@ Color? _tokenColor(AppSyntaxColors colors, String? className) =>
       _ => null,
     };
 
-/// Builds the [TextSpan]s for a single diff line of source [code].
+typedef _SpansKey = (String code, String language, Color, AppSyntaxColors);
+
+/// Spans of the lines shown last, most recent at the end.
+final Map<_SpansKey, List<TextSpan>> _spans = {};
+const int _spansKept = 5000;
+
+/// Builds the [TextSpan]s for a single diff line of source [code], once for
+/// each line, language and theme while the line is in use.
 ///
 /// When [language] is `null`, unrecognised, or the highlighter throws, a
 /// single plain [TextSpan] using [baseColor] is returned so rendering is
@@ -166,7 +173,19 @@ List<TextSpan> buildHighlightedSpans(
       ),
     ];
   }
+  final key = (code, language, baseColor, colors);
+  final spans = _spans.remove(key) ??
+      _highlight(code, language, baseColor: baseColor, colors: colors);
+  if (_spans.length >= _spansKept) _spans.remove(_spans.keys.first);
+  return _spans[key] = spans;
+}
 
+List<TextSpan> _highlight(
+  String code,
+  String language, {
+  required Color baseColor,
+  required AppSyntaxColors colors,
+}) {
   try {
     final result = highlight.parse(code, language: language);
     final nodes = result.nodes;

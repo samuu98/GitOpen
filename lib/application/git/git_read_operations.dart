@@ -5,6 +5,7 @@ import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/diff/diff_result.dart';
 import 'package:gitopen/domain/diff/diff_spec.dart';
+import 'package:gitopen/domain/diff/file_diff.dart';
 import 'package:gitopen/domain/files/file_content.dart';
 import 'package:gitopen/domain/files/file_revision.dart';
 import 'package:gitopen/domain/files/file_tree_entry.dart';
@@ -128,10 +129,21 @@ abstract interface class GitReadOperations {
 
   /// Reads a diff for [spec]. [ignoreWhitespace] maps to git's `-w` and must
   /// stay false for working-copy staging flows whose patches need exact lines.
+  /// Git is stopped when [cancel] completes, and the read then fails.
   Future<DiffResult> getDiff(
     RepoLocation repo,
     DiffSpec spec, {
     bool ignoreWhitespace = false,
+    Future<void>? cancel,
+  });
+
+  /// The files a commit changed against its first parent, with their line
+  /// counts and without reading the patch: the hunks are empty.
+  /// Git is stopped when [cancel] completes, and the read then fails.
+  Future<List<FileDiff>> getCommitFiles(
+    RepoLocation repo,
+    CommitSha sha, {
+    Future<void>? cancel,
   });
 
   /// Like [getDiff] but restricted to a single [path] and NEVER capped —

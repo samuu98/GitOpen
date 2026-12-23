@@ -14,12 +14,13 @@ import 'package:gitopen/infrastructure/logging/app_logger.dart';
 
 /// The base NUL-separated `git log` fields shared by [GitCliLogReader]'s
 /// commit readers, in order: sha, parents, author name/email/date, committer
-/// name/email/date, subject. The body (%b) is intentionally omitted — for big
-/// repos it dominates the log output and is fetched on demand instead (see
-/// [GitCliLogReader.getCommitFullMessage]).
+/// name/email/date, subject, co-author trailers. The rest of the body (%b) is
+/// intentionally omitted — for big repos it dominates the log output and is
+/// fetched on demand instead (see [GitCliLogReader.getCommitFullMessage]).
 const String _baseCommitFormat =
-    '%H%x00%P%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%s';
-const int _baseCommitFieldCount = 9;
+    '%H%x00%P%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%s'
+    '%x00%(trailers:key=Co-authored-by,unfold)';
+const int _baseCommitFieldCount = 10;
 
 /// Builds the `git log --format` string for one commit record.
 ///
@@ -203,6 +204,7 @@ final class GitCliLogReader {
 
   CommitInfo _parseCommitFields(List<String> f) {
     final summary = f[8];
+    final coAuthors = f[9].trimRight();
     return CommitInfo(
       sha: CommitSha(f[0]),
       parentShas: f[1].isEmpty
@@ -211,11 +213,12 @@ final class GitCliLogReader {
       author: CommitSignature(f[2], f[3], DateTime.parse(f[4])),
       committer: CommitSignature(f[5], f[6], DateTime.parse(f[7])),
       summary: summary,
-      message: summary, // body fetched on demand via getCommitFullMessage
+      // The rest of the body is fetched on demand via getCommitFullMessage.
+      message: coAuthors.isEmpty ? summary : '$summary\n\n$coAuthors',
       // The %G? field is present only when signature verification was
       // requested (see [commitLogFormat]); absent → treat as unsigned.
       signatureStatus: f.length > _baseCommitFieldCount
-          ? GpgSignatureStatus.fromGitCode(f[9])
+          ? GpgSignatureStatus.fromGitCode(f[_baseCommitFieldCount])
           : GpgSignatureStatus.unsigned,
     );
   }

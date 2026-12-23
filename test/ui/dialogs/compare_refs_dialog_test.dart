@@ -53,6 +53,7 @@ final class _FakeReadOps implements GitReadOperations {
     RepoLocation repo,
     DiffSpec spec, {
     bool ignoreWhitespace = false,
+    Future<void>? cancel,
   }) async {
     expect(spec, DiffSpecCommitVsCommit(_fromSha, _toSha));
     return const DiffResult(

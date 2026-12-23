@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/diff/image_preview.dart';
 import 'package:gitopen/application/files/path_tree.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -36,6 +37,58 @@ class FileTreeViewWidget extends ConsumerStatefulWidget {
 class _FileTreeViewWidgetState extends ConsumerState<FileTreeViewWidget> {
   final Set<String> _collapsed = {};
 
+  /// What the rows below were made from; the tree is folded once for it.
+  List<FileTreeEntry>? _entries;
+  bool? _asTree;
+  List<PathTreeNode<FileTreeEntry>> _tree = const [];
+  List<_TreeRow> _rows = const [];
+
+  void _follow(List<FileTreeEntry> entries, {required bool asTree}) {
+    if (identical(entries, _entries) && asTree == _asTree) return;
+    _entries = entries;
+    _asTree = asTree;
+    if (asTree) {
+      _tree = buildFileTree(entries, (e) => e.fullPath);
+      _flatten();
+      return;
+    }
+    final sorted = [
+      for (final e in entries) (key: e.fullPath.toLowerCase(), entry: e),
+    ]..sort((a, b) => a.key.compareTo(b.key));
+    _rows = [
+      for (final (key: _, :entry) in sorted)
+        (
+          node: PathTreeNode(
+            name: entry.fullPath,
+            path: entry.fullPath,
+            item: entry,
+          ),
+          depth: 0,
+        ),
+    ];
+  }
+
+  /// Lists the rows of the open folders.
+  void _flatten() {
+    final rows = <_TreeRow>[];
+    void add(List<PathTreeNode<FileTreeEntry>> nodes, int depth) {
+      for (final node in nodes) {
+        rows.add((node: node, depth: depth));
+        if (node.isDirectory && !_collapsed.contains(node.path)) {
+          add(node.children, depth + 1);
+        }
+      }
+    }
+
+    add(_tree, 0);
+    _rows = rows;
+  }
+
+  void _toggle(String path) => setState(() {
+    if (!_collapsed.add(path)) _collapsed.remove(path);
+    _flatten();
+  });
+
   @override
   Widget build(BuildContext context) {
     final spacing = AppSpacing.of(context);
@@ -61,70 +114,59 @@ class _FileTreeViewWidgetState extends ConsumerState<FileTreeViewWidget> {
             title: 'No files in this commit',
           );
         }
-        final children = <Widget>[
-          const Padding(
-            padding: EdgeInsets.only(bottom: 4),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [FileListModeToggle()],
+        _follow(entries, asTree: asTree);
+        return CustomScrollView(
+          slivers: [
+            SliverPadding(
+              padding: spacing.panel,
+              sliver: SliverMainAxisGroup(
+                slivers: [
+                  const SliverToBoxAdapter(
+                    child: Padding(
+                      padding: EdgeInsets.only(bottom: 4),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [FileListModeToggle()],
+                      ),
+                    ),
+                  ),
+                  SliverPrototypeExtentList.builder(
+                    prototypeItem: _row(_rows.first),
+                    itemCount: _rows.length,
+                    itemBuilder: (context, i) => _row(_rows[i]),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ];
-        if (asTree) {
-          final nodes = buildFileTree(entries, (e) => e.fullPath);
-          children.addAll(_nodeRows(nodes, depth: 0));
-        } else {
-          final sorted = [...entries]
-            ..sort(
-              (a, b) =>
-                  a.fullPath.toLowerCase().compareTo(b.fullPath.toLowerCase()),
-            );
-          children.addAll([
-            for (final e in sorted)
-              _FileRow(repo: widget.repo, entry: e, label: e.fullPath),
-          ]);
-        }
-        return ListView(padding: spacing.panel, children: children);
+          ],
+        );
       },
     );
   }
 
-  List<Widget> _nodeRows(
-    List<PathTreeNode<FileTreeEntry>> nodes, {
-    required int depth,
-  }) {
-    final rows = <Widget>[];
-    for (final node in nodes) {
-      final item = node.item;
-      if (item != null) {
-        rows.add(
-          _FileRow(
-            repo: widget.repo,
-            entry: item,
-            label: node.name,
-            indent: depth * 14.0,
-          ),
-        );
-        continue;
-      }
-      final isCollapsed = _collapsed.contains(node.path);
-      rows.add(
-        _FolderRow(
-          name: node.name,
-          depth: depth,
-          collapsed: isCollapsed,
-          onTap: () => setState(() {
-            if (!_collapsed.add(node.path)) _collapsed.remove(node.path);
-          }),
-        ),
+  Widget _row(_TreeRow row) {
+    final (:node, :depth) = row;
+    final item = node.item;
+    if (item != null) {
+      return _FileRow(
+        key: ValueKey(node.path),
+        repo: widget.repo,
+        entry: item,
+        label: node.name,
+        indent: depth * 14.0,
       );
-      if (!isCollapsed) {
-        rows.addAll(_nodeRows(node.children, depth: depth + 1));
-      }
     }
-    return rows;
+    return _FolderRow(
+      key: ValueKey(node.path),
+      name: node.name,
+      depth: depth,
+      collapsed: _collapsed.contains(node.path),
+      onTap: () => _toggle(node.path),
+    );
   }
 }
+
+typedef _TreeRow = ({PathTreeNode<FileTreeEntry> node, int depth});
 
 class _FolderRow extends StatelessWidget {
   const _FolderRow({
@@ -132,6 +174,7 @@ class _FolderRow extends StatelessWidget {
     required this.depth,
     required this.collapsed,
     required this.onTap,
+    super.key,
   });
   final String name;
   final int depth;
@@ -164,6 +207,7 @@ class _FolderRow extends StatelessWidget {
             Expanded(
               child: Text(
                 name,
+                maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   color: palette.fg2,
@@ -188,6 +232,7 @@ class _FileRow extends StatefulWidget {
     required this.entry,
     required this.label,
     this.indent = 0,
+    super.key,
   });
   final RepoLocation repo;
   final FileTreeEntry entry;
@@ -252,6 +297,7 @@ class _FileRowState extends State<_FileRow> {
           Expanded(
             child: Text(
               widget.label,
+              maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(color: palette.fg0, fontSize: 12.5),
             ),
@@ -260,7 +306,7 @@ class _FileRowState extends State<_FileRow> {
             _HistoryButton(onPressed: _openHistory)
           else if (e.sizeBytes != null)
             Text(
-              '${e.sizeBytes}',
+              formatBytes(e.sizeBytes!),
               style: TextStyle(
                 color: palette.fg2,
                 fontSize: 11,
@@ -294,6 +340,8 @@ class _HistoryButton extends StatelessWidget {
     return AppIconButton(
       icon: Icons.history,
       tooltip: 'File history',
+      size: 16,
+      iconSize: AppSpacing.of(context).compactIconSize,
       onPressed: onPressed,
     );
   }

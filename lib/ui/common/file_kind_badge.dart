@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:gitopen/domain/diff/file_diff.dart';
+import 'package:gitopen/ui/common/diff_rows.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// Small colored badge for a file's [FileChangeKind].
@@ -11,6 +12,12 @@ class FileKindBadge extends StatelessWidget {
   const FileKindBadge({required this.kind, this.compact = false, super.key});
   final FileChangeKind kind;
   final bool compact;
+
+  static const _label = TextStyle(fontSize: 10, fontWeight: FontWeight.w600);
+
+  /// Height of any badge at the current text scale.
+  static double heightOf(BuildContext context) =>
+      2 + DiffMetrics.heightOf(context, _label);
 
   @override
   Widget build(BuildContext context) {

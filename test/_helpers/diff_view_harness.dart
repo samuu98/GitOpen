@@ -25,6 +25,7 @@ final class FakeDiffReadOps implements GitReadOperations {
     RepoLocation repo,
     DiffSpec spec, {
     bool ignoreWhitespace = false,
+    Future<void>? cancel,
   }) async {
     getDiffCalls++;
     return result;

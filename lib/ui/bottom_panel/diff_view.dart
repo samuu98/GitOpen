@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,6 +9,7 @@ import 'package:gitopen/application/diff/image_preview.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/diff/diff_hunk.dart';
+import 'package:gitopen/domain/diff/diff_line.dart';
 import 'package:gitopen/domain/diff/diff_result.dart';
 import 'package:gitopen/domain/diff/diff_spec.dart';
 import 'package:gitopen/domain/diff/file_diff.dart';
@@ -18,26 +20,32 @@ import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/common/diff_line_row.dart';
 import 'package:gitopen/ui/common/diff_prefs.dart';
+import 'package:gitopen/ui/common/diff_rows.dart';
+import 'package:gitopen/ui/common/diff_selection.dart';
 import 'package:gitopen/ui/common/file_kind_badge.dart';
 import 'package:gitopen/ui/common/image_diff_view.dart';
+import 'package:gitopen/ui/common/measured_height.dart';
 import 'package:gitopen/ui/common/truncated_diff_banner.dart';
+import 'package:gitopen/ui/common/windowed_column.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
-/// The commit's diff vs its first parent. Shared by the Changes view and the
-/// Commit tab's changed-files list (so opening either populates the cache for
-/// the other, and a click in the list reveals the file here instantly).
+/// The commit's diff vs its first parent. Leaving the commit stops its git
+/// process.
 final commitDiffProvider = FutureProvider.family
     .autoDispose<
       DiffResult,
       ({RepoLocation repo, CommitSha sha, bool ignoreWhitespace})
     >(
       (ref, key) async {
+        final left = Completer<void>();
+        ref.onDispose(left.complete);
         final git = ref.watch(gitReadOperationsProvider);
         return git.getDiff(
           key.repo,
           DiffSpecCommitVsParent(key.sha),
           ignoreWhitespace: key.ignoreWhitespace,
+          cancel: left.future,
         );
       },
     );
@@ -75,39 +83,200 @@ class DiffView extends ConsumerStatefulWidget {
 
 class _DiffViewState extends ConsumerState<DiffView> {
   final ScrollController _scroll = ScrollController();
+  late final DiffSelection _selection = DiffSelection(_openRows);
 
-  /// Per-file-path keys so a reveal request can scroll to (and expand) a
-  /// specific file. The list is rendered eagerly (SingleChildScrollView) so
-  /// off-screen targets are built and have a context to scroll to.
-  final Map<String, GlobalKey<_FileDiffBlockState>> _blockKeys = {};
+  /// The user's own choice per file; other files follow [_expanded].
+  final Map<String, bool> _collapsed = {};
+
+  /// Truncated files the user asked the uncapped version of.
+  final Set<String> _full = {};
+
+  /// Long lines the user asked to see whole.
+  final Set<DiffLine> _inFull = Set.identity();
+
+  /// Heights of what is not made of lines (an image, a notice), once shown.
+  final Map<String, double> _tails = {};
+
+  DiffResult? _diff;
+  Set<String> _expanded = const {};
+  Map<DiffHunk, DiffRows> _rows = Map.identity();
+  DiffViewMode? _rowsMode;
+  bool? _rowsWordDiff;
+
+  /// The files as drawn last, each with its place in the scroll view.
+  List<_FileLayout> _files = const [];
+
+  @override
+  void didUpdateWidget(DiffView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.sha == widget.sha && oldWidget.repo == widget.repo) return;
+    _collapsed.clear();
+    _full.clear();
+    _inFull.clear();
+    _tails.clear();
+  }
 
   @override
   void dispose() {
     _scroll.dispose();
+    _selection.dispose();
     super.dispose();
   }
 
-  GlobalKey<_FileDiffBlockState> _keyFor(String path) =>
-      _blockKeys.putIfAbsent(path, GlobalKey<_FileDiffBlockState>.new);
-
-  /// Expands [path]'s block (if collapsed), scrolls it into view, then clears
-  /// the pending reveal request. Clearing even when the path is absent avoids
-  /// a stuck request.
+  /// Expands [path] (if collapsed), scrolls it into view, then clears the
+  /// pending reveal request. Clearing even when the path is absent avoids a
+  /// stuck request.
   void _reveal(String path) {
-    final key = _blockKeys[path];
-    key?.currentState?.expand();
-    final ctx = key?.currentContext;
-    if (ctx != null) {
+    ref.read(revealFilePathProvider.notifier).state = null;
+    if (_isCollapsed(path)) setState(() => _collapsed[path] = false);
+    // After the layout with the open file, which may be longer.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      final file = _files.where((f) => f.file.path == path).firstOrNull;
+      if (file == null) return;
+      final position = _scroll.position;
+      final target = (file.top - position.viewportDimension * 0.05).clamp(
+        0.0,
+        position.maxScrollExtent,
+      );
+      final motion = AppMotion.of(context);
+      if (motion.normal == Duration.zero) {
+        position.jumpTo(target);
+        return;
+      }
       unawaited(
-        Scrollable.ensureVisible(
-          ctx,
-          duration: AppMotion.of(ctx).normal,
-          curve: AppMotion.of(ctx).curve,
-          alignment: 0.05,
+        position.animateTo(
+          target,
+          duration: motion.normal,
+          curve: motion.curve,
+        ),
+      );
+    });
+  }
+
+  bool _isCollapsed(String path) =>
+      _collapsed[path] ?? !_expanded.contains(path);
+
+  /// Works out every height from the known height of a line.
+  void _layOut(BuildContext context, DiffResult diff, double top) {
+    if (!identical(diff, _diff)) {
+      _diff = diff;
+      // Bound the work of the first frame: a commit touching many files
+      // starts with most of them closed.
+      _expanded = initiallyExpandedPaths(diff.files);
+      _rows = Map.identity();
+    }
+    final mode = ref.watch(diffViewModeProvider);
+    final wordDiff = ref.watch(wordDiffEnabledProvider);
+    if (mode != _rowsMode || wordDiff != _rowsWordDiff) {
+      _rowsMode = mode;
+      _rowsWordDiff = wordDiff;
+      _rows = Map.identity();
+    }
+    final line = DiffMetrics.of(context).lineHeight;
+    final header = _FileDiffBlock.headerHeight(context);
+    final hunkHeader = _FileDiffBlock.hunkHeaderHeight(context);
+    final gap = AppSpacing.of(context).md;
+    final files = <_FileLayout>[];
+    var at = top;
+    for (final file in diff.files) {
+      final collapsed = _isCollapsed(file.path);
+      final full = _full.contains(file.path)
+          ? ref.watch(
+              _fullFileProvider((
+                repo: widget.repo,
+                sha: widget.sha,
+                path: file.path,
+                ignoreWhitespace: ref.watch(ignoreWhitespaceProvider),
+              )),
+            )
+          : null;
+      final shown = full?.value ?? file;
+      final hunks = <double>[];
+      Widget? tail;
+      var height = header + 2 + gap;
+      if (!collapsed) {
+        for (final hunk in file.isBinary ? const <DiffHunk>[] : shown.hunks) {
+          final rows = _rows[hunk] ??= DiffRows(
+            hunk.lines,
+            split: mode == DiffViewMode.sideBySide,
+            wordDiff: wordDiff,
+            inFull: _inFull,
+          );
+          hunks.add(hunkHeader + rows.rows.length * line);
+          height += hunks.last;
+        }
+        tail = _tail(context, file, full, truncated: shown.truncated);
+        if (tail != null) height += _tails[file.path] ?? 40;
+      }
+      files.add(
+        _FileLayout(
+          file: file,
+          top: at,
+          height: height,
+          hunks: collapsed || file.isBinary ? const [] : shown.hunks,
+          hunkHeights: hunks,
+          collapsed: collapsed,
+          tail: tail,
+        ),
+      );
+      at += height;
+    }
+    _files = files;
+  }
+
+  /// What a file shows besides its lines, if anything.
+  Widget? _tail(
+    BuildContext context,
+    FileDiff file,
+    AsyncValue<FileDiff?>? full, {
+    required bool truncated,
+  }) {
+    if (file.isBinary) {
+      return isImagePath(file.path)
+          ? ImageDiffView(
+              repo: widget.repo,
+              oldPath: file.oldPath ?? file.path,
+              newPath: file.path,
+              oldRevision: FileRevisionParentOfCommit(widget.sha),
+              newRevision: FileRevisionAtCommit(widget.sha),
+            )
+          : Padding(
+              padding: EdgeInsets.all(AppSpacing.of(context).md),
+              child: Text(
+                'Binary file (no preview)',
+                style: TextStyle(
+                  color: AppPalette.of(context).fg2,
+                  fontStyle: FontStyle.italic,
+                ),
+              ),
+            );
+    }
+    if (full != null && full.isLoading) {
+      return const Padding(
+        padding: EdgeInsets.all(12),
+        child: Center(
+          child: SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
         ),
       );
     }
-    ref.read(revealFilePathProvider.notifier).state = null;
+    return truncated && full == null
+        ? TruncatedDiffBanner(
+            onLoadFull: () => setState(() => _full.add(file.path)),
+          )
+        : null;
+  }
+
+  Iterable<(DiffRowsKey, List<DiffPiece>)> _openRows() sync* {
+    for (final (i, file) in _files.indexed) {
+      for (final (j, hunk) in file.hunks.indexed) {
+        yield* diffRowGroups(_rows[hunk]!, (i, j));
+      }
+    }
   }
 
   @override
@@ -151,11 +320,8 @@ class _DiffViewState extends ConsumerState<DiffView> {
             if (mounted) _reveal(reveal);
           });
         }
-        // Bound the work of the first frame: a commit touching many files
-        // would otherwise build every line of every file at once (the list is
-        // eager by design — see _blockKeys).
-        final expanded = initiallyExpandedPaths(d.files);
-        final collapsedCount = d.files.length - expanded.length;
+        _layOut(context, d, spacing.panel.top);
+        final collapsedCount = d.files.length - _expanded.length;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -192,21 +358,16 @@ class _DiffViewState extends ConsumerState<DiffView> {
               // SelectionContainer.disabled (here and in DiffLineRow) so a
               // drag-copy yields only the code content.
               child: SelectionArea(
-                child: SingleChildScrollView(
-                  controller: _scroll,
-                  padding: spacing.panel,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      for (final f in d.files)
-                        _FileDiffBlock(
-                          key: _keyFor(f.path),
-                          file: f,
-                          repo: widget.repo,
-                          sha: widget.sha,
-                          initiallyCollapsed: !expanded.contains(f.path),
-                        ),
-                    ],
+                child: SelectionContainer(
+                  delegate: _selection,
+                  child: SingleChildScrollView(
+                    controller: _scroll,
+                    padding: spacing.panel,
+                    child: WindowedColumn(
+                      top: spacing.panel.top,
+                      extents: [for (final file in _files) file.height],
+                      itemBuilder: _file,
+                    ),
                   ),
                 ),
               ),
@@ -216,62 +377,104 @@ class _DiffViewState extends ConsumerState<DiffView> {
       },
     );
   }
+
+  Widget _file(BuildContext context, int index) {
+    final layout = _files[index];
+    final path = layout.file.path;
+    return _FileDiffBlock(
+      layout: layout,
+      rows: _rows,
+      selection: _selection,
+      index: index,
+      onToggle: () => setState(() => _collapsed[path] = !layout.collapsed),
+      onShowInFull: (hunk, lines) => setState(() {
+        _inFull.addAll(lines);
+        _rows.remove(hunk);
+      }),
+      onTailHeight: (height) {
+        if (_tails[path] != height) setState(() => _tails[path] = height);
+      },
+    );
+  }
 }
 
-class _FileDiffBlock extends ConsumerStatefulWidget {
-  const _FileDiffBlock({
+/// One file of the diff as it is drawn.
+@immutable
+final class _FileLayout {
+  const _FileLayout({
     required this.file,
-    required this.repo,
-    required this.sha,
-    required this.initiallyCollapsed,
-    super.key,
+    required this.top,
+    required this.height,
+    required this.hunks,
+    required this.hunkHeights,
+    required this.collapsed,
+    required this.tail,
   });
   final FileDiff file;
-  final RepoLocation repo;
-  final CommitSha sha;
 
-  /// Set for files past the view's render budget — see
-  /// [initiallyExpandedPaths]. Only the initial value; once the user toggles
-  /// this file, their choice sticks for the session.
-  final bool initiallyCollapsed;
+  /// From the start of the scroll view.
+  final double top;
+  final double height;
 
-  @override
-  ConsumerState<_FileDiffBlock> createState() => _FileDiffBlockState();
+  /// The hunks on show, none while collapsed.
+  final List<DiffHunk> hunks;
+  final List<double> hunkHeights;
+  final bool collapsed;
+  final Widget? tail;
 }
 
-class _FileDiffBlockState extends ConsumerState<_FileDiffBlock> {
-  /// User asked for the uncapped version of this (truncated) file.
-  bool _full = false;
+class _FileDiffBlock extends StatelessWidget {
+  const _FileDiffBlock({
+    required this.layout,
+    required this.rows,
+    required this.selection,
+    required this.index,
+    required this.onToggle,
+    required this.onShowInFull,
+    required this.onTailHeight,
+  });
+  final _FileLayout layout;
+  final Map<DiffHunk, DiffRows> rows;
+  final DiffSelection selection;
+  final int index;
+  final VoidCallback onToggle;
+  final void Function(DiffHunk hunk, List<DiffLine> lines) onShowInFull;
+  final ValueChanged<double> onTailHeight;
 
-  /// File block collapsed to just its header (diff hidden). Session-scoped.
-  late bool _collapsed = widget.initiallyCollapsed;
+  FileDiff get file => layout.file;
 
-  /// Expand this file (used when a reveal request targets it).
-  void expand() {
-    if (_collapsed) setState(() => _collapsed = false);
-  }
+  static double headerHeight(BuildContext context) =>
+      13 +
+      [
+        16.0,
+        DiffMetrics.heightOf(context, _pathStyle),
+        FileKindBadge.heightOf(context),
+      ].reduce(math.max);
 
-  FileDiff get file => widget.file;
+  static double hunkHeaderHeight(BuildContext context) =>
+      8 + DiffMetrics.heightOf(context, _hunkStyle(context));
+
+  static const _pathStyle = TextStyle(fontSize: 12);
+
+  static TextStyle _hunkStyle(BuildContext context) => AppTypography.of(
+    context,
+  ).monoSmall.copyWith(fontStyle: FontStyle.italic);
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
     final radii = AppRadii.of(context);
+    final headerExtent = headerHeight(context);
+    // Below the top border and the header.
+    final top = layout.top + 1 + headerExtent;
+    final hunkTops = <double>[];
+    var at = top;
+    for (final height in layout.hunkHeights) {
+      hunkTops.add(at);
+      at += height;
+    }
     final language = languageForPath(file.path);
-    final full = _full
-        ? ref.watch(
-            _fullFileProvider(
-              (
-                repo: widget.repo,
-                sha: widget.sha,
-                path: file.path,
-                ignoreWhitespace: ref.watch(ignoreWhitespaceProvider),
-              ),
-            ),
-          )
-        : null;
-    final shown = full?.value ?? file;
     return Container(
       margin: EdgeInsets.only(bottom: spacing.md),
       decoration: BoxDecoration(
@@ -282,52 +485,22 @@ class _FileDiffBlockState extends ConsumerState<_FileDiffBlock> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _header(context),
-          if (!_collapsed) ...[
-            if (file.isBinary)
-              isImagePath(file.path)
-                  ? ImageDiffView(
-                      repo: widget.repo,
-                      oldPath: file.oldPath ?? file.path,
-                      newPath: file.path,
-                      oldRevision: FileRevisionParentOfCommit(widget.sha),
-                      newRevision: FileRevisionAtCommit(widget.sha),
-                    )
-                  : Padding(
-                      padding: EdgeInsets.all(spacing.md),
-                      child: Text(
-                        'Binary file (no preview)',
-                        style: TextStyle(
-                          color: palette.fg2,
-                          fontStyle: FontStyle.italic,
-                        ),
-                      ),
-                    )
-            else ...[
-              for (final h in shown.hunks) _hunk(context, h, language),
-              if (full != null && full.isLoading)
-                const Padding(
-                  padding: EdgeInsets.all(12),
-                  child: Center(
-                    child: SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                  ),
-                ),
-              if (shown.truncated && !_full)
-                TruncatedDiffBanner(
-                  onLoadFull: () => setState(() => _full = true),
-                ),
-            ],
-          ],
+          _header(context, headerExtent),
+          if (layout.hunks.isNotEmpty)
+            WindowedColumn(
+              top: top,
+              extents: layout.hunkHeights,
+              itemBuilder: (context, i) =>
+                  _hunk(context, i, hunkTops[i], language),
+            ),
+          if (layout.tail case final tail?)
+            MeasuredHeight(onHeight: onTailHeight, child: tail),
         ],
       ),
     );
   }
 
-  Widget _header(BuildContext context) {
+  Widget _header(BuildContext context, double height) {
     final palette = AppPalette.of(context);
     final pathLabel = file.oldPath != null && file.oldPath != file.path
         ? '${file.oldPath} → ${file.path}'
@@ -337,8 +510,9 @@ class _FileDiffBlockState extends ConsumerState<_FileDiffBlock> {
     return SelectionContainer.disabled(
       child: InkWell(
         key: ValueKey('collapse-${file.path}'),
-        onTap: () => setState(() => _collapsed = !_collapsed),
+        onTap: onToggle,
         child: Container(
+          height: height,
           decoration: BoxDecoration(
             color: palette.bg3,
             border: Border(bottom: BorderSide(color: palette.border)),
@@ -347,7 +521,7 @@ class _FileDiffBlockState extends ConsumerState<_FileDiffBlock> {
           child: Row(
             children: [
               Icon(
-                _collapsed ? Icons.chevron_right : Icons.expand_more,
+                layout.collapsed ? Icons.chevron_right : Icons.expand_more,
                 size: 16,
                 color: palette.fg3,
               ),
@@ -357,8 +531,9 @@ class _FileDiffBlockState extends ConsumerState<_FileDiffBlock> {
               Expanded(
                 child: Text(
                   pathLabel,
+                  maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: palette.fg0, fontSize: 12),
+                  style: _pathStyle.copyWith(color: palette.fg0),
                 ),
               ),
               Text(
@@ -372,25 +547,37 @@ class _FileDiffBlockState extends ConsumerState<_FileDiffBlock> {
     );
   }
 
-  Widget _hunk(BuildContext context, DiffHunk h, String? language) {
+  Widget _hunk(BuildContext context, int i, double top, String? language) {
     final palette = AppPalette.of(context);
+    final h = layout.hunks[i];
+    final headerExtent = hunkHeaderHeight(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Container(
+          height: headerExtent,
           color: palette.bg2,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
           child: SelectionContainer.disabled(
             child: Text(
               h.header,
-              style: AppTypography.of(context).monoSmall.copyWith(
-                color: palette.fg2,
-                fontStyle: FontStyle.italic,
-              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: _hunkStyle(context).copyWith(color: palette.fg2),
             ),
           ),
         ),
-        HunkLines(lines: h.lines, language: language),
+        HunkLines(
+          lines: h.lines,
+          language: language,
+          rows: rows[h],
+          place: (
+            top: top + headerExtent,
+            selection: selection,
+            key: (index, i),
+          ),
+          onShowInFull: (lines) => onShowInFull(h, lines),
+        ),
       ],
     );
   }

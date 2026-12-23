@@ -120,11 +120,12 @@ class GitProcessRunner {
   /// [GitProcessException] (exit `-1`) is thrown, so a hung git can never wedge
   /// the caller. Uses `Process.start` (not `Process.run`) so the child can be
   /// killed; stdout/stderr are drained concurrently to avoid a pipe deadlock on
-  /// large output.
+  /// large output. The child is also killed when [cancel] completes.
   Future<String> run(
     String workingDir,
     List<String> args, {
     Duration? timeout,
+    Future<void>? cancel,
   }) async {
     final tag = args.take(3).join(' ');
     final sw = Stopwatch()..start();
@@ -133,6 +134,7 @@ class GitProcessRunner {
       workingDir,
       args,
       timeout: timeout,
+      cancel: cancel,
       input: null,
     );
     final out = result.stdout as String;
@@ -152,9 +154,11 @@ class GitProcessRunner {
     List<String> args, {
     Map<String, String> environment = const {},
     Duration? timeout,
+    Future<void>? cancel,
     List<int>? input = const [],
   }) async {
     final proc = await start(workingDir, args, environment: environment);
+    unawaited(cancel?.then((_) => proc.kill()));
     final pipes = (
       proc.stdout.transform(gitOutputDecoder).join(),
       proc.stderr.transform(gitOutputDecoder).join(),

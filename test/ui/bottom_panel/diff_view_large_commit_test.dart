@@ -13,9 +13,9 @@ import 'package:gitopen/ui/theme/app_palette.dart';
 import '../../_helpers/diff_view_harness.dart';
 
 /// A commit touching a lot of files used to build EVERY file's every diff line
-/// in one frame — the whole list lives in a `SingleChildScrollView`, so nothing
-/// is lazy — which froze the app for seconds on a big commit. Files past a
-/// render budget now start collapsed (header only) and expand on demand.
+/// in one frame, which froze the app for seconds on a big commit. Files past a
+/// render budget now start collapsed (header only) and expand on demand, and
+/// what is far from the viewport is not built.
 FileDiff _file(String path, int lines) => fileDiffFixture(
       path,
       linesAdded: lines,
@@ -28,6 +28,14 @@ FileDiff _file(String path, int lines) => fileDiffFixture(
           ),
       ],
     );
+
+Future<void> _scrollToEnd(WidgetTester tester) async {
+  final position = tester
+      .state<ScrollableState>(find.byType(Scrollable).first)
+      .position;
+  position.jumpTo(position.maxScrollExtent);
+  await tester.pumpAndSettle();
+}
 
 void main() {
   testWidgets('a many-file commit does not build every diff line upfront',
@@ -48,10 +56,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Every file still gets a header, so the user sees the full file list and
-    // "reveal this file" keeps working.
     expect(find.byKey(const Key('collapse-lib/file_0.dart')), findsOneWidget);
-    expect(find.byKey(const Key('collapse-lib/file_119.dart')), findsOneWidget);
 
     // But the number of rendered diff lines is bounded, not fileCount *
     // linesPerFile.
@@ -63,6 +68,10 @@ void main() {
           'size of the commit',
     );
     expect(rendered, isNotEmpty, reason: 'the first files still render');
+
+    // Every file still gets a header, so the user sees the full file list.
+    await _scrollToEnd(tester);
+    expect(find.byKey(const Key('collapse-lib/file_119.dart')), findsOneWidget);
   });
 
   testWidgets('a collapsed file expands on demand', (tester) async {
@@ -83,12 +92,10 @@ void main() {
     // The last file is past the budget, so it starts collapsed.
     expect(find.textContaining('line 0 of lib/file_59.dart'), findsNothing);
 
-    // The block is built but far below the fold (the list is not lazy), so
-    // scroll it into the viewport before tapping its header.
-    final header = find.byKey(const Key('collapse-lib/file_59.dart'));
-    await tester.ensureVisible(header);
-    await tester.pumpAndSettle();
-    await tester.tap(header);
+    // The block is far below the fold, so scroll there before tapping its
+    // header.
+    await _scrollToEnd(tester);
+    await tester.tap(find.byKey(const Key('collapse-lib/file_59.dart')));
     await tester.pumpAndSettle();
 
     expect(find.textContaining('line 0 of lib/file_59.dart'), findsOneWidget);
