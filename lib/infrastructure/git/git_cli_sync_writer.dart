@@ -15,8 +15,10 @@ import 'package:gitopen/infrastructure/git/git_cli_worktree_writer.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_progress_parser.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
+import 'package:gitopen/infrastructure/git/scripted_rebase.dart';
 import 'package:gitopen/infrastructure/git/worktree_snapshot.dart';
 import 'package:gitopen/infrastructure/logging/app_logger.dart';
+import 'package:path/path.dart' as p;
 
 const _heads = 'refs/heads/';
 
@@ -198,7 +200,8 @@ final class GitCliSyncWriter {
       if (await _recursesSubmodules(r) &&
           await _recordsSubmodules(
             r,
-            '${rewritten ? start.forkPoint : sha}..${start.head}',
+            (rewritten ? start.forkPoint : sha)!,
+            start.head!,
           )) {
         return const GitFailure(
           GitErrorKind.other,
@@ -259,43 +262,218 @@ final class GitCliSyncWriter {
     return (result.stdout as String).trim() == 'true';
   }
 
-  /// Whether a commit in [range] moves a submodule.
-  Future<bool> _recordsSubmodules(RepoLocation r, String range) async {
-    final changes = await _runner.runWithStdin(r.path, [
+  /// Whether git refuses to rebase the commits of [head] that [base] lacks: one
+  /// of them, a merge included, adds or moves a submodule.
+  Future<bool> _recordsSubmodules(
+    RepoLocation r,
+    String base,
+    String head,
+  ) async {
+    // Git does not look when the branch has no submodules any more.
+    if ((await _submodulePaths(r, head)).isEmpty) return false;
+    final root = await _reader.root(r.path);
+    final changes = await _runner.runWithStdin(root, [
       'diff-tree',
       '--stdin',
       '-r',
-      '--root',
-      '--no-commit-id',
+      '-c',
+      '-z',
       '--ignore-submodules=none',
-    ], await _runner.run(r.path, ['rev-list', range, '--']));
-    // Each line begins with the old and the new mode.
-    return RegExp(
-      '^:(160000|[0-7]+ 160000) ',
-      multiLine: true,
-    ).hasMatch(changes);
+    ], await _runner.run(root, ['rev-list', '$base..$head', '--']));
+    // The new mode is the last one before the hashes.
+    final recorded = RegExp('^:+(?:[0-7]{6} )*160000 [0-9a-f]{40}');
+    final fields = changes.split('\x00');
+    var commit = head;
+    for (var i = 0; i < fields.length; i++) {
+      if (!fields[i].startsWith(':')) {
+        commit = fields[i];
+        continue;
+      }
+      final change = fields[i];
+      final path = fields[++i];
+      if (!recorded.hasMatch(change)) continue;
+      // A link that `.gitmodules` does not name counts only with a repository.
+      if (FileSystemEntity.typeSync(p.join(root, path, '.git')) !=
+              FileSystemEntityType.notFound ||
+          (await _submodulePaths(r, commit)).contains(path)) {
+        return true;
+      }
+    }
+    return false;
   }
 
-  Future<GitResult<void>> updatePulledSubmodules(
+  /// The submodules `.gitmodules` names in [commit].
+  Future<Set<String>> _submodulePaths(RepoLocation r, String commit) async {
+    final result = await _git.capture(r.path, [
+      ...['config', '--blob', '$commit:.gitmodules', '-z'],
+      ...['--get-regexp', r'^submodule\..*\.path$'],
+    ]);
+    return {
+      for (final record in (result.stdout as String).split('\x00'))
+        if (record.isNotEmpty) record.substring(record.indexOf('\n') + 1),
+    };
+  }
+
+  Future<({String id, String? remote})?> openIntegration(RepoLocation r) async {
+    final gitDir = (await _reader.gitDirs(r.path)).own;
+    final rebase = rebaseFolder(gitDir);
+    // Git writes either file once, when it starts.
+    final started = File(
+      rebase == null
+          ? p.join(gitDir, 'MERGE_HEAD')
+          : p.join(rebase.path, 'head-name'),
+    );
+    if (!started.existsSync()) return null;
+    final branch = rebase == null ? '' : started.readAsStringSync().trim();
+    final since = started.lastModifiedSync().microsecondsSinceEpoch;
+    return (
+      id: '${started.path} $since',
+      remote: branch.startsWith(_heads)
+          ? (await _config(
+              r,
+            ))['branch.${branch.substring(_heads.length)}.remote']?.last
+          : null,
+    );
+  }
+
+  Future<GitResult<List<String>?>> submodulesToUpdate(
     RepoLocation r,
     PullStart start,
-    PullStrategy strategy, {
-    AuthSpec? auth,
-  }) => _git.guard(() async {
+  ) => _git.guard(() async {
     // Git leaves them alone when it pulls into a branch without commits.
     if (start.head == null || !await _recursesSubmodules(r)) {
       return const GitSuccess(null);
     }
-    final args = [
-      'submodule',
-      'update',
-      '--recursive',
-      if (strategy == PullStrategy.rebase) '--rebase' else '--checkout',
+    final status = await _git.capture(r.path, [
+      ...['submodule', 'status', '--recursive'],
+    ]);
+    final waiting = [
+      for (final line in const LineSplitter().convert(status.stdout as String))
+        if (!line.startsWith(' ')) line,
     ];
-    final result = await _git.capture(r.path, args, auth: auth);
-    if (result.exitCode == 0) return const GitSuccess(null);
-    throw GitProcessException(args, result.exitCode, result.stderr as String);
+    // Without a full answer git decides.
+    if (status.exitCode == 0) {
+      // Git lists the files of the submodules in use, and only the path of the
+      // others.
+      final files = waiting.isEmpty
+          ? const <String>{}
+          : (await _runner.run(r.path, [
+              ...['ls-files', '-z', '--recurse-submodules'],
+            ])).split('\x00').toSet();
+      waiting.removeWhere(
+        (line) =>
+            line.startsWith('-') &&
+            files.contains(line.substring(line.indexOf(' ') + 1)),
+      );
+      if (waiting.isEmpty) return const GitSuccess(null);
+    }
+    const urls = r'^(submodule|remote)\..*\.url$';
+    // The settings of this repository and of the submodules it already has.
+    final settings = [
+      await _git.capture(r.path, ['config', '-z', '--get-regexp', urls]),
+      await _git.capture(r.path, [
+        ...['submodule', 'foreach', '--quiet', '--recursive'],
+        "git config -z --get-regexp '$urls' || :",
+      ]),
+      await _git.capture(r.path, [
+        ...['config', '--file', '.gitmodules', '-z', '--get-regexp', urls],
+      ]),
+    ];
+    return GitSuccess(
+      {
+        for (final result in settings)
+          for (final record in (result.stdout as String).split('\x00'))
+            record.substring(record.indexOf('\n') + 1),
+      }.where((url) => remoteHost(url) != null).toList(),
+    );
   });
+
+  Stream<GitProgress> updatePulledSubmodules(
+    RepoLocation r,
+    PullStrategy strategy, {
+    AuthSpec? auth,
+  }) {
+    late final Directory modules;
+    late final Set<String> known;
+    late final List<String> missing;
+    return _runProgressStream(
+      r.path,
+      () async {
+        modules = Directory(
+          p.join((await _reader.gitDirs(r.path)).own, 'modules'),
+        );
+        known = _repositoriesIn(modules).toSet();
+        final status = await _git.capture(r.path, [
+          ...['submodule', 'status', '--recursive'],
+        ]);
+        missing = [
+          for (final line in const LineSplitter().convert(
+            status.stdout as String,
+          ))
+            if (line.startsWith('-'))
+              p.join(r.path, line.substring(line.indexOf(' ') + 1)),
+        ];
+        return [
+          ...['submodule', 'update', '--progress', '--recursive'],
+          if (strategy == PullStrategy.rebase) '--rebase' else '--checkout',
+        ];
+      },
+      auth: auth,
+      explain: (error) => 'Pulled, but the submodules were not updated: $error',
+      onStopped: () => _removeUnfinished(modules, known, missing),
+    );
+  }
+
+  /// The repositories of submodules in [folder], those inside them included.
+  Iterable<String> _repositoriesIn(Directory folder) sync* {
+    if (!folder.existsSync()) return;
+    for (final child in folder.listSync(followLinks: false)) {
+      if (child is! Directory) continue;
+      if (File(p.join(child.path, 'HEAD')).existsSync()) {
+        yield p.normalize(child.path);
+        yield* _repositoriesIn(Directory(p.join(child.path, 'modules')));
+      } else {
+        yield* _repositoriesIn(child);
+      }
+    }
+  }
+
+  /// Removes the clones a stopped update left half done: git takes them for
+  /// good ones, and every later update fails. [known] are the repositories in
+  /// [modules] before it, [missing] the submodule folders without one.
+  void _removeUnfinished(
+    Directory modules,
+    Set<String> known,
+    List<String> missing,
+  ) {
+    // The index comes with the first checkout, the last step.
+    final unfinished = {
+      for (final path in _repositoriesIn(modules))
+        if (!known.contains(path) && !File(p.join(path, 'index')).existsSync())
+          path,
+    };
+    for (final path in missing) {
+      final link = File(p.join(path, '.git'));
+      if (!link.existsSync()) continue;
+      final target = link.readAsStringSync().replaceFirst('gitdir:', '').trim();
+      final repository = p.normalize(p.join(path, target));
+      if (known.contains(repository) ||
+          !unfinished.any(
+            (other) =>
+                p.equals(other, repository) || p.isWithin(repository, other),
+          )) {
+        continue;
+      }
+      unfinished.add(repository);
+      for (final child in Directory(path).listSync(followLinks: false)) {
+        child.deleteSync(recursive: true);
+      }
+    }
+    for (final path in unfinished) {
+      final repository = Directory(path);
+      if (repository.existsSync()) repository.deleteSync(recursive: true);
+    }
+  }
 
   /// Ignored files in the place of files [sha] adds. A merge writes what the
   /// server added since the common commit; a rebase starts from all of it.
@@ -703,7 +881,8 @@ final class GitCliSyncWriter {
   }
 
   /// Runs the command [buildArgs] gives. Cancelling the subscription ends the
-  /// command with everything it started, and completes once they have ended.
+  /// command with everything it started, and completes once they have ended
+  /// and [onStopped] has run.
   Stream<GitProgress> _runProgressStream(
     String cwd,
     FutureOr<List<String>> Function() buildArgs, {
@@ -712,6 +891,7 @@ final class GitCliSyncWriter {
     String? repoDir,
     Future<void> Function()? onSuccess,
     String Function(String error)? explain,
+    void Function()? onStopped,
   }) {
     final out = StreamController<GitProgress>();
     Process? running;
@@ -757,7 +937,10 @@ final class GitCliSyncWriter {
       ).wait;
       final exit = await proc.exitCode;
       running = null;
-      if (cancelled) return;
+      if (cancelled) {
+        onStopped?.call();
+        return;
+      }
       if (exit != 0) {
         final stderr = redactSecrets(stderrBuf.toString().trim());
         appLog.w('git[progress] exit=$exit stderr=$stderr');

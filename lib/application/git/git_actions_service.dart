@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/auth/remote_auth.dart';
@@ -116,8 +117,11 @@ final class GitActionsService {
   final AuthFailureClassifier _classifier;
   final LoggerPort? _log;
 
-  /// The account of each pull that did not end, by repository path.
-  final _openPulls = <String, AuthSpec?>{};
+  /// The remote and the ids of the accounts of the last pull that stopped in
+  /// each repository, by path. An entry counts only while the merge or rebase
+  /// with its id is open.
+  final _openPulls =
+      <String, ({String id, String remote, Set<String> accounts})>{};
 
   /// `git fetch` with progress + auth-retry.
   Future<ActionResult> fetch(
@@ -154,15 +158,16 @@ final class GitActionsService {
       case GitSuccess(:final value):
         start = value;
     }
-    AuthSpec? used;
+    RemoteAuth? used;
     try {
       final fetched = await _runStream(
         OpKind.pull,
         'Fetching ${start.remote}',
         RemoteRequest(repo, remote: start.remote),
-        (auth) => _write.fetchForPull(repo, start, auth: used = auth),
+        (auth) => _write.fetchForPull(repo, start, auth: auth),
         prompt: prompt,
         progress: progress,
+        onAuth: (auth) => used = auth,
         stopped: const ActionResult(
           ActionOutcome.failed,
           message: 'The fetch was stopped. Your branch was not changed.',
@@ -172,8 +177,25 @@ final class GitActionsService {
       if (fetched.outcome != ActionOutcome.success) return fetched;
       // Its cancel button goes with it.
       if (fetched.operationId case final id?) progress.success(id);
-      _openPulls[repo.path] = used;
-      final integrated = await _integratePull(repo, start, strategy, used);
+      final accounts = {
+        for (final account in used?.accounts.values.nonNulls ?? <AuthProfile>[])
+          account.id,
+      };
+      final before = await _write.openIntegration(repo);
+      final integrated = await _integratePull(
+        repo,
+        start,
+        strategy,
+        used?.spec,
+      );
+      final open = await _write.openIntegration(repo);
+      if (open != null && open.id != before?.id) {
+        _openPulls[repo.path] = (
+          id: open.id,
+          remote: start.remote,
+          accounts: accounts,
+        );
+      }
       switch (integrated) {
         case GitFailure(:final message):
           return ActionResult(
@@ -192,21 +214,34 @@ final class GitActionsService {
         case GitSuccess(value: PullStopped()):
           return _conflictable(integrated, 'Pull', (stop) => stop?.conflicts);
         case GitSuccess():
-          _openPulls.remove(repo.path);
+          break;
       }
-      return switch (await _write.updatePulledSubmodules(
-        repo,
-        start,
-        strategy,
-        auth: used,
-      )) {
-        GitFailure(:final message) => ActionResult(
-          ActionOutcome.failed,
-          message: 'Pulled, but the submodules were not updated: $message',
-          severity: MessageSeverity.error,
-        ),
-        GitSuccess() => const ActionResult(ActionOutcome.success),
-      };
+      switch (await _write.submodulesToUpdate(repo, start)) {
+        case GitFailure(:final message):
+          return ActionResult(
+            ActionOutcome.failed,
+            message: 'Pulled, but the submodules were not updated: $message',
+            severity: MessageSeverity.error,
+          );
+        case GitSuccess(value: null):
+          return const ActionResult(ActionOutcome.success);
+        case GitSuccess(value: final urls?):
+          return await _runStream(
+            OpKind.pull,
+            'Updating submodules',
+            RemoteRequest(repo),
+            (auth) => _write.updatePulledSubmodules(repo, strategy, auth: auth),
+            prompt: prompt,
+            progress: progress,
+            auth: await _savedAccounts(repo, urls, accounts),
+            authResolved: true,
+            stopped: const ActionResult(
+              ActionOutcome.failed,
+              message: 'Pulled. The update of the submodules was stopped.',
+              severity: MessageSeverity.info,
+            ),
+          );
+      }
     } finally {
       await _write.finishPull(repo, start);
     }
@@ -238,12 +273,29 @@ final class GitActionsService {
     }
   }
 
+  /// The saved account for each of [remotes], names or URLs, with those in
+  /// [first] before any other.
+  Future<RemoteAuth> _savedAccounts(
+    RepoLocation repo,
+    Iterable<String?> remotes, [
+    Set<String> first = const {},
+  ]) async => RemoteAuth({
+    for (final remote in remotes)
+      ...?(await _resolveProfile(
+        RemoteRequest(repo, remote: remote, accounts: first),
+      ))?.accounts,
+  });
+
   /// The account for the next step of what is in progress in [repo]: the one
   /// of its pull, or the saved one when the app was started again since.
   Future<AuthSpec?> _accountToContinue(RepoLocation repo) async {
-    if (_openPulls.containsKey(repo.path)) return _openPulls[repo.path];
     try {
-      return (await _resolveProfile(RemoteRequest(repo)))?.spec;
+      final open = await _write.openIntegration(repo);
+      final pull = _openPulls[repo.path];
+      final auth = pull != null && pull.id == open?.id
+          ? await _savedAccounts(repo, [pull.remote], pull.accounts)
+          : await _savedAccounts(repo, [open?.remote]);
+      return auth.spec;
     } on Object catch (e) {
       // Most steps need no account.
       _log?.w('no account to continue with: $e');
@@ -715,7 +767,6 @@ final class GitActionsService {
   ) async {
     RebaseEnd? ended;
     final result = await step((end) => ended = end);
-    if (ended != null) _openPulls.remove(repo.path);
     if (ended?.point case final point?) {
       await _restorePoints.complete(repo, point);
     }
@@ -1013,15 +1064,10 @@ final class GitActionsService {
       _simple('Abort merge', _write.mergeAbort(repo));
 
   /// `git merge --continue`.
-  Future<ActionResult> mergeContinue(RepoLocation repo) async {
-    final auth = await _accountToContinue(repo);
-    final result = await _simple(
-      'Continue merge',
-      _write.mergeContinue(repo, auth: auth),
-    );
-    if (result.outcome == ActionOutcome.success) _openPulls.remove(repo.path);
-    return result;
-  }
+  Future<ActionResult> mergeContinue(RepoLocation repo) async => _simple(
+    'Continue merge',
+    _write.mergeContinue(repo, auth: await _accountToContinue(repo)),
+  );
 
   /// `git cherry-pick --abort`.
   Future<ActionResult> cherryPickAbort(RepoLocation repo) => _simple(
@@ -1131,6 +1177,7 @@ final class GitActionsService {
   /// prompts for an account and retries with the chosen credential. The user
   /// cancelling the prompt ends the loop; a non-auth failure ends it too. A
   /// cancelled operation returns [stopped] once its git process has ended.
+  /// [onAuth] gets the accounts of each attempt.
   Future<ActionResult> _runStream(
     OpKind kind,
     String label,
@@ -1141,6 +1188,7 @@ final class GitActionsService {
     RemoteAuth? auth,
     bool authResolved = false,
     ActionResult stopped = const ActionResult(ActionOutcome.failed),
+    void Function(RemoteAuth? auth)? onAuth,
   }) async {
     StreamSubscription<GitProgress>? sub;
     final done = Completer<void>();
@@ -1176,6 +1224,7 @@ final class GitActionsService {
       if (!authResolved) resolved = await _resolveProfile(request);
       // Cancelled while resolving auth — don't start the git stream.
       if (cancelled) return stopped;
+      onAuth?.call(resolved);
       sub = streamFactory(resolved?.spec).listen(
         (ev) => progress.progress(id, ev.fraction, ev.phase),
         onError: (Object e, StackTrace s) {
@@ -1228,6 +1277,7 @@ final class GitActionsService {
           auth: resolved?.withAccount(chosen),
           authResolved: true,
           stopped: stopped,
+          onAuth: onAuth,
         );
       }
       _log?.w('git $label failed: $e');

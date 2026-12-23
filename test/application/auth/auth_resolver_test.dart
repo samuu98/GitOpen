@@ -145,6 +145,20 @@ void main() {
       expect(resolved, p);
     });
 
+    test('an account of the request comes before the binding', () async {
+      final first = profile('p2', 'github.com', 'bob');
+      final r = resolver(
+        FakeAuthProfileStore([profile('p1', 'github.com', 'alice'), first]),
+        bindingLookup: (_) => 'p1',
+        remoteUrl: _FakeRemoteUrl('https://github.com/x/y.git'),
+      );
+      Future<AuthProfile?> account(Set<String> ids) async => (await r.resolve(
+        RemoteRequest(locAt('/any'), accounts: ids),
+      )).accounts.values.single;
+      expect(await account({'p2'}), first);
+      expect((await account({'gone'}))?.id, 'p1');
+    });
+
     test('a binding is not used for another host', () async {
       final r = resolver(
         FakeAuthProfileStore([profile('p1', 'github.com', 'alice')]),

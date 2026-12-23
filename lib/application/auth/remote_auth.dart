@@ -5,18 +5,21 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 
 /// The remote a network command talks to: [remote], or the one holding
 /// [remoteRef] (`<remote>/<branch>`). With neither, git picks it from the
-/// current branch.
+/// current branch. The saved accounts with an id in [accounts] come first, each
+/// on its own host.
 final class RemoteRequest {
   const RemoteRequest(
     this.repo, {
     this.remote,
     this.remoteRef,
     this.push = false,
+    this.accounts = const {},
   });
   final RepoLocation repo;
   final String? remote;
   final String? remoteRef;
   final bool push;
+  final Set<String> accounts;
 }
 
 /// The saved account, if any, for each URL a network command contacts.

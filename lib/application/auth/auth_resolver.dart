@@ -54,7 +54,7 @@ class AuthResolver {
   /// The saved account for every URL git contacts to serve [request].
   Future<RemoteAuth> resolve(RemoteRequest request) async => RemoteAuth({
     for (final url in await _remoteUrl.destinations(request))
-      url: await _accountFor(request.repo, remoteHost(url)),
+      url: await _accountFor(request.repo, remoteHost(url), request.accounts),
   });
 
   /// Returns the resolved profile (with its `AuthSpec`) for a repo, or null
@@ -66,9 +66,17 @@ class AuthResolver {
 
   /// A store that cannot be read counts as having no account, so the command
   /// still runs with the system authentication.
-  Future<AuthProfile?> _accountFor(RepoLocation repo, String? host) async {
+  Future<AuthProfile?> _accountFor(
+    RepoLocation repo,
+    String? host, [
+    Set<String> first = const {},
+  ]) async {
     if (host == null) return null;
     try {
+      for (final id in first) {
+        final account = await _store.get(id);
+        if (account != null && sameHost(account.host, host)) return account;
+      }
       return await _savedAccount(repo, host);
     } on Object catch (error) {
       _log?.w('authResolver: saved accounts unavailable: $error');

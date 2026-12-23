@@ -73,7 +73,11 @@ abstract final class CredentialHelper {
         'ssh',
         for (final key in sshKeys) '-i ${_shellQuote(key)}',
         '-F /dev/null -o IdentitiesOnly=yes',
-        if (askpass == null) '-o BatchMode=yes',
+        if (askpass == null)
+          '-o BatchMode=yes'
+        else
+          // The app asks for another account when the server refuses the key.
+          '-o PasswordAuthentication=no -o KbdInteractiveAuthentication=no',
       ].join(' ');
     }
     return (env: env, extraArgs: extraArgs);
@@ -108,13 +112,19 @@ abstract final class CredentialHelper {
       for (final spec in auth is AuthPerUrl ? auth.specs.values : [?auth])
         if (spec is AuthSsh) spec.privateKeyPath,
     ].where(_hasPassphrase).firstOrNull;
-    return key == null
-        ? null
-        : 'The server did not accept the SSH key "$key". The key has a '
-              'passphrase, and there is no program that can ask for it in a '
-              'window: load the key with ssh-add, then try again. If it is '
-              'loaded already, choose another account in Settings > '
-              'Authentication.';
+    if (key == null) return null;
+    final load = 'ssh-add ${_shellQuote(key)}';
+    final agent =
+        (host ?? Platform.environment)['SSH_AUTH_SOCK']?.isNotEmpty ?? false;
+    final advice = agent
+        ? 'Load the key with $load, then try again. If it is loaded already,'
+        // Git's own ssh does not use the agent of Windows.
+        : 'Close GitOpen, open a terminal (Git Bash on Windows), run '
+              'eval "\$(ssh-agent)" and then $load, and start GitOpen from '
+              'there. Or';
+    return 'The server did not accept the SSH key "$key". The key has a '
+        'passphrase, and there is no program that can ask for it in a window. '
+        '$advice choose another account in Settings > Authentication.';
   }
 
   static bool _hasPassphrase(String path) {
