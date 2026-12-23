@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:collection/collection.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
+import 'package:gitopen/infrastructure/git/junction.dart';
 import 'package:gitopen/infrastructure/git/restore_point_store.dart';
 import 'package:gitopen/infrastructure/git/worktree_snapshot.dart';
 import 'package:path/path.dart' as p;
@@ -49,6 +51,11 @@ bool _holdsFile(String state) => [
   SavedFile.clean,
 ].contains(state.split(' ').first);
 
+/// Where the junction in [state] leads, or null when it is not one.
+String? _junction(String state) => state.startsWith('${SavedFile.junction} ')
+    ? state.substring(SavedFile.junction.length + 1)
+    : null;
+
 bool _isEmpty(String state) =>
     state == SavedFile.absent || state == SavedFile.folder;
 
@@ -58,14 +65,26 @@ final class WorktreeRestorer {
   final GitProcessRunner _runner;
   final RestorePointStore _store;
 
-  /// Files outside [files] that stand where one of them must be written.
-  List<String> blockers(String dir, Map<String, String> files) {
+  /// Files outside [files] that stand where one of them must be written, also
+  /// behind a junction that has to be made again.
+  Future<List<String>> blockers(String dir, Map<String, String> files) async {
     final result = <String>{};
     final folded = {for (final path in files.keys) path.toLowerCase(): path};
-    bool isEmpty(String path) =>
-        _isEmpty(files[path] ?? files[otherCase(dir, path, folded)] ?? '');
+    String? saved(String path) =>
+        files[path] ?? files[otherCase(dir, path, folded)];
+    // Such a link takes the place of the paths behind it.
+    bool givesWay(String path, String state) =>
+        saved(path) != null &&
+        (_isEmpty(saved(path)!) ||
+            _junction(state) != null ||
+            state.startsWith('${SavedFile.link} '));
     for (final MapEntry(key: path, value: state) in files.entries) {
-      if (!_holdsFile(state)) continue;
+      final junction = _junction(state);
+      if (junction == null && !_holdsFile(state)) continue;
+      if (junction != null) {
+        if (_isJunctionTo(dir, path, junction)) continue;
+        result.addAll(await _changedBehind(path, junction, files));
+      }
       for (
         var parent = p.posix.dirname(path);
         parent != '.';
@@ -74,11 +93,14 @@ final class WorktreeRestorer {
         final type = _type(dir, parent);
         if ((type == FileSystemEntityType.file ||
                 type == FileSystemEntityType.link) &&
-            !isEmpty(parent)) {
+            !_isEmpty(saved(parent) ?? '') &&
+            _junction(saved(parent) ?? '') == null) {
           result.add(parent);
         }
       }
-      if (_type(dir, path) != FileSystemEntityType.directory) continue;
+      if (gitType(p.join(dir, path)) != FileSystemEntityType.directory) {
+        continue;
+      }
       for (final entity in Directory(
         p.join(dir, path),
       ).listSync(recursive: true, followLinks: false)) {
@@ -86,18 +108,59 @@ final class WorktreeRestorer {
         final inside = p.posix.joinAll(
           p.split(p.relative(entity.path, from: dir)),
         );
-        if (!isEmpty(inside)) result.add(inside);
+        if (!givesWay(inside, state)) result.add(inside);
       }
     }
     return result.toList()..sort();
   }
 
+  bool _isJunctionTo(String dir, String path, String target) {
+    final full = p.join(dir, path);
+    return isJunction(full) && Link(full).targetSync() == target;
+  }
+
+  /// Paths of [files] that [target], where the junction at [path] leads, now
+  /// holds with another content: writing them again would lose it.
+  Future<Iterable<String>> _changedBehind(
+    String path,
+    String target,
+    Map<String, String> files,
+  ) async {
+    if (!Directory(target).existsSync()) return [path];
+    final behind = {
+      for (final MapEntry(key: name, value: state) in files.entries)
+        if (p.isWithin(path, name) &&
+            (_holdsFile(state) || _junction(state) != null))
+          p.posix.joinAll(p.split(p.relative(name, from: path))): name,
+    };
+    final now = await WorktreeSnapshotReader(
+      _runner,
+    ).contents(target, behind.keys, store: _store);
+    return [
+      for (final MapEntry(:key, value: name) in behind.entries)
+        if (now[key] != SavedFile.absent && now[key] != files[name]) name,
+    ];
+  }
+
   FileSystemEntityType _type(String dir, String path) =>
       FileSystemEntity.typeSync(p.join(dir, path), followLinks: false);
 
-  Future<void> files(String dir, Map<String, String> files) async {
-    for (final MapEntry(key: path, value: state) in files.entries) {
-      if (_isEmpty(state)) await _remove(dir, path);
+  /// Writes [files]. In a folder that is not the one they come from, what is
+  /// behind a junction stays there: without [junctions], as in a plain folder.
+  Future<void> files(
+    String dir,
+    Map<String, String> files, {
+    bool junctions = true,
+  }) async {
+    final byLength = files.keys.sorted((a, b) => a.length - b.length);
+    for (final path in byLength.reversed) {
+      if (_isEmpty(files[path]!)) await _remove(dir, path);
+    }
+    for (final path in junctions ? byLength : const <String>[]) {
+      final target = _junction(files[path]!);
+      if (target == null || _isJunctionTo(dir, path, target)) continue;
+      await _makeRoom(dir, path);
+      await createJunction(p.join(dir, path), target);
     }
     final temporary = await _store.temporary();
     try {
@@ -133,10 +196,23 @@ final class WorktreeRestorer {
       }
       for (final MapEntry(key: path, value: state) in files.entries) {
         if (!state.startsWith('${SavedFile.link} ')) continue;
+        final link = Link(p.join(dir, path));
+        final target = state.substring(SavedFile.link.length + 1);
+        if (gitType(link.path) == FileSystemEntityType.link &&
+            link.targetSync() == target) {
+          continue;
+        }
         await _makeRoom(dir, path);
-        await Link(
-          p.join(dir, path),
-        ).create(state.substring(SavedFile.link.length + 1));
+        await link.create(target);
+      }
+      for (final path in byLength) {
+        if (files[path] != SavedFile.folder) continue;
+        // Git shows a submodule without its folder as deleted.
+        try {
+          await Directory(p.join(dir, path)).create(recursive: true);
+        } on FileSystemException {
+          // Something else is there now, and an empty folder can wait.
+        }
       }
     } finally {
       await temporary.delete(recursive: true);
@@ -146,6 +222,14 @@ final class WorktreeRestorer {
   /// Deletes the file at [path] and the folders this leaves empty.
   Future<void> _remove(String dir, String path) async {
     final full = p.join(dir, path);
+    for (
+      var parent = p.dirname(full);
+      p.isWithin(dir, parent);
+      parent = p.dirname(parent)
+    ) {
+      // Not a path of this worktree, but of where the link leads.
+      if (gitType(parent) == FileSystemEntityType.link) return;
+    }
     final type = _type(dir, path);
     if (type == FileSystemEntityType.file) {
       await File(full).delete();
@@ -156,7 +240,9 @@ final class WorktreeRestorer {
     }
     for (
       var parent = p.dirname(full);
-      p.isWithin(dir, parent) && Directory(parent).listSync().isEmpty;
+      p.isWithin(dir, parent) &&
+          !FileSystemEntity.isLinkSync(parent) &&
+          Directory(parent).listSync().isEmpty;
       parent = p.dirname(parent)
     ) {
       await Directory(parent).delete();

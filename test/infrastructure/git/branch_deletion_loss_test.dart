@@ -586,6 +586,49 @@ void main() {
       );
     }
 
+    for (final operation in ['a checkout', 'a rebase']) {
+      test(
+        'during $operation in another case that the settings deny',
+        () async {
+          await git(dir, ['config', 'core.ignorecase', 'false']);
+          await branch('busy');
+          final base = await commit(dir, {'busy-0.txt': 'other\n'});
+          await git(dir, ['switch', '-q', 'Busy']);
+          if (operation == 'a rebase') {
+            await expectLater(git(dir, ['rebase', base]), throwsStateError);
+          }
+          final request = await requestFor(
+            flow,
+            repo,
+            'busy',
+            forceBranch: true,
+          );
+          final results = await flow.deleteMany(repo, [request]);
+          expect(results.single.error, isNotNull);
+          expect(
+            await write_.deleteBranchAt(repo, 'busy', request.sha!),
+            isA<GitFailure<void>>(),
+          );
+          expect(await sha(dir, 'busy'), request.sha);
+        },
+        skip: ignoresCase() ? false : 'the file system tells case apart',
+      );
+    }
+
+    test('but not for another one of a reftable repository', () async {
+      await git(dir, ['refs', 'migrate', '--ref-format=reftable']);
+      await git(dir, ['branch', 'busy']);
+      await git(dir, ['checkout', '-q', '-b', 'Busy']);
+      final request = await requestFor(flow, repo, 'busy');
+      expect(request.worktree, isNull);
+      final results = await flow.deleteMany(repo, [request]);
+      expect(results.single.error, isNull);
+      expect(
+        await git(dir, ['for-each-ref', '--format=%(refname)', 'refs/heads']),
+        'refs/heads/Busy\nrefs/heads/master\n',
+      );
+    });
+
     for (final linked in [false, true]) {
       final place = linked ? 'a linked' : 'the main';
       test('when $place worktree takes it during the question', () async {

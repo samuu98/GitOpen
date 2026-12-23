@@ -621,8 +621,8 @@ final class GitCliRestorePoints implements RestorePoints {
             'stash ${entry.message}',
       ],
       if (before.tree case final tree?)
-        ...restorer.blockers(tree.path, tree.files),
-      ...await _worktreeBlockers(repo, before, after),
+        ...await restorer.blockers(tree.path, tree.files),
+      ...await _worktreeBlockers(repo, restorer, before, after),
     ];
     if (changed.isNotEmpty) {
       throw _Refused(
@@ -750,6 +750,7 @@ final class GitCliRestorePoints implements RestorePoints {
 
   Future<List<String>> _worktreeBlockers(
     RepoLocation repo,
+    WorktreeRestorer restorer,
     _Snapshot before,
     _Snapshot after,
   ) async {
@@ -765,7 +766,9 @@ final class GitCliRestorePoints implements RestorePoints {
                 FileSystemEntityType.notFound &&
             !(Directory(tree.path).existsSync() &&
                 Directory(tree.path).listSync().isEmpty))
-          'folder ${tree.path}',
+          'folder ${tree.path}'
+        else
+          ...await restorer.blockers(tree.path, tree.files),
         for (final other in registered)
           if (tree.branch != null && '$_heads${other.branch}' == tree.branch)
             'branch ${other.branch}, checked out in ${other.path}',
@@ -774,14 +777,15 @@ final class GitCliRestorePoints implements RestorePoints {
   }
 
   /// Creates the worktree [path] at the commit of [tree], detached, and gives
-  /// it the saved state.
+  /// it the saved state, as [WorktreeRestorer.files] says for [junctions].
   Future<void> _build(
     RepoLocation repo,
     RestorePointStore store,
     WorktreeRestorer restorer,
     WorktreeSnapshot tree,
-    String path,
-  ) async {
+    String path, {
+    bool junctions = true,
+  }) async {
     if (tree.sha case final sha?) {
       await _runner.run(repo.path, [
         'worktree',
@@ -819,7 +823,7 @@ final class GitCliRestorePoints implements RestorePoints {
       }
     }
     if (tree.sha != null) await _runner.run(path, ['reset', '-q', '--hard']);
-    await _install(store, restorer, tree, path);
+    await _install(store, restorer, tree, path, junctions: junctions);
   }
 
   /// Gives the worktree at [path] the files and index of [tree].
@@ -827,13 +831,14 @@ final class GitCliRestorePoints implements RestorePoints {
     RestorePointStore store,
     WorktreeRestorer restorer,
     WorktreeSnapshot tree,
-    String path,
-  ) async {
+    String path, {
+    bool junctions = true,
+  }) async {
     final gitDir = (await _reader.gitDirs(path)).own;
     final lock = IndexLock.acquire(gitDir);
     try {
       await store.returnBlobs(path, tree.blobs.toSet());
-      await restorer.files(path, tree.files);
+      await restorer.files(path, tree.files, junctions: junctions);
       await restorer.index(path, gitDir, tree.index, lock);
     } finally {
       lock.release();
@@ -981,7 +986,7 @@ final class GitCliRestorePoints implements RestorePoints {
       final path = trees.length == 1
           ? folder
           : p.join(folder, '${i + 1}-${p.basename(tree.path)}');
-      await _build(repo, store, restorer, tree, path);
+      await _build(repo, store, restorer, tree, path, junctions: false);
     }
     return RecoveredData(
       branches: branches.keys.toList(),
