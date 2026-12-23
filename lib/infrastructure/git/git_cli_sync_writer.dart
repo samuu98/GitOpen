@@ -103,6 +103,7 @@ final class GitCliSyncWriter {
             forkPoint = (result.stdout as String).trim();
           }
         }
+        final recurse = config['submodule.recurse']?.last.toLowerCase();
         final id =
             '${DateTime.now().microsecondsSinceEpoch}-'
             '${_random.nextInt(1 << 32).toRadixString(16)}';
@@ -114,6 +115,10 @@ final class GitCliSyncWriter {
             source: source,
             fetched: 'refs/gitopen/pull/$id',
             forkPoint: forkPoint,
+            submoduleUrls:
+                const {null, 'false', 'no', 'off', '0', ''}.contains(recurse)
+                ? const []
+                : _urls([await _submoduleSettings(r, r'^remote\..*\.url$')]),
           ),
         );
       });
@@ -336,7 +341,21 @@ final class GitCliSyncWriter {
     );
   }
 
-  Future<GitResult<List<String>?>> submodulesToUpdate(
+  /// The settings that match [names] in every submodule that is here.
+  Future<ProcessResult> _submoduleSettings(RepoLocation r, String names) =>
+      _git.capture(r.path, [
+        ...['submodule', 'foreach', '--quiet', '--recursive'],
+        "git config -z --get-regexp '$names' || :",
+      ]);
+
+  /// The URLs that name a server in the output of `git config -z`.
+  List<String> _urls(List<ProcessResult> settings) => {
+    for (final result in settings)
+      for (final record in (result.stdout as String).split('\x00'))
+        record.substring(record.indexOf('\n') + 1),
+  }.where((url) => remoteHost(url) != null).toList();
+
+  Future<GitResult<SubmoduleUpdate?>> submodulesToUpdate(
     RepoLocation r,
     PullStart start,
   ) => _git.guard(() async {
@@ -369,60 +388,108 @@ final class GitCliSyncWriter {
     }
     const urls = r'^(submodule|remote)\..*\.url$';
     // The settings of this repository and of the submodules it already has.
-    final settings = [
-      await _git.capture(r.path, ['config', '-z', '--get-regexp', urls]),
-      await _git.capture(r.path, [
-        ...['submodule', 'foreach', '--quiet', '--recursive'],
-        "git config -z --get-regexp '$urls' || :",
+    return GitSuccess((
+      urls: _urls([
+        await _git.capture(r.path, ['config', '-z', '--get-regexp', urls]),
+        await _submoduleSettings(r, urls),
+        await _git.capture(r.path, [
+          ...['config', '--file', '.gitmodules', '-z', '--get-regexp', urls],
+        ]),
       ]),
-      await _git.capture(r.path, [
-        ...['config', '--file', '.gitmodules', '-z', '--get-regexp', urls],
+      missing: await _withoutRepository(r.path, [
+        for (final line in waiting)
+          if (line.startsWith('-'))
+            p.join(r.path, line.substring(line.indexOf(' ') + 1)),
       ]),
-    ];
-    return GitSuccess(
-      {
-        for (final result in settings)
-          for (final record in (result.stdout as String).split('\x00'))
-            record.substring(record.indexOf('\n') + 1),
-      }.where((url) => remoteHost(url) != null).toList(),
-    );
+    ));
   });
 
-  Stream<GitProgress> updatePulledSubmodules(
-    RepoLocation r,
+  /// Those of the submodule folders [paths] in [root] git has to clone, by the
+  /// worktree they are in. Git keeps the repository of one that lost its files.
+  Future<Map<String, List<String>>> _withoutRepository(
+    String root,
+    List<String> paths,
+  ) async {
+    final found = <String, List<String>>{};
+    for (final path in paths) {
+      var folder = p.dirname(path);
+      while (p.isWithin(root, folder) &&
+          FileSystemEntity.typeSync(p.join(folder, '.git')) ==
+              FileSystemEntityType.notFound) {
+        folder = p.dirname(folder);
+      }
+      (found[folder] ??= []).add(
+        p.split(p.relative(path, from: folder)).join('/'),
+      );
+    }
+    for (final MapEntry(key: folder, value: inside) in found.entries) {
+      final modules = p.join((await _reader.gitDirs(folder)).own, 'modules');
+      final names = await _git.capture(folder, [
+        ...['config', '--file', '.gitmodules', '-z'],
+        ...['--get-regexp', r'^submodule\..*\.path$'],
+      ]);
+      for (final record in (names.stdout as String).split('\x00')) {
+        final end = record.indexOf('\n');
+        if (end < 0) continue;
+        final name = record.substring(
+          'submodule.'.length,
+          end - '.path'.length,
+        );
+        if (File(p.join(modules, name, 'HEAD')).existsSync()) {
+          inside.remove(record.substring(end + 1));
+        }
+      }
+    }
+    return found..removeWhere((_, inside) => inside.isEmpty);
+  }
+
+  Stream<GitProgress> cloneSubmodules(
+    String folder,
+    List<String> paths,
     PullStrategy strategy, {
     AuthSpec? auth,
   }) {
     late final Directory modules;
     late final Set<String> known;
-    late final List<String> missing;
     return _runProgressStream(
-      r.path,
+      folder,
       () async {
         modules = Directory(
-          p.join((await _reader.gitDirs(r.path)).own, 'modules'),
+          p.join((await _reader.gitDirs(folder)).own, 'modules'),
         );
         known = _repositoriesIn(modules).toSet();
-        final status = await _git.capture(r.path, [
-          ...['submodule', 'status', '--recursive'],
-        ]);
-        missing = [
-          for (final line in const LineSplitter().convert(
-            status.stdout as String,
-          ))
-            if (line.startsWith('-'))
-              p.join(r.path, line.substring(line.indexOf(' ') + 1)),
-        ];
         return [
-          ...['submodule', 'update', '--progress', '--recursive'],
-          if (strategy == PullStrategy.rebase) '--rebase' else '--checkout',
+          ..._updateSubmodules(strategy),
+          '--',
+          for (final path in paths) ':(literal)$path',
         ];
       },
       auth: auth,
-      explain: (error) => 'Pulled, but the submodules were not updated: $error',
-      onStopped: () => _removeUnfinished(modules, known, missing),
+      explain: _submodulesNotUpdated,
+      onStopped: () => _removeUnfinished(modules, known, [
+        for (final path in paths) p.join(folder, path),
+      ]),
     );
   }
+
+  Stream<GitProgress> updatePulledSubmodules(
+    RepoLocation r,
+    PullStrategy strategy, {
+    AuthSpec? auth,
+  }) => _runProgressStream(
+    r.path,
+    () => _updateSubmodules(strategy),
+    auth: auth,
+    explain: _submodulesNotUpdated,
+  );
+
+  static List<String> _updateSubmodules(PullStrategy strategy) => [
+    ...['submodule', 'update', '--progress', '--recursive'],
+    if (strategy == PullStrategy.rebase) '--rebase' else '--checkout',
+  ];
+
+  static String _submodulesNotUpdated(String error) =>
+      'Pulled, but the submodules were not updated: $error';
 
   /// The repositories of submodules in [folder], those inside them included.
   Iterable<String> _repositoriesIn(Directory folder) sync* {

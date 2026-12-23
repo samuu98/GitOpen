@@ -265,6 +265,15 @@ exit 0
         expect(used(), 'renewed');
       });
 
+      test('$name: Continue finds a remote that was renamed', () async {
+        await conflicting();
+        expect((await pull(strategy)).outcome, ActionOutcome.conflict);
+        await git(box.dir, ['remote', 'rename', 'company', 'work']);
+        await resolve();
+        expect((await goOn(strategy)).message, isNull);
+        expect(used(), 'token-a');
+      });
+
       for (final (how, end) in [
         (
           'the app',

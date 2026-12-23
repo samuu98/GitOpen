@@ -61,6 +61,27 @@ void main() {
 
   String lib(String dir) => p.join(dir, 'lib');
 
+  /// Commits [files] in the repository of `lib`, and the move of `lib` to that
+  /// commit on the server.
+  Future<String> moveLib(Map<String, String> files) async {
+    final work = p.join(box.root.path, 'work');
+    final made = await commit(work, files, 'new');
+    await git(work, ['push', '-q', 'origin', 'HEAD:refs/heads/master']);
+    await git(box.colleague, [
+      'update-index',
+      '--cacheinfo',
+      '160000,$made,lib',
+    ]);
+    await git(box.colleague, ['commit', '-q', '-m', 'move lib']);
+    await git(box.colleague, [
+      'push',
+      '-q',
+      box.server,
+      'HEAD:refs/heads/master',
+    ]);
+    return made;
+  }
+
   /// `submodule.recurse` is on, and the server moves `lib` to a new commit.
   setUp(() async {
     box = await RemoteSandbox.create();
@@ -99,22 +120,9 @@ void main() {
     await git(box.dir, ['config', 'submodule.recurse', 'true']);
     base = await sha(box.dir, 'HEAD');
 
-    newLib = await commit(work, {'lib.txt': '2\n'}, 'new');
-    await git(work, ['push', '-q', 'origin', 'HEAD:refs/heads/master']);
     await git(box.colleague, ['fetch', '-q', box.dir, base]);
     await git(box.colleague, ['switch', '-q', '--detach', base]);
-    await git(box.colleague, [
-      'update-index',
-      '--cacheinfo',
-      '160000,$newLib,lib',
-    ]);
-    await git(box.colleague, ['commit', '-q', '-m', 'move lib']);
-    await git(box.colleague, [
-      'push',
-      '-q',
-      box.server,
-      'HEAD:refs/heads/master',
-    ]);
+    newLib = await moveLib({'lib.txt': '2\n'});
   });
   tearDown(() => box.dispose());
 
@@ -129,12 +137,16 @@ void main() {
   Iterable<RunningOperation> updates() =>
       box.sink.operations.where((op) => op.label == 'Updating submodules');
 
+  Iterable<RunningOperation> clones() =>
+      box.sink.operations.where((op) => op.label == 'Cloning submodules');
+
   /// Leaves `lib` registered, as after `git submodule init`, but not cloned.
-  Future<void> notCloned() async {
-    for (final folder in [lib(box.dir), p.join(box.dir, '.git', 'modules')]) {
-      Directory(folder).deleteSync(recursive: true);
+  Future<void> notCloned([String name = 'lib']) async {
+    final folder = p.join(box.dir, name);
+    for (final old in [folder, p.join(box.dir, '.git', 'modules', name)]) {
+      Directory(old).deleteSync(recursive: true);
     }
-    Directory(lib(box.dir)).createSync();
+    Directory(folder).createSync();
   }
 
   Future<List<String>> state(String dir) async => [
@@ -208,6 +220,7 @@ void main() {
     expect(prompt.hosts, [host.host]);
     expect(result.outcome, ActionOutcome.success);
     expect(read(lib(box.dir), 'lib.txt'), '2\n');
+    expect(clones(), hasLength(1));
     expect(updates(), hasLength(1));
 
     // Nothing is left to update.
@@ -240,7 +253,145 @@ void main() {
     expect(other.credentials, isNot(contains('alice:token-a')));
   });
 
-  test('the update of submodules can be stopped', () async {
+  for (final saved in [true, false]) {
+    test('the fetch signs in to the server of each submodule '
+        '(saved account: $saved)', () async {
+      final other = await GitHttpHost.start(
+        box.root,
+        user: 'bob',
+        secret: 'token-b',
+      );
+      addTearDown(other.close);
+      for (final (dir, setting) in [
+        (box.dir, 'submodule.lib.url'),
+        (lib(box.dir), 'remote.origin.url'),
+      ]) {
+        await git(dir, ['config', setting, '${other.origin}/l']);
+      }
+      AuthProfile at(String name) => AuthProfile(
+        id: name,
+        host: other.host,
+        username: name,
+        spec: AuthHttpsPat(username: name, token: 'token-b'),
+      );
+      // With two accounts for that server the user has to choose.
+      box.profiles = FakeProfiles([
+        profile,
+        at('bob'),
+        if (!saved) at('eve'),
+      ]);
+      host.requests.clear();
+      final prompt = _Prompt({other.host: at('bob')});
+      final result = await pull(PullStrategy.merge, prompt);
+      expect(prompt.hosts, saved ? isEmpty : [other.host]);
+      expect(result.outcome, ActionOutcome.success);
+      expect(read(lib(box.dir), 'lib.txt'), '2\n');
+      expect(host.credentials.toSet(), {'alice:token-a'});
+      expect(other.credentials.toSet(), {'bob:token-b'});
+    });
+  }
+
+  test('the checkout of a submodule that is here cannot be stopped', () async {
+    final repository = p.join(box.dir, '.git', 'modules', 'lib');
+    write(box.root.path, 'slow.sh', box.gate('cat'));
+    final slow = p.join(box.root.path, 'slow.sh').replaceAll(r'\', '/');
+    await git(lib(box.dir), ['config', 'filter.slow.smudge', 'sh "$slow"']);
+    write(repository, 'info/attributes', 'lib.txt filter=slow\n');
+
+    final running = pull(PullStrategy.merge);
+    await box.reached();
+    final offered = box.sink.cancelable.toList();
+    for (final op in offered) {
+      box.sink.notifier.cancel(op.id);
+    }
+    box.release();
+    final result = await running;
+    expect(offered, isEmpty);
+    expect(result.outcome, ActionOutcome.success);
+    expect(clones(), isEmpty);
+    expect(read(lib(box.dir), 'lib.txt'), '2\n');
+
+    await moveLib({'lib.txt': '3\n'});
+    expect((await pull(PullStrategy.merge)).outcome, ActionOutcome.success);
+    expect(read(lib(box.dir), 'lib.txt'), '3\n');
+  });
+
+  test('after a stop that comes late nothing else is updated', () async {
+    await signedIn(box.dir, [
+      'submodule',
+      '--quiet',
+      'add',
+      '${host.origin}/l',
+      'late',
+    ]);
+    await git(box.dir, ['commit', '-q', '-m', 'add late']);
+    await notCloned('late');
+    // Git runs this hook when the clone is complete.
+    final hooks = p.join(box.root.path, 'hooks').replaceAll(r'\', '/');
+    write(box.root.path, 'gate.sh', box.gate('exit 0'));
+    write(box.root.path, 'hooks/post-checkout', '''
+#!/bin/sh
+case \$(git rev-parse --absolute-git-dir) in
+  *late*) sh "$hooks/../gate.sh" ;;
+esac
+''');
+    if (!Platform.isWindows) {
+      await Process.run('chmod', ['+x', '$hooks/post-checkout']);
+    }
+    await git(box.dir, [
+      'config',
+      '-f',
+      runner.config,
+      'core.hooksPath',
+      hooks,
+    ]);
+
+    final running = pull(PullStrategy.merge);
+    await box.reached();
+    box.sink.notifier.cancel(box.sink.cancelable.single.id);
+    final result = await running;
+    box.release();
+    expect(result.message, contains('update of the submodules was stopped'));
+    expect(clones().single.status, OperationStatus.cancelled);
+    expect(updates(), isEmpty);
+    expect(read(p.join(box.dir, 'late'), 'lib.txt'), '2\n');
+    expect(read(lib(box.dir), 'lib.txt'), '1\n');
+
+    expect((await pull(PullStrategy.merge)).outcome, ActionOutcome.success);
+    expect(clones(), hasLength(1));
+    expect(read(lib(box.dir), 'lib.txt'), '2\n');
+  });
+
+  test('a submodule in a submodule is cloned first too', () async {
+    final work = p.join(box.root.path, 'work');
+    await git(box.root.path, ['clone', '-q', '--bare', 'l', 'd']);
+    await signedIn(work, [
+      'submodule',
+      '--quiet',
+      'add',
+      '${host.origin}/d',
+      'deep',
+    ]);
+    await moveLib({'lib.txt': '3\n'});
+    expect((await pull(PullStrategy.merge)).outcome, ActionOutcome.success);
+    expect(clones(), isEmpty);
+
+    await git(lib(box.dir), ['submodule', '--quiet', 'init']);
+    expect((await pull(PullStrategy.merge)).outcome, ActionOutcome.success);
+    expect(clones(), hasLength(1));
+    expect(read(p.join(lib(box.dir), 'deep'), 'lib.txt'), '2\n');
+  });
+
+  test('a submodule whose repository was kept is not cloned', () async {
+    Directory(lib(box.dir)).deleteSync(recursive: true);
+    Directory(lib(box.dir)).createSync();
+    expect((await pull(PullStrategy.merge)).outcome, ActionOutcome.success);
+    expect(clones(), isEmpty);
+    expect(updates(), hasLength(1));
+    expect(read(lib(box.dir), 'lib.txt'), '2\n');
+  });
+
+  test('the clone of submodules can be stopped', () async {
     await notCloned();
     final reached = Completer<void>();
     final go = Completer<void>();
@@ -255,12 +406,13 @@ void main() {
     final running = pull(PullStrategy.merge);
     await reached.future;
     final active = box.sink.cancelable.single;
-    expect(active.label, 'Updating submodules');
+    expect(active.label, 'Cloning submodules');
     box.sink.notifier.cancel(active.id);
     final result = await running;
     expect(result.message, contains('update of the submodules was stopped'));
     expect(result.severity, MessageSeverity.info);
-    expect(updates().single.status, OperationStatus.cancelled);
+    expect(clones().single.status, OperationStatus.cancelled);
+    expect(updates(), isEmpty);
 
     // What it left does not stop the next one.
     host.extra = null;
@@ -271,6 +423,22 @@ void main() {
       await sha(box.server, 'refs/heads/master'),
     );
   });
+
+  for (final setting in ['off', null]) {
+    test('submodule.recurse $setting: no command for submodules', () async {
+      await git(box.dir, [
+        ...['config', if (setting == null) '--unset', 'submodule.recurse'],
+        ?setting,
+      ]);
+      runner.launched.clear();
+      expect((await pull(PullStrategy.merge)).outcome, ActionOutcome.success);
+      expect(
+        runner.launched.where((args) => args.contains('submodule')),
+        isEmpty,
+      );
+      expect(read(lib(box.dir), 'lib.txt'), '1\n');
+    });
+  }
 
   test('a submodule that is not in use is left alone', () async {
     await git(box.dir, ['submodule', '--quiet', 'deinit', '-f', 'lib']);
