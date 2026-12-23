@@ -118,6 +118,7 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
       (o) => o.id == id,
       orElse: () => throw StateError('no op $id'),
     );
+    if (op.status != OperationStatus.running) return;
     op.onCancel?.call();
     _update(
       id,

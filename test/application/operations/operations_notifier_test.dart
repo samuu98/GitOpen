@@ -149,6 +149,25 @@ void main() {
     await db.close();
   });
 
+  test('cancel leaves a finished operation alone', () async {
+    final db = newInMemoryDb();
+    final notifier = OperationsNotifier(ActivityLogRepository(db));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    var cancelled = false;
+    final id = notifier.start(
+      OpKind.pull,
+      'Fetching',
+      onCancel: () => cancelled = true,
+    );
+    notifier
+      ..finishSuccess(id)
+      ..cancel(id);
+    expect(cancelled, isFalse);
+    expect(notifier.state.single.status, OperationStatus.success);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await db.close();
+  });
+
   test('cancel throws StateError for an unknown id', () async {
     final db = newInMemoryDb();
     final notifier = OperationsNotifier(ActivityLogRepository(db));

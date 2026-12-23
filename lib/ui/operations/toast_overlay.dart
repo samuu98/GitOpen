@@ -141,7 +141,7 @@ class _ToastItem extends ConsumerWidget {
                       style: TextStyle(color: palette.fg0, fontSize: 12.5),
                     ),
                   ),
-                  if (isRunning)
+                  if (isRunning && op.onCancel != null)
                     _TinyIconButton(
                       icon: Icons.stop_circle_outlined,
                       tooltip: 'Cancel',

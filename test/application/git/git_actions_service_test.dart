@@ -40,7 +40,6 @@ class _FakeWrite implements GitWriteOperations {
   String? lastPushRemote;
   String? lastPushRef;
   bool? lastPushTags;
-  bool? lastPushForce;
   String? lastDeleteRemoteRef;
 
   Stream<GitProgress> _next() {
@@ -65,14 +64,12 @@ class _FakeWrite implements GitWriteOperations {
     RepoLocation r, {
     String? remote,
     String? ref,
-    bool forceWithLease = false,
     bool pushTags = false,
     AuthSpec? auth,
   }) {
     lastPushRemote = remote;
     lastPushRef = ref;
     lastPushTags = pushTags;
-    lastPushForce = forceWithLease;
     return _next();
   }
 
@@ -151,8 +148,7 @@ void main() {
     return GitActionsService(
       write: write,
       restorePoints: FakeRestorePoints(),
-      resolveProfile: (_) async =>
-          RemoteAuth({url: null}),
+      resolveProfile: (_) async => RemoteAuth({url: null}),
       errorText: (e) => e.toString(),
     );
   }
@@ -353,7 +349,7 @@ void main() {
     expect(write.calls, 2); // initial + retry
   });
 
-  test('push forwards forceWithLease / branch / remote', () async {
+  test('push forwards branch / remote', () async {
     final write = _FakeWrite([_ok]);
     final prompt = _FakePrompt(null);
     final progress = _FakeProgress();
@@ -362,7 +358,6 @@ void main() {
       repo,
       remote: 'origin',
       branch: 'feature/x',
-      forceWithLease: true,
       prompt: prompt,
       progress: progress,
     );
@@ -370,7 +365,6 @@ void main() {
     expect(result.outcome, ActionOutcome.success);
     expect(write.lastPushRemote, 'origin');
     expect(write.lastPushRef, 'refs/heads/feature/x');
-    expect(write.lastPushForce, isTrue);
     expect(write.lastPushTags, isFalse);
   });
 

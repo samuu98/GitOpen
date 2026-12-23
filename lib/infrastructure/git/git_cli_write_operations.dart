@@ -27,7 +27,7 @@ import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 /// so behaviour lives in exactly one collaborator.
 final class GitCliWriteOperations implements GitWriteOperations {
   GitCliWriteOperations({GitProcessRunner? runner}) {
-    final r = runner ?? GitProcessRunner();
+    final r = _runner = runner ?? GitProcessRunner();
     final git = GitResultRunner(r);
     _worktree = GitCliWorktreeWriter(git);
     _refs = GitCliRefWriter(git);
@@ -37,6 +37,7 @@ final class GitCliWriteOperations implements GitWriteOperations {
     _bisect = GitCliBisect(r);
   }
 
+  late final GitProcessRunner _runner;
   late final GitCliWorktreeWriter _worktree;
   late final GitCliRefWriter _refs;
   late final GitCliPartialStashWriter _partialStash;
@@ -114,6 +115,21 @@ final class GitCliWriteOperations implements GitWriteOperations {
   @override
   Future<GitResult<void>> cleanUntracked(RepoLocation r, List<String> paths) =>
       _worktree.cleanUntracked(r, paths);
+
+  @override
+  Future<GitResult<List<String>>> undiscardablePaths(RepoLocation r) =>
+      _worktree.undiscardablePaths(r);
+
+  @override
+  Future<GitResult<DiscardSelection>> selectDiscard(RepoLocation r) =>
+      _worktree.selectDiscard(r);
+
+  @override
+  Future<GitResult<void>> discardSelected(
+    RepoLocation r,
+    DiscardSelection selection, {
+    required void Function() onStart,
+  }) => _worktree.discardSelected(r, selection, onStart: onStart);
 
   @override
   Future<GitResult<void>> takeConflictSide(
@@ -377,28 +393,86 @@ final class GitCliWriteOperations implements GitWriteOperations {
   }) => _sync.fetchRefspec(r, remote, refspec, auth: auth);
 
   @override
-  Stream<GitProgress> pull(
+  Future<GitResult<PullRequestCheckout>> resolvePullRequest(
     RepoLocation r,
-    PullStrategy strategy, {
+    String fetched,
+    int number,
+  ) => _refs.resolvePullRequest(r, fetched, number);
+
+  @override
+  Future<GitResult<void>> checkoutPullRequest(
+    RepoLocation r,
+    PullRequestCheckout request,
+  ) => _refs.checkoutPullRequest(r, request);
+
+  @override
+  Future<GitResult<PullStart>> preparePull(RepoLocation r) =>
+      _sync.preparePull(r);
+
+  @override
+  Stream<GitProgress> fetchForPull(
+    RepoLocation r,
+    PullStart start, {
     AuthSpec? auth,
-  }) => _sync.pull(r, strategy, auth: auth);
+  }) => _sync.fetchForPull(r, start, auth: auth);
+
+  @override
+  Future<GitResult<String?>> fetchedByPull(
+    RepoLocation r,
+    PullStart start,
+    PullStrategy strategy,
+  ) => _sync.fetchedByPull(r, start, strategy);
+
+  @override
+  Future<GitResult<List<String>>> integratePull(
+    RepoLocation r,
+    PullStart start,
+    String sha,
+    PullStrategy strategy,
+  ) => _sync.integratePull(r, start, sha, strategy);
+
+  @override
+  Future<void> finishPull(RepoLocation r, PullStart start) =>
+      _sync.finishPull(r, start);
 
   @override
   Stream<GitProgress> push(
     RepoLocation r, {
     String? remote,
     String? ref,
-    bool forceWithLease = false,
     bool pushTags = false,
     AuthSpec? auth,
   }) => _sync.push(
     r,
     remote: remote,
     ref: ref,
-    forceWithLease: forceWithLease,
     pushTags: pushTags,
     auth: auth,
   );
+
+  @override
+  Future<GitResult<ForcePushTarget>> resolveForcePush(RepoLocation r) =>
+      _sync.resolveForcePush(r);
+
+  @override
+  Future<GitResult<void>> checkForcePush(
+    RepoLocation r,
+    ForcePushTarget target,
+  ) => _sync.checkForcePush(r, target);
+
+  @override
+  Stream<GitProgress> forcePush(
+    RepoLocation r,
+    ForcePushTarget target, {
+    AuthSpec? auth,
+  }) => _sync.forcePush(r, target, auth: auth);
+
+  @override
+  String? leftLock(String message) => _runner.leftLock(message);
+
+  @override
+  Future<GitResult<void>> removeLeftLock(String path) =>
+      _worktree.removeLeftLock(path);
 
   @override
   Stream<GitProgress> clone(String url, String destination, {AuthSpec? auth}) =>

@@ -1,3 +1,4 @@
+import 'package:equatable/equatable.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/git/commit_request.dart';
 import 'package:gitopen/application/git/git_progress.dart';
@@ -41,6 +42,134 @@ final class RebaseTodoEntry {
   final CommitSha sha;
   final RebaseTodoAction action;
   final String? message;
+}
+
+/// What a discard before a checkout removes, as it was when it was listed.
+final class DiscardSelection extends Equatable {
+  const DiscardSelection({
+    required this.head,
+    required this.restored,
+    required this.deleted,
+  });
+
+  /// The branch and commit it was read on.
+  final String head;
+
+  /// Files that go back to the last commit, with what each of them held.
+  final Map<String, String> restored;
+
+  /// Files the last commit does not have, with what each of them held.
+  final Map<String, String> deleted;
+
+  @override
+  List<Object?> get props => [head, restored, deleted];
+}
+
+/// The local branch of a pull request and the commit fetched for it.
+final class PullRequestCheckout {
+  const PullRequestCheckout({
+    required this.branch,
+    required this.sha,
+    required this.freeName,
+    this.tip,
+    this.isCurrent = false,
+    this.ownCommits = false,
+    this.worktree,
+  });
+
+  final String branch;
+  final String sha;
+
+  /// Commit [branch] is at, or null when it does not exist.
+  final String? tip;
+  final bool isCurrent;
+
+  /// Whether [branch] has commits the pull request does not have.
+  final bool ownCommits;
+
+  /// Another worktree that has [branch] checked out.
+  final String? worktree;
+
+  /// A branch name nothing uses yet.
+  final String freeName;
+
+  /// The same commit on a new branch named [freeName].
+  PullRequestCheckout onNewBranch() =>
+      PullRequestCheckout(branch: freeName, sha: sha, freeName: freeName);
+}
+
+/// What a force push of the current branch replaces, and with what.
+final class ForcePushTarget extends Equatable {
+  const ForcePushTarget({
+    required this.branch,
+    required this.sha,
+    required this.remote,
+    required this.urls,
+    required this.ref,
+    required this.hasUpstream,
+    this.tracking,
+    this.expected,
+  });
+
+  /// Short name and commit of the local branch.
+  final String branch;
+  final String sha;
+
+  final String remote;
+  final List<String> urls;
+
+  /// Full name of the branch on the server.
+  final String ref;
+  final bool hasUpstream;
+
+  /// Local ref that follows [ref], and the commit it is at. Null when the
+  /// branch is not known to be on the server.
+  final String? tracking;
+  final String? expected;
+
+  String get destination => ref.replaceFirst('refs/heads/', '');
+
+  @override
+  List<Object?> get props => [
+    branch,
+    sha,
+    remote,
+    urls,
+    ref,
+    hasUpstream,
+    tracking,
+    expected,
+  ];
+}
+
+/// Where a pull started, read before its fetch.
+final class PullStart {
+  const PullStart({
+    required this.branch,
+    required this.remote,
+    required this.source,
+    required this.fetched,
+    this.head,
+    this.forkPoint,
+  });
+
+  /// Short name of the current branch, and its commit unless it has none.
+  final String branch;
+  final String? head;
+
+  final String remote;
+
+  /// Full name of the branch to pull, on [remote].
+  final String source;
+
+  /// Private ref this pull, and no other command, fetches [source] into.
+  final String fetched;
+
+  /// Commit of the upstream the branch was started from, before the fetch.
+  final String? forkPoint;
+
+  String get label =>
+      '$remote/${source.replaceFirst(RegExp('^refs/[^/]+/'), '')}';
 }
 
 abstract interface class GitWriteOperations {
@@ -100,6 +229,22 @@ abstract interface class GitWriteOperations {
   /// be restored via `checkout`, so the only way to "discard" them is to
   /// remove them. Mirrors `git clean -f -- <paths>` (no `-d`).
   Future<GitResult<void>> cleanUntracked(RepoLocation r, List<String> paths);
+
+  /// Changes a discard cannot undo: submodules that changed, untracked nested
+  /// repositories, and names that cannot be passed to git.
+  Future<GitResult<List<String>>> undiscardablePaths(RepoLocation r);
+
+  /// Every staged, unstaged and untracked change, file by file. Refuses when
+  /// discarding them would lose something that is not in the list.
+  Future<GitResult<DiscardSelection>> selectDiscard(RepoLocation r);
+
+  /// Discards [selection], or refuses when anything changed since it was
+  /// read. [onStart] is called right before the first change.
+  Future<GitResult<void>> discardSelected(
+    RepoLocation r,
+    DiscardSelection selection, {
+    required void Function() onStart,
+  });
 
   /// Resolves a conflicted [path] wholesale with
   /// `git checkout --ours|--theirs -- <path>`, followed by staging it.
@@ -182,9 +327,7 @@ abstract interface class GitWriteOperations {
     AuthSpec? auth,
   });
 
-  /// `git fetch <remote> <refspec>` - fetches one explicit refspec, e.g.
-  /// `'+pull/42/head:refs/heads/pr/42'` to materialise a GitHub PR head as a
-  /// (force-updated) local branch.
+  /// `git fetch <remote> <refspec>` - fetches one explicit refspec.
   Stream<GitProgress> fetchRefspec(
     RepoLocation r,
     String remote,
@@ -192,21 +335,81 @@ abstract interface class GitWriteOperations {
     AuthSpec? auth,
   });
 
-  Stream<GitProgress> pull(
+  /// Compares the pull request fetched into [fetched] with its local branch
+  /// `pr/<number>`.
+  Future<GitResult<PullRequestCheckout>> resolvePullRequest(
     RepoLocation r,
-    PullStrategy strategy, {
+    String fetched,
+    int number,
+  );
+
+  /// Creates the branch of [request], or moves it forward from the commit it
+  /// was at, and checks it out.
+  Future<GitResult<void>> checkoutPullRequest(
+    RepoLocation r,
+    PullRequestCheckout request,
+  );
+
+  /// Reads what a pull of the current branch starts from.
+  Future<GitResult<PullStart>> preparePull(RepoLocation r);
+  Stream<GitProgress> fetchForPull(
+    RepoLocation r,
+    PullStart start, {
     AuthSpec? auth,
   });
+
+  /// The commit the fetch of [start] brought, or null when the branch already
+  /// has it. Refuses when the branch or its commit is not the one in [start].
+  Future<GitResult<String?>> fetchedByPull(
+    RepoLocation r,
+    PullStart start,
+    PullStrategy strategy,
+  );
+
+  /// Merges [sha] into the branch of [start], or rebases it, and returns the
+  /// files left in conflict.
+  Future<GitResult<List<String>>> integratePull(
+    RepoLocation r,
+    PullStart start,
+    String sha,
+    PullStrategy strategy,
+  );
+
+  /// Removes the private ref of [start].
+  Future<void> finishPull(RepoLocation r, PullStart start);
 
   /// Pushes [ref], a full branch or tag ref, to the same ref on [remote].
   Stream<GitProgress> push(
     RepoLocation r, {
     String? remote,
     String? ref,
-    bool forceWithLease = false,
     bool pushTags = false,
     AuthSpec? auth,
   });
+
+  /// Where a force push of the current branch goes with the settings of now.
+  Future<GitResult<ForcePushTarget>> resolveForcePush(RepoLocation r);
+
+  /// Refuses when [target] is not what [resolveForcePush] gives any more, or
+  /// when the server branch has commits the local one never had.
+  Future<GitResult<void>> checkForcePush(
+    RepoLocation r,
+    ForcePushTarget target,
+  );
+
+  /// Replaces the server branch while it is at the commit in [target].
+  Stream<GitProgress> forcePush(
+    RepoLocation r,
+    ForcePushTarget target, {
+    AuthSpec? auth,
+  });
+
+  /// The index lock [message] complains about, when a command the app stopped
+  /// left it.
+  String? leftLock(String message);
+
+  /// Removes the lock [leftLock] found, if it is still that one.
+  Future<GitResult<void>> removeLeftLock(String path);
 
   /// `git push <remote> --delete <branch>` — deletes [remoteRef]
   /// (`<remote>/<branch>`) on the server while it is at [sha], with progress +

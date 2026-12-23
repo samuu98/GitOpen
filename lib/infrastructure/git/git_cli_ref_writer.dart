@@ -6,10 +6,28 @@ import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/infrastructure/git/git_cli_ref_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_restore_points.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 import 'package:gitopen/infrastructure/git/stash_list.dart';
+import 'package:gitopen/infrastructure/git/worktree_snapshot.dart';
+import 'package:path/path.dart' as p;
+
+/// Whether [commit] is [descendant] or in its history.
+Future<bool> isAncestor(
+  GitResultRunner git,
+  RepoLocation repo,
+  String commit,
+  String descendant,
+) async {
+  final args = ['merge-base', '--is-ancestor', commit, descendant];
+  final result = await git.capture(repo.path, args);
+  if (result.exitCode > 1) {
+    throw GitProcessException(args, result.exitCode, result.stderr as String);
+  }
+  return result.exitCode == 0;
+}
 
 /// Ref bookkeeping (branch/remote/tag/stash CRUD, reset, submodule update)
 /// for the write-operations facade.  Every command is a classified
@@ -28,6 +46,7 @@ final class GitCliRefWriter {
     return _git.runVoid(r, [
       if (checkout) ...[
         'switch',
+        '--no-overwrite-ignore',
         '-c',
         name,
         '--',
@@ -51,6 +70,8 @@ final class GitCliRefWriter {
     return _git.runVoid(r, [
       'switch',
       '--no-guess',
+      // Git replaces ignored files by default, and no restore point has them.
+      '--no-overwrite-ignore',
       if (force) '--discard-changes',
       if (detach) '--detach',
       '--',
@@ -65,6 +86,7 @@ final class GitCliRefWriter {
         return _git.runVoid(r, [
           'switch',
           '--no-guess',
+          '--no-overwrite-ignore',
           '--track',
           '-c',
           target.branch,
@@ -72,6 +94,99 @@ final class GitCliRefWriter {
           'refs/remotes/$remoteRef',
         ]);
       });
+
+  Future<GitResult<PullRequestCheckout>> resolvePullRequest(
+    RepoLocation r,
+    String fetched,
+    int number,
+  ) => _git.guard(() async {
+    final sha = (await _git.runner.run(r.path, [
+      'rev-parse',
+      '--verify',
+      '$fetched^{commit}',
+    ])).trim();
+    final branch = 'pr/$number';
+    final tips = {
+      for (final line in const LineSplitter().convert(
+        await _git.runner.run(r.path, [
+          'for-each-ref',
+          '--format=%(refname:lstrip=2) %(objectname)',
+          'refs/heads/pr/',
+        ]),
+      ))
+        line.substring(0, line.lastIndexOf(' ')): line.substring(
+          line.lastIndexOf(' ') + 1,
+        ),
+    };
+    final tip = tips[branch];
+    var suffix = 2;
+    while (tips.containsKey('$branch-$suffix')) {
+      suffix++;
+    }
+    return GitSuccess(
+      PullRequestCheckout(
+        branch: branch,
+        sha: sha,
+        tip: tip,
+        isCurrent: await _currentBranch(r) == 'refs/heads/$branch',
+        ownCommits: tip != null && !await isAncestor(_git, r, tip, sha),
+        worktree: await _otherWorktree(r, branch),
+        freeName: '$branch-$suffix',
+      ),
+    );
+  });
+
+  Future<GitResult<void>> checkoutPullRequest(
+    RepoLocation r,
+    PullRequestCheckout request,
+  ) => _git.guard(() async {
+    final PullRequestCheckout(:branch, :sha, :tip) = request;
+    if (tip == null) {
+      return createBranch(r, branch, at: CommitSha(sha), checkout: true);
+    }
+    if (await _otherWorktree(r, branch) case final path?) {
+      return GitFailure(
+        GitErrorKind.other,
+        '"$branch" is checked out in the worktree $path.',
+      );
+    }
+    final ref = 'refs/heads/$branch';
+    if (await _currentBranch(r) == ref) {
+      return _git.runVoid(r, [
+        'merge',
+        '--ff-only',
+        '--no-overwrite-ignore',
+        '--',
+        sha,
+      ]);
+    }
+    if (!await isAncestor(_git, r, tip, sha)) {
+      return GitFailure(
+        GitErrorKind.nonFastForward,
+        '"$branch" has commits the pull request does not have.',
+      );
+    }
+    // Git refuses when the branch is not at the commit it was compared at.
+    await _git.runner.run(r.path, ['update-ref', ref, sha, tip]);
+    final result = await checkout(r, branch);
+    if (result is GitFailure<void>) {
+      await _git.runner.run(r.path, ['update-ref', ref, tip, sha]);
+    }
+    return result;
+  });
+
+  Future<String?> _currentBranch(RepoLocation r) async =>
+      (await WorktreeSnapshotReader(_git.runner).head(r.path)).branch;
+
+  /// Folder of another worktree that has [branch] checked out.
+  Future<String?> _otherWorktree(RepoLocation r, String branch) async {
+    final root = await WorktreeSnapshotReader(_git.runner).root(r.path);
+    return (await GitCliRefReader(_git.runner).getWorktrees(r))
+        .where((tree) => tree.branch == branch)
+        .map((tree) => tree.path)
+        .where((path) => !p.equals(path, root))
+        .firstOrNull;
+  }
 
   Future<GitResult<void>> deleteBranch(
     RepoLocation r,

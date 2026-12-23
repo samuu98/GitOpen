@@ -5,7 +5,6 @@ import 'package:gitopen/application/git/auth_failure_classifier.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_progress.dart';
-import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
@@ -32,17 +31,6 @@ final class _FakeWrite implements GitWriteOperations {
   }
 
   @override
-  Future<GitResult<void>> checkout(
-    RepoLocation r,
-    String ref, {
-    bool force = false,
-    bool detach = false,
-  }) async {
-    calls.add('checkout $ref');
-    return const GitSuccess<void>(null);
-  }
-
-  @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnimplementedError('${invocation.memberName}');
 }
@@ -63,8 +51,7 @@ final class _NullSink implements ProgressSink {
     String label, {
     RepoLocation? repo,
     void Function()? onCancel,
-  }) =>
-      'op';
+  }) => 'op';
 
   @override
   void progress(String id, double? fraction, String phase) {}
@@ -86,33 +73,22 @@ void main() {
     errorText: (e) => e.toString(),
   );
 
-  test(
-    'checkoutPullRequest force-fetches pull/<n>/head then checks out',
-    () async {
-      final write = _FakeWrite();
-      final result = await service(write).checkoutPullRequest(
+  for (final fails in [false, true]) {
+    test('fetchPullRequest moves no branch, failure: $fails', () async {
+      final write = _FakeWrite()..failFetch = fails;
+      final result = await service(write).fetchPullRequest(
         repo,
         42,
         prompt: _NoPrompt(),
         progress: _NullSink(),
       );
-      expect(result.outcome, ActionOutcome.success);
+      expect(
+        result.outcome,
+        fails ? ActionOutcome.failed : ActionOutcome.success,
+      );
       expect(write.calls, [
-        'fetch origin +pull/42/head:refs/heads/pr/42',
-        'checkout pr/42',
+        'fetch origin +refs/pull/42/head:refs/gitopen/pr/origin/42',
       ]);
-    },
-  );
-
-  test('a failed fetch stops before checkout', () async {
-    final write = _FakeWrite()..failFetch = true;
-    final result = await service(write).checkoutPullRequest(
-      repo,
-      42,
-      prompt: _NoPrompt(),
-      progress: _NullSink(),
-    );
-    expect(result.outcome, ActionOutcome.failed);
-    expect(write.calls, ['fetch origin +pull/42/head:refs/heads/pr/42']);
-  });
+    });
+  }
 }

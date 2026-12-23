@@ -1,0 +1,152 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/git/git_actions_service.dart';
+import 'package:gitopen/application/git/git_result.dart';
+import 'package:gitopen/application/git/git_write_operations.dart';
+import 'package:gitopen/application/operations/operations_notifier.dart';
+import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/settings/app_settings_notifier.dart';
+import 'package:gitopen/application/settings/settings_store.dart';
+import 'package:gitopen/application/workspaces/repository_registry.dart';
+import 'package:gitopen/application/workspaces/workspace_manager.dart';
+import 'package:gitopen/domain/repositories/repo_id.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/ui/toolbar/git_toolbar.dart';
+
+import '../../_helpers/operations.dart';
+import '../../_helpers/repository_validator.dart';
+import '../../_helpers/restore_points.dart';
+
+const _repo = RepoLocation(RepoId('repo'), 'unused', 'repo');
+
+const _target = ForcePushTarget(
+  branch: 'local-name',
+  sha: '1234567890',
+  remote: 'fork',
+  urls: ['https://user:secret@example.com/r.git'],
+  ref: 'refs/heads/server-name',
+  hasUpstream: true,
+);
+
+class _Registry implements RepositoryRegistry {
+  @override
+  Future<List<RepoLocation>> list() async => const [_repo];
+
+  @override
+  dynamic noSuchMethod(Invocation i) => throw UnimplementedError();
+}
+
+class _Settings implements SettingsStore {
+  @override
+  Future<Map<String, dynamic>> readAll() async => {};
+
+  @override
+  Future<void> put(String key, dynamic value) async {}
+}
+
+class _Write implements GitWriteOperations {
+  GitResult<ForcePushTarget> target = const GitSuccess(_target);
+
+  @override
+  Future<GitResult<ForcePushTarget>> resolveForcePush(RepoLocation r) async =>
+      target;
+
+  @override
+  dynamic noSuchMethod(Invocation i) =>
+      fail('Unexpected write: ${i.memberName}');
+}
+
+class _Actions implements GitActionsController {
+  final pushed = <ForcePushTarget>[];
+
+  @override
+  Future<ActionResult> forcePush(
+    BuildContext context,
+    RepoLocation repo,
+    ForcePushTarget target,
+  ) async {
+    pushed.add(target);
+    return const ActionResult(ActionOutcome.success);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation i) =>
+      fail('Unexpected action: ${i.memberName}');
+}
+
+void main() {
+  testWidgets('a force push confirms the exact target and pushes that one', (
+    tester,
+  ) async {
+    final writes = _Write();
+    final actions = _Actions();
+    final operations = OperationsNotifier(InMemoryActivityLog());
+    final container = ProviderContainer(
+      // The other toolbar menus have no repository to read here.
+      retry: (_, _) => null,
+      overrides: [
+        workspaceManagerProvider.overrideWith(
+          (ref) => WorkspaceManager(
+            _Registry(),
+            const PassThroughRepositoryValidator(),
+          ),
+        ),
+        appSettingsProvider.overrideWith(
+          (ref) => AppSettingsNotifier(_Settings()),
+        ),
+        gitActionsControllerProvider.overrideWithValue(actions),
+        gitActionsServiceProvider.overrideWithValue(
+          GitActionsService(
+            write: writes,
+            restorePoints: FakeRestorePoints(),
+            resolveProfile: (_) async => null,
+            errorText: (error) => '$error',
+          ),
+        ),
+        operationsProvider.overrideWith((ref) => operations),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(workspaceManagerProvider.notifier).loadAll();
+    container.read(activeWorkspaceIdProvider.notifier).state = _repo.id;
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: ThemeData(extensions: [AppPalette.dark()]),
+          home: const Scaffold(body: GitToolbar()),
+        ),
+      ),
+    );
+
+    Future<void> force() async {
+      await tester.tap(find.byTooltip('More push options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Force push (--force-with-lease)'));
+      await tester.pumpAndSettle();
+    }
+
+    await force();
+    for (final part in ['server-name', 'fork', 'local-name', '1234567']) {
+      expect(find.textContaining(part), findsOneWidget);
+    }
+    expect(find.textContaining('secret'), findsNothing);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(actions.pushed, isEmpty);
+
+    await force();
+    await tester.tap(find.text('Force push'));
+    await tester.pumpAndSettle();
+    expect(actions.pushed, [_target]);
+
+    writes.target = const GitFailure(GitErrorKind.other, 'not on a branch');
+    await force();
+    expect(find.text('Force push'), findsNothing);
+    expect(operations.state.single.errorMessage, 'not on a branch');
+  });
+}

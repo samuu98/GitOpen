@@ -65,17 +65,34 @@ class GitActionsController {
       (prompt, progress) => _ref
           .read(gitActionsServiceProvider)
           .pull(repo, strategy, prompt: prompt, progress: progress),
+      busyLabel: 'Pulling…',
+    );
+  }
+
+  /// Force-pushes the [target] the user confirmed.
+  Future<ActionResult> forcePush(
+    BuildContext context,
+    RepoLocation repo,
+    ForcePushTarget target,
+  ) {
+    return _run(
+      context,
+      repo,
+      key: 'push:force',
+      scopes: _refScopes,
+      (prompt, progress) => _ref
+          .read(gitActionsServiceProvider)
+          .forcePush(repo, target, prompt: prompt, progress: progress),
     );
   }
 
   /// `git push` with progress + auth-retry; the optional knobs mirror
-  /// [GitActionsService.push] (single ref, --force-with-lease, --tags).
+  /// [GitActionsService.push] (single ref, --tags).
   Future<ActionResult> push(
     BuildContext context,
     RepoLocation repo, {
     String? remote,
     String? branch,
-    bool forceWithLease = false,
     bool pushTags = false,
   }) {
     return _run(
@@ -89,7 +106,6 @@ class GitActionsController {
             repo,
             remote: remote,
             branch: branch,
-            forceWithLease: forceWithLease,
             pushTags: pushTags,
             prompt: prompt,
             progress: progress,
@@ -131,8 +147,8 @@ class GitActionsController {
     );
   }
 
-  /// Fetches GitHub PR [number] into `pr/<number>` and checks it out.
-  Future<ActionResult> checkoutPullRequest(
+  /// Fetches GitHub PR [number] without moving a local branch.
+  Future<ActionResult> fetchPullRequest(
     BuildContext context,
     RepoLocation repo,
     int number,
@@ -140,11 +156,11 @@ class GitActionsController {
     return _run(
       context,
       repo,
-      key: 'pr-checkout:$number',
-      scopes: _fullScopes,
+      key: 'pr-fetch:$number',
+      scopes: const {},
       (prompt, progress) => _ref
           .read(gitActionsServiceProvider)
-          .checkoutPullRequest(
+          .fetchPullRequest(
             repo,
             number,
             prompt: prompt,
@@ -152,6 +168,27 @@ class GitActionsController {
           ),
     );
   }
+
+  /// Checks out the branch of a fetched pull request.
+  Future<ActionResult> checkoutPullRequest(
+    RepoLocation repo,
+    PullRequestCheckout request, {
+    DiscardSelection? discard,
+    Future<bool> Function(List<String> files)? confirmUncovered,
+  }) => _runLocal(
+    repo,
+    key: 'checkout:${request.branch}',
+    scopes: _fullScopes,
+    () => _ref
+        .read(gitActionsServiceProvider)
+        .checkoutPullRequest(
+          repo,
+          request,
+          discard: discard,
+          confirmUncovered: confirmUncovered,
+        ),
+    busyLabel: 'Checking out ${request.branch}…',
+  );
 
   /// `git merge <ref>` into the current branch.
   Future<ActionResult> merge(
@@ -247,31 +284,58 @@ class GitActionsController {
     () => _ref.read(gitActionsServiceProvider).editAtCommit(repo, sha),
   );
 
-  /// Switches branches or detaches at an explicit tag or commit.
+  /// Switches branches or detaches at an explicit tag or commit, after
+  /// discarding the files in [discard].
   Future<ActionResult> checkout(
     RepoLocation repo,
     String ref, {
     bool detach = false,
+    DiscardSelection? discard,
+    Future<bool> Function(List<String> files)? confirmUncovered,
   }) => _runLocal(
     repo,
     key: 'checkout:$ref',
     scopes: _fullScopes,
     () => _ref
         .read(gitActionsServiceProvider)
-        .checkout(repo, ref, detach: detach),
+        .checkout(
+          repo,
+          ref,
+          detach: detach,
+          discard: discard,
+          confirmUncovered: confirmUncovered,
+        ),
     busyLabel: 'Checking out $ref…',
   );
 
-  /// `git checkout --track <remoteRef>` (remote branch → local branch).
+  /// `git checkout --track <remoteRef>` (remote branch → local branch), after
+  /// discarding the files in [discard].
   Future<ActionResult> checkoutTrack(
     RepoLocation repo,
-    String remoteRef,
-  ) => _runLocal(
+    String remoteRef, {
+    DiscardSelection? discard,
+    Future<bool> Function(List<String> files)? confirmUncovered,
+  }) => _runLocal(
     repo,
     key: 'checkout:$remoteRef',
     scopes: _fullScopes,
-    () => _ref.read(gitActionsServiceProvider).checkoutTrack(repo, remoteRef),
+    () => _ref
+        .read(gitActionsServiceProvider)
+        .checkoutTrack(
+          repo,
+          remoteRef,
+          discard: discard,
+          confirmUncovered: confirmUncovered,
+        ),
     busyLabel: 'Checking out $remoteRef…',
+  );
+
+  /// Undoes what restore point [id] was taken for.
+  Future<ActionResult> restorePoint(RepoLocation repo, String id) => _runLocal(
+    repo,
+    key: 'restore:$id',
+    scopes: _fullScopes,
+    () => _ref.read(gitActionsServiceProvider).restorePoint(repo, id),
   );
 
   /// `git branch <name>` (optionally at [at], optionally checked out).
@@ -652,14 +716,24 @@ class GitActionsController {
     op, {
     required String key,
     required Set<RefreshScope> scopes,
+    String? busyLabel,
   }) async {
     return _finish(
+      again: () => _run(
+        context,
+        repo,
+        op,
+        key: key,
+        scopes: scopes,
+        busyLabel: busyLabel,
+      ),
       await _ref
           .read(actionRunnerProvider)
           .runAndRefresh<ActionResult>(
             key: key,
             repo: repo,
             scopes: scopes,
+            label: busyLabel,
             action: () => op(
               DialogAuthPrompt(context, _ref),
               OperationsProgressSink(_ref),
@@ -681,6 +755,8 @@ class GitActionsController {
     String? busyLabel,
   }) async {
     return _finish(
+      again: () =>
+          _runLocal(repo, op, key: key, scopes: scopes, busyLabel: busyLabel),
       await _ref
           .read(actionRunnerProvider)
           .runAndRefresh<ActionResult>(
@@ -696,15 +772,38 @@ class GitActionsController {
 
   /// Surfaces the action's own message (git's words) on the shared feedback
   /// surface. A refresh failure is reported by the runner instead, so it can
-  /// never read as a failed command.
-  ActionResult _finish(ActionRun<ActionResult> run) {
+  /// never read as a failed command. When a lock the app itself left is in the
+  /// way, Retry removes it and runs the action [again].
+  ActionResult _finish(
+    ActionRun<ActionResult> run, {
+    required Future<ActionResult> Function() again,
+  }) {
     final result = run.value;
     if (result == null) return const ActionResult(ActionOutcome.failed);
     final message = result.message;
     if (message != null && run.status != ActionRunStatus.stale) {
       final feedback = _ref.read(actionFeedbackProvider);
       if (result.severity == MessageSeverity.error) {
-        feedback.showActionFailure(message);
+        final service = _ref.read(gitActionsServiceProvider);
+        final lock = message.contains('index.lock')
+            ? service.leftLock(message)
+            : null;
+        if (lock == null) {
+          feedback.showActionFailure(message);
+        } else {
+          feedback.showActionFailure(
+            '$message\nA command GitOpen stopped left it. Retry removes the '
+            'lock file and runs the action again.',
+            retry: () async {
+              final removed = await service.removeLeftLock(lock);
+              if (removed.message case final error?) {
+                feedback.showActionFailure(error);
+              } else {
+                await again();
+              }
+            },
+          );
+        }
       } else {
         feedback.showActionSuccess(message);
       }
