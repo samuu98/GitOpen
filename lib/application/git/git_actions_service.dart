@@ -740,6 +740,41 @@ final class GitActionsService {
   Future<ActionResult> restorePoint(RepoLocation repo, String id) =>
       _simple('Restore', _restorePoints.restore(repo, id));
 
+  /// Copies what restore point [id] saved to the new [folder], new branches
+  /// and the stash list; the message says what was made.
+  Future<ActionResult> recoverPoint(
+    RepoLocation repo,
+    String id,
+    String folder,
+  ) async {
+    switch (await _restorePoints.recover(repo, id, folder)) {
+      case GitFailure(:final message):
+        return _refused('Copy failed: $message');
+      case GitSuccess(value: final made):
+        final branches = made.branches;
+        final branch = branches.length == 1 ? 'New branch' : 'New branches';
+        final stash = made.stashes == 1 ? 'stash' : 'stashes';
+        final lines = [
+          if (made.folder case final path?) 'New folder: $path',
+          if (branches.isNotEmpty) '$branch: ${branches.join(', ')}',
+          if (made.stashes > 0)
+            'Added to the stash list: ${made.stashes} $stash',
+        ];
+        return ActionResult(
+          ActionOutcome.success,
+          message: lines.isEmpty
+              ? 'Nothing was copied: what this restore point saved is still '
+                    'in the repository.'
+              : [
+                  ...lines,
+                  if (made.folder == null)
+                    'There were no files to copy, so no folder was made.',
+                ].join('\n'),
+          severity: MessageSeverity.success,
+        );
+    }
+  }
+
   /// Discards [discard] and moves the worktree to [target] with [move], behind
   /// one restore point. [move] never starts when the discard fails.
   Future<ActionResult> _leaveFor(

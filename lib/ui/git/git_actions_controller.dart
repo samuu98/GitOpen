@@ -16,6 +16,7 @@ import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/dialogs/restore_point_list_provider.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_action_bridges.dart';
 import 'package:gitopen/ui/git/restore_point_prompt.dart';
@@ -25,6 +26,9 @@ import 'package:gitopen/ui/operations/action_feedback.dart';
 final gitActionsControllerProvider = Provider<GitActionsController>(
   GitActionsController.new,
 );
+
+/// Pending key shared by the actions on restore points, so one runs at a time.
+const restorePointActionKey = 'restore-point';
 
 /// Thin UI adapter over the pure [GitActionsService].
 ///
@@ -336,13 +340,44 @@ class GitActionsController {
     busyLabel: 'Checking out $remoteRef…',
   );
 
-  /// Undoes what restore point [id] was taken for.
-  Future<ActionResult> restorePoint(RepoLocation repo, String id) => _runLocal(
-    repo,
-    key: 'restore:$id',
-    scopes: _fullScopes,
-    () => _ref.read(gitActionsServiceProvider).restorePoint(repo, id),
-  );
+  /// Undoes what restore point [id] was taken for. The message goes to the
+  /// shared feedback surface unless [shownByCaller] says it is on screen.
+  Future<ActionResult> restorePoint(
+    RepoLocation repo,
+    String id, {
+    bool Function()? shownByCaller,
+  }) async {
+    final result = await _runLocal(
+      repo,
+      key: restorePointActionKey,
+      scopes: _fullScopes,
+      () => _ref.read(gitActionsServiceProvider).restorePoint(repo, id),
+      busyLabel: 'Restoring…',
+      shownByCaller: shownByCaller,
+    );
+    _ref.invalidate(restorePointListProvider(repo));
+    return result;
+  }
+
+  /// Copies what restore point [id] saved to the new [folder] and to new
+  /// branches and stashes, with the messages of [restorePoint].
+  Future<ActionResult> recoverPoint(
+    RepoLocation repo,
+    String id,
+    String folder, {
+    bool Function()? shownByCaller,
+  }) async {
+    final result = await _runLocal(
+      repo,
+      key: restorePointActionKey,
+      scopes: _refScopes,
+      () => _ref.read(gitActionsServiceProvider).recoverPoint(repo, id, folder),
+      busyLabel: 'Copying…',
+      shownByCaller: shownByCaller,
+    );
+    _ref.invalidate(restorePointListProvider(repo));
+    return result;
+  }
 
   /// `git branch <name>` (optionally at [at], optionally checked out).
   Future<ActionResult> createBranch(
@@ -759,8 +794,10 @@ class GitActionsController {
     required String key,
     required Set<RefreshScope> scopes,
     String? busyLabel,
+    bool Function()? shownByCaller,
   }) async {
     return _finish(
+      shownByCaller: shownByCaller,
       again: () =>
           _runLocal(repo, op, key: key, scopes: scopes, busyLabel: busyLabel),
       await _ref
@@ -822,23 +859,26 @@ class GitActionsController {
   /// Surfaces the action's own message (git's words) on the shared feedback
   /// surface. A refresh failure is reported by the runner instead, so it can
   /// never read as a failed command. When a lock the app itself left is in the
-  /// way, Retry removes it and runs the action [again].
+  /// way, Retry removes it and runs the action [again]. Any other message is
+  /// left to the caller when [shownByCaller] says it shows it.
   ActionResult _finish(
     ActionRun<ActionResult> run, {
     required Future<ActionResult> Function() again,
+    bool Function()? shownByCaller,
   }) {
     final result = run.value;
     if (result == null) return const ActionResult(ActionOutcome.failed);
     final message = result.message;
     if (message != null && run.status != ActionRunStatus.stale) {
       final feedback = _ref.read(actionFeedbackProvider);
+      final shown = shownByCaller?.call() ?? false;
       if (result.severity == MessageSeverity.error) {
         final service = _ref.read(gitActionsServiceProvider);
         final lock = message.contains('index.lock')
             ? service.leftLock(message)
             : null;
         if (lock == null) {
-          feedback.showActionFailure(message);
+          if (!shown) feedback.showActionFailure(message);
         } else {
           feedback.showActionFailure(
             '$message\nA command GitOpen stopped left it. Retry removes the '
@@ -853,7 +893,7 @@ class GitActionsController {
             },
           );
         }
-      } else {
+      } else if (!shown) {
         feedback.showActionSuccess(message);
       }
     }

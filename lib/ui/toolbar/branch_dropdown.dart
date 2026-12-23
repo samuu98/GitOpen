@@ -7,6 +7,7 @@ import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/dialogs/branch_create_dialog.dart';
 import 'package:gitopen/ui/dialogs/delete_branch_dialog.dart';
 import 'package:gitopen/ui/dialogs/reflog_dialog.dart';
+import 'package:gitopen/ui/dialogs/restore_points_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/toolbar/branch_picker_dialog.dart';
 import 'package:gitopen/ui/toolbar/toolbar_buttons.dart';
@@ -88,6 +89,15 @@ class _BranchDropdownState extends ConsumerState<BranchDropdown> {
           _menuController.close();
           if (!mounted) return;
           await ReflogDialog.show(context, repo);
+        },
+      ),
+      AppMenuButton(
+        icon: Icons.settings_backup_restore,
+        label: 'Restore points…',
+        onPressed: () async {
+          _menuController.close();
+          if (!mounted) return;
+          await RestorePointsDialog.show(context, repo);
         },
       ),
       const AppMenuAnchorDivider(),

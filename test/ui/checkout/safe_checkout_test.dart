@@ -113,7 +113,11 @@ class _Actions implements GitActionsController {
   }
 
   @override
-  Future<ActionResult> restorePoint(RepoLocation repo, String id) async {
+  Future<ActionResult> restorePoint(
+    RepoLocation repo,
+    String id, {
+    bool Function()? shownByCaller,
+  }) async {
     calls.add(id);
     return const ActionResult(ActionOutcome.success);
   }

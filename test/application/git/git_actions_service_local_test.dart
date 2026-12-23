@@ -3,6 +3,7 @@ import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
+import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
@@ -282,6 +283,51 @@ void main() {
     final r = await service(write).checkoutTrack(repo, 'origin/x');
     expect(r.outcome, ActionOutcome.failed);
     expect(r.message, contains('Checkout failed'));
+  });
+
+  group('recoverPoint', () {
+    Future<ActionResult> recover(GitResult<RecoveredData> answer) => service(
+      _FakeWrite(),
+      FakeRestorePoints()..onRecover = (() async => answer),
+    ).recoverPoint(repo, 'point', 'D:/copy');
+
+    test('says which folder, branches and stashes were made', () async {
+      final r = await recover(
+        const GitSuccess(
+          RecoveredData(branches: ['a', 'b'], folder: 'D:/copy', stashes: 1),
+        ),
+      );
+      expect(r.outcome, ActionOutcome.success);
+      expect(
+        r.message,
+        'New folder: D:/copy\n'
+        'New branches: a, b\n'
+        'Added to the stash list: 1 stash',
+      );
+    });
+
+    test('says when no folder or nothing at all was made', () async {
+      final branch = await recover(
+        const GitSuccess(RecoveredData(branches: ['a'])),
+      );
+      expect(branch.message, startsWith('New branch: a\n'));
+      expect(branch.message, endsWith('no folder was made.'));
+
+      final nothing = await recover(
+        const GitSuccess(RecoveredData(branches: [])),
+      );
+      expect(nothing.outcome, ActionOutcome.success);
+      expect(nothing.message, startsWith('Nothing was copied'));
+    });
+
+    test('failure → labelled error message', () async {
+      final r = await recover(
+        const GitFailure(GitErrorKind.other, 'folder exists'),
+      );
+      expect(r.outcome, ActionOutcome.failed);
+      expect(r.message, 'Copy failed: folder exists');
+      expect(r.severity, MessageSeverity.error);
+    });
   });
 
   test('createBranch failure → labelled error message', () async {

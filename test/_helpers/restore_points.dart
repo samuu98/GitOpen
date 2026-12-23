@@ -10,6 +10,37 @@ class FakeRestorePoints implements RestorePoints {
   final List<String> actions = [];
   int completed = 0;
 
+  /// What [list], [restore] and [recover] answer.
+  Future<GitResult<List<RestorePoint>>> Function() onList = () async =>
+      const GitSuccess([]);
+  Future<GitResult<String>> Function() onRestore = () async =>
+      const GitSuccess('undo');
+  Future<GitResult<RecoveredData>> Function() onRecover = () async =>
+      const GitSuccess(RecoveredData(branches: []));
+
+  /// Ids restored, and ids copied with the folder they went to.
+  final List<String> restored = [];
+  final List<(String, String)> recovered = [];
+
+  @override
+  Future<GitResult<List<RestorePoint>>> list(RepoLocation repo) => onList();
+
+  @override
+  Future<GitResult<String>> restore(RepoLocation repo, String id) {
+    restored.add(id);
+    return onRestore();
+  }
+
+  @override
+  Future<GitResult<RecoveredData>> recover(
+    RepoLocation repo,
+    String id,
+    String folder,
+  ) {
+    recovered.add((id, folder));
+    return onRecover();
+  }
+
   @override
   Future<GitResult<RestoreCapture>> capture(
     RepoLocation repo,
