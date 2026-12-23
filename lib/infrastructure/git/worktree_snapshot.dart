@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:gitopen/application/git/restore_points.dart';
-import 'package:gitopen/infrastructure/git/diff_parser.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 import 'package:gitopen/infrastructure/git/restore_point_store.dart';
@@ -143,13 +142,20 @@ final class WorktreeSnapshot {
 
 /// What `git status` says about one path.
 final class PathStatus {
-  const PathStatus(this.index, {this.submodule = false});
+  const PathStatus(
+    this.index, {
+    this.submodule = false,
+    this.untracked = false,
+  });
 
-  /// First status letter; `?` untracked, `u` unmerged, `.` same as HEAD.
+  /// First status letter; `?` not in the index nor in HEAD, `u` unmerged, `.`
+  /// same as HEAD.
   final String index;
   final bool submodule;
 
-  bool get untracked => index == '?';
+  /// On disk and not in the index. When [index] is `D`, the file is there
+  /// again after its deletion was staged.
+  final bool untracked;
 }
 
 /// The paths an action can write in one worktree.
@@ -179,7 +185,13 @@ final class WorktreeSnapshotReader {
         '--git-dir',
       ]),
     );
-    return (common: p.normalize(lines[0]), own: p.normalize(lines[1]));
+    // Before 2.31 git prints the option it does not know, then the paths as
+    // seen from [dir].
+    final [common, own] = lines.sublist(lines.length - 2);
+    return (
+      common: p.normalize(p.join(dir, common)),
+      own: p.normalize(p.join(dir, own)),
+    );
   }
 
   Future<String> root(String dir) async =>
@@ -189,18 +201,7 @@ final class WorktreeSnapshotReader {
   Future<WrittenPaths> resolve(String dir, RestoreWriteSet writes) async {
     final named = <String>{
       ...writes.paths,
-      if (writes.stash case final stash?)
-        ...await _names(dir, [
-          ...gitDiffConfig,
-          'stash',
-          'show',
-          ...gitDiffOptions,
-          '--no-renames',
-          '--name-only',
-          '-z',
-          '--include-untracked',
-          stash,
-        ]),
+      if (writes.stash case final stash?) ...await _stashed(dir, stash),
       if (writes.target case final target?) ...await _changedBy(dir, target),
     };
     final whole = [
@@ -231,15 +232,46 @@ final class WorktreeSnapshotReader {
       RestoreScope.changed => {
         ...expanded,
         for (final MapEntry(:key, :value) in reported.entries)
-          if (!value.untracked) key,
+          if (value.index != '?') key,
       },
       RestoreScope.everything => {...expanded, ...reported.keys},
     };
+    final files = paths(writes.files);
     return (
       index: paths(writes.index).where((path) => !path.endsWith('/')).toSet(),
-      files: paths(writes.files),
+      files: writes.files == RestoreScope.changed
+          ? {...files, ..._inTheWay(files, reported)}
+          : files,
       status: reported,
     );
+  }
+
+  /// Untracked files git deletes to write [paths]: those in a folder where a
+  /// file goes, and those where a folder goes.
+  Iterable<String> _inTheWay(
+    Set<String> paths,
+    Map<String, PathStatus> reported,
+  ) {
+    Iterable<String> parents(String path) sync* {
+      for (
+        var parent = p.posix.dirname(path);
+        parent != '.';
+        parent = p.posix.dirname(parent)
+      ) {
+        yield parent;
+      }
+    }
+
+    final folders = {for (final path in paths) ...parents(path)};
+    return [
+      for (final MapEntry(key: path, value: status) in reported.entries)
+        if (status.untracked &&
+            (folders.contains(path) ||
+                // A nested repository ends with a slash.
+                paths.contains(p.posix.normalize(path)) ||
+                parents(path).any(paths.contains)))
+          path,
+    ];
   }
 
   /// Untracked files of [paths] left out of a restore point: the largest ones
@@ -424,6 +456,50 @@ final class WorktreeSnapshotReader {
         );
   }
 
+  /// Why git still needs [branch] in some worktree of the repository at [dir],
+  /// although `git worktree list` does not name it there; null when it does
+  /// not. HEAD is detached during a rebase or a bisect, and is listed with the
+  /// branch behind an alias.
+  Future<String?> branchUse(String dir, String branch) async {
+    final common = (await gitDirs(dir)).common;
+    final ref = 'refs/heads/$branch';
+    final alias = await _runner.capture(dir, ['symbolic-ref', '-q', ref]);
+    List<String> lines(String gitDir, String name) {
+      final file = File(p.join(gitDir, name));
+      return file.existsSync()
+          ? const LineSplitter().convert(
+              utf8.decode(file.readAsBytesSync(), allowMalformed: true),
+            )
+          : const [];
+    }
+
+    final linked = Directory(p.join(common, 'worktrees'));
+    for (final gitDir in [
+      common,
+      if (linked.existsSync())
+        for (final own in linked.listSync().whereType<Directory>()) own.path,
+    ]) {
+      final use =
+          [
+            for (final name in ['head-name', 'update-refs'])
+              ...lines(gitDir, p.join('rebase-merge', name)),
+            ...lines(gitDir, p.join('rebase-apply', 'head-name')),
+          ].contains(ref)
+          ? 'Being rebased'
+          : lines(gitDir, 'BISECT_START').any({branch, ref}.contains)
+          ? 'Being bisected'
+          : alias.exitCode == 0 && lines(gitDir, 'HEAD').contains('ref: $ref')
+          ? 'Checked out'
+          : null;
+      if (use == null) continue;
+      final folder = linkedWorktree(gitDir);
+      return folder == null
+          ? '$use in the main worktree'
+          : '$use in the worktree $folder';
+    }
+    return null;
+  }
+
   Future<({String? branch, String? sha})> head(String dir) async {
     Future<String?> optional(List<String> args) async {
       final result = await _runner.capture(dir, [...gitArgs, ...args]);
@@ -456,6 +532,30 @@ final class WorktreeSnapshotReader {
     ]);
   }
 
+  /// Paths in [stash], with its untracked files: `git stash show` lists those
+  /// only from git 2.32.
+  Future<Iterable<String>> _stashed(String dir, String stash) async {
+    const args = ['-r', '--name-only', '-z'];
+    final untracked = await _runner.capture(dir, [
+      ...gitArgs,
+      'rev-parse',
+      '-q',
+      '--verify',
+      '$stash^3',
+    ]);
+    return [
+      ...await _names(dir, [
+        'diff-tree',
+        '--no-renames',
+        ...args,
+        '$stash^1',
+        stash,
+      ]),
+      if (untracked.exitCode == 0)
+        ...await _names(dir, ['ls-tree', ...args, '$stash^3']),
+    ];
+  }
+
   Future<Iterable<String>> _names(String dir, List<String> args) async =>
       (await _run(
         dir,
@@ -477,6 +577,8 @@ final class WorktreeSnapshotReader {
     const args = [
       '--no-optional-locks',
       '--literal-pathspecs',
+      '-c',
+      'status.showStash=false',
       'status',
       '--porcelain=v2',
       '-z',
@@ -503,7 +605,13 @@ final class WorktreeSnapshotReader {
             submodule: fields.sublist(3, 7).contains('160000'),
           );
         case '?':
-          result[record.substring(2)] = const PathStatus('?');
+          final path = record.substring(2);
+          result[path] = PathStatus(
+            result[path]?.index ?? '?',
+            untracked: true,
+          );
+        case '#':
+          break; // A header, which a setting can turn on.
         default:
           throw FormatException('Unexpected git status record: $record');
       }
@@ -561,6 +669,15 @@ final class WorktreeSnapshotReader {
     final file = File(p.join(gitDir, name));
     return file.existsSync() ? base64Encode(file.readAsBytesSync()) : null;
   }
+}
+
+/// Folder of the linked worktree whose own git folder is [gitDir], as git
+/// wrote it there; null for the main one.
+String? linkedWorktree(String gitDir) {
+  final pointer = File(p.join(gitDir, 'gitdir'));
+  if (!pointer.existsSync()) return null;
+  final target = p.join(gitDir, pointer.readAsStringSync().trim());
+  return p.dirname(p.normalize(target));
 }
 
 /// [path] as `--stdin-paths` reads it: git unquotes C-style names.

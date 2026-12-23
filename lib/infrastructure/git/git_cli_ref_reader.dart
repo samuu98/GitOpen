@@ -431,10 +431,16 @@ final class GitCliRefReader {
     // empty one:
     //   worktree <path> / HEAD <sha> / branch refs/heads/x | detached | bare
     //   / locked [reason] / prunable [reason].
-    final stdout = await _runner.run(
-      repo.path,
-      ['worktree', 'list', '--porcelain', '-z'],
-    );
+    const args = ['worktree', 'list', '--porcelain'];
+    Iterable<String> fields;
+    try {
+      final out = await _runner.run(repo.path, [...args, '-z']);
+      fields = out.split('\x00');
+    } on GitProcessException catch (error) {
+      // 129 is a usage error: `-z` needs git 2.36.
+      if (error.exitCode != 129) rethrow;
+      fields = const LineSplitter().convert(await _runner.run(repo.path, args));
+    }
     final trees = <Worktree>[];
     String? path;
     String? sha;
@@ -465,7 +471,7 @@ final class GitCliRefReader {
       prunable = false;
     }
 
-    for (final line in stdout.split('\x00')) {
+    for (final line in fields) {
       if (line.isEmpty) {
         flush();
       } else if (line.startsWith('worktree ')) {

@@ -1,3 +1,4 @@
+import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 
 /// The deletable sides for a branch the user asked to delete.
@@ -20,18 +21,26 @@ class BranchDeletionTargets {
 
 const _remotePrefix = 'refs/remotes/';
 
-/// Whether the tracking ref [remote] and the local branch [local] have the same
-/// name: a branch that only tracks another one is not its server side.
-bool _sameName(String remote, String local) =>
-    remote.startsWith(_remotePrefix) &&
-    remote.split('/').skip(3).join('/') == local;
+/// Whether the tracking ref [ref] of one of [remotes] and the local branch
+/// [local] have the same name: a branch that only tracks another one is not its
+/// server side.
+bool _sameName(String ref, String local, Iterable<String> remotes) {
+  if (!ref.startsWith(_remotePrefix)) return false;
+  final name = ref.substring(_remotePrefix.length);
+  final remote = remoteNameForBranch(name, remotes);
+  return remote != null && name == '$remote/$local';
+}
 
 /// Maps the right-clicked [clicked] branch (plus the full [all] branch list)
-/// to its local and remote deletion targets.
-BranchDeletionTargets branchDeletionTargets(Branch clicked, List<Branch> all) {
+/// to its local and remote deletion targets, given the names of the [remotes].
+BranchDeletionTargets branchDeletionTargets(
+  Branch clicked,
+  List<Branch> all,
+  Iterable<String> remotes,
+) {
   if (!clicked.isRemote) {
     final up = clicked.upstreamFullName;
-    final remoteRef = up != null && _sameName(up, clicked.name)
+    final remoteRef = up != null && _sameName(up, clicked.name, remotes)
         ? up.substring(_remotePrefix.length)
         : null;
     return BranchDeletionTargets(
@@ -45,7 +54,7 @@ BranchDeletionTargets branchDeletionTargets(Branch clicked, List<Branch> all) {
   for (final b in all) {
     if (!b.isRemote &&
         b.upstreamFullName == clicked.fullName &&
-        _sameName(clicked.fullName, b.name)) {
+        _sameName(clicked.fullName, b.name, remotes)) {
       trackingLocal = b;
       break;
     }

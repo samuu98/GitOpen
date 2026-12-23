@@ -203,6 +203,90 @@ void main() {
       expect(await sha(dir, 'HEAD^2'), theirs);
     });
 
+    group('a staged deletion with the file on disk again', () {
+      /// `kept.txt`, `folder` and `file/a.txt` are staged as deleted. On disk
+      /// there is now a new file, a folder and a file in their places.
+      Future<Map<String, Object>> recreate(String at) async {
+        await commit(at, {
+          'kept.txt': 'one\n',
+          'folder': 'one\n',
+          'file/a.txt': 'one\n',
+        });
+        await git(at, ['rm', '-q', '-r', '--', 'kept.txt', 'folder', 'file']);
+        write(at, 'kept.txt', 'only here\r\nmixed\n');
+        write(at, 'folder/inside.txt', 'only here\n');
+        write(at, 'file', 'only here\n');
+        write(at, 'untracked.txt', 'not touched\n');
+        return stateOf(at);
+      }
+
+      test('survives a hard reset', () async {
+        final before = await recreate(dir);
+        final id = await capture(
+          'Reset',
+          RestoreWriteSet.reset(
+            CommitSha(await sha(dir, 'HEAD')),
+            ResetMode.hard,
+          ),
+        );
+        await git(dir, ['reset', '-q', '--hard']);
+        await points.complete(repo, id);
+        expect(read(dir, 'kept.txt'), 'one\n');
+        expect(read(dir, 'folder'), 'one\n');
+        expect(read(dir, 'file/a.txt'), 'one\n');
+        expect(read(dir, 'untracked.txt'), 'not touched\n');
+
+        ok(await points.restore(repo, id));
+        expect(await stateOf(dir), before);
+      });
+
+      test('is reported when a repository stands there', () async {
+        await commit(dir, {'nested': 'one\n'});
+        await git(dir, ['rm', '-q', 'nested']);
+        await git(dir, ['init', '-q', 'nested']);
+        final capture = ok(
+          await points.capture(
+            repo,
+            'Reset',
+            RestoreWriteSet.reset(
+              CommitSha(await sha(dir, 'HEAD')),
+              ResetMode.hard,
+            ),
+          ),
+        );
+        expect(capture.uncovered, ['nested/']);
+      });
+
+      test('survives a stash applied over it', () async {
+        write(dir, 'file_0.txt', 'stashed\n');
+        await git(dir, ['stash', 'push', '-q']);
+        final stash = CommitSha(await sha(dir, 'stash@{0}'));
+        final before = await recreate(dir);
+        final id = await capture(
+          'Apply stash',
+          RestoreWriteSet.stashApply(stash, overLocal: true),
+        );
+        await git(dir, ['reset', '-q', '--hard']);
+        await git(dir, ['clean', '-fdq']);
+        await points.complete(repo, id);
+
+        ok(await points.restore(repo, id));
+        expect(await stateOf(dir), before);
+      });
+
+      test('survives the removal of its worktree', () async {
+        final tree = p.normalize(p.join(temp().path, 'side'));
+        await git(dir, ['worktree', 'add', '-q', '-b', 'side', tree]);
+        final before = await recreate(tree);
+        final id = await capture('Remove', RestoreWriteSet(worktrees: [tree]));
+        await git(dir, ['worktree', 'remove', '--force', tree]);
+        await points.complete(repo, id);
+
+        ok(await points.restore(repo, id));
+        expect(await stateOf(tree), before);
+      });
+    });
+
     test('a change that is only staged survives gc', () async {
       write(dir, 'file_0.txt', 'staged only\n');
       await git(dir, ['add', 'file_0.txt']);

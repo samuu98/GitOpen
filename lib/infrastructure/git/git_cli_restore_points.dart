@@ -22,6 +22,7 @@ const _heads = 'refs/heads/';
 final class _Snapshot {
   const _Snapshot({
     required this.refs,
+    required this.symbolic,
     required this.branchConfig,
     required this.stashes,
     required this.tree,
@@ -30,6 +31,8 @@ final class _Snapshot {
 
   factory _Snapshot.fromJson(Map<String, dynamic> json) => _Snapshot(
     refs: (json['refs'] as Map).cast(),
+    // Points of older versions do not have it.
+    symbolic: (json['symbolic'] as Map? ?? const {}).cast(),
     branchConfig: {
       for (final MapEntry(:key, :value)
           in (json['branchConfig'] as Map<String, dynamic>).entries)
@@ -58,6 +61,9 @@ final class _Snapshot {
   /// Commit of each ref, or null when it does not exist.
   final Map<String, String?> refs;
 
+  /// The branch behind each of [refs] that is only an alias.
+  final Map<String, String> symbolic;
+
   /// `branch.<name>.*` settings, which git removes with the branch.
   final Map<String, List<(String, String)>> branchConfig;
 
@@ -77,6 +83,7 @@ final class _Snapshot {
 
   Map<String, dynamic> toJson() => {
     'refs': refs,
+    'symbolic': symbolic,
     'branchConfig': {
       for (final MapEntry(:key, :value) in branchConfig.entries)
         key: [
@@ -269,8 +276,10 @@ final class GitCliRestorePoints implements RestorePoints {
             : await _readWorktree(repo, tree, scope.uncovered, store);
       }
     }
+    final (:commits, :symbolic) = await _refs(repo, scope.refs);
     return _Snapshot(
-      refs: await _refs(repo, scope.refs),
+      refs: commits,
+      symbolic: symbolic,
       branchConfig: await _branchConfig(repo, scope.refs),
       stashes: scope.stashes ? await _stashes.read(repo.path) : null,
       tree: scope.root == null
@@ -353,20 +362,26 @@ final class GitCliRestorePoints implements RestorePoints {
     final parent = Directory(p.join(common, 'worktrees'));
     if (!parent.existsSync()) return null;
     for (final dir in parent.listSync().whereType<Directory>()) {
-      final pointer = File(p.join(dir.path, 'gitdir'));
-      if (!pointer.existsSync()) continue;
-      final target = p.join(dir.path, pointer.readAsStringSync().trim());
-      if (p.equals(p.dirname(p.normalize(target)), path)) return dir.path;
+      final folder = linkedWorktree(dir.path);
+      if (folder != null && p.equals(folder, path)) return dir.path;
     }
     return null;
   }
 
-  Future<Map<String, String?>> _refs(
+  Future<({Map<String, String?> commits, Map<String, String> symbolic})> _refs(
     RepoLocation repo,
     Set<String> refs,
   ) async {
-    if (refs.isEmpty) return const {};
-    const args = ['for-each-ref', '--format=%(refname) %(objectname)'];
+    if (refs.isEmpty) {
+      return (
+        commits: const <String, String?>{},
+        symbolic: const <String, String>{},
+      );
+    }
+    const args = [
+      'for-each-ref',
+      '--format=%(refname) %(objectname) %(symref)',
+    ];
     final batches = pathBatches(args, refs.toList()).take(2).toList();
     final out = await _runner.run(repo.path, [
       ...args,
@@ -374,9 +389,17 @@ final class GitCliRestorePoints implements RestorePoints {
     ]);
     final found = {
       for (final line in const LineSplitter().convert(out))
-        if (line.split(' ') case [final ref, final sha]) ref: sha,
+        if (line.split(' ') case [final ref, final sha, final target])
+          ref: (sha: sha, target: target),
     };
-    return {for (final ref in refs) ref: found[ref]};
+    return (
+      commits: {for (final ref in refs) ref: found[ref]?.sha},
+      symbolic: {
+        for (final ref in refs)
+          if (found[ref]?.target case final target? when target.isNotEmpty)
+            ref: target,
+      },
+    );
   }
 
   Future<Map<String, List<(String, String)>>> _branchConfig(
@@ -554,6 +577,7 @@ final class GitCliRestorePoints implements RestorePoints {
     }
     final target = _Snapshot(
       refs: before.refs,
+      symbolic: before.symbolic,
       branchConfig: before.branchConfig,
       stashes: before.stashes,
       tree: tree,
@@ -705,7 +729,10 @@ final class GitCliRestorePoints implements RestorePoints {
     final b = now.tree;
     return [
       for (final MapEntry(key: ref, value: sha) in after.refs.entries)
-        if (now.refs[ref] != sha) ref.replaceFirst(RegExp('^refs/[^/]+/'), ''),
+        // The branch behind an alias can move: only the alias is written.
+        if (after.symbolic[ref] != now.symbolic[ref] ||
+            after.symbolic[ref] == null && now.refs[ref] != sha)
+          ref.replaceFirst(RegExp('^refs/[^/]+/'), ''),
       if (a != null && b != null) ...[
         if (a.branch != b.branch || a.sha != b.sha) 'HEAD',
         if (b.rebasing || !_equal(a.operation, b.operation))
@@ -818,8 +845,8 @@ final class GitCliRestorePoints implements RestorePoints {
   Future<void> _removeWorktree(RepoLocation repo, String path) =>
       _runner.run(repo.path, ['worktree', 'remove', '--force', '--', path]);
 
-  /// Moves every ref in one transaction, then HEAD when it was on another
-  /// branch: git 2.38 has no symbolic refs in transactions.
+  /// Moves every ref in one transaction, then the aliases, and HEAD when it was
+  /// on another branch: git 2.38 has no symbolic refs in transactions.
   Future<void> _writeRefs(
     RepoLocation repo,
     String message,
@@ -830,12 +857,17 @@ final class GitCliRestorePoints implements RestorePoints {
     final to = before.tree;
     final lines = [
       for (final MapEntry(key: ref, value: sha) in before.refs.entries)
-        if (after.refs[ref] != sha)
-          sha == null
-              ? 'delete $ref ${after.refs[ref]}'
-              : after.refs[ref] == null
-              ? 'create $ref $sha'
-              : 'update $ref $sha ${after.refs[ref]}',
+        if (before.symbolic[ref] == after.symbolic[ref]) ...[
+          if (after.refs[ref] != sha)
+            sha == null
+                ? 'delete $ref ${after.refs[ref]}'
+                : after.refs[ref] == null
+                ? 'create $ref $sha'
+                : 'update $ref $sha ${after.refs[ref]}',
+        ] else if (before.symbolic[ref] == null) ...[
+          'option no-deref',
+          if (sha == null) 'delete $ref' else 'update $ref $sha',
+        ],
       if (to != null && to.branch == null && from!.branch == null)
         if (to.sha != from.sha) ...[
           'option no-deref',
@@ -848,6 +880,16 @@ final class GitCliRestorePoints implements RestorePoints {
         ['update-ref', '-m', 'gitopen: $message', '--stdin'],
         lines.map((line) => '$line\n').join(),
       );
+    }
+    for (final MapEntry(key: ref, value: target) in before.symbolic.entries) {
+      if (after.symbolic[ref] == target) continue;
+      await _runner.run(repo.path, [
+        'symbolic-ref',
+        '-m',
+        'gitopen: $message',
+        ref,
+        target,
+      ]);
     }
     if (to != null && to.branch != from!.branch) {
       await _runner.run(

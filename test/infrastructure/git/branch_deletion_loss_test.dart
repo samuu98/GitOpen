@@ -4,12 +4,14 @@ library;
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/git/branch_deletion.dart';
 import 'package:gitopen/application/git/branch_deletion_flow.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_cli_branch_deletion_inspector.dart';
+import 'package:gitopen/infrastructure/git/git_cli_read_operations.dart';
 import 'package:gitopen/infrastructure/git/git_cli_restore_points.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
 import 'package:path/path.dart' as p;
@@ -241,6 +243,21 @@ void main() {
     });
   });
 
+  test('the server side of a remote with a slash in its name', () async {
+    await branch('mine');
+    await git(dir, ['push', '-q', '-u', 'origin', 'mine']);
+    await git(dir, ['remote', 'rename', 'origin', 'team/origin']);
+    final all = await GitCliReadOperations().getBranches(repo);
+    final remotes = await flow.inspector.remotes(repo);
+    BranchDeletionTargets targets(String name) => branchDeletionTargets(
+      all.singleWhere((branch) => branch.name == name),
+      all,
+      remotes,
+    );
+    expect(targets('mine').remoteRef, 'team/origin/mine');
+    expect(targets('team/origin/mine').localName, 'mine');
+  });
+
   group('nothing is deleted when', () {
     late String path;
     late BranchDeleteRequest side;
@@ -408,5 +425,165 @@ void main() {
     ]);
     expect(results.single.error, contains('submodules'));
     expect(exists(path, 'sub/inner.txt'), isTrue);
+  });
+
+  Future<void> undo() async {
+    final id = switch (await points.list(repo)) {
+      GitSuccess(:final value) => value.first.id,
+      GitFailure(:final message) => fail(message),
+    };
+    final result = await points.restore(repo, id);
+    if (result case GitFailure(:final message)) fail(message);
+  }
+
+  group('a branch git still needs is refused', () {
+    for (final linked in [false, true]) {
+      for (final (operation, reason) in [
+        ('rebase --merge', 'Being rebased'),
+        ('rebase --apply', 'Being rebased'),
+        ('bisect', 'Being bisected'),
+      ]) {
+        final place = linked ? 'a linked' : 'the main';
+        test('during a $operation in $place worktree', () async {
+          await branch('busy', commits: 3);
+          await git(dir, ['branch', 'free', 'busy']);
+          final base = await commit(dir, {'busy-0.txt': 'other\n'});
+          final at = linked ? p.join(parent.path, 'side') : dir;
+          if (linked) {
+            await git(dir, ['worktree', 'add', '-q', at, 'busy']);
+          } else {
+            await git(dir, ['checkout', '-q', 'busy']);
+          }
+          if (operation == 'bisect') {
+            await git(at, ['bisect', 'start', 'busy', 'busy~3']);
+          } else {
+            await expectLater(
+              git(at, [...operation.split(' '), base]),
+              throwsStateError,
+            );
+          }
+          final tip = await sha(dir, 'busy');
+
+          final status = await flow.inspector.inspect(repo, 'busy');
+          expect(status.inUse, startsWith(reason));
+          expect(
+            status.inUse,
+            endsWith(linked ? 'side' : 'the main worktree'),
+          );
+          final results = await flow.deleteMany(repo, [
+            await requestFor(flow, repo, 'busy', forceBranch: true),
+            await requestFor(flow, repo, 'free', forceBranch: true),
+          ]);
+          expect(results.first.error, startsWith(reason));
+          expect(results.last.error, isNull);
+          expect(
+            await write_.deleteBranchAt(repo, 'busy', tip),
+            isA<GitFailure<void>>(),
+          );
+          expect(await sha(dir, 'busy'), tip);
+        });
+      }
+    }
+
+    test('when a rebase moves it along with another one', () async {
+      await branch('first', commits: 1);
+      await git(dir, ['checkout', '-q', '-b', 'second', 'first']);
+      await commit(dir, {'file_0.txt': 'second\n'});
+      await git(dir, ['checkout', '-q', 'master']);
+      final base = await commit(dir, {'file_0.txt': 'master\n'});
+      await git(dir, ['checkout', '-q', 'second']);
+      await expectLater(
+        git(dir, ['rebase', '--update-refs', base]),
+        throwsStateError,
+      );
+      final request = await requestFor(flow, repo, 'first', forceBranch: true);
+      final results = await flow.deleteMany(repo, [request]);
+      expect(results.single.error, startsWith('Being rebased'));
+      expect(await sha(dir, 'first'), request.sha);
+    });
+
+    test('when HEAD is on it and it is an alias', () async {
+      await git(dir, ['symbolic-ref', 'refs/heads/alias', 'refs/heads/master']);
+      await git(dir, ['symbolic-ref', 'HEAD', 'refs/heads/alias']);
+      final request = await requestFor(flow, repo, 'alias');
+      final results = await flow.deleteMany(repo, [request]);
+      expect(results.single.error, startsWith('Checked out'));
+      expect(
+        await write_.deleteBranchAt(repo, 'alias', request.sha!),
+        isA<GitFailure<void>>(),
+      );
+      expect(await sha(dir, 'HEAD'), request.sha);
+    });
+  });
+
+  group('an alias of a branch', () {
+    Future<String> branches() => git(dir, [
+      'for-each-ref',
+      '--format=%(refname:lstrip=2) %(symref)',
+      'refs/heads',
+    ]);
+
+    test('is deleted alone, and comes back as an alias', () async {
+      final tip = await sha(dir, 'master');
+      await git(dir, ['symbolic-ref', 'refs/heads/alias', 'refs/heads/master']);
+      await git(dir, ['config', 'branch.alias.description', 'old name']);
+      final before = await stateOf(dir);
+      final request = await requestFor(flow, repo, 'alias');
+      expect(request.lostCommits, 0);
+      expect(
+        await write_.deleteBranchAt(repo, 'alias', '1' * 40),
+        isA<GitFailure<void>>(),
+        reason: 'another commit than the one shown',
+      );
+      expect(await stateOf(dir), before);
+
+      final results = await flow.deleteMany(repo, [request]);
+      expect(results.single.error, isNull);
+      expect(await branches(), 'master \n');
+      expect(await sha(dir, 'HEAD'), tip);
+
+      // The branch behind the alias can move on without blocking the undo.
+      await commit(dir, {'later.txt': '1\n'});
+      await undo();
+      expect(await branches(), 'alias refs/heads/master\nmaster \n');
+      expect(
+        (await git(dir, ['config', 'branch.alias.description'])).trim(),
+        'old name',
+      );
+      final later = await commit(dir, {'later.txt': '2\n'});
+      await undo();
+      expect(await branches(), 'master \n');
+      expect(await sha(dir, 'master'), later);
+    });
+
+    test('is no copy of its commits, and can go with the branch', () async {
+      final tip = await branch('mine');
+      await git(dir, ['symbolic-ref', 'refs/heads/alias', 'refs/heads/mine']);
+      final mine = await requestFor(flow, repo, 'mine', forceBranch: true);
+      final alias = await requestFor(flow, repo, 'alias', forceBranch: true);
+      expect([mine.lostCommits, alias.lostCommits], [2, 0]);
+      final results = await flow.deleteMany(repo, [
+        mine,
+        BranchDeleteRequest(
+          'alias',
+          sha: tip,
+          lostCommits: 2,
+          forceBranch: true,
+        ),
+      ]);
+      expect(results.map((r) => r.error), [null, null]);
+      expect(await branches(), 'master \n');
+      expect(exists(dir, '.git/refs/heads/alias'), isFalse);
+
+      await undo();
+      expect(
+        await branches(),
+        'alias refs/heads/mine\nmaster \nmine \n',
+      );
+      expect(await sha(dir, 'alias'), tip);
+      await undo();
+      expect(await branches(), 'master \n');
+      expect(exists(dir, '.git/refs/heads/alias'), isFalse);
+    });
   });
 }

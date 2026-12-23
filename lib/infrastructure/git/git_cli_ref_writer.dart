@@ -243,6 +243,10 @@ final class GitCliRefWriter {
   }) => _git.guard(() async {
     await _git.checkBranchName(r, name);
     final ref = 'refs/heads/$name';
+    final use = await WorktreeSnapshotReader(
+      _git.runner,
+    ).branchUse(r.path, name);
+    if (use != null) return GitFailure(GitErrorKind.other, '$use.');
     var detached = false;
     try {
       if (worktree != null) {
@@ -256,7 +260,27 @@ final class GitCliRefWriter {
         ]);
         detached = true;
       }
-      await _git.runner.run(r.path, ['update-ref', '-d', ref, sha]);
+      final now = await _git.capture(r.path, [
+        'rev-parse',
+        '-q',
+        '--verify',
+        ref,
+      ]);
+      await _git.runner.run(r.path, [
+        // An alias goes alone, not with the branch behind it. When that one is
+        // already gone, there is no commit left to compare.
+        if (now.exitCode == 0) ...[
+          'update-ref',
+          '--no-deref',
+          '-d',
+          ref,
+          sha,
+        ] else ...[
+          'symbolic-ref',
+          '-d',
+          ref,
+        ],
+      ]);
     } on GitProcessException catch (error) {
       if (detached) {
         await _git.runner.capture(worktree!, ['symbolic-ref', 'HEAD', ref]);

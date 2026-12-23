@@ -76,6 +76,7 @@ class _OneBranch with NoServers {
   @override
   int lost;
   String sha = 'shown';
+  String? inUse;
 
   /// Holds the servers' answer until it completes.
   Completer<void>? servers;
@@ -88,13 +89,18 @@ class _OneBranch with NoServers {
 
   @override
   Future<BranchDeleteStatus> inspect(RepoLocation repo, String branch) async =>
-      BranchDeleteStatus(exists: true, sha: sha);
+      BranchDeleteStatus(exists: true, sha: sha, inUse: inUse);
 
   @override
   Future<WorktreeDeleteStatus?> inspectWorktree(
     RepoLocation repo,
     String path,
   ) async => null;
+}
+
+class _SlashedRemote extends _OneBranch {
+  @override
+  Future<List<String>> remotes(RepoLocation repo) async => ['team/origin'];
 }
 
 const _feature = Branch(
@@ -312,6 +318,48 @@ void main() {
       operations.where((o) => o.errorMessage == refreshFailureMessage),
       hasLength(1),
     );
+  });
+
+  testWidgets('a remote with a slash in its name offers its branch', (
+    tester,
+  ) async {
+    const tracking = Branch(
+      name: 'feature',
+      fullName: 'refs/heads/feature',
+      isRemote: false,
+      isCurrent: false,
+      ahead: 0,
+      behind: 0,
+      upstreamFullName: 'refs/remotes/team/origin/feature',
+    );
+    await _openBatch(
+      tester,
+      _Write(),
+      inspector: _SlashedRemote(),
+      branches: [tracking],
+    );
+    expect(find.text('team/origin/feature'), findsOneWidget);
+  });
+
+  testWidgets('a branch git still needs says why and stays unselected', (
+    tester,
+  ) async {
+    final write = _Write();
+    await _openBatch(
+      tester,
+      write,
+      inspector: _OneBranch()..inUse = 'Being rebased in the main worktree',
+    );
+    expect(
+      find.text('Being rebased in the main worktree — skipped'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('feature'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    expect(write.deletes, isEmpty);
+    expect(find.byType(DeleteBranchesDialog), findsOneWidget);
   });
 
   testWidgets('commits that exist only here need force', (

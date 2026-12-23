@@ -76,7 +76,7 @@ class _DeleteEntry {
 }
 
 class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
-  late final List<_DeleteEntry> _entries = _makeEntries();
+  late List<_DeleteEntry> _entries = _makeEntries(const []);
   bool _loading = true;
   bool _busy = false;
   bool _forceBranch = false;
@@ -87,10 +87,14 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
   RepositoryTips _tips = const RepositoryTips();
   int _counting = 0;
 
-  List<_DeleteEntry> _makeEntries() {
+  List<_DeleteEntry> _makeEntries(List<String> remotes) {
     final entries = <String, _DeleteEntry>{};
     for (final branch in widget.branches) {
-      final targets = branchDeletionTargets(branch, widget.allBranches);
+      final targets = branchDeletionTargets(
+        branch,
+        widget.allBranches,
+        remotes,
+      );
       if (targets.localName case final name?) {
         entries.putIfAbsent(
           'local:$name',
@@ -130,6 +134,12 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
   Future<void> _load() async {
     final flow = ref.read(branchDeletionFlowProvider);
     try {
+      // After a run the rows keep what happened to them.
+      if (_results == null) {
+        final remotes = await flow.inspector.remotes(widget.repo);
+        if (!mounted) return;
+        setState(() => _entries = _makeEntries(remotes));
+      }
       _tips = await flow.inspector.readTips(widget.repo);
     } on Object catch (e) {
       if (mounted) {
@@ -231,6 +241,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
       e.inspectError != null ||
       e.status?.exists == false ||
       e.server?.exists == false ||
+      e.status?.inUse != null ||
       e.worktree?.isMain == true ||
       e.worktree?.locked == true ||
       e.worktree?.hasSubmodules == true;
@@ -256,6 +267,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
     if (worktree?.hasSubmodules == true) {
       return 'Worktree with submodules — skipped';
     }
+    if (e.status?.inUse case final use?) return '$use — skipped';
     if (e.server?.exists == false) return 'Already deleted on the server';
     if (e.status?.exists == false) return 'Branch no longer exists';
     final lost = e.lost;

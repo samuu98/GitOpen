@@ -40,6 +40,9 @@ class GitCliBranchDeletionInspector implements BranchDeletionInspector {
       exists: true,
       sha: sha,
       worktree: match == null ? null : await _status(repo, match, worktrees),
+      inUse: await WorktreeSnapshotReader(
+        _runner,
+      ).branchUse(repo.path, branch),
     );
   }
 
@@ -136,12 +139,15 @@ class GitCliBranchDeletionInspector implements BranchDeletionInspector {
   }
 
   @override
+  Future<List<String>> remotes(RepoLocation repo) async =>
+      const LineSplitter().convert(await _runner.run(repo.path, ['remote']));
+
+  @override
   Future<RepositoryTips> readTips(RepoLocation repo) async {
-    const lines = LineSplitter();
-    final refs = lines.convert(
+    final refs = const LineSplitter().convert(
       await _runner.run(repo.path, [
         'for-each-ref',
-        '--format=%(refname) %(objectname) %(*objectname)',
+        '--format=%(refname)%00%(objectname)%00%(*objectname)%00%(symref)',
         'refs/heads',
         'refs/tags',
       ]),
@@ -149,16 +155,17 @@ class GitCliBranchDeletionInspector implements BranchDeletionInspector {
     final branches = <String, String>{};
     final tags = <String>{};
     for (final line in refs) {
-      final [name, sha, ...peeled] = line.trim().split(' ');
-      if (name.startsWith('refs/heads/')) {
+      final [name, sha, peeled, target] = line.split('\x00');
+      if (!name.startsWith('refs/heads/')) {
+        tags.add(peeled.isEmpty ? sha : peeled);
+      } else if (target.isEmpty) {
+        // An alias keeps nothing alive without the branch behind it.
         branches[name.substring('refs/heads/'.length)] = sha;
-      } else {
-        tags.add(peeled.firstOrNull ?? sha);
       }
     }
-    final remotes = lines.convert(await _runner.run(repo.path, ['remote']));
+    final servers = await remotes(repo);
     final answers = await Future.wait(
-      remotes.map((remote) => _serverBranches(repo, remote)),
+      servers.map((remote) => _serverBranches(repo, remote)),
     );
     return RepositoryTips(
       branches: branches,
@@ -167,7 +174,7 @@ class GitCliBranchDeletionInspector implements BranchDeletionInspector {
         for (final worktree in await _worktrees(repo))
           if (worktree.branch == null) worktree.path: ?worktree.headSha?.value,
       },
-      servers: Map.fromIterables(remotes, answers),
+      servers: Map.fromIterables(servers, answers),
     );
   }
 
