@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
@@ -98,8 +99,8 @@ final class GitCliSequencerWriter {
   /// with "fatal: --continue expects no arguments", leaving the user stuck on
   /// the conflict panel. It does open the commit-message editor though, and
   /// the shared runner supplies a no-op editor.
-  Future<GitResult<CommitSha>> mergeContinue(RepoLocation r) =>
-      _git.runThenHead(r, ['merge', '--continue']);
+  Future<GitResult<CommitSha>> mergeContinue(RepoLocation r, AuthSpec? auth) =>
+      _git.runThenHead(r, ['merge', '--continue'], auth: auth);
 
   Future<GitResult<MergePreview>> previewMerge(
     RepoLocation r,
@@ -482,6 +483,7 @@ final class GitCliSequencerWriter {
   Future<GitResult<CommitSha>> rebaseContinue(
     RepoLocation r,
     OnRebaseEnded? onEnded,
+    AuthSpec? auth,
   ) => _guard(() async {
     if (await _losesFoldTarget(r)) {
       // Git skips a commit without changes on its own.
@@ -494,7 +496,7 @@ final class GitCliSequencerWriter {
         );
       }
     }
-    return switch (await _nextStep(r, 'continue', onEnded)) {
+    return switch (await _nextStep(r, 'continue', onEnded, auth)) {
       GitFailure(:final kind, :final message, :final rawOutput) => GitFailure(
         kind,
         message,
@@ -507,6 +509,7 @@ final class GitCliSequencerWriter {
   Future<GitResult<void>> rebaseSkip(
     RepoLocation r,
     OnRebaseEnded? onEnded,
+    AuthSpec? auth,
   ) => _guard(() async {
     if (await _losesFoldTarget(r)) {
       throw _Refused.because(
@@ -515,7 +518,7 @@ final class GitCliSequencerWriter {
         'abort the rebase.',
       );
     }
-    return _nextStep(r, 'skip', onEnded);
+    return _nextStep(r, 'skip', onEnded, auth);
   });
 
   /// Whether the rebase waits for a commit that is not made yet, and folds the
@@ -535,8 +538,9 @@ final class GitCliSequencerWriter {
   Future<GitResult<void>> _nextStep(
     RepoLocation r,
     String step,
-    OnRebaseEnded? onEnded,
-  ) => _guard(() async {
+    OnRebaseEnded? onEnded, [
+    AuthSpec? auth,
+  ]) => _guard(() async {
     final gitDir = await _gitDir(r);
     final notes = RebaseNotes.of(gitDir);
     final point = notes?.point;
@@ -551,6 +555,7 @@ final class GitCliSequencerWriter {
         r.path,
         args,
         environment: environment,
+        auth: auth,
       );
       if (rebaseFolder(gitDir) != null) {
         await _settle(r, gitDir);

@@ -226,6 +226,31 @@ void main() {
     expect(git.launched.length, before);
   });
 
+  test('a saved account on a plain HTTP server is explained', () async {
+    // The server is reached through a proxy, so its name is not this machine.
+    const host = 'git.example.com';
+    await run(['config', 'http.proxy', hostA.origin]);
+    await run(['remote', 'set-url', 'origin', 'http://$host/x.git']);
+    profiles.add(_profile('plain', host));
+    // Git asks this before it would ask on the terminal.
+    final seen = p.join(temp.path, 'seen').replaceAll(r'\', '/');
+    await run([
+      'config',
+      'credential.helper',
+      '!f() { echo "prompt=\$GIT_TERMINAL_PROMPT" > "$seen"; }; f',
+    ]);
+    for (final name in ['fetch', 'push', 'pull']) {
+      final prompt = _Prompt();
+      final result = await operations[name]!('origin', prompt);
+      expect(result.outcome, ActionOutcome.failed);
+      expect(progress.error, plainHttpMessage);
+      expect(prompt.host, isNull);
+      expect(File(seen).readAsStringSync(), 'prompt=0\n');
+    }
+    expect(hostA.requests, isNotEmpty);
+    expect(hostA.credentials, isEmpty);
+  });
+
   test('a credential in the clone URL is used but never kept', () async {
     final logged = <String>[];
     void listen(LogEvent event) => logged.add('${event.message}');

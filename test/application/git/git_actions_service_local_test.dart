@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
@@ -135,7 +136,10 @@ class _FakeWrite implements GitWriteOperations {
   }
 
   @override
-  Future<GitResult<CommitSha>> mergeContinue(RepoLocation r) async => shaResult;
+  Future<GitResult<CommitSha>> mergeContinue(
+    RepoLocation r, {
+    AuthSpec? auth,
+  }) async => shaResult;
 
   @override
   Future<GitResult<RebaseOutcome>> interactiveRebase(

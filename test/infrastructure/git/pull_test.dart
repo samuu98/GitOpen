@@ -7,6 +7,9 @@ import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
+import 'package:gitopen/domain/repositories/repo_id.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:path/path.dart' as p;
 
 import '../../_helpers/git_sandbox.dart';
 import '../../_helpers/remote_sandbox.dart';
@@ -136,5 +139,91 @@ void main() {
     await box.onServer(_master, second, {'a.txt': 'theirs\n'});
     final conflict = await pull(PullStrategy.merge);
     expect(conflict.outcome, ActionOutcome.conflict);
+  });
+
+  for (final (key, values) in [
+    ('pull.ff', ['no', '0', 'False']),
+    ('pull.ff', ['', 'yes', 'only']),
+    ('merge.ff', ['off', 'yes']),
+  ]) {
+    test('$key $values mean what they mean to git pull', () async {
+      await box.onServer(_master, base, {'new.txt': '1\n'});
+      final twin = await box.fixture.copy();
+      addTearDown(twin.dispose);
+      for (final value in values) {
+        for (final dir in [box.dir, twin.path]) {
+          await git(dir, ['reset', '-q', '--hard', base]);
+          await git(dir, ['config', key, value]);
+        }
+        expect((await pull(PullStrategy.merge)).message, isNull);
+        await git(twin.path, ['pull', '-q', '--no-rebase', '--no-edit']);
+        const last = ['log', '-1', '--format=%s %P %T'];
+        expect(
+          await git(box.dir, last),
+          await git(twin.path, last),
+          reason: '$key=$value',
+        );
+      }
+    });
+  }
+
+  test('the first pull into an empty clone works with them', () async {
+    final root = box.root.path;
+    await git(root, ['init', '-q', '--bare', '-b', 'master', 'new']);
+    await git(root, ['clone', '-q', 'new', 'empty']);
+    final dir = p.join(root, 'empty');
+    final repo = RepoLocation(RepoId.newId(), dir, 'empty');
+    await git(box.colleague, [
+      'push',
+      '-q',
+      p.join(root, 'new'),
+      'HEAD:$_master',
+    ]);
+    for (final key in ['pull.ff', 'merge.ff']) {
+      await git(dir, ['config', key, 'no']);
+      final result = await box.service.pull(
+        repo,
+        PullStrategy.merge,
+        prompt: NoPrompt(),
+        progress: box.sink,
+      );
+      expect(result.message, isNull, reason: key);
+      expect(await sha(dir, 'HEAD'), base);
+      await git(dir, ['config', '--unset', key]);
+      await git(dir, ['update-ref', '-d', 'HEAD']);
+      await git(dir, ['rm', '-r', '-q', '--cached', '.']);
+      await git(dir, ['clean', '-q', '-f', '-d']);
+    }
+  });
+
+  test('conflicts git resolved itself still wait for Continue', () async {
+    await git(box.dir, ['config', 'rerere.enabled', 'true']);
+    await git(box.dir, ['config', 'rerere.autoUpdate', 'true']);
+    final own = await commit(box.dir, {'a.txt': 'own\n'}, 'own');
+    final theirs = await box.onServer(_master, base, {'a.txt': 'theirs\n'});
+    await git(box.dir, ['fetch', '-q', 'origin']);
+    await expectLater(git(box.dir, ['merge', '-q', theirs]), throwsStateError);
+    write(box.dir, 'a.txt', 'both\n');
+    await git(box.dir, ['commit', '-q', '-am', 'resolved']);
+
+    for (final (strategy, goOn) in [
+      (PullStrategy.merge, box.service.mergeContinue),
+      (PullStrategy.rebase, box.service.rebaseContinue),
+    ]) {
+      await git(box.dir, ['reset', '-q', '--hard', own]);
+      final result = await pull(strategy);
+      expect(result.outcome, ActionOutcome.conflict, reason: strategy.name);
+      expect(result.message, contains('Continue'));
+      expect(await git(box.dir, ['ls-files', '--unmerged']), isEmpty);
+      expect(
+        await git(box.dir, ['log', '--format=%s', '-1']),
+        isNot(contains('Merge')),
+      );
+
+      expect((await goOn(box.repo)).message, isNull);
+      expect(await git(box.dir, ['status', '--porcelain']), isEmpty);
+      expect(await git(box.dir, ['merge-base', 'HEAD', theirs]), '$theirs\n');
+      expect(read(box.dir, 'a.txt'), 'both\n');
+    }
   });
 }

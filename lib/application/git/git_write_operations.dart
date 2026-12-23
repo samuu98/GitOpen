@@ -200,6 +200,19 @@ final class ForcePushTarget extends Equatable {
   ];
 }
 
+/// Commits a force push removes from the server branch that are not in the
+/// history of the local one.
+final class UnknownCommits extends Equatable {
+  const UnknownCommits(this.count, this.first);
+  final int count;
+
+  /// Short id and subject of the newest ones.
+  final List<String> first;
+
+  @override
+  List<Object?> get props => [count, first];
+}
+
 /// Where a pull started, read before its fetch.
 final class PullStart {
   const PullStart({
@@ -228,6 +241,14 @@ final class PullStart {
 
   String get label =>
       '$remote/${source.replaceFirst(RegExp('^refs/[^/]+/'), '')}';
+}
+
+/// A pull whose merge or rebase waits for Continue.
+final class PullStopped {
+  const PullStopped(this.conflicts);
+
+  /// Files still in conflict: none when git had recorded every resolution.
+  final List<String> conflicts;
 }
 
 abstract interface class GitWriteOperations {
@@ -424,14 +445,24 @@ abstract interface class GitWriteOperations {
     PullStrategy strategy,
   );
 
-  /// Merges [sha] into the branch of [start], or rebases it, and returns the
-  /// files left in conflict.
-  Future<GitResult<List<String>>> integratePull(
+  /// Merges [sha] into the branch of [start], or rebases it, signed in with
+  /// [auth]. Returns null when it is done.
+  Future<GitResult<PullStopped?>> integratePull(
     RepoLocation r,
     PullStart start,
     String sha,
-    PullStrategy strategy,
-  );
+    PullStrategy strategy, {
+    AuthSpec? auth,
+  });
+
+  /// Moves the submodules as `git pull` does once it has integrated: only
+  /// when `submodule.recurse` is on.
+  Future<GitResult<void>> updatePulledSubmodules(
+    RepoLocation r,
+    PullStart start,
+    PullStrategy strategy, {
+    AuthSpec? auth,
+  });
 
   /// Removes the private ref of [start].
   Future<void> finishPull(RepoLocation r, PullStart start);
@@ -448,9 +479,9 @@ abstract interface class GitWriteOperations {
   /// Where a force push of the current branch goes with the settings of now.
   Future<GitResult<ForcePushTarget>> resolveForcePush(RepoLocation r);
 
-  /// Refuses when [target] is not what [resolveForcePush] gives any more, or
-  /// when the server branch has commits the local one never had.
-  Future<GitResult<void>> checkForcePush(
+  /// Refuses when [target] is not what [resolveForcePush] gives any more.
+  /// Returns the commits of the server branch the local one does not know.
+  Future<GitResult<UnknownCommits?>> checkForcePush(
     RepoLocation r,
     ForcePushTarget target,
   );
@@ -514,7 +545,7 @@ abstract interface class GitWriteOperations {
     MergeStrategy strategy = MergeStrategy.defaultStrategy,
   });
   Future<GitResult<void>> mergeAbort(RepoLocation r);
-  Future<GitResult<CommitSha>> mergeContinue(RepoLocation r);
+  Future<GitResult<CommitSha>> mergeContinue(RepoLocation r, {AuthSpec? auth});
 
   /// Dry-run check: does merging [ref] into HEAD produce conflicts?
   /// Implemented with `git merge-tree` so the working tree is not touched.
@@ -577,11 +608,16 @@ abstract interface class GitWriteOperations {
   Future<GitResult<CommitSha>> rebaseContinue(
     RepoLocation r, {
     OnRebaseEnded? onEnded,
+    AuthSpec? auth,
   });
 
   /// Refuses to skip a commit that later ones fold into: git would fold them
   /// into the commit before it.
-  Future<GitResult<void>> rebaseSkip(RepoLocation r, {OnRebaseEnded? onEnded});
+  Future<GitResult<void>> rebaseSkip(
+    RepoLocation r, {
+    OnRebaseEnded? onEnded,
+    AuthSpec? auth,
+  });
 
   /// Rewrites the message of [sha] (which must be reachable from HEAD without
   /// merges, and not the root commit) via a scripted `rebase -i`, replaying

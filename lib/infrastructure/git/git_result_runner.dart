@@ -1,11 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/git/auth_failure_classifier.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/infrastructure/git/credential_helper.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 
 /// Shared plumbing for the CLI write collaborators: maps process failures to
@@ -47,9 +49,13 @@ final class GitResultRunner {
   /// [CommitSha]. Used by the commands that report the commit they produced.
   Future<GitResult<CommitSha>> runThenHead(
     RepoLocation r,
-    List<String> args,
-  ) => guard(() async {
-    await runner.run(r.path, args);
+    List<String> args, {
+    AuthSpec? auth,
+  }) => guard(() async {
+    final result = await capture(r.path, args, auth: auth);
+    if (result.exitCode != 0) {
+      throw GitProcessException(args, result.exitCode, result.stderr as String);
+    }
     return GitSuccess(CommitSha(await head(r)));
   });
 
@@ -59,12 +65,21 @@ final class GitResultRunner {
 
   /// Runs [args], capturing both stdout and stderr. The
   /// sequencing commands (merge/rebase/cherry-pick/revert) need stdout for
-  /// conflict detection, which the exception-throwing runner discards.
+  /// conflict detection, which the exception-throwing runner discards. The
+  /// filters and hooks git starts can sign in with [auth].
   Future<ProcessResult> capture(
     String cwd,
     List<String> args, {
     Map<String, String> environment = const {},
-  }) => runner.capture(cwd, args, environment: environment);
+    AuthSpec? auth,
+  }) {
+    final helper = CredentialHelper.setup(auth, host: runner.hostEnvironment);
+    return runner.capture(
+      cwd,
+      [...helper.extraArgs, ...args],
+      environment: {...helper.env, ...environment},
+    );
+  }
 
   Future<GitResult<T>> guard<T>(Future<GitResult<T>> Function() action) async {
     try {

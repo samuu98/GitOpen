@@ -14,7 +14,8 @@ All notable changes to GitOpen are documented here. The format is based on
   from the branch menu, **Restore points…**. Ignored files and the contents of
   submodules are not covered; files too large to save are named first.
 - **Force push shows what it replaces**: the branch, the server and the commit.
-  It is refused when the server has commits your branch never had.
+  Before it removes commits your branch does not know, it lists them and asks
+  again.
 - **A lock left by a stopped command** is named and can be removed.
 
 ### Changed
@@ -23,7 +24,11 @@ All notable changes to GitOpen are documented here. The format is based on
   Accounts are not sent over plain HTTP, except to this computer.
 - **Accounts on Linux are kept in the desktop keyring.**
 - **Pull fetches first, then integrates exactly the commits it fetched**, so
-  cancelling never leaves a half-done merge.
+  cancelling never leaves a half-done merge. It signs in to Git LFS and
+  submodules with the same account, and updates submodules when
+  `submodule.recurse` is on.
+- **SSH keys with a passphrase** ask for it in a window when an askpass program
+  is installed. When none is, GitOpen says what to do instead of waiting.
 - **Commits, branches, tags and staging done in a terminal** or in another Git
   program show up without returning to the window.
 - **Updates install only when their size and SHA-256 match** what GitHub

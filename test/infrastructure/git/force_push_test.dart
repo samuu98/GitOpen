@@ -24,9 +24,21 @@ void main() {
               as GitSuccess<ForcePushTarget>)
           .value;
 
+  /// What the second confirmation showed, and its answer.
+  final asked = <UnknownCommits>[];
+  late Future<bool> Function() answer;
+  setUp(() {
+    asked.clear();
+    answer = () async => false;
+  });
+
   Future<ActionResult> push(ForcePushTarget target) => box.service.forcePush(
     box.repo,
     target,
+    confirmUnknown: (commits) {
+      asked.add(commits);
+      return answer();
+    },
     prompt: NoPrompt(),
     progress: box.sink,
   );
@@ -98,7 +110,8 @@ void main() {
     await git(box.dir, ['fetch', '-q', 'origin']);
     final result = await push(await confirmed());
     expect(result.outcome, ActionOutcome.failed);
-    expect(result.message, contains('1 commit(s)'));
+    expect(asked.single.count, 1);
+    expect(asked.single.first.single, endsWith(' change'));
     expect(await onServer('master'), theirs);
 
     // Integrated, then dropped on purpose.
@@ -106,6 +119,76 @@ void main() {
     await git(box.dir, ['reset', '-q', '--hard', 'HEAD~1']);
     expect((await push(await confirmed())).outcome, ActionOutcome.success);
     expect(await onServer('master'), await sha(box.dir, 'HEAD'));
+    expect(asked, hasLength(1));
+  });
+
+  group('commits the local branch does not know', () {
+    late String old;
+
+    /// Pushes seven commits of `topic`.
+    setUp(() async {
+      await git(box.dir, ['switch', '-q', '-c', 'topic']);
+      for (var i = 1; i <= 7; i++) {
+        old = await commit(box.dir, {'a.txt': '$i\n'}, 'attempt $i');
+      }
+      await git(box.dir, ['push', '-q', '-u', 'origin', 'topic']);
+    });
+
+    Future<void> replacedAfterAsking() async {
+      final target = await confirmed();
+      expect(target.expected, old);
+      expect((await push(target)).outcome, ActionOutcome.failed);
+      expect(await onServer('topic'), old);
+      expect(asked.single.count, 7);
+      expect(asked.single.first, hasLength(5));
+      expect(
+        asked.single.first.first,
+        '${(await git(box.dir, ['rev-parse', '--short', old])).trim()} '
+        'attempt 7',
+      );
+
+      answer = () async => true;
+      final result = await push(target);
+      expect(result.message, isNull);
+      expect(result.outcome, ActionOutcome.success);
+      expect(await onServer('topic'), await sha(box.dir, 'HEAD'));
+    }
+
+    test('are shown when the branch was created again', () async {
+      await git(box.dir, ['switch', '-q', 'master']);
+      await git(box.dir, ['branch', '-q', '-D', 'topic']);
+      await git(box.dir, ['switch', '-q', '-c', 'topic']);
+      await commit(box.dir, {'b.txt': '1\n'}, 'again');
+      await replacedAfterAsking();
+    });
+
+    test('are shown when the reflog was cleaned', () async {
+      await git(box.dir, ['reset', '-q', '--hard', base]);
+      await commit(box.dir, {'b.txt': '1\n'}, 'without the secret');
+      await git(box.dir, ['reflog', 'expire', '--expire=now', '--all']);
+      await replacedAfterAsking();
+    });
+
+    test('stay when the server or the branch moved meanwhile', () async {
+      await git(box.dir, ['reset', '-q', '--hard', base]);
+      await git(box.dir, ['reflog', 'expire', '--expire=now', '--all']);
+      final target = await confirmed();
+      late String theirs;
+      answer = () async {
+        theirs = await box.onServer('refs/heads/topic', old, {'c.txt': '1\n'});
+        return true;
+      };
+      expect((await push(target)).outcome, ActionOutcome.failed);
+      expect(await onServer('topic'), theirs);
+
+      answer = () async {
+        await commit(box.dir, {'d.txt': '1\n'});
+        return true;
+      };
+      final result = await push(target);
+      expect(result.message, contains('Nothing was pushed'));
+      expect(await onServer('topic'), theirs);
+    });
   });
 
   test('a branch the server is not known to have is only created', () async {

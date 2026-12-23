@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
+import 'package:gitopen/application/git/git_progress.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
@@ -55,6 +57,24 @@ class _FakeWrite implements GitWriteOperations {
   );
   final checkoutCompleter = Completer<GitResult<void>>();
   String? checkoutRef;
+  UnknownCommits? unknown;
+  final forced = <ForcePushTarget>[];
+
+  @override
+  Future<GitResult<UnknownCommits?>> checkForcePush(
+    RepoLocation r,
+    ForcePushTarget target,
+  ) async => GitSuccess(unknown);
+
+  @override
+  Stream<GitProgress> forcePush(
+    RepoLocation r,
+    ForcePushTarget target, {
+    AuthSpec? auth,
+  }) {
+    forced.add(target);
+    return const Stream.empty();
+  }
 
   @override
   Future<GitResult<void>> checkout(
@@ -202,6 +222,66 @@ void main() {
 
     expect(find.byType(SnackBar), findsNothing);
     expect(container.read(operationsProvider), isEmpty);
+  });
+
+  testWidgets('a force push over unknown commits asks a second time', (
+    tester,
+  ) async {
+    const target = ForcePushTarget(
+      branch: 'topic',
+      sha: '1234567890',
+      remote: 'origin',
+      urls: ['https://example.com/r.git'],
+      ref: 'refs/heads/topic',
+      hasUpstream: true,
+    );
+    final subject = 'a long subject ' * 12;
+    final write = _FakeWrite()
+      ..unknown = UnknownCommits(7, ['abc1234 $subject', 'def5678 second']);
+    final container = containerWith([
+      gitActionsServiceProvider.overrideWithValue(service(write)),
+    ]);
+    // The narrowest window, with text at 130%.
+    tester.view
+      ..physicalSize = const Size(800, 500)
+      ..devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearAllTestValues);
+    await tester.pumpWidget(
+      host(
+        container,
+        Consumer(
+          builder: (context, ref, _) => ElevatedButton(
+            onPressed: () => ref
+                .read(gitActionsControllerProvider)
+                .forcePush(context, repo, target),
+            child: const Text('push'),
+          ),
+        ),
+      ),
+    );
+
+    Future<void> answer(String button) async {
+      await tester.tap(find.text('push'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      for (final part in ['7 commits', 'abc1234', 'def5678', 'and 5 more']) {
+        expect(find.textContaining(part), findsOneWidget);
+      }
+      expect(find.textContaining('never'), findsNothing);
+      expect(find.textContaining('merge'), findsNothing);
+      await tester.tap(find.text(button));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    await answer('Cancel');
+    expect(write.forced, isEmpty);
+    await answer('Remove them');
+    expect(write.forced, [target]);
+    // Lets the timers of the toast end.
+    await tester.pump(const Duration(seconds: 10));
   });
 
   testWidgets('checkout stays busy until the watched status refreshes', (

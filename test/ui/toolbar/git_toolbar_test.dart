@@ -30,6 +30,8 @@ const _target = ForcePushTarget(
   urls: ['https://user:secret@example.com/r.git'],
   ref: 'refs/heads/server-name',
   hasUpstream: true,
+  tracking: 'refs/remotes/fork/server-name',
+  expected: 'abcdef0123',
 );
 
 class _Registry implements RepositoryRegistry {
@@ -131,9 +133,16 @@ void main() {
     }
 
     await force();
-    for (final part in ['server-name', 'fork', 'local-name', '1234567']) {
+    for (final part in [
+      'server-name',
+      'fork',
+      'local-name',
+      '1234567',
+      'last seen at abcdef0',
+    ]) {
       expect(find.textContaining(part), findsOneWidget);
     }
+    expect(find.textContaining('not known here'), findsNothing);
     expect(find.textContaining('secret'), findsNothing);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
@@ -143,6 +152,21 @@ void main() {
     await tester.tap(find.text('Force push'));
     await tester.pumpAndSettle();
     expect(actions.pushed, [_target]);
+
+    writes.target = GitSuccess(
+      ForcePushTarget(
+        branch: _target.branch,
+        sha: _target.sha,
+        remote: _target.remote,
+        urls: _target.urls,
+        ref: _target.ref,
+        hasUpstream: false,
+      ),
+    );
+    await force();
+    expect(find.textContaining('not known here'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
 
     writes.target = const GitFailure(GitErrorKind.other, 'not on a branch');
     await force();

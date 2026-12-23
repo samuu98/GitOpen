@@ -13,14 +13,17 @@ import 'package:gitopen/application/auth/git_url.dart';
 /// nothing from it and keeps the system helpers. The values travel in the
 /// child environment, never in the arguments, which other processes can read.
 ///
-/// For SSH it sets `GIT_SSH_COMMAND` with the chosen private key.
+/// For SSH it sets `GIT_SSH_COMMAND` with the chosen private key. A passphrase
+/// can only be asked for in a window, by an askpass program.
 abstract final class CredentialHelper {
   /// `env` is merged into the subprocess environment and `extraArgs` are
   /// prepended to the git argv. A credential that is not already tied to a URL
-  /// belongs to [url]; without one, it is not used.
+  /// belongs to [url]; without one, it is not used. [host] is the environment
+  /// the app runs in.
   static ({Map<String, String> env, List<String> extraArgs}) setup(
     AuthSpec? auth, {
     String? url,
+    Map<String, String>? host,
   }) {
     final specs = switch (auth) {
       AuthPerUrl(:final specs) => specs,
@@ -63,16 +66,67 @@ abstract final class CredentialHelper {
         'credential.$origin.helper=$helper',
       ]);
     }
-    // Surface a real error instead of hanging on a terminal prompt.
-    if (origins.isNotEmpty) env['GIT_TERMINAL_PROMPT'] = '0';
     if (sshKeys.isNotEmpty) {
+      final askpass = _askpass(host);
+      if (askpass != null) env['SSH_ASKPASS'] = askpass;
       env['GIT_SSH_COMMAND'] = [
         'ssh',
         for (final key in sshKeys) '-i ${_shellQuote(key)}',
-        '-F /dev/null -o IdentitiesOnly=yes -o BatchMode=yes',
+        '-F /dev/null -o IdentitiesOnly=yes',
+        if (askpass == null) '-o BatchMode=yes',
       ].join(' ');
     }
     return (env: env, extraArgs: extraArgs);
+  }
+
+  /// The program that can ask for a passphrase in a window, if there is one.
+  static String? _askpass(Map<String, String>? host) {
+    final env = host ?? Platform.environment;
+    bool isSet(String name) => env[name]?.isNotEmpty ?? false;
+    if (isSet('SSH_ASKPASS')) return env['SSH_ASKPASS'];
+    const standard = '/usr/bin/ssh-askpass';
+    return Platform.isLinux &&
+            (isSet('DISPLAY') || isSet('WAYLAND_DISPLAY')) &&
+            File(standard).existsSync()
+        ? standard
+        : null;
+  }
+
+  /// What to do when ssh failed with [error] on a key of [auth] whose
+  /// passphrase nothing could ask for; null for any other failure.
+  static String? explainPassphrase(
+    AuthSpec? auth,
+    String error, {
+    Map<String, String>? host,
+  }) {
+    if (!error.contains('Permission denied (') ||
+        !error.contains('publickey') ||
+        _askpass(host) != null) {
+      return null;
+    }
+    final key = [
+      for (final spec in auth is AuthPerUrl ? auth.specs.values : [?auth])
+        if (spec is AuthSsh) spec.privateKeyPath,
+    ].where(_hasPassphrase).firstOrNull;
+    return key == null
+        ? null
+        : 'The server did not accept the SSH key "$key". The key has a '
+              'passphrase, and there is no program that can ask for it in a '
+              'window: load the key with ssh-add, then try again. If it is '
+              'loaded already, choose another account in Settings > '
+              'Authentication.';
+  }
+
+  static bool _hasPassphrase(String path) {
+    try {
+      final key = File(path).readAsStringSync();
+      return key.contains('ENCRYPTED') ||
+          // An OpenSSH key begins with the name of its cipher, here "none".
+          key.contains('BEGIN OPENSSH') &&
+              !key.contains('b3BlbnNzaC1rZXktdjEAAAAABG5v');
+    } on Exception {
+      return false;
+    }
   }
 
   /// Git hands `GIT_SSH_COMMAND` to a POSIX shell on every platform.

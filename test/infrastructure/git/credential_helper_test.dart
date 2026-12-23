@@ -19,7 +19,6 @@ void main() {
       expect(h.env, {
         'GITOPEN_CRED_USER': 'x-access-token',
         'GITOPEN_CRED_SECRET': 'gho_token',
-        'GIT_TERMINAL_PROMPT': '0',
       });
       final keys = [for (final arg in h.extraArgs) arg.split('=').first];
       const helper = 'credential.https://github.com.helper';
@@ -50,6 +49,7 @@ void main() {
     final h = CredentialHelper.setup(
       AuthSsh(privateKeyPath: path),
       url: 'git@github.com:o/r.git',
+      host: const {},
     );
     expect(h.extraArgs, isEmpty);
 
@@ -73,5 +73,18 @@ void main() {
       'BatchMode=yes',
       'host',
     ]);
+  });
+
+  test('ssh may ask only when a program can show a window', () {
+    Map<String, String> env(Map<String, String> host) => CredentialHelper.setup(
+      const AuthSsh(privateKeyPath: '/keys/id'),
+      url: 'git@github.com:o/r.git',
+      host: host,
+    ).env;
+    const batch = 'BatchMode=yes';
+    expect(env({})['GIT_SSH_COMMAND'], contains(batch));
+    expect(env({'SSH_ASKPASS': ''})['GIT_SSH_COMMAND'], contains(batch));
+    final asking = env({'SSH_ASKPASS': '/usr/bin/ask'});
+    expect(asking['GIT_SSH_COMMAND'], isNot(contains(batch)));
   });
 }

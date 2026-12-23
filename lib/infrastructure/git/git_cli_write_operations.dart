@@ -313,8 +313,10 @@ final class GitCliWriteOperations implements GitWriteOperations {
       _sequencer.mergeAbort(r);
 
   @override
-  Future<GitResult<CommitSha>> mergeContinue(RepoLocation r) =>
-      _sequencer.mergeContinue(r);
+  Future<GitResult<CommitSha>> mergeContinue(
+    RepoLocation r, {
+    AuthSpec? auth,
+  }) => _sequencer.mergeContinue(r, auth);
 
   @override
   Future<GitResult<MergePreview>> previewMerge(RepoLocation r, String ref) =>
@@ -355,13 +357,15 @@ final class GitCliWriteOperations implements GitWriteOperations {
   Future<GitResult<CommitSha>> rebaseContinue(
     RepoLocation r, {
     OnRebaseEnded? onEnded,
-  }) => _sequencer.rebaseContinue(r, onEnded);
+    AuthSpec? auth,
+  }) => _sequencer.rebaseContinue(r, onEnded, auth);
 
   @override
   Future<GitResult<void>> rebaseSkip(
     RepoLocation r, {
     OnRebaseEnded? onEnded,
-  }) => _sequencer.rebaseSkip(r, onEnded);
+    AuthSpec? auth,
+  }) => _sequencer.rebaseSkip(r, onEnded, auth);
 
   @override
   Future<GitResult<RebaseOutcome>> rewordCommit(
@@ -458,12 +462,21 @@ final class GitCliWriteOperations implements GitWriteOperations {
   ) => _sync.fetchedByPull(r, start, strategy);
 
   @override
-  Future<GitResult<List<String>>> integratePull(
+  Future<GitResult<PullStopped?>> integratePull(
     RepoLocation r,
     PullStart start,
     String sha,
-    PullStrategy strategy,
-  ) => _sync.integratePull(r, start, sha, strategy);
+    PullStrategy strategy, {
+    AuthSpec? auth,
+  }) => _sync.integratePull(r, start, sha, strategy, auth: auth);
+
+  @override
+  Future<GitResult<void>> updatePulledSubmodules(
+    RepoLocation r,
+    PullStart start,
+    PullStrategy strategy, {
+    AuthSpec? auth,
+  }) => _sync.updatePulledSubmodules(r, start, strategy, auth: auth);
 
   @override
   Future<void> finishPull(RepoLocation r, PullStart start) =>
@@ -489,7 +502,7 @@ final class GitCliWriteOperations implements GitWriteOperations {
       _sync.resolveForcePush(r);
 
   @override
-  Future<GitResult<void>> checkForcePush(
+  Future<GitResult<UnknownCommits?>> checkForcePush(
     RepoLocation r,
     ForcePushTarget target,
   ) => _sync.checkForcePush(r, target);

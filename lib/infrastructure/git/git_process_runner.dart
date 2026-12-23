@@ -10,6 +10,13 @@ import 'package:path/path.dart' as p;
 // The error classifier matches English diagnostics.
 const _gitLocale = {'LC_ALL': 'C', 'LANG': 'C'};
 
+// Nobody sees the terminal the app was started from, and on Windows it is a
+// hidden one: git fails instead of waiting there, and ssh only opens a window.
+const _noTerminalPrompt = {
+  'GIT_TERMINAL_PROMPT': '0',
+  'SSH_ASKPASS_REQUIRE': 'force',
+};
+
 // From git rev-parse --local-env-vars, plus editor and pathspec overrides
 // that must not leak from the shell that launched the app.
 const _unsetGitEnvironment = {
@@ -48,6 +55,7 @@ Map<String, String> buildGitEnvironment([
       if (!_unsetGitEnvironment.contains(key(entry.key)))
         key(entry.key): entry.value,
     ..._gitLocale,
+    ..._noTerminalPrompt,
     'GIT_EDITOR': 'true',
     for (final entry in extra.entries) key(entry.key): entry.value,
   };
@@ -68,7 +76,7 @@ final class GitProcessException implements Exception {
   /// The error text and the message are shown and logged, so neither keeps a
   /// credential that git or the user put in a URL.
   GitProcessException(this.args, this.exitCode, String stderr)
-    : stderr = redactSecrets(_explainLock(stderr));
+    : stderr = redactSecrets(_explainHostKey(_explainLock(stderr)));
   final List<String> args;
   final int exitCode;
   final String stderr;
@@ -94,12 +102,25 @@ String _explainLock(String stderr) {
             'try again.';
 }
 
+/// Says how to accept an SSH server that ssh does not know yet. A key that
+/// changed can be an attack, so there the warning of ssh stays.
+String _explainHostKey(String stderr) =>
+    stderr.contains('Host key verification failed') &&
+        !stderr.contains('IDENTIFICATION HAS CHANGED')
+    ? 'This computer has not accepted the key of the SSH server yet. Connect '
+          'to it once in a terminal with ssh, check and accept its key, then '
+          'try again.'
+    : stderr;
+
 /// A lock file as a stopped process left it.
 typedef _LeftLock = ({DateTime modified, int size, String owner});
 
 class GitProcessRunner {
   GitProcessRunner({this.executable = 'git'});
   final String executable;
+
+  /// The environment the app itself runs in.
+  Map<String, String> get hostEnvironment => Platform.environment;
 
   /// Locks left by the processes [stop] ended, by path.
   final Map<String, _LeftLock> _leftLocks = {};

@@ -172,13 +172,14 @@ final class GitCliSyncWriter {
       start.forkPoint != null &&
       !await isAncestor(_git, r, start.forkPoint!, sha);
 
-  Future<GitResult<List<String>>> integratePull(
+  Future<GitResult<PullStopped?>> integratePull(
     RepoLocation r,
     PullStart start,
     String sha,
-    PullStrategy strategy,
-  ) => _git.guard(() async {
-    if (await _moved<List<String>>(r, start) case final failure?) {
+    PullStrategy strategy, {
+    AuthSpec? auth,
+  }) => _git.guard(() async {
+    if (await _moved<PullStopped?>(r, start) case final failure?) {
       return failure;
     }
     // Neither command keeps ignored files, and no restore point has them.
@@ -193,29 +194,33 @@ final class GitCliSyncWriter {
     final List<String> args;
     // A branch without commits has nothing to replay.
     if (strategy == PullStrategy.rebase && start.head != null) {
-      args = await _rewritten(r, start, sha)
+      final rewritten = await _rewritten(r, start, sha);
+      if (await _recursesSubmodules(r) &&
+          await _recordsSubmodules(
+            r,
+            '${rewritten ? start.forkPoint : sha}..${start.head}',
+          )) {
+        return const GitFailure(
+          GitErrorKind.other,
+          'your own commits record new submodule commits, and with '
+          'submodule.recurse git does not rebase those. Pull with a merge.',
+        );
+      }
+      args = rewritten
           ? ['rebase', '--onto', sha, start.forkPoint!]
           : ['rebase', sha];
     } else {
-      final ff = strategy == PullStrategy.ffOnly
-          ? 'only'
-          : (await _config(r))['pull.ff']?.last;
       args = [
         'merge',
         '--no-overwrite-ignore',
-        ...switch (ff) {
-          'only' => const ['--ff-only'],
-          'false' => const ['--no-ff'],
-          'true' => const ['--ff'],
-          _ => const <String>[],
-        },
+        ?await _fastForward(r, start, strategy),
         if (start.head != null) ...['-m', await _mergeMessage(r, start, sha)],
         '--',
         sha,
       ];
     }
-    final result = await _git.capture(r.path, args);
-    if (result.exitCode == 0) return const GitSuccess([]);
+    final result = await _git.capture(r.path, args, auth: auth);
+    if (result.exitCode == 0) return const GitSuccess(null);
     final error = result.stderr as String;
     final output = '${result.stdout}$error';
     if ([
@@ -224,9 +229,72 @@ final class GitCliSyncWriter {
       'could not apply',
       'Resolve all conflicts',
     ].any(output.contains)) {
-      return GitSuccess(await _git.listUnmergedPaths(r));
+      return GitSuccess(PullStopped(await _git.listUnmergedPaths(r)));
     }
     throw GitProcessException(args, result.exitCode, error);
+  });
+
+  /// The option `git pull` gives its merge. A branch without commits can only
+  /// move forward, whatever the settings say.
+  Future<String?> _fastForward(
+    RepoLocation r,
+    PullStart start,
+    PullStrategy strategy,
+  ) async {
+    if (strategy == PullStrategy.ffOnly || start.head == null) {
+      return '--ff-only';
+    }
+    final setting = (await _config(r))['pull.ff']?.last;
+    if (setting == null) return null;
+    if (setting == 'only') return '--ff-only';
+    const read = ['config', '--type=bool', '--get', 'pull.ff'];
+    return (await _runner.run(r.path, read)).trim() == 'true'
+        ? '--ff'
+        : '--no-ff';
+  }
+
+  Future<bool> _recursesSubmodules(RepoLocation r) async {
+    const read = ['config', '--type=bool', '--get', 'submodule.recurse'];
+    final result = await _git.capture(r.path, read);
+    return (result.stdout as String).trim() == 'true';
+  }
+
+  /// Whether a commit in [range] moves a submodule.
+  Future<bool> _recordsSubmodules(RepoLocation r, String range) async {
+    final changes = await _runner.runWithStdin(r.path, [
+      'diff-tree',
+      '--stdin',
+      '-r',
+      '--root',
+      '--no-commit-id',
+      '--ignore-submodules=none',
+    ], await _runner.run(r.path, ['rev-list', range, '--']));
+    // Each line begins with the old and the new mode.
+    return RegExp(
+      '^:(160000|[0-7]+ 160000) ',
+      multiLine: true,
+    ).hasMatch(changes);
+  }
+
+  Future<GitResult<void>> updatePulledSubmodules(
+    RepoLocation r,
+    PullStart start,
+    PullStrategy strategy, {
+    AuthSpec? auth,
+  }) => _git.guard(() async {
+    // Git leaves them alone when it pulls into a branch without commits.
+    if (start.head == null || !await _recursesSubmodules(r)) {
+      return const GitSuccess(null);
+    }
+    final args = [
+      'submodule',
+      'update',
+      '--recursive',
+      if (strategy == PullStrategy.rebase) '--rebase' else '--checkout',
+    ];
+    final result = await _git.capture(r.path, args, auth: auth);
+    if (result.exitCode == 0) return const GitSuccess(null);
+    throw GitProcessException(args, result.exitCode, result.stderr as String);
   });
 
   /// Ignored files in the place of files [sha] adds. A merge writes what the
@@ -411,7 +479,7 @@ final class GitCliSyncWriter {
     );
   });
 
-  Future<GitResult<void>> checkForcePush(
+  Future<GitResult<UnknownCommits?>> checkForcePush(
     RepoLocation r,
     ForcePushTarget target,
   ) => _git.guard(() async {
@@ -430,33 +498,37 @@ final class GitCliSyncWriter {
     final expected = target.expected;
     if (expected == null) return const GitSuccess(null);
     // What `--force-if-includes` checks; git ignores that option when the
-    // expected commit is given.
+    // expected commit is given. The history of a branch goes away with it, so
+    // these commits can be the user's own.
     final had = await _runner.run(r.path, [
       'rev-list',
       '--walk-reflogs',
       '$_heads${target.branch}',
       '--',
     ]);
-    final missed = (await _runner.runWithStdin(
-      r.path,
-      [
-        'rev-list',
-        '--count',
-        '--ignore-missing',
-        '--stdin',
-      ],
-      [
-        expected,
-        '^${target.sha}',
-        for (final sha in const LineSplitter().convert(had).toSet()) '^$sha',
-      ].map((line) => '$line\n').join(),
-    )).trim();
-    if (missed == '0') return const GitSuccess(null);
-    return GitFailure(
-      GitErrorKind.nonFastForward,
-      '"${target.destination}" on "${target.remote}" has $missed commit(s) '
-      'that "${target.branch}" never had, and a force push would delete them. '
-      'Pull or merge them first. Nothing was pushed.',
+    final unknown = const LineSplitter().convert(
+      await _runner.runWithStdin(
+        r.path,
+        [
+          'rev-list',
+          '--format=%h %s',
+          '--ignore-missing',
+          '--stdin',
+        ],
+        [
+          expected,
+          '^${target.sha}',
+          for (final sha in const LineSplitter().convert(had).toSet()) '^$sha',
+        ].map((line) => '$line\n').join(),
+      ),
+    );
+    if (unknown.isEmpty) return const GitSuccess(null);
+    // A line with the full id comes before each formatted one.
+    return GitSuccess(
+      UnknownCommits(unknown.length ~/ 2, [
+        for (final (i, line) in unknown.take(10).indexed)
+          if (i.isOdd) line,
+      ]),
     );
   });
 
@@ -648,7 +720,8 @@ final class GitCliSyncWriter {
 
     Future<void> run() async {
       final args = await buildArgs();
-      final helper = CredentialHelper.setup(auth, url: url);
+      final host = _runner.hostEnvironment;
+      final helper = CredentialHelper.setup(auth, url: url, host: host);
       // The helper's `-c key=value` overrides must come before the subcommand.
       final effectiveArgs = [...helper.extraArgs, ...args];
       appLog.d(
@@ -691,7 +764,9 @@ final class GitCliSyncWriter {
         throw GitProcessException(
           effectiveArgs,
           exit,
-          explain?.call(stderr) ?? stderr,
+          CredentialHelper.explainPassphrase(auth, stderr, host: host) ??
+              explain?.call(stderr) ??
+              stderr,
         );
       }
       appLog.d('git[progress] exit=0');

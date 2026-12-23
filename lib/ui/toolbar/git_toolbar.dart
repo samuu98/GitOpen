@@ -186,6 +186,7 @@ class _GitToolbarState extends ConsumerState<GitToolbar> {
           case GitFailure(:final message):
             ref.read(actionFeedbackProvider).showActionFailure(message);
           case GitSuccess(value: final target):
+            final replaced = target.expected?.substring(0, 7);
             final confirmed = await ConfirmDialog.show(
               context,
               title: 'Force push?',
@@ -195,8 +196,11 @@ class _GitToolbarState extends ConsumerState<GitToolbar> {
                   '(${target.urls.map(redactSecrets).join(', ')}) with your '
                   'branch "${target.branch}" at '
                   '${target.sha.substring(0, 7)}.\n\n'
-                  'It is refused if the server branch has commits you never '
-                  'had.',
+                  '${replaced == null ? 'The commit it replaces is not known '
+                            'here, so nothing is pushed if the server already '
+                            'has this branch.' : 'The server branch was last '
+                            'seen at $replaced. If it has commits your branch '
+                            'does not know, you are asked again.'}',
               confirmLabel: 'Force push',
               dangerous: true,
             );
