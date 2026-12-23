@@ -514,6 +514,129 @@ void main() {
       );
       expect(await sha(dir, 'HEAD'), request.sha);
     });
+
+    test('when HEAD is on an alias in a reftable repository', () async {
+      await git(dir, ['symbolic-ref', 'refs/heads/alias', 'refs/heads/master']);
+      await git(dir, ['refs', 'migrate', '--ref-format=reftable']);
+      final linked = p.join(parent.path, 'side');
+      await git(dir, ['worktree', 'add', '-q', '--detach', linked]);
+      await git(linked, ['symbolic-ref', 'HEAD', 'refs/heads/alias']);
+      expect(
+        (await flow.inspector.inspect(repo, 'alias')).inUse,
+        allOf(startsWith('Checked out'), endsWith('side')),
+      );
+      final tip = await sha(dir, 'alias');
+      expect(
+        await write_.deleteBranchAt(repo, 'alias', tip),
+        isA<GitFailure<void>>(),
+      );
+      await git(linked, ['checkout', '-q', '--detach']);
+      await git(dir, ['symbolic-ref', 'HEAD', 'refs/heads/alias']);
+      expect(
+        (await flow.inspector.inspect(repo, 'alias')).inUse,
+        'Checked out in the main worktree',
+      );
+    });
+
+    for (final (operation, reason) in [
+      ('rebase --merge', 'Being rebased'),
+      ('rebase --apply', 'Being rebased'),
+      ('bisect', 'Being bisected'),
+      ('an alias', 'Checked out'),
+      ('a checkout', 'Checked out'),
+    ]) {
+      test(
+        'during $operation under a name in another case',
+        () async {
+          await branch('busy', commits: 3);
+          final base = await commit(dir, {'busy-0.txt': 'other\n'});
+          if (operation == 'an alias') {
+            await git(dir, ['branch', '-m', 'busy', 'other']);
+            await git(dir, [
+              'symbolic-ref',
+              'refs/heads/busy',
+              'refs/heads/other',
+            ]);
+          }
+          await git(dir, ['symbolic-ref', 'HEAD', 'refs/heads/Busy']);
+          await git(dir, ['reset', '-q', '--hard']);
+          if (operation == 'bisect') {
+            await git(dir, ['bisect', 'start', 'Busy', 'Busy~3']);
+          } else if (operation.startsWith('rebase')) {
+            await expectLater(
+              git(dir, [...operation.split(' '), base]),
+              throwsStateError,
+            );
+          }
+          final request = await requestFor(
+            flow,
+            repo,
+            'busy',
+            forceBranch: true,
+          );
+          final results = await flow.deleteMany(repo, [request]);
+          expect(results.single.error, startsWith(reason));
+          expect(
+            await write_.deleteBranchAt(repo, 'busy', request.sha!),
+            isA<GitFailure<void>>(),
+          );
+          expect(await sha(dir, 'busy'), request.sha);
+        },
+        skip: ignoresCase() ? false : 'the file system tells case apart',
+      );
+    }
+
+    for (final linked in [false, true]) {
+      final place = linked ? 'a linked' : 'the main';
+      test('when $place worktree takes it during the question', () async {
+        final path = await worktree('side');
+        await git(path, ['init', '-q', 'nested']);
+        await git(dir, ['branch', 'plain']);
+        final requests = [
+          await requestFor(
+            flow,
+            repo,
+            'side',
+            removeWorktree: true,
+            forceWorktree: true,
+            forceBranch: true,
+          ),
+          await requestFor(flow, repo, 'plain'),
+        ];
+        final taken = linked ? p.join(parent.path, 'taken') : dir;
+        final results = await flow.deleteMany(
+          repo,
+          requests,
+          confirmUncovered: (files) async {
+            await git(
+              dir,
+              linked
+                  ? ['worktree', 'add', '-q', taken, 'plain']
+                  : ['checkout', '-q', 'plain'],
+            );
+            return true;
+          },
+        );
+        expect(results.first.error, isNull);
+        expect(results.last.error, startsWith('Checked out in the '));
+        expect(await sha(taken, 'HEAD'), requests.last.sha);
+      });
+    }
+
+    test('unless it goes with its missing worktree', () async {
+      final path = await worktree('gone');
+      Directory(path).deleteSync(recursive: true);
+      final request = await requestFor(
+        flow,
+        repo,
+        'gone',
+        removeWorktree: true,
+        forceBranch: true,
+      );
+      final results = await flow.deleteMany(repo, [request]);
+      expect(results.single.error, isNull);
+      expect(await git(dir, ['branch', '--list', 'gone']), isEmpty);
+    });
   });
 
   group('an alias of a branch', () {

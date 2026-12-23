@@ -61,6 +61,9 @@ final class WorktreeRestorer {
   /// Files outside [files] that stand where one of them must be written.
   List<String> blockers(String dir, Map<String, String> files) {
     final result = <String>{};
+    final folded = {for (final path in files.keys) path.toLowerCase(): path};
+    bool isEmpty(String path) =>
+        _isEmpty(files[path] ?? files[otherCase(dir, path, folded)] ?? '');
     for (final MapEntry(key: path, value: state) in files.entries) {
       if (!_holdsFile(state)) continue;
       for (
@@ -71,7 +74,7 @@ final class WorktreeRestorer {
         final type = _type(dir, parent);
         if ((type == FileSystemEntityType.file ||
                 type == FileSystemEntityType.link) &&
-            !_isEmpty(files[parent] ?? '')) {
+            !isEmpty(parent)) {
           result.add(parent);
         }
       }
@@ -83,7 +86,7 @@ final class WorktreeRestorer {
         final inside = p.posix.joinAll(
           p.split(p.relative(entity.path, from: dir)),
         );
-        if (!_isEmpty(files[inside] ?? '')) result.add(inside);
+        if (!isEmpty(inside)) result.add(inside);
       }
     }
     return result.toList()..sort();
