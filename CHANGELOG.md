@@ -5,6 +5,45 @@ All notable changes to GitOpen are documented here. The format is based on
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each release maps to a
 `v*` Git tag — the same tags the in-app updater checks.
 
+## [1.15.0] — 2026-12-23
+
+### Added
+- **Restore points.** Before discarding changes, a hard reset, a rebase,
+  applying, popping or dropping a stash, or deleting branches and worktrees,
+  GitOpen saves what the action can lose and keeps it for 30 days. Open them
+  from the branch menu, **Restore points…**. Ignored files and the contents of
+  submodules are not covered; files too large to save are named first.
+- **Force push shows what it replaces**: the branch, the server and the commit.
+  It is refused when the server has commits your branch never had.
+- **A lock left by a stopped command** is named and can be removed.
+
+### Changed
+- **Saved accounts reach only their own server.** Git asks for them through a
+  credential helper tied to the address, Git LFS and push URLs included.
+  Accounts are not sent over plain HTTP, except to this computer.
+- **Accounts on Linux are kept in the desktop keyring.**
+- **Pull fetches first, then integrates exactly the commits it fetched**, so
+  cancelling never leaves a half-done merge.
+- **Changes made by other programs** show up without returning to the window.
+- **Updates install only when their size and SHA-256 match** what GitHub
+  publishes, and the download goes on when Settings is closed.
+
+### Fixed
+- **Staging, unstaging or discarding part of a file** lands exactly on the
+  lines you ticked, or is refused when the file has changed since.
+- **A file such as `[id].tsx`** no longer affects `i.tsx`, and long selections
+  no longer fail on Windows.
+- **Rebase, reword, edit, undo and reset** refuse to run when the history is no
+  longer the one on screen, and none of your git settings can add, drop or
+  move a commit. Messages typed for a rebase survive conflicts and restarts.
+- **Discarding before a branch switch** covers staged and new files, and brings
+  them back when the switch fails.
+- **Checking out a pull request** never overwrites commits on its local branch.
+- **Passwords and tokens** no longer appear in logs, activity or messages.
+- **SHA-256 repositories open**, and text that is not UTF-8 no longer breaks
+  the graph, diffs and blame.
+- Folders with special characters in their name open safely in the terminal.
+
 ## [1.14.1] — 2026-09-25
 
 ### Fixed
