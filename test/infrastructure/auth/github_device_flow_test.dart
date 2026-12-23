@@ -17,6 +17,28 @@ DeviceCodeResponse _resp({
       interval: Duration.zero,
     );
 
+/// Answers the headers of every request and then nothing, until aborted.
+class _StallingClient extends http.BaseClient {
+  int requests = 0;
+  final started = Completer<void>();
+  final aborted = Completer<void>();
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    requests++;
+    if (!started.isCompleted) started.complete();
+    final body = StreamController<List<int>>();
+    unawaited(
+      (request as http.Abortable).abortTrigger!.then((_) {
+        body.addError(http.RequestAbortedException(request.url));
+        unawaited(body.close());
+        if (!aborted.isCompleted) aborted.complete();
+      }),
+    );
+    return http.StreamedResponse(body.stream, 200);
+  }
+}
+
 void main() {
   group('GitHubDeviceFlow.requestDeviceCode', () {
     test('requests repo, read:org and user:email scopes', () async {
@@ -100,6 +122,66 @@ void main() {
         flow.pollForToken(_resp(expiresIn: const Duration(milliseconds: 150))),
         throwsA(isA<TimeoutException>()),
       );
+    });
+  });
+
+  group('deadline and cancellation', () {
+    test('an answer that stalls after its headers times out', () async {
+      final client = _StallingClient();
+      final flow = GitHubDeviceFlow(
+        clientId: 'cid',
+        client: client,
+        requestTimeout: const Duration(milliseconds: 50),
+      );
+      await expectLater(
+        flow.requestDeviceCode(),
+        throwsA(isA<TimeoutException>()),
+      );
+      await client.aborted.future;
+    });
+
+    test('a hung poll ends when the code expires', () async {
+      final client = _StallingClient();
+      final flow = GitHubDeviceFlow(clientId: 'cid', client: client);
+      final clock = Stopwatch()..start();
+      await expectLater(
+        flow.pollForToken(_resp()),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(clock.elapsed, lessThan(const Duration(seconds: 5)));
+      expect(client.requests, 1);
+    });
+
+    test('no request is sent after the code expired', () async {
+      final client = _StallingClient();
+      final flow = GitHubDeviceFlow(clientId: 'cid', client: client);
+      await expectLater(
+        flow.pollForToken(
+          const DeviceCodeResponse(
+            deviceCode: 'dev-1',
+            userCode: 'c',
+            verificationUri: 'u',
+            expiresIn: Duration(milliseconds: 20),
+            interval: Duration(milliseconds: 40),
+          ),
+        ),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(client.requests, 0);
+    });
+
+    test('cancel stops the request in flight and the poll', () async {
+      final client = _StallingClient();
+      final flow = GitHubDeviceFlow(clientId: 'cid', client: client);
+      final poll = flow.pollForToken(
+        _resp(expiresIn: const Duration(hours: 1)),
+      );
+      final ended = expectLater(poll, throwsStateError);
+      await client.started.future;
+      flow.cancel();
+      await client.aborted.future;
+      await ended;
+      expect(client.requests, 1);
     });
   });
 }

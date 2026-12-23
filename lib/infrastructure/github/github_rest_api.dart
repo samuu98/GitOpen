@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io' show SocketException;
 
@@ -14,11 +15,19 @@ final class GitHubRestApi implements GitHubApi {
     http.Client? client,
     this.baseUrl = 'https://api.github.com',
     this.requestTimeout = const Duration(seconds: 30),
+    this.logTimeout = const Duration(minutes: 2),
+    this.maxLogBytes = 1024 * 1024,
   }) : _client = client ?? http.Client();
 
   final http.Client _client;
   final String baseUrl;
   final Duration requestTimeout;
+
+  /// The most a job log may take, up to its last byte.
+  final Duration logTimeout;
+
+  /// How much of the end of a job log is kept.
+  final int maxLogBytes;
 
   @override
   Future<List<PullRequestInfo>> listPullRequests(
@@ -108,52 +117,15 @@ final class GitHubRestApi implements GitHubApi {
     RepoSlug slug,
     int jobId, {
     required String token,
+    Future<void>? cancelled,
   }) async {
     final uri = Uri.parse(
       '$baseUrl${_repoPath(slug)}/actions/jobs/$jobId/logs',
     );
+    final stop = Completer<void>();
+    final abort = Future.any([stop.future, ?cancelled]);
     try {
-      // GitHub answers 302 to a signed blob URL that rejects the auth header,
-      // so don't auto-follow: read the redirect, then fetch it unauthenticated.
-      final request = http.Request('GET', uri)
-        ..followRedirects = false
-        ..headers.addAll({
-          'Accept': 'application/vnd.github+json',
-          'Authorization': 'Bearer $token',
-          'X-GitHub-Api-Version': '2022-11-28',
-        });
-      final response = await http.Response.fromStream(
-        await _client.send(request).timeout(requestTimeout),
-      );
-      if (response.statusCode == 302 || response.statusCode == 307) {
-        final location = response.headers['location'];
-        if (location == null || location.isEmpty) {
-          throw const GitHubApiException(
-            GitHubApiErrorKind.notFound,
-            'GitHub did not return a log location.',
-          );
-        }
-        final log = await _client
-            .get(Uri.parse(location))
-            .timeout(
-              requestTimeout,
-            );
-        if (log.statusCode >= 200 && log.statusCode < 300) return log.body;
-        throw GitHubApiException(
-          GitHubApiErrorKind.notFound,
-          'Could not download the job log (${log.statusCode}).',
-        );
-      }
-      // Some setups (and the test client) return the log inline with a 200.
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        return response.body;
-      }
-      // Any other status: reuse the shared error mapping (always throws).
-      _decodeResponse(response);
-      throw const GitHubApiException(
-        GitHubApiErrorKind.network,
-        'Unexpected response fetching the job log.',
-      );
+      return await _downloadLog(uri, token, abort).timeout(logTimeout);
     } on http.ClientException catch (e) {
       throw GitHubApiException(GitHubApiErrorKind.network, e.message);
     } on SocketException catch (e) {
@@ -163,7 +135,88 @@ final class GitHubRestApi implements GitHubApi {
         GitHubApiErrorKind.network,
         'GitHub did not respond in time. Try again.',
       );
+    } finally {
+      stop.complete();
     }
+  }
+
+  Future<String> _downloadLog(
+    Uri uri,
+    String token,
+    Future<void> abort,
+  ) async {
+    // GitHub answers 302 to a signed blob URL that rejects the auth header,
+    // so don't auto-follow: read the redirect, then fetch it unauthenticated.
+    final request = http.AbortableRequest('GET', uri, abortTrigger: abort)
+      ..followRedirects = false
+      ..headers.addAll({
+        'Accept': 'application/vnd.github+json',
+        'Authorization': 'Bearer $token',
+        'X-GitHub-Api-Version': '2022-11-28',
+      });
+    final first = await _client.send(request).timeout(requestTimeout);
+    if (first.statusCode == 302 || first.statusCode == 307) {
+      final location = first.headers['location'];
+      if (location == null || location.isEmpty) {
+        throw const GitHubApiException(
+          GitHubApiErrorKind.notFound,
+          'GitHub did not return a log location.',
+        );
+      }
+      final log = await _client
+          .send(
+            http.AbortableRequest(
+              'GET',
+              Uri.parse(location),
+              abortTrigger: abort,
+            ),
+          )
+          .timeout(requestTimeout);
+      if (log.statusCode >= 200 && log.statusCode < 300) {
+        return _readLogEnd(log);
+      }
+      throw GitHubApiException(
+        GitHubApiErrorKind.notFound,
+        'Could not download the job log (${log.statusCode}).',
+      );
+    }
+    // Some setups (and the test client) return the log inline with a 200.
+    if (first.statusCode >= 200 && first.statusCode < 300) {
+      return _readLogEnd(first);
+    }
+    // Any other status: reuse the shared error mapping (always throws).
+    _decodeResponse(await http.Response.fromStream(first));
+    throw const GitHubApiException(
+      GitHubApiErrorKind.network,
+      'Unexpected response fetching the job log.',
+    );
+  }
+
+  /// Reads the whole log but holds only its last [maxLogBytes], where the
+  /// failure usually is.
+  Future<String> _readLogEnd(http.StreamedResponse log) async {
+    final kept = Queue<List<int>>();
+    var held = 0;
+    var total = 0;
+    await for (final chunk in log.stream.timeout(requestTimeout)) {
+      kept.add(chunk);
+      held += chunk.length;
+      total += chunk.length;
+      while (held - kept.first.length >= maxLogBytes) {
+        held -= kept.removeFirst().length;
+      }
+    }
+    final bytes = [for (final chunk in kept) ...chunk];
+    if (total <= maxLogBytes) return utf8.decode(bytes, allowMalformed: true);
+    final end = utf8.decode(
+      bytes.sublist(bytes.length - maxLogBytes),
+      allowMalformed: true,
+    );
+    String size(int length) =>
+        '${(length / (1024 * 1024)).toStringAsFixed(1)} MB';
+    return '[This log is ${size(total)}: only the last ${size(maxLogBytes)} '
+        'are shown. The full log is on GitHub.]\n'
+        '${end.substring(end.indexOf('\n') + 1)}';
   }
 
   @override

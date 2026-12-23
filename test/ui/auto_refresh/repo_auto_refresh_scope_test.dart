@@ -208,6 +208,57 @@ void main() {
     await watcher.controller.close();
   });
 
+  testWidgets('a change in B while an action refreshes A is not lost', (
+    tester,
+  ) async {
+    final watcher = _FakeWatcher();
+    final read = _CountingRead();
+    final repoA = RepoLocation(RepoId.newId(), 'a', 'a');
+    final repoB = RepoLocation(RepoId.newId(), 'b', 'b');
+    await pump(tester, watcher, read, repoA);
+    final gate = Completer<void>();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(RepoAutoRefreshScope)),
+    );
+    final run = container.read(actionRunnerProvider).runAndRefresh<void>(
+      key: 'fetch',
+      repo: repoA,
+      scopes: const {RefreshScope.status},
+      action: () => gate.future,
+    );
+    await tester.pump();
+    // Events of A wait for the action, then the user opens B.
+    watcher.controller.add(RepoChange.mergeState);
+    await tester.pump(const Duration(milliseconds: 500));
+    await pump(tester, watcher, read, repoB);
+    final statusBase = read.statusCalls;
+
+    watcher.controller.add(RepoChange.mergeState);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(read.statusCalls, statusBase + 1, reason: 'B does not wait for A');
+
+    gate.complete();
+    await run;
+    await tester.pumpAndSettle();
+    await watcher.controller.close();
+  });
+
+  testWidgets('a steady stream of events still refreshes', (tester) async {
+    final watcher = _FakeWatcher();
+    final read = _CountingRead();
+    final repo = RepoLocation(RepoId.newId(), 'unused', 't');
+    await pump(tester, watcher, read, repo);
+    final statusBase = read.statusCalls;
+    for (var i = 0; i < 25; i++) {
+      watcher.controller.add(RepoChange.staged);
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(read.statusCalls, statusBase + 1);
+    await tester.pumpAndSettle(const Duration(milliseconds: 500));
+    await watcher.controller.close();
+  });
+
   testWidgets('autoRefresh off → subscription settles to none', (tester) async {
     final watcher = _FakeWatcher();
     final repo = RepoLocation(RepoId.newId(), 'unused', 't');

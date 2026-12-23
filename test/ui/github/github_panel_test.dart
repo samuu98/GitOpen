@@ -16,6 +16,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/common/app_animated_row.dart';
 import 'package:gitopen/ui/github/github_panel.dart';
+import 'package:gitopen/ui/github/workflow_run_detail_view.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 import '../../_helpers/operations.dart';
@@ -49,6 +50,7 @@ final class _FakeApi implements GitHubApi {
   int? rerunFailedRunId;
   int? cancelRunId;
   int? loggedJobId;
+  bool logCancelled = false;
   Completer<void>? detailGate;
   int detailCalls = 0;
   int updateCalls = 0;
@@ -135,8 +137,10 @@ final class _FakeApi implements GitHubApi {
     RepoSlug slug,
     int jobId, {
     required String token,
+    Future<void>? cancelled,
   }) async {
     loggedJobId = jobId;
+    unawaited(cancelled?.then((_) => logCancelled = true));
     return jobLog;
   }
 
@@ -476,6 +480,11 @@ void main() {
 
     expect(api.loggedJobId, 5);
     expect(find.textContaining('compiling sources...'), findsOneWidget);
+
+    expect(api.logCancelled, isFalse);
+    Navigator.of(tester.element(find.byType(WorkflowLogDialog))).pop();
+    await tester.pumpAndSettle();
+    expect(api.logCancelled, isTrue, reason: 'closing stops the download');
   });
 
   testWidgets('selecting a PR shows detail and changed files', (tester) async {

@@ -41,7 +41,11 @@ class _RepoAutoRefreshScopeState extends ConsumerState<RepoAutoRefreshScope> {
   /// of events joins it once instead of queueing one wait each.
   bool _joining = false;
   late final Debouncer _debouncer =
-      Debouncer(const Duration(milliseconds: 400), _flushWatcher);
+      Debouncer(
+        const Duration(milliseconds: 400),
+        _flushWatcher,
+        maxWait: const Duration(seconds: 2),
+      );
   late final AppLifecycleListener _lifecycle;
 
   /// Last HEAD seen via [repoStatusProvider]; lets a focus refresh detect a
@@ -60,6 +64,7 @@ class _RepoAutoRefreshScopeState extends ConsumerState<RepoAutoRefreshScope> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.repo.id != widget.repo.id) {
       _unsubscribe();
+      _pending.clear();
       _lastHeadSha = null;
     }
   }
@@ -97,7 +102,7 @@ class _RepoAutoRefreshScopeState extends ConsumerState<RepoAutoRefreshScope> {
   /// refresh and then only cover what it did not.
   void _flushWatcher() {
     if (!mounted || _pending.isEmpty) return;
-    final active = ref.read(actionRunnerProvider).activeRefresh;
+    final active = ref.read(actionRunnerProvider).activeRefresh(widget.repo);
     if (active != null) {
       unawaited(_joinActionRefresh(active));
       return;
@@ -112,9 +117,12 @@ class _RepoAutoRefreshScopeState extends ConsumerState<RepoAutoRefreshScope> {
   ) async {
     if (_joining) return;
     _joining = true;
+    final repo = widget.repo.id;
     await active.done;
     _joining = false;
     if (!mounted || _pending.isEmpty) return;
+    // The user opened another repository meanwhile: nothing covers its events.
+    if (widget.repo.id != repo) return _flushWatcher();
     final kinds = Set<RepoChange>.of(_pending);
     _pending.clear();
     final remaining = scopesForChange(kinds).difference(active.covered);
@@ -157,7 +165,9 @@ class _RepoAutoRefreshScopeState extends ConsumerState<RepoAutoRefreshScope> {
         ..invalidate(commitGraphDataProvider(repo));
     }
     if (scopes.contains(RepoRefreshScope.state)) {
-      ref.invalidate(repoStateProvider(repo));
+      ref
+        ..invalidate(repoStateProvider(repo))
+        ..invalidate(bisectStateProvider(repo));
     }
   }
 

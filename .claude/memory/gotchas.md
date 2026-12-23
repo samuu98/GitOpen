@@ -52,6 +52,7 @@ Durable landmines. Read before editing or shipping.
   escape literal `{` as `{{` (Inno treats `{` as a constant).
 - Repo persistence across restarts/updates already exists (`main.dart`
   `_rehydrate()` + `WorkspacePersistence`); don't rebuild it.
-- The `.git` watcher must ignore `index` and `*.lock`, and `git status` runs with
-  `--no-optional-locks` — otherwise status rewrites `.git/index`, the watcher
-  fires, and auto-refresh loops on busy repos.
+- The `.git` watcher ignores `*.lock` and reports `index` and the other files
+  only when their content differs, and `git status` runs with
+  `--no-optional-locks` — otherwise a rewritten `.git/index` fires the watcher
+  and auto-refresh loops on busy repos.

@@ -11,7 +11,13 @@ abstract interface class ProcessRunner {
   /// Returns whether [command] resolves on PATH (`where` / `which`).
   Future<ProcessProbeResult> probe(String command);
 
-  /// Starts [executable] with [args] detached. Returns true on successful
-  /// spawn, false if the executable could not be started.
-  Future<bool> startDetached(String executable, List<String> args);
+  /// Starts [executable] with [args], in [workingDirectory] when given, without
+  /// waiting for it to finish. [console] asks for a console window of its own.
+  /// Returns false when it could not be started or failed straight away.
+  Future<bool> startDetached(
+    String executable,
+    List<String> args, {
+    String? workingDirectory,
+    bool console = false,
+  });
 }
