@@ -24,7 +24,8 @@ All notable changes to GitOpen are documented here. The format is based on
 - **Accounts on Linux are kept in the desktop keyring.**
 - **Pull fetches first, then integrates exactly the commits it fetched**, so
   cancelling never leaves a half-done merge.
-- **Changes made by other programs** show up without returning to the window.
+- **Commits, branches, tags and staging done in a terminal** or in another Git
+  program show up without returning to the window.
 - **Updates install only when their size and SHA-256 match** what GitHub
   publishes, and the download goes on when Settings is closed.
 
