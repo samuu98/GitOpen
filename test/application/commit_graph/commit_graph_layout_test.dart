@@ -52,60 +52,61 @@ void main() {
     });
 
     test('merge-in branch gets a distinct colour from trunk', () {
-      // m = merge(p1, f1); p1 -> b; f1 -> b; b root.
-      // m and p1 share the trunk colour; f1 must be a different colour.
+      // e = merge(d1, f1); d1 -> b; f1 -> b; b root.
+      // e and d1 share the trunk colour; f1 must be a different colour.
       final commits = [
-        mk('m', ['p1', 'f1']),
-        mk('p1', ['b']),
+        mk('e', ['d1', 'f1']),
+        mk('d1', ['b']),
         mk('f1', ['b']),
         mk('b'),
       ];
       final nodes = const DefaultCommitGraphLayout().compute(commits);
       final byName = {for (final n in nodes) n.commit.sha.value.trim(): n};
-      final m = byName.entries.firstWhere((e) => e.key.endsWith('m')).value;
-      final p1 = byName.entries.firstWhere((e) => e.key.endsWith('p1')).value;
+      final tip = byName.entries.firstWhere((e) => e.key.endsWith('e')).value;
+      final d1 = byName.entries.firstWhere((e) => e.key.endsWith('d1')).value;
       final f1 = byName.entries.firstWhere((e) => e.key.endsWith('f1')).value;
-      expect(m.color, p1.color, reason: 'trunk colour must persist into p1');
-      expect(f1.color, isNot(m.color),
+      expect(tip.color, d1.color, reason: 'trunk colour must persist into d1');
+      expect(f1.color, isNot(tip.color),
           reason: 'merged-in branch must have its own colour');
     });
 
     test('lane reused for unrelated branch gets a fresh colour', () {
       // First strand: c -> b -> a (ends).
-      // Then unrelated tip x with parent y appears: x sits on lane 0
+      // Then unrelated tip e with parent d appears: e sits on lane 0
       // (since lane 0 was freed by `a`), but its colour must differ.
       final commits = [
         mk('c', ['b']),
         mk('b', ['a']),
         mk('a'),
-        mk('x', ['y']),
-        mk('y'),
+        mk('e', ['d']),
+        mk('d'),
       ];
       final nodes = const DefaultCommitGraphLayout().compute(commits);
       final c = nodes.firstWhere((n) => n.commit.sha.value.endsWith('c'));
-      final x = nodes.firstWhere((n) => n.commit.sha.value.endsWith('x'));
-      expect(x.lane, 0, reason: 'lane 0 should be reused after `a` frees it');
-      expect(x.color, isNot(c.color),
+      final other = nodes.firstWhere((n) => n.commit.sha.value.endsWith('e'));
+      expect(other.lane, 0,
+          reason: 'lane 0 should be reused after `a` frees it');
+      expect(other.color, isNot(c.color),
           reason: 'fresh strand must receive a fresh colour');
     });
 
     test('merge-back to fork point preserves trunk pass-through', () {
-      // m = merge(p1, f1); p1 -> b; f1 -> b; b -> root.
+      // e = merge(d1, f1); d1 -> b; f1 -> b; b -> root.
       // At f1's row, the trunk (waiting for b on lane 0) must keep its
       // colour as a vertical pass-through, and f1's edge down to lane 0
       // must use f1's strand colour.
       final commits = [
-        mk('m', ['p1', 'f1']),
-        mk('p1', ['b']),
+        mk('e', ['d1', 'f1']),
+        mk('d1', ['b']),
         mk('f1', ['b']),
         mk('b'),
       ];
       final nodes = const DefaultCommitGraphLayout().compute(commits);
       final f1 = nodes.firstWhere((n) => n.commit.sha.value.endsWith('f1'));
-      final m = nodes.firstWhere((n) => n.commit.sha.value.endsWith('m'));
+      final tip = nodes.firstWhere((n) => n.commit.sha.value.endsWith('e'));
       // Trunk pass-through: a vertical (0,0) segment with the trunk colour.
       final trunkPass = f1.bottomSegments.where(
-          (s) => s.fromLane == 0 && s.toLane == 0 && s.color == m.color);
+          (s) => s.fromLane == 0 && s.toLane == 0 && s.color == tip.color);
       expect(trunkPass, isNotEmpty,
           reason: 'trunk must keep its colour passing through f1');
       // f1's edge curves from its own lane down to lane 0 in f1's colour.
