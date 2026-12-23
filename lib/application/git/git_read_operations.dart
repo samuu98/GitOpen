@@ -226,6 +226,14 @@ abstract interface class GitReadOperations {
     InProgressOp op,
   );
 
+  /// What our or their side has at the conflicted [path], as committed, or
+  /// null when it cannot be read.
+  Future<Uint8List?> readConflictSide(
+    RepoLocation repo,
+    String path, {
+    required bool ours,
+  });
+
   /// Characters git puts in the conflict markers of [path].
   Future<int> conflictMarkerSize(RepoLocation repo, String path);
 

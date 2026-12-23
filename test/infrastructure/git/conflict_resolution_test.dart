@@ -651,6 +651,155 @@ void main() {
     });
   });
 
+  group('the next stop', () {
+    /// Starts [op] over three commits: the first is clean, the other two
+    /// conflict. Ends at the second one.
+    Future<ActionResult?> start(InProgressOp op) async {
+      if (op == InProgressOp.revert) {
+        final third = await commit(dir, {'a.txt': 'B\n'}, 'three');
+        final second = await commit(dir, {'a.txt': 'C\n'}, 'two');
+        final first = await commit(dir, {'one.txt': '1\n'}, 'one');
+        await commit(dir, {'a.txt': 'A\n'}, 'ours');
+        await stops(['revert', '--no-edit', first, second, third]);
+        return null;
+      }
+      await git(dir, ['switch', '-q', '-c', 'topic']);
+      final commits = [
+        await commit(dir, {'one.txt': '1\n'}, 'one'),
+        await commit(dir, {'a.txt': 'B\n'}, 'two'),
+        await commit(dir, {'a.txt': 'C\n'}, 'three'),
+      ];
+      await git(dir, ['switch', '-q', 'main']);
+      await commit(dir, {'a.txt': 'A\n'}, 'ours');
+      if (op == InProgressOp.rebase) {
+        await git(dir, ['switch', '-q', 'topic']);
+        return app.rebase(repo, 'main', await historyOf(repo));
+      }
+      await stops(['cherry-pick', ...commits]);
+      return null;
+    }
+
+    Future<ActionResult> run(OperationStep step) async =>
+        app.operationStep(repo, (await stopped())!, step);
+
+    void hook(String script) {
+      write(dir, '.git/hooks/prepare-commit-msg', '#!/bin/sh\n$script\n');
+      if (!Platform.isWindows) {
+        Process.runSync('chmod', [
+          '+x',
+          p.join(dir, '.git/hooks/prepare-commit-msg'),
+        ]);
+      }
+    }
+
+    for (final (op, label) in [
+      (InProgressOp.rebase, 'Rebase'),
+      (InProgressOp.cherryPick, 'Cherry-pick'),
+      (InProgressOp.revert, 'Revert'),
+    ]) {
+      for (final step in [
+        OperationStep.resume,
+        OperationStep.skip,
+        OperationStep.commitEmpty,
+      ]) {
+        test('${op.name}, ${step.name}: is a conflict', () async {
+          await start(op);
+          final before = (await stopped())!;
+          expect(before.subject, 'two');
+          if (step == OperationStep.resume) await resolve('R\n');
+          if (step == OperationStep.commitEmpty) await resolve('A\n');
+          final result = await run(step);
+          expect(
+            result.outcome,
+            ActionOutcome.conflict,
+            reason: result.message,
+          );
+          expect(
+            result.message,
+            startsWith('$label conflict in 1 file(s). Resolve'),
+          );
+          expect((await stopped())!.subject, 'three');
+          expect((await conflicts()).single.path, 'a.txt');
+
+          await resolve('end\n');
+          succeeded(await run(OperationStep.resume));
+          expect(await stopped(), isNull);
+        });
+      }
+
+      test('${op.name}: the same stop is a failure', () async {
+        await start(op);
+        final before = await stopped();
+        Future<void> refused(OperationStep step, String message) async {
+          final result = await run(step);
+          expect(result.outcome, ActionOutcome.failed, reason: result.message);
+          expect(result.message, startsWith(message));
+          expect((await stopped())!.commit, before!.commit);
+        }
+
+        final resume = 'Continue ${label.toLowerCase()} failed: ';
+        // The file is still in conflict.
+        await refused(OperationStep.resume, resume);
+        hook('echo "no way" >&2; exit 1');
+        await resolve('R\n');
+        await refused(OperationStep.resume, '${resume}no way');
+        await resolve('A\n');
+        await refused(
+          OperationStep.commitEmpty,
+          'Commit it empty failed: no way',
+        );
+        hook('exit 0');
+        await resolve('R\n');
+        expect(
+          (await run(OperationStep.resume)).outcome,
+          ActionOutcome.conflict,
+        );
+      });
+
+      test('${op.name}: with every file resolved by Git', () async {
+        await git(dir, ['config', 'rerere.enabled', 'true']);
+        await git(dir, ['config', 'rerere.autoUpdate', 'true']);
+        await start(op);
+        final tip = op == InProgressOp.rebase
+            ? 'topic'
+            : (await stopped())!.start!.value;
+        final from = await sha(dir, tip);
+        for (final content in ['R\n', 'end\n']) {
+          await resolve(content);
+          await run(OperationStep.resume);
+        }
+        expect(await stopped(), isNull);
+
+        // The same again, with both resolutions on record.
+        final commits = switch (op) {
+          InProgressOp.revert => ['HEAD~1', 'HEAD~2', 'HEAD~3'],
+          _ => ['topic~2', 'topic~1', 'topic'],
+        };
+        await git(dir, ['reset', '-q', '--hard', from]);
+        if (op == InProgressOp.rebase) {
+          await app.rebase(repo, 'main', await historyOf(repo));
+        } else {
+          await stops([
+            if (op == InProgressOp.revert) ...[
+              'revert',
+              '--no-edit',
+            ] else
+              'cherry-pick',
+            ...commits,
+          ]);
+        }
+        expect((await stopped())!.subject, 'two');
+        expect(await conflicts(), isEmpty);
+        final result = await run(OperationStep.resume);
+        expect(result.outcome, ActionOutcome.conflict, reason: result.message);
+        expect(result.message, contains('already resolved'));
+        expect((await stopped())!.subject, 'three');
+        succeeded(await run(OperationStep.resume));
+        expect(read(dir, 'a.txt'), 'end\n');
+      });
+    }
+  });
+
   group('conflicts without an operation', () {
     Future<void> expectPanel({String? ours, String? theirs}) async {
       expect(await stopped(), isNull);

@@ -43,6 +43,14 @@ class _FakeRead implements GitReadOperations {
     return bytes;
   }
 
+  /// As when the stages of the index cannot be read.
+  @override
+  Future<Uint8List?> readConflictSide(
+    RepoLocation repo,
+    String path, {
+    required bool ours,
+  }) async => null;
+
   @override
   Future<int> conflictMarkerSize(RepoLocation repo, String path) async =>
       markerSize;

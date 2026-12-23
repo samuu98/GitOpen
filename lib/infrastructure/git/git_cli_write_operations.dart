@@ -364,13 +364,13 @@ final class GitCliWriteOperations implements GitWriteOperations {
   }) => _sequencer.rebaseAbort(r, onEnded);
 
   @override
-  Future<GitResult<CommitSha>> rebaseContinue(
+  Future<GitResult<List<String>?>> rebaseContinue(
     RepoLocation r, {
     OnRebaseEnded? onEnded,
   }) => _sequencer.rebaseContinue(r, onEnded);
 
   @override
-  Future<GitResult<void>> rebaseSkip(
+  Future<GitResult<List<String>?>> rebaseSkip(
     RepoLocation r, {
     OnRebaseEnded? onEnded,
   }) => _sequencer.rebaseSkip(r, onEnded);
@@ -405,11 +405,11 @@ final class GitCliWriteOperations implements GitWriteOperations {
       _sequencer.cherryPickAbort(r);
 
   @override
-  Future<GitResult<CommitSha>> cherryPickContinue(RepoLocation r) =>
+  Future<GitResult<List<String>?>> cherryPickContinue(RepoLocation r) =>
       _sequencer.cherryPickContinue(r);
 
   @override
-  Future<GitResult<void>> cherryPickSkip(RepoLocation r) =>
+  Future<GitResult<List<String>?>> cherryPickSkip(RepoLocation r) =>
       _sequencer.cherryPickSkip(r);
 
   @override
@@ -421,15 +421,15 @@ final class GitCliWriteOperations implements GitWriteOperations {
       _sequencer.revertAbort(r);
 
   @override
-  Future<GitResult<CommitSha>> revertContinue(RepoLocation r) =>
+  Future<GitResult<List<String>?>> revertContinue(RepoLocation r) =>
       _sequencer.revertContinue(r);
 
   @override
-  Future<GitResult<void>> revertSkip(RepoLocation r) =>
+  Future<GitResult<List<String>?>> revertSkip(RepoLocation r) =>
       _sequencer.revertSkip(r);
 
   @override
-  Future<GitResult<void>> commitEmpty(
+  Future<GitResult<List<String>?>> commitEmpty(
     RepoLocation r, {
     OnRebaseEnded? onEnded,
   }) => _sequencer.commitEmpty(r, onEnded);

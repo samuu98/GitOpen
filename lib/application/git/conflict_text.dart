@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:collection/collection.dart';
+
 const _bom = '\uFEFF';
 
 /// The text of a conflicted file, and the way back to its bytes: what the
@@ -34,6 +36,26 @@ final class ConflictText {
   final Uint8List Function(String edited) _encode;
 
   Uint8List encode(String edited) => _encode(edited);
+}
+
+/// [resolved], which ends with the lines of a side, without the line ending
+/// git added to it when the file of that [side] ends without one.
+Uint8List withoutAddedNewline(Uint8List resolved, Uint8List side) {
+  if (side.isEmpty || side.last == 0x0A) return resolved;
+  // Git adds a CR only to files that have it. The last byte of the side tells
+  // whether one there is its own.
+  for (final added in const [
+    [0x0D, 0x0A],
+    [0x0A],
+  ]) {
+    final end = resolved.length - added.length;
+    if (end > 0 &&
+        const ListEquality<int>().equals(resolved.sublist(end), added) &&
+        resolved[end - 1] == side.last) {
+      return resolved.sublist(0, end);
+    }
+  }
+  return resolved;
 }
 
 /// How many lines of [bytes] are conflict markers of [size] characters, or of

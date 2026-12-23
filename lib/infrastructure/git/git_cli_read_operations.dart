@@ -294,6 +294,13 @@ final class GitCliReadOperations implements GitReadOperations {
       _guard(() => _files.readWorkingFile(repo, relativePath));
 
   @override
+  Future<Uint8List?> readConflictSide(
+    RepoLocation repo,
+    String path, {
+    required bool ours,
+  }) => _guard(() => _files.readConflictSide(repo, path, ours: ours));
+
+  @override
   Future<StoppedOperation> getStoppedOperation(
     RepoLocation repo,
     InProgressOp op,

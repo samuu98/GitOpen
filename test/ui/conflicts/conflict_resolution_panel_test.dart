@@ -127,7 +127,10 @@ class _FakeWrite implements GitWriteOperations {
   Future<GitResult<void>> mergeAbort(RepoLocation r) => _call('abort');
 
   @override
-  Future<GitResult<void>> cherryPickSkip(RepoLocation r) => _call('skip');
+  Future<GitResult<List<String>?>> cherryPickSkip(RepoLocation r) async {
+    calls.add('skip');
+    return const GitSuccess(null);
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>

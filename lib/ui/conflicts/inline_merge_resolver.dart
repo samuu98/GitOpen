@@ -152,8 +152,17 @@ class _InlineMergeResolverState extends ConsumerState<InlineMergeResolver> {
       _saving = true;
       _error = null;
     });
-    final resolved = _text!.encode(assembleResolution(_segments, _choices));
+    final read = ref.read(gitReadOperationsProvider);
     final write = ref.read(gitWriteOperationsProvider);
+    var resolved = _text!.encode(assembleResolution(_segments, _choices));
+    if (lastSideWritten(_segments, _choices) case final last?) {
+      final side = await read.readConflictSide(
+        widget.repo,
+        widget.relativePath,
+        ours: last == Choice.ours,
+      );
+      if (side != null) resolved = withoutAddedNewline(resolved, side);
+    }
     switch (await write.writeWorkingFile(
       widget.repo,
       widget.relativePath,
@@ -508,7 +517,6 @@ class _SidePane extends StatelessWidget {
               Expanded(
                 child: Text(
                   label,
-                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: accent,
                     fontSize: 11,

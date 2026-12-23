@@ -126,7 +126,7 @@ void main() {
           expect(head, 'c2');
 
           final cont = await sut.rebaseContinue(loc(f));
-          expect(cont, isA<GitSuccess<CommitSha>>());
+          expect(cont, isA<GitSuccess<List<String>?>>());
           expect(
             Directory(p.join(f.path, '.git', 'rebase-merge')).existsSync(),
             isFalse,

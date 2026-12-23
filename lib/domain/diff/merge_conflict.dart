@@ -343,6 +343,22 @@ String assembleResolution(List<Segment> segments, Map<int, Choice> choices) {
   return out.toString();
 }
 
+/// The side whose lines end the resolved file, [Choice.ours] or
+/// [Choice.theirs], or null when a conflict is not what ends it.
+Choice? lastSideWritten(List<Segment> segments, Map<int, Choice> choices) {
+  final last = segments.lastOrNull;
+  if (last is! ConflictSegment) return null;
+  final order = switch (choices[segments.length - 1]) {
+    null => const <Choice>[],
+    Choice.both => const [Choice.theirs, Choice.ours],
+    Choice.bothReversed => const [Choice.ours, Choice.theirs],
+    final side => [side],
+  };
+  return order
+      .where((side) => _applyChoice(last, side).isNotEmpty)
+      .firstOrNull;
+}
+
 String _applyChoice(ConflictSegment seg, Choice choice) {
   return switch (choice) {
     Choice.ours => seg.ours,

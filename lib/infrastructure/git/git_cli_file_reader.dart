@@ -246,6 +246,22 @@ final class GitCliFileReader {
     String relativePath,
   ) => readRegularFile(p.join(repo.path, relativePath));
 
+  Future<Uint8List?> readConflictSide(
+    RepoLocation repo,
+    String path, {
+    required bool ours,
+  }) async {
+    try {
+      return await _runner.runBytes(repo.path, [
+        'cat-file',
+        'blob',
+        ':${ours ? 2 : 3}:$path',
+      ]);
+    } on GitProcessException {
+      return null;
+    }
+  }
+
   Future<int> conflictMarkerSize(RepoLocation repo, String path) async =>
       (await _markerSizes(repo, [path])).single;
 

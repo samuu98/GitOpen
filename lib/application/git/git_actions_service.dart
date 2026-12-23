@@ -962,7 +962,10 @@ final class GitActionsService {
     Future<bool> Function(List<String> files)? confirmUncovered,
   }) async {
     final run = switch ((step, stopped.op)) {
-      (OperationStep.commitEmpty, _) => commitEmpty,
+      (OperationStep.commitEmpty, _) => (RepoLocation repo) => commitEmpty(
+        repo,
+        stopped.label,
+      ),
       (OperationStep.resume, InProgressOp.merge) => mergeContinue,
       (OperationStep.resume, InProgressOp.cherryPick) => cherryPickContinue,
       (OperationStep.resume, InProgressOp.revert) => revertContinue,
@@ -1021,14 +1024,19 @@ final class GitActionsService {
   );
 
   /// `git cherry-pick --continue`.
-  Future<ActionResult> cherryPickContinue(RepoLocation repo) => _simple(
-    'Continue cherry-pick',
-    _write.cherryPickContinue(repo),
-  );
+  Future<ActionResult> cherryPickContinue(RepoLocation repo) async =>
+      _stepResult(
+        await _write.cherryPickContinue(repo),
+        'Continue cherry-pick',
+        'Cherry-pick',
+      );
 
   /// `git cherry-pick --skip`.
-  Future<ActionResult> cherryPickSkip(RepoLocation repo) =>
-      _simple('Skip commit', _write.cherryPickSkip(repo));
+  Future<ActionResult> cherryPickSkip(RepoLocation repo) async => _stepResult(
+    await _write.cherryPickSkip(repo),
+    'Skip commit',
+    'Cherry-pick',
+  );
 
   /// `git revert --abort`.
   Future<ActionResult> revertAbort(RepoLocation repo) => _simple(
@@ -1037,21 +1045,27 @@ final class GitActionsService {
   );
 
   /// `git revert --continue`.
-  Future<ActionResult> revertContinue(RepoLocation repo) => _simple(
+  Future<ActionResult> revertContinue(RepoLocation repo) async => _stepResult(
+    await _write.revertContinue(repo),
     'Continue revert',
-    _write.revertContinue(repo),
+    'Revert',
   );
 
   /// `git revert --skip`.
-  Future<ActionResult> revertSkip(RepoLocation repo) =>
-      _simple('Skip commit', _write.revertSkip(repo));
+  Future<ActionResult> revertSkip(RepoLocation repo) async =>
+      _stepResult(await _write.revertSkip(repo), 'Skip commit', 'Revert');
 
-  /// Commits the stopped commit without changes, then goes on.
-  Future<ActionResult> commitEmpty(RepoLocation repo) => _rebaseStep(
-    repo,
-    (onEnded) =>
-        _simple('Commit it empty', _write.commitEmpty(repo, onEnded: onEnded)),
-  );
+  /// Commits the stopped commit without changes, then goes on with the
+  /// [operation].
+  Future<ActionResult> commitEmpty(RepoLocation repo, String operation) =>
+      _rebaseStep(
+        repo,
+        (onEnded) async => _stepResult(
+          await _write.commitEmpty(repo, onEnded: onEnded),
+          'Commit it empty',
+          operation,
+        ),
+      );
 
   /// `git rebase --abort`.
   Future<ActionResult> rebaseAbort(RepoLocation repo) => _rebaseStep(
@@ -1063,17 +1077,21 @@ final class GitActionsService {
   /// `git rebase --continue`.
   Future<ActionResult> rebaseContinue(RepoLocation repo) => _rebaseStep(
     repo,
-    (onEnded) => _simple(
+    (onEnded) async => _stepResult(
+      await _write.rebaseContinue(repo, onEnded: onEnded),
       'Continue rebase',
-      _write.rebaseContinue(repo, onEnded: onEnded),
+      'Rebase',
     ),
   );
 
   /// `git rebase --skip`.
   Future<ActionResult> rebaseSkip(RepoLocation repo) => _rebaseStep(
     repo,
-    (onEnded) =>
-        _simple('Skip commit', _write.rebaseSkip(repo, onEnded: onEnded)),
+    (onEnded) async => _stepResult(
+      await _write.rebaseSkip(repo, onEnded: onEnded),
+      'Skip commit',
+      'Rebase',
+    ),
   );
 
   /// Maps a plain write result to an [ActionResult]: failure adds a
@@ -1090,6 +1108,18 @@ final class GitActionsService {
       ),
     };
   }
+
+  /// The result of a [step] that goes on with an [operation], which can stop
+  /// again at the next conflict.
+  ActionResult _stepResult(
+    GitResult<List<String>?> result,
+    String step,
+    String operation,
+  ) => _conflictable(
+    result,
+    result is GitFailure ? step : operation,
+    (paths) => paths,
+  );
 
   /// Maps a conflict-bearing write result to an [ActionResult]: success,
   /// conflict (with a count message), or failure. [conflictPaths] returns the
@@ -1110,9 +1140,10 @@ final class GitActionsService {
         return ActionResult(
           ActionOutcome.conflict,
           message: paths.isEmpty
-              ? '$label stopped on a conflict that is already resolved, with '
-                    'the resolution Git recorded before. Check the staged '
-                    'changes, then Continue in the banner above.'
+              ? '$label stopped with no file in conflict: Git already '
+                    'resolved it with a resolution recorded before, or '
+                    'nothing is left to commit. Check the staged changes, '
+                    'then go on in the banner above.'
               : '$label conflict in ${paths.length} file(s). '
                     'Resolve in the conflicts panel below.',
           severity: MessageSeverity.error,

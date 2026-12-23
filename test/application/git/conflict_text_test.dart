@@ -62,6 +62,28 @@ void main() {
     }
   });
 
+  test('withoutAddedNewline takes away only what Git added', () {
+    for (final (resolved, side, expected) in [
+      ('x\nA\n', 'x\nA', 'x\nA'),
+      ('x\r\nA\r\n', 'x\r\nA', 'x\r\nA'),
+      ('x\nA\n', 'x\nA\n', 'x\nA\n'),
+      // The CR is the last byte of the side.
+      ('x\nA\r\n', 'x\nA\r', 'x\nA\r'),
+      ('x\r\nA\r\r\n', 'x\r\nA\r', 'x\r\nA\r'),
+      // Not the text of that side.
+      ('x\nA\n', 'x\nB', 'x\nA\n'),
+      ('A\n', '', 'A\n'),
+      ('', 'A', ''),
+    ]) {
+      expect(
+        utf8.decode(
+          withoutAddedNewline(utf8.encode(resolved), utf8.encode(side)),
+        ),
+        expected,
+      );
+    }
+  });
+
   group('countConflictMarkers', () {
     int count(String text, [int size = 7]) =>
         countConflictMarkers(utf8.encode(text), size);

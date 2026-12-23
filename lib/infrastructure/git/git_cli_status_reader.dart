@@ -40,6 +40,19 @@ Future<Map<int, ({String mode, String sha})>> unmergedStages(
   };
 }
 
+/// Whether git still has to make a commit out of the one a rebase,
+/// cherry-pick or revert stopped at.
+bool commitWaits(String gitDir) {
+  bool has(String name) => File(p.join(gitDir, name)).existsSync();
+  final rebase = rebaseFolder(gitDir);
+  if (rebase == null) return has('CHERRY_PICK_HEAD') || has('REVERT_HEAD');
+  final folder = p.basename(rebase.path);
+  if (!has('REBASE_HEAD')) return false;
+  // Git keeps the message until the commit is made, by whoever does. The older
+  // rebase, over patches, has no such file.
+  return folder != 'rebase-merge' || has('MERGE_MSG') && !has('$folder/amend');
+}
+
 /// Reads and parses `git status --porcelain=v2` for the read-operations
 /// facade.  Moved verbatim from `GitCliReadOperations`.
 final class GitCliStatusReader {
@@ -262,16 +275,7 @@ final class GitCliStatusReader {
       name: named == null
           ? null
           : await _nameAt(repo, named, not: read('$folder/head-name')),
-      waiting: switch (op) {
-        InProgressOp.merge => false,
-        // Git keeps the message until the commit is made, by whoever does. The
-        // older rebase, over patches, has no such file.
-        InProgressOp.rebase when folder == 'rebase-merge' =>
-          commit != null &&
-              read('MERGE_MSG') != null &&
-              read('$folder/amend') == null,
-        _ => commit != null,
-      },
+      waiting: op != InProgressOp.merge && commitWaits(dirs.own),
       folds:
           rebasing &&
           const {

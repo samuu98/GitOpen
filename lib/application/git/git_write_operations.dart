@@ -532,18 +532,22 @@ abstract interface class GitWriteOperations {
     CommitSha sha,
   );
   Future<GitResult<void>> cherryPickAbort(RepoLocation r);
-  Future<GitResult<CommitSha>> cherryPickContinue(RepoLocation r);
-  Future<GitResult<void>> cherryPickSkip(RepoLocation r);
+
+  /// The steps that go on with an operation return null when that ended or
+  /// paused as planned, or the files in conflict, possibly none, when it
+  /// stopped at another commit. A step that leaves it where it was fails.
+  Future<GitResult<List<String>?>> cherryPickContinue(RepoLocation r);
+  Future<GitResult<List<String>?>> cherryPickSkip(RepoLocation r);
 
   Future<GitResult<RevertOutcome>> revert(RepoLocation r, CommitSha sha);
   Future<GitResult<void>> revertAbort(RepoLocation r);
-  Future<GitResult<CommitSha>> revertContinue(RepoLocation r);
-  Future<GitResult<void>> revertSkip(RepoLocation r);
+  Future<GitResult<List<String>?>> revertContinue(RepoLocation r);
+  Future<GitResult<List<String>?>> revertSkip(RepoLocation r);
 
   /// Commits the rebased, picked or reverted commit git stopped at although it
   /// changes nothing, with the message typed for it or its own, then goes on
   /// with what is left.
-  Future<GitResult<void>> commitEmpty(
+  Future<GitResult<List<String>?>> commitEmpty(
     RepoLocation r, {
     OnRebaseEnded? onEnded,
   });
@@ -591,14 +595,17 @@ abstract interface class GitWriteOperations {
   });
 
   Future<GitResult<void>> rebaseAbort(RepoLocation r, {OnRebaseEnded? onEnded});
-  Future<GitResult<CommitSha>> rebaseContinue(
+  Future<GitResult<List<String>?>> rebaseContinue(
     RepoLocation r, {
     OnRebaseEnded? onEnded,
   });
 
   /// Refuses to skip a commit that later ones fold into: git would fold them
   /// into the commit before it.
-  Future<GitResult<void>> rebaseSkip(RepoLocation r, {OnRebaseEnded? onEnded});
+  Future<GitResult<List<String>?>> rebaseSkip(
+    RepoLocation r, {
+    OnRebaseEnded? onEnded,
+  });
 
   /// Rewrites the message of [sha] (which must be reachable from HEAD without
   /// merges, and not the root commit) via a scripted `rebase -i`, replaying
