@@ -455,11 +455,20 @@ abstract interface class GitWriteOperations {
     AuthSpec? auth,
   });
 
-  /// Moves the submodules as `git pull` does once it has integrated: only
-  /// when `submodule.recurse` is on.
-  Future<GitResult<void>> updatePulledSubmodules(
+  /// The merge or rebase that waits for the user, if any. The id is never the
+  /// same for two of them; the remote is the one of the branch in a rebase.
+  Future<({String id, String? remote})?> openIntegration(RepoLocation r);
+
+  /// The URLs of the submodules when `git pull` would move some after the pull
+  /// of [start]; null when there is nothing to move.
+  Future<GitResult<List<String>?>> submodulesToUpdate(
     RepoLocation r,
     PullStart start,
+  );
+
+  /// Moves the submodules as `git pull` does once it has integrated.
+  Stream<GitProgress> updatePulledSubmodules(
+    RepoLocation r,
     PullStrategy strategy, {
     AuthSpec? auth,
   });

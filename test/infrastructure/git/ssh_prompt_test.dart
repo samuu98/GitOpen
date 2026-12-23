@@ -27,7 +27,11 @@ batch=no
 while [ $# -gt 0 ]; do
   case $1 in
     -i) key=$2; shift ;;
-    -o) [ "$2" = BatchMode=yes ] && batch=yes; shift ;;
+    -o)
+      options="$options $2"
+      [ "$2" = BatchMode=yes ] && batch=yes
+      shift
+      ;;
     -F) shift ;;
     *) break ;;
   esac
@@ -38,6 +42,15 @@ if [ -f "$here/unknown-host" ]; then
   echo 'Host key verification failed.' >&2
   exit 255
 fi
+# Tries the logins a server offers after it refused the key.
+refuse() {
+  for option in PasswordAuthentication KbdInteractiveAuthentication; do
+    case $options in *"$option=no"*) continue ;; esac
+    [ $batch = no ] && [ -n "$SSH_ASKPASS" ] && "$SSH_ASKPASS" "$option: "
+  done
+  echo 'git@git.example.com: Permission denied (publickey,password).' >&2
+  exit 255
+}
 opens() { ssh-keygen -y -P "$1" -f "$key" > /dev/null 2>&1; }
 if ! opens ''; then
   if [ $batch = no ] && [ "$SSH_ASKPASS_REQUIRE" != force ]; then
@@ -45,10 +58,10 @@ if ! opens ''; then
   fi
   if [ $batch = yes ] || [ -z "$SSH_ASKPASS" ] ||
     ! opens "$("$SSH_ASKPASS" "Enter passphrase for key '$key': ")"; then
-    echo 'git@git.example.com: Permission denied (publickey).' >&2
-    exit 255
+    refuse
   fi
 fi
+[ -f "$here/refused-key" ] && refuse
 exec sh -c "$*"
 ''';
 
@@ -106,7 +119,10 @@ void main() {
     key = p.join(bin.path, 'id_test');
     prompt = _Prompt();
     await executable('ssh', _ssh);
-    await executable('askpass', '#!/bin/sh\necho "open sesame"\n');
+    await executable(
+      'askpass',
+      '#!/bin/sh\necho "\$1" >> "\${0%/*}/asked"\necho "open sesame"\n',
+    );
     final made = await Process.run('ssh-keygen', [
       ...['-q', '-t', 'ed25519', '-N', 'open sesame', '-f', key],
     ]);
@@ -124,7 +140,7 @@ void main() {
   });
   tearDown(() => box.dispose());
 
-  Future<ActionResult> fetch({required bool askpass}) {
+  Future<ActionResult> fetch({required bool askpass, bool agent = false}) {
     box.runner = _Runner(box.root, {
       'PATH': [
         bin.path,
@@ -132,6 +148,7 @@ void main() {
       ].join(Platform.isWindows ? ';' : ':'),
       if (askpass)
         'SSH_ASKPASS': p.join(bin.path, 'askpass').replaceAll(r'\', '/'),
+      if (agent) 'SSH_AUTH_SOCK': '/tmp/agent',
     });
     return box.service.fetch(box.repo, prompt: prompt, progress: box.sink);
   }
@@ -150,9 +167,29 @@ void main() {
     expect(exists(bin.path, 'terminal'), isFalse);
   });
 
-  test('without one the message says to load the key', () async {
+  test('a refused key opens no window for a password', () async {
+    write(bin.path, 'refused-key', '');
+    expect((await fetch(askpass: true)).outcome, ActionOutcome.failed);
+    expect(read(bin.path, 'asked'), startsWith('Enter passphrase for key'));
+    expect(read(bin.path, 'asked').trim().split('\n'), hasLength(1));
+    // The app asks for another account instead.
+    expect(prompt.asked, 1);
+  });
+
+  test('without one and with an agent it says to load the key', () async {
+    await fetch(askpass: false, agent: true);
+    expect(error(), contains('Load the key with ssh-add'));
+    expect(error(), isNot(contains('start GitOpen')));
+    expect(prompt.asked, 0);
+  });
+
+  test('without an agent too it says how to start one', () async {
     expect((await fetch(askpass: false)).outcome, ActionOutcome.failed);
-    expect(error(), contains('ssh-add'));
+    // The only way on a Windows computer as it comes: Git's own ssh does not
+    // use the agent of Windows.
+    expect(error(), contains('Git Bash on Windows'));
+    expect(error(), contains(r'eval "$(ssh-agent)"'));
+    expect(error(), contains('start GitOpen from there'));
     // Another prompt for an account would only choose the same key again.
     expect(prompt.asked, 0);
     expect(exists(bin.path, 'terminal'), isFalse);

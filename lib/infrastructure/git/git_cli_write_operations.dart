@@ -471,12 +471,21 @@ final class GitCliWriteOperations implements GitWriteOperations {
   }) => _sync.integratePull(r, start, sha, strategy, auth: auth);
 
   @override
-  Future<GitResult<void>> updatePulledSubmodules(
+  Future<({String id, String? remote})?> openIntegration(RepoLocation r) =>
+      _sync.openIntegration(r);
+
+  @override
+  Future<GitResult<List<String>?>> submodulesToUpdate(
     RepoLocation r,
     PullStart start,
+  ) => _sync.submodulesToUpdate(r, start);
+
+  @override
+  Stream<GitProgress> updatePulledSubmodules(
+    RepoLocation r,
     PullStrategy strategy, {
     AuthSpec? auth,
-  }) => _sync.updatePulledSubmodules(r, start, strategy, auth: auth);
+  }) => _sync.updatePulledSubmodules(r, strategy, auth: auth);
 
   @override
   Future<void> finishPull(RepoLocation r, PullStart start) =>

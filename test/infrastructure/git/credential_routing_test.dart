@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
-import 'package:gitopen/application/auth/auth_profile_store.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/git/auth_failure_classifier.dart';
@@ -23,6 +22,7 @@ import 'package:gitopen/infrastructure/persistence/settings_repository.dart';
 import 'package:logger/logger.dart';
 import 'package:path/path.dart' as p;
 
+import '../../_helpers/auth_profiles.dart';
 import '../../_helpers/git_http_host.dart';
 import '../../_helpers/in_memory_db.dart';
 
@@ -36,7 +36,7 @@ void main() {
   late GitHttpHost hostB;
   late RepoLocation repo;
   late ProviderContainer container;
-  late _Profiles profiles;
+  late FakeProfiles profiles;
   final progress = _Progress();
 
   Future<String> run(List<String> args, {String? cwd}) =>
@@ -63,7 +63,7 @@ void main() {
         await run(['update-ref', 'refs/remotes/$remote/$branch', branch]);
       }
     }
-    profiles = _Profiles([_profile('a', hostA.host)]);
+    profiles = FakeProfiles([_profile('a', hostA.host)]);
     final db = newInMemoryDb();
     container = ProviderContainer(
       overrides: [
@@ -533,30 +533,6 @@ AuthProfile _profile(
   spec: AuthHttpsPat(username: user, token: secret),
   emails: emails,
 );
-
-class _Profiles implements AuthProfileStore {
-  _Profiles(this._all);
-  final List<AuthProfile> _all;
-  Error? failure;
-
-  void add(AuthProfile profile) => _all.add(profile);
-  void clear() => _all.clear();
-
-  @override
-  Future<AuthProfile?> get(String id) async =>
-      (await list()).where((p) => p.id == id).firstOrNull;
-
-  @override
-  Future<List<AuthProfile>> list() async =>
-      failure == null ? _all : throw failure!;
-
-  @override
-  Future<List<AuthProfile>> forHost(String host) async =>
-      (await list()).where((p) => p.host == host).toList();
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
 
 /// Offers [answer] once, then cancels.
 class _Prompt implements AuthPrompt {

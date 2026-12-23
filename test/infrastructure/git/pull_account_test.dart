@@ -1,6 +1,8 @@
 @Timeout(Duration(minutes: 4))
 library;
 
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
@@ -12,6 +14,7 @@ import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:path/path.dart' as p;
 
+import '../../_helpers/auth_profiles.dart';
 import '../../_helpers/git_http_host.dart';
 import '../../_helpers/git_sandbox.dart';
 import '../../_helpers/remote_sandbox.dart';
@@ -131,6 +134,14 @@ exec git upload-pack "\$@"''');
           '(app restarted: $restarted)', () async {
         final (:url, :profile) = await remote();
         box.account = RemoteAuth({url: null});
+        // Two accounts for one server: the user has to choose.
+        final other = AuthProfile(
+          id: 'other',
+          host: profile.host,
+          username: 'other',
+          spec: const AuthHttpsPat(username: 'other', token: 'token-o'),
+        );
+        box.profiles = FakeProfiles([other, profile]);
         await commit(box.dir, {'a.txt': 'own\n'});
         await commit(box.dir, {'own.bin': 'own\n'});
         await box.onServer(_master, base, {
@@ -155,7 +166,7 @@ exec git upload-pack "\$@"''');
         write(box.dir, 'a.txt', 'both\n');
         await git(box.dir, ['add', 'a.txt']);
         // The app saves the account the user chose for this repository.
-        if (restarted) box.account = RemoteAuth({url: profile});
+        if (restarted) box.profiles = FakeProfiles([profile]);
         final service = restarted ? box.newService() : box.service;
         final done = await service.rebaseContinue(box.repo);
         expect(done.message, isNull);
@@ -164,4 +175,153 @@ exec git upload-pack "\$@"''');
       });
     }
   }
+
+  group('the account of a pull that stopped', () {
+    late GitHttpHost host;
+    late String url;
+
+    AuthProfile profile(String id, String token) => AuthProfile(
+      id: id,
+      host: host.host,
+      username: id,
+      spec: AuthHttpsPat(username: id, token: token),
+    );
+
+    /// The password the last commit could sign in with, or nothing.
+    String used() {
+      return read(box.root.path, 'used').trim();
+    }
+
+    /// `company` is the remote of the branch and `origin` another server.
+    setUp(() async {
+      host = await GitHttpHost.start(
+        box.root,
+        user: 'alice',
+        secret: 'token-a',
+      );
+      addTearDown(host.close);
+      url = '${host.origin}/s';
+      await git(box.dir, ['remote', 'rename', 'origin', 'company']);
+      await git(box.dir, ['remote', 'set-url', 'company', url]);
+      await git(box.dir, [
+        ...['remote', 'add', 'origin', 'https://git.invalid/x.git'],
+      ]);
+      // Two accounts for one server: the user has to choose.
+      box.profiles = FakeProfiles([
+        profile('alice', 'token-a'),
+        profile('bob', 'token-b'),
+      ]);
+    });
+
+    Future<ActionResult> pull(PullStrategy strategy) => box.service.pull(
+      box.repo,
+      strategy,
+      prompt: _Prompt(profile('alice', 'token-a')),
+      progress: box.sink,
+    );
+
+    Future<void> conflicting() async {
+      await commit(box.dir, {'a.txt': 'own\n'}, 'own');
+      await box.onServer(_master, base, {'a.txt': 'theirs\n'});
+      final log = p.join(box.root.path, 'used').replaceAll(r'\', '/');
+      write(box.dir, '.git/hooks/post-commit', '''
+#!/bin/sh
+printf 'url=$url\\n\\n' | git credential fill 2> /dev/null |
+  sed -n 's/^password=//p' > "$log"
+exit 0
+''');
+      if (!Platform.isWindows) {
+        await Process.run('chmod', [
+          '+x',
+          p.join(box.dir, '.git/hooks/post-commit'),
+        ]);
+      }
+    }
+
+    Future<ActionResult> goOn(PullStrategy strategy, [GitActionsService? app]) {
+      final service = app ?? box.service;
+      return strategy == PullStrategy.rebase
+          ? service.rebaseContinue(box.repo)
+          : service.mergeContinue(box.repo);
+    }
+
+    Future<void> resolve() async {
+      write(box.dir, 'a.txt', 'both\n');
+      await git(box.dir, ['add', 'a.txt']);
+    }
+
+    for (final strategy in [PullStrategy.merge, PullStrategy.rebase]) {
+      final name = strategy.name;
+
+      test('$name: Continue signs in with the token of now', () async {
+        await conflicting();
+        expect((await pull(strategy)).outcome, ActionOutcome.conflict);
+        box.profiles!
+          ..clear()
+          ..add(profile('bob', 'token-b'))
+          ..add(profile('alice', 'renewed'));
+        await resolve();
+        expect((await goOn(strategy)).message, isNull);
+        expect(used(), 'renewed');
+      });
+
+      for (final (how, end) in [
+        (
+          'the app',
+          () async => strategy == PullStrategy.rebase
+              ? box.service.rebaseAbort(box.repo)
+              : box.service.mergeAbort(box.repo),
+        ),
+        (
+          'a terminal',
+          () async => git(box.dir, [
+            if (strategy == PullStrategy.rebase) 'rebase' else 'merge',
+            '--abort',
+          ]),
+        ),
+      ]) {
+        test('$name: aborted in $how, it is forgotten', () async {
+          await conflicting();
+          expect((await pull(strategy)).outcome, ActionOutcome.conflict);
+          await end();
+          // The same commits again, but not by a pull.
+          await expectLater(
+            git(box.dir, [
+              if (strategy == PullStrategy.rebase) 'rebase' else 'merge',
+              'company/master',
+            ]),
+            throwsStateError,
+          );
+          await resolve();
+          expect((await goOn(strategy)).message, isNull);
+          expect(used(), isEmpty);
+        });
+      }
+    }
+
+    test('a pull that fails over an open merge does not lend it', () async {
+      await conflicting();
+      await git(box.dir, ['fetch', '-q', box.server, _master]);
+      await expectLater(
+        git(box.dir, ['merge', '-q', 'FETCH_HEAD']),
+        throwsStateError,
+      );
+      expect((await pull(PullStrategy.merge)).outcome, ActionOutcome.failed);
+      await resolve();
+      expect((await goOn(PullStrategy.merge)).message, isNull);
+      expect(used(), isEmpty);
+    });
+
+    test('after a restart a rebase finds the remote of its branch', () async {
+      await conflicting();
+      expect((await pull(PullStrategy.rebase)).outcome, ActionOutcome.conflict);
+      box.profiles!
+        ..clear()
+        ..add(profile('alice', 'token-a'));
+      await resolve();
+      final done = await goOn(PullStrategy.rebase, box.newService());
+      expect(done.message, isNull);
+      expect(used(), 'token-a');
+    });
+  });
 }

@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:gitopen/application/auth/auth_profile.dart';
+import 'package:gitopen/application/auth/auth_resolver.dart';
 import 'package:gitopen/application/auth/remote_auth.dart';
 import 'package:gitopen/application/git/auth_failure_classifier.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
@@ -12,11 +13,25 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_cli_restore_points.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
+import 'package:gitopen/infrastructure/git/git_remote_url_reader.dart';
 import 'package:path/path.dart' as p;
 
+import 'auth_profiles.dart';
 import 'git_sandbox.dart';
 import 'operations.dart';
 import 'repo_fixture.dart';
+
+class _Urls implements RemoteUrlReader {
+  _Urls(this.urls);
+  final List<String> urls;
+
+  @override
+  Future<String?> remoteUrl(RepoLocation repo, String remote) async =>
+      urls.first;
+
+  @override
+  Future<List<String>> destinations(RemoteRequest request) async => urls;
+}
 
 class NoPrompt implements AuthPrompt {
   @override
@@ -94,6 +109,10 @@ class RemoteSandbox {
 
   /// The saved accounts for the server.
   RemoteAuth? account;
+
+  /// The accounts in Settings. When set, the app looks there for the account of
+  /// each URL in [account], or of the URLs git gives without one.
+  FakeProfiles? profiles;
   final points = GitCliRestorePoints();
   final sink = OperationsSink();
   late final ops = GitCliWriteOperations(runner: runner);
@@ -103,7 +122,14 @@ class RemoteSandbox {
   GitActionsService newService() => GitActionsService(
     write: ops,
     restorePoints: points,
-    resolveProfile: (_) async => account,
+    resolveProfile: (request) async => profiles == null
+        ? account
+        : AuthResolver(
+            profiles!,
+            remoteUrl: account == null
+                ? GitRemoteUrlReader(runner: runner)
+                : _Urls(account!.accounts.keys.toList()),
+          ).resolve(request),
     errorText: (error) =>
         error is GitProcessException ? error.stderr : '$error',
   );
