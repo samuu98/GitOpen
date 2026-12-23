@@ -28,11 +28,17 @@ final class RemoteAuth {
   final Map<String, AuthProfile?> accounts;
 
   AuthSpec? get spec {
-    final saved = {
+    final saved = accounts.values.nonNulls;
+    if (saved.isEmpty) return null;
+    final keys = saved.any((account) => account.spec is AuthSsh);
+    return AuthPerUrl({
       for (final MapEntry(key: url, value: account) in accounts.entries)
-        if (account != null) url: account.spec,
-    };
-    return saved.isEmpty ? null : AuthPerUrl(saved);
+        if (account != null)
+          url: account.spec
+        // Next to a saved key, this server keeps the ssh of the system.
+        else if (keys && isSsh(url))
+          url: const AuthSystemDefault(),
+    });
   }
 
   /// The host that refused the command, given git's [error].

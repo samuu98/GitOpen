@@ -228,6 +228,11 @@ final class GitActionsService {
           return const ActionResult(ActionOutcome.success);
         case GitSuccess(value: (:final urls, :final missing)?):
           RemoteAuth? auth = await _savedAccounts(repo, urls, accounts);
+          const stopped = ActionResult(
+            ActionOutcome.failed,
+            message: 'Pulled. The update of the submodules was stopped.',
+            severity: MessageSeverity.info,
+          );
           for (final MapEntry(key: folder, value: paths) in missing.entries) {
             final cloned = await _runStream(
               OpKind.pull,
@@ -245,13 +250,13 @@ final class GitActionsService {
               auth: auth,
               authResolved: true,
               onAuth: (used) => auth = used,
-              stopped: const ActionResult(
-                ActionOutcome.failed,
-                message: 'Pulled. The update of the submodules was stopped.',
-                severity: MessageSeverity.info,
-              ),
+              stopped: stopped,
             );
-            if (cloned.outcome != ActionOutcome.success) return cloned;
+            // One missing inside a submodule does not keep that one behind.
+            if (cloned.outcome != ActionOutcome.success &&
+                (cloned == stopped || folder == repo.path)) {
+              return cloned;
+            }
             if (cloned.operationId case final id?) progress.success(id);
           }
           return await _runStream(

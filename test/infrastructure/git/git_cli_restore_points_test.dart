@@ -522,6 +522,24 @@ void main() {
           ['checkout', '-q', '--detach', withSub],
         );
       });
+
+      test('when a rebase replays a commit that moved it', () async {
+        await git(dir, ['checkout', '-q', '-b', 'onto']);
+        final onto = await commit(dir, {'other.txt': 'one\n'});
+        await git(dir, ['checkout', '-q', 'master']);
+        // Files the submodule ignores are in no status.
+        write(dir, 'sub/.git/info/exclude', 'mine.txt\n');
+        await check(
+          RestoreWriteSet(
+            head: true,
+            index: RestoreScope.changed,
+            files: RestoreScope.changed,
+            target: onto,
+            paths: const ['sub'],
+          ),
+          ['rebase', '-q', onto],
+        );
+      });
     });
 
     test('a submodule folder replaced by a file is reported', () async {
@@ -567,14 +585,15 @@ void main() {
 
     test('a rebase keeps what only a commit in the middle replaces', () async {
       final base = await sha(dir, 'HEAD');
-      await commit(dir, {'build': 'for a while\n'});
-      await git(dir, ['rm', '-q', 'build']);
-      await git(dir, ['commit', '-q', '-m', 'without it']);
+      await commit(dir, {'build': 'for a while\n', 'mixed': 'a file\n'});
+      await git(dir, ['rm', '-q', 'build', 'mixed']);
+      await commit(dir, {'mixed/tracked': 'in a folder\n'});
       await git(dir, ['checkout', '-q', '-b', 'onto', base]);
       final onto = await commit(dir, {'other.txt': 'one\n'});
       await git(dir, ['checkout', '-q', 'master']);
-      write(dir, '.git/info/exclude', '/build/\n');
+      write(dir, '.git/info/exclude', '/build/\n/mixed/out\n');
       write(dir, 'build/out', 'only here\n');
+      write(dir, 'mixed/out', 'here too\n');
       final id = await capture(
         'Rebase',
         RestoreWriteSet(
@@ -582,15 +601,18 @@ void main() {
           index: RestoreScope.changed,
           files: RestoreScope.changed,
           target: onto,
-          paths: const ['build'],
+          paths: const ['build', 'mixed', 'mixed/tracked'],
         ),
       );
       await git(dir, ['rebase', '-q', onto]);
       await points.complete(repo, id);
       expect(exists(dir, 'build/out'), isFalse);
+      expect(exists(dir, 'mixed/out'), isFalse);
 
       ok(await points.restore(repo, id));
       expect(read(dir, 'build/out'), 'only here\n');
+      expect(read(dir, 'mixed/out'), 'here too\n');
+      expect(read(dir, 'mixed/tracked'), 'in a folder\n');
     });
 
     group('a junction', () {

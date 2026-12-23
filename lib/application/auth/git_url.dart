@@ -38,6 +38,21 @@ String? remoteHost(String url) {
   return isHttp ? uri.authority : uri.authority.replaceFirst(_port, '');
 }
 
+/// Whether git contacts [url] through ssh.
+bool isSsh(String url) => _parse(url)?.scheme.contains('ssh') ?? false;
+
+final _sshHost = RegExp(
+  r'^(?:[a-z][a-z0-9+.-]*://)?(?:[^@/\s]*@)?(?:\[([^\]\s]+)\]|([^:/\s]+))',
+  caseSensitive: false,
+);
+
+/// The host of [url] as git spells it to ssh: in the case it was written in,
+/// without the port.
+String? sshHost(String url) {
+  final match = _sshHost.firstMatch(url.trim());
+  return match?[1] ?? match?[2];
+}
+
 /// Whether [a] and [b], typed for an account or read from a URL, are one host.
 bool sameHost(String a, String b) {
   final host = _hostName(a);

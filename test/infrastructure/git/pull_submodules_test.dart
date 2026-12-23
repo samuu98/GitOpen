@@ -10,6 +10,7 @@ import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/git/auth_failure_classifier.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
+import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -376,10 +377,28 @@ esac
     expect((await pull(PullStrategy.merge)).outcome, ActionOutcome.success);
     expect(clones(), isEmpty);
 
+    // One that cannot be cloned does not keep the outer one behind.
     await git(lib(box.dir), ['submodule', '--quiet', 'init']);
+    Future<void> at(String name) => git(lib(box.dir), [
+      'config',
+      'submodule.deep.url',
+      '${host.origin}/$name',
+    ]);
+    await at('missing');
+    await moveLib({'lib.txt': '4\n'});
+    expect((await pull(PullStrategy.merge)).outcome, ActionOutcome.failed);
+    expect(read(lib(box.dir), 'lib.txt'), '4\n');
+
+    await at('d');
     expect((await pull(PullStrategy.merge)).outcome, ActionOutcome.success);
-    expect(clones(), hasLength(1));
     expect(read(p.join(lib(box.dir), 'deep'), 'lib.txt'), '2\n');
+  });
+
+  test('the fetch knows the server of a submodule of another branch', () async {
+    const url = 'https://git.example.com/other.git';
+    await git(box.dir, ['config', 'submodule.other.url', url]);
+    final start = await box.ops.preparePull(box.repo);
+    expect((start as GitSuccess<PullStart>).value.submoduleUrls, contains(url));
   });
 
   test('a submodule whose repository was kept is not cloned', () async {

@@ -75,6 +75,67 @@ void main() {
     ]);
   });
 
+  test('each SSH server gets its own key, or the ssh of the system', () async {
+    final home = Directory.systemTemp.createTempSync('gitopen-ssh-');
+    addTearDown(() => home.deleteSync(recursive: true));
+    const work = AuthSsh(privateKeyPath: '/keys/work');
+    final h = CredentialHelper.setup(
+      const AuthPerUrl({
+        'git@Work.example.com:a': work,
+        'ssh://git@[::1]:2222/b': AuthSsh(privateKeyPath: '/keys/home'),
+        'git@github.com:c': AuthSystemDefault(),
+      }),
+      host: const {},
+    );
+    expect(h.env['GIT_SSH_VARIANT'], 'ssh');
+    final runner = IsolatedGitRunner(home);
+    Future<String> run(String server, {String? configured}) async {
+      final alias =
+          r'''alias.probe=!ssh() { echo "ssh $*"; }; other() { echo "other $*"; }; '''
+          'eval "\$GIT_SSH_COMMAND -p 22 $server \\"up \'/a b\'\\""; :';
+      final result = await runner.capture(
+        home.path,
+        [
+          if (configured != null) ...['-c', 'core.sshCommand=$configured'],
+          '-c',
+          alias,
+          'probe',
+        ],
+        environment: h.env,
+      );
+      return (result.stdout as String).trim();
+    }
+
+    const rest = '-F /dev/null -o IdentitiesOnly=yes -o BatchMode=yes';
+    const args = "-p 22 git@Work.example.com up '/a b'";
+    expect(await run('git@Work.example.com'), 'ssh -i /keys/work $rest $args');
+    expect(await run('::1'), startsWith('ssh -i /keys/home $rest'));
+    const github = "-p 22 git@github.com up '/a b'";
+    expect(await run('git@github.com'), 'ssh $github');
+    expect(
+      await run('git@github.com', configured: 'other -v'),
+      'other -v $github',
+    );
+
+    // An account for the API is no key, and leaves the server its own ssh.
+    final mixed = CredentialHelper.setup(
+      const AuthPerUrl({
+        'git@github.com:a': AuthGitHubOauth('gho_token'),
+        'git@work.example.com:b': work,
+      }),
+      host: const {},
+    );
+    expect(mixed.env['GITOPEN_CRED_SECRET'], 'gho_token');
+    expect(mixed.env['GIT_SSH_COMMAND'], startsWith('f() {'));
+
+    // One key for all of them needs no choice.
+    final same = CredentialHelper.setup(
+      const AuthPerUrl({'git@a.example.com:a': work, 'git@b.org:b': work}),
+      host: const {},
+    );
+    expect(same.env, {'GIT_SSH_COMMAND': "ssh -i '/keys/work' $rest"});
+  });
+
   test('ssh may ask only when a program can show a window', () {
     Map<String, String> env(Map<String, String> host) => CredentialHelper.setup(
       const AuthSsh(privateKeyPath: '/keys/id'),

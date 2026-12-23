@@ -118,7 +118,17 @@ final class GitCliSyncWriter {
             submoduleUrls:
                 const {null, 'false', 'no', 'off', '0', ''}.contains(recurse)
                 ? const []
-                : _urls([await _submoduleSettings(r, r'^remote\..*\.url$')]),
+                : {
+                    ..._urls([
+                      await _submoduleSettings(r, r'^remote\..*\.url$'),
+                    ]),
+                    // Git fetches one another branch has too.
+                    for (final MapEntry(:key, :value) in config.entries)
+                      if (key.startsWith('submodule.') &&
+                          key.endsWith('.url') &&
+                          remoteHost(value.last) != null)
+                        value.last,
+                  }.toList(),
           ),
         );
       });
@@ -194,7 +204,7 @@ final class GitCliSyncWriter {
     if (ignored.isNotEmpty) {
       return GitFailure(
         GitErrorKind.dirtyWorkingTree,
-        'these ignored files would be overwritten: ${ignored.join(', ')}. '
+        'these ignored files could be overwritten: ${ignored.join(', ')}. '
         'Move them away and pull again.',
       );
     }
@@ -542,9 +552,10 @@ final class GitCliSyncWriter {
     }
   }
 
-  /// Ignored files in the place of files [sha] adds. A merge writes what the
-  /// server added since the common commit; a rebase starts from all of it, and
-  /// then writes what each commit of the branch adds.
+  /// Ignored files in the place of files the pull of [sha] writes. A merge
+  /// writes what the server added or changed since the common commit; a rebase
+  /// starts from all of it, and then writes what each commit of the branch
+  /// does. A change to a file the other side deleted is written too.
   Future<List<String>> _ignoredInTheWay(
     RepoLocation r,
     String? head,
@@ -557,13 +568,13 @@ final class GitCliSyncWriter {
       final base = await _git.capture(root, ['merge-base', head, sha]);
       if (base.exitCode == 0) from = (base.stdout as String).trim();
     }
-    final added = await _runner.run(root, [
+    final written = await _runner.run(root, [
       if (from == null)
         'ls-tree'
       else ...[
         'diff-tree',
         '--no-renames',
-        '--diff-filter=A',
+        '--diff-filter=d',
       ],
       '-r',
       '--name-only',
@@ -579,7 +590,7 @@ final class GitCliSyncWriter {
             '--root',
             '--no-commit-id',
             '--no-renames',
-            '--diff-filter=A',
+            '--diff-filter=d',
             '-r',
             '--name-only',
             '-z',
@@ -587,7 +598,10 @@ final class GitCliSyncWriter {
     return ignoredInTheWay(
       _runner,
       root,
-      '$added$replayed'.split('\x00').where((path) => path.isNotEmpty).toSet(),
+      '$written$replayed'
+          .split('\x00')
+          .where((path) => path.isNotEmpty)
+          .toSet(),
     );
   }
 

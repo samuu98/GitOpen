@@ -159,6 +159,28 @@ void main() {
       expect((await account({'gone'}))?.id, 'p1');
     });
 
+    test('a saved key leaves the other SSH servers to the system', () {
+      const key = AuthSsh(privateKeyPath: '/keys/id');
+      final urls = {
+        'git@github.com:a': const AuthProfile(
+          id: 'k',
+          host: 'github.com',
+          username: 'k',
+          spec: key,
+        ),
+        'git@example.com:b': null,
+        'https://example.com/c': null,
+      };
+      expect(
+        RemoteAuth(urls).spec,
+        const AuthPerUrl({
+          'git@github.com:a': key,
+          'git@example.com:b': AuthSystemDefault(),
+        }),
+      );
+      expect(RemoteAuth(urls..remove('git@github.com:a')).spec, isNull);
+    });
+
     test('the failed host is the one that refused', () {
       const auth = RemoteAuth({
         'https://example.com/a': null,

@@ -13,8 +13,9 @@ import 'package:gitopen/application/auth/git_url.dart';
 /// nothing from it and keeps the system helpers. The values travel in the
 /// child environment, never in the arguments, which other processes can read.
 ///
-/// For SSH it sets `GIT_SSH_COMMAND` with the chosen private key. A passphrase
-/// can only be asked for in a window, by an askpass program.
+/// For SSH it sets `GIT_SSH_COMMAND` with the chosen private key, by server
+/// when a command contacts several. A passphrase can only be asked for in a
+/// window, by an askpass program.
 abstract final class CredentialHelper {
   /// `env` is merged into the subprocess environment and `extraArgs` are
   /// prepended to the git argv. A credential that is not already tied to a URL
@@ -33,8 +34,10 @@ abstract final class CredentialHelper {
     final env = <String, String>{};
     final extraArgs = <String>[];
     final origins = <String>{};
-    final sshKeys = <String>{};
+    final sshKeys = <String, Set<String>>{};
     for (final MapEntry(key: target, value: spec) in specs.entries) {
+      // A server without a key, whatever its account is for, keeps its own ssh.
+      final keys = isSsh(target) ? sshKeys[sshHost(target) ?? ''] ??= {} : null;
       final (String, String) account;
       switch (spec) {
         case AuthHttpsPat(:final username, :final token):
@@ -44,7 +47,7 @@ abstract final class CredentialHelper {
         case AuthGitHubOauth(:final accessToken):
           account = ('x-access-token', accessToken);
         case AuthSsh(:final privateKeyPath):
-          sshKeys.add(privateKeyPath);
+          (keys ?? (sshKeys[sshHost(target) ?? ''] ??= {})).add(privateKeyPath);
           continue;
         case AuthSystemDefault():
           continue;
@@ -66,22 +69,44 @@ abstract final class CredentialHelper {
         'credential.$origin.helper=$helper',
       ]);
     }
-    if (sshKeys.isNotEmpty) {
+    if (sshKeys.values.any((keys) => keys.isNotEmpty)) {
       final askpass = _askpass(host);
       if (askpass != null) env['SSH_ASKPASS'] = askpass;
-      env['GIT_SSH_COMMAND'] = [
-        'ssh',
-        for (final key in sshKeys) '-i ${_shellQuote(key)}',
-        '-F /dev/null -o IdentitiesOnly=yes',
-        if (askpass == null)
-          '-o BatchMode=yes'
-        else
-          // The app asks for another account when the server refuses the key.
-          '-o PasswordAuthentication=no -o KbdInteractiveAuthentication=no',
-      ].join(' ');
+      final commands = {
+        for (final MapEntry(key: server, value: keys) in sshKeys.entries)
+          if (keys.isNotEmpty) server: _sshWith(keys, askpass),
+      };
+      if (commands.length == sshKeys.length &&
+          commands.values.toSet().length == 1) {
+        env['GIT_SSH_COMMAND'] = commands.values.first;
+      } else {
+        // Git cannot tell the program behind a function.
+        env['GIT_SSH_VARIANT'] = 'ssh';
+        env['GIT_SSH_COMMAND'] = _sshByServer(commands);
+      }
     }
     return (env: env, extraArgs: extraArgs);
   }
+
+  static String _sshWith(Set<String> keys, String? askpass) => [
+    'ssh',
+    for (final key in keys) '-i ${_shellQuote(key)}',
+    '-F /dev/null -o IdentitiesOnly=yes',
+    if (askpass == null)
+      '-o BatchMode=yes'
+    else
+      // The app asks for another account when the server refuses the key.
+      '-o PasswordAuthentication=no -o KbdInteractiveAuthentication=no',
+  ].join(' ');
+
+  /// Runs the one of [commands] for the server git names, which comes with or
+  /// without a user, and what git would run by itself for any other server.
+  static String _sshByServer(Map<String, String> commands) => [
+    r'f() { for a in "$@"; do case "$a" in',
+    for (final MapEntry(key: server, value: command) in commands.entries)
+      '${_quoted(server)}|*@${_quoted(server)}) $command "\$@"; return;;',
+    r'esac; done; eval "$(git config core.sshCommand || echo ssh) \"\$@\""; }; f',
+  ].join(' ');
 
   /// The program that can ask for a passphrase in a window, if there is one.
   static String? _askpass(Map<String, String>? host) {
@@ -141,7 +166,8 @@ abstract final class CredentialHelper {
 
   /// Git hands `GIT_SSH_COMMAND` to a POSIX shell on every platform.
   static String _shellQuote(String path) {
-    final portable = Platform.isWindows ? path.replaceAll(r'\', '/') : path;
-    return "'${portable.replaceAll("'", r"'\''")}'";
+    return _quoted(Platform.isWindows ? path.replaceAll(r'\', '/') : path);
   }
+
+  static String _quoted(String text) => "'${text.replaceAll("'", r"'\''")}'";
 }

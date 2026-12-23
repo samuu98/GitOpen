@@ -158,6 +158,42 @@ void main() {
     expect(read(box.dir, 'build/out'), 'mine\n');
   });
 
+  test('an untracked file with changes on the other side is kept', () async {
+    base = await commit(box.dir, {'local.cfg': 'shared\n'}, 'tracked');
+    await git(box.dir, ['push', '-q', 'origin', 'master']);
+    await git(box.colleague, ['fetch', '-q', box.dir, base]);
+    write(box.dir, '.git/info/exclude', 'local.cfg\n');
+
+    Future<void> untrack() async {
+      await git(box.dir, ['rm', '-q', '--cached', 'local.cfg']);
+      await git(box.dir, ['commit', '-q', '-m', 'untracked']);
+      write(box.dir, 'local.cfg', 'mine\n');
+    }
+
+    Future<void> isKept(PullStrategy strategy) async {
+      final own = await sha(box.dir, 'HEAD');
+      final result = await pull(strategy);
+      expect(result.outcome, ActionOutcome.failed);
+      expect(result.message, contains('local.cfg'));
+      expect(read(box.dir, 'local.cfg'), 'mine\n');
+      expect(await sha(box.dir, 'HEAD'), own);
+    }
+
+    // The server changed it.
+    await untrack();
+    await box.onServer(_master, base, {'local.cfg': 'theirs\n'});
+    await isKept(PullStrategy.merge);
+
+    // An own commit did, and the server removed it.
+    await git(box.dir, ['reset', '-q', '--hard', base]);
+    await commit(box.dir, {'local.cfg': 'own\n'}, 'changed');
+    await untrack();
+    await git(box.colleague, ['switch', '-q', '--detach', '-f', base]);
+    await git(box.colleague, ['rm', '-q', 'local.cfg']);
+    await box.onServer(_master, base, {'new.txt': '1\n'});
+    await isKept(PullStrategy.rebase);
+  });
+
   for (final (key, values) in [
     ('pull.ff', ['no', '0', 'False']),
     ('pull.ff', ['', 'yes', 'only']),

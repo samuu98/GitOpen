@@ -237,13 +237,20 @@ final class WorktreeSnapshotReader {
     bool isEntry(String path) =>
         reported.containsKey(path) ||
         modes.any((source) => source.containsKey(path));
-    final unknown = await _notInIndex(dir, {
+    final folders = {
       for (final path in writes.paths)
         if (!path.endsWith('/') &&
             !isEntry(path) &&
             gitType(p.join(dir, path)) == FileSystemEntityType.directory)
           path,
-    });
+    };
+    // Next to a target the paths are those of commits, and a rebase can write
+    // a file on its way where the index has a folder now.
+    final unknown = await _notInIndex(
+      dir,
+      folders,
+      orHolds: writes.target != null,
+    );
     bool fileGoes(String path) =>
         modes.any((source) => _isFileMode(source[path] ?? _noMode)) ||
         (reported[path]?.file ?? false) ||
@@ -296,15 +303,22 @@ final class WorktreeSnapshotReader {
     );
   }
 
-  /// Those of [folders], which are on disk, that no index entry is or is in:
-  /// a file an action names there has yet to be written.
-  Future<Set<String>> _notInIndex(String dir, Set<String> folders) async {
+  /// Those of [folders], which are on disk, that no index entry is or, unless
+  /// [orHolds], is in: a file an action names there has yet to be written. The
+  /// entry of a submodule is its folder.
+  Future<Set<String>> _notInIndex(
+    String dir,
+    Set<String> folders, {
+    required bool orHolds,
+  }) async {
     if (folders.isEmpty) return const {};
     const args = ['--literal-pathspecs', 'ls-files', '-z'];
     final entries = await _names(dir, [...args, ..._limit(args, folders)]);
     return {
       for (final folder in folders)
-        if (!entries.any((e) => e == folder || e.startsWith('$folder/')))
+        if (!entries.any(
+          (e) => e == folder || (!orHolds && e.startsWith('$folder/')),
+        ))
           folder,
     };
   }
