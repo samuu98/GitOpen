@@ -19,6 +19,9 @@ class _FakeWrite implements GitWriteOperations {
   GitResult<CherryPickOutcome> cherryResult =
       const GitSuccess<CherryPickOutcome>(CherryPickConflict(['x.txt']));
   GitResult<void> resetResult = const GitSuccess<void>(null);
+  GitResult<void> historyResult = const GitSuccess<void>(null);
+  GitResult<List<String>> pathsResult = const GitSuccess(['a.txt']);
+  RebaseEnd? ended;
   GitResult<void> voidResult = const GitSuccess<void>(null);
   GitResult<CommitSha> shaResult = GitSuccess<CommitSha>(CommitSha('abcdef1'));
   GitResult<RebaseOutcome> interactiveResult = const GitSuccess<RebaseOutcome>(
@@ -45,7 +48,21 @@ class _FakeWrite implements GitWriteOperations {
     RepoLocation r,
     CommitSha to,
     ResetMode mode,
+    HistoryState expected,
   ) async => resetResult;
+
+  @override
+  Future<GitResult<void>> checkHistory(
+    RepoLocation r,
+    HistoryState expected,
+  ) async => historyResult;
+
+  @override
+  Future<GitResult<List<String>>> rebasePaths(
+    RepoLocation r,
+    String onto,
+    HistoryState expected,
+  ) async => pathsResult;
 
   @override
   Future<GitResult<void>> checkout(
@@ -108,7 +125,13 @@ class _FakeWrite implements GitWriteOperations {
   ) async => voidResult;
 
   @override
-  Future<GitResult<void>> rebaseAbort(RepoLocation r) async => voidResult;
+  Future<GitResult<void>> rebaseAbort(
+    RepoLocation r, {
+    OnRebaseEnded? onEnded,
+  }) async {
+    if (ended case final end?) onEnded?.call(end);
+    return voidResult;
+  }
 
   @override
   Future<GitResult<CommitSha>> mergeContinue(RepoLocation r) async => shaResult;
@@ -116,22 +139,33 @@ class _FakeWrite implements GitWriteOperations {
   @override
   Future<GitResult<RebaseOutcome>> interactiveRebase(
     RepoLocation r,
-    CommitSha onto,
-    List<RebaseTodoEntry> plan,
-  ) async => interactiveResult;
+    RebaseStart start,
+    List<RebaseTodoEntry> plan, {
+    String? point,
+    OnRebaseEnded? onEnded,
+  }) async {
+    if (ended case final end?) onEnded?.call(end);
+    return interactiveResult;
+  }
 
   @override
   Future<GitResult<RebaseOutcome>> rewordCommit(
     RepoLocation r,
     CommitSha sha,
     String message,
-  ) async => interactiveResult;
+    HistoryState expected, {
+    String? point,
+    OnRebaseEnded? onEnded,
+  }) async => interactiveResult;
 
   @override
   Future<GitResult<RebaseOutcome>> editAtCommit(
     RepoLocation r,
     CommitSha sha,
-  ) async => interactiveResult;
+    HistoryState expected, {
+    String? point,
+    OnRebaseEnded? onEnded,
+  }) async => interactiveResult;
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>
@@ -141,11 +175,16 @@ class _FakeWrite implements GitWriteOperations {
 void main() {
   final repo = RepoLocation(RepoId.newId(), 'unused', 'test');
   final sha = CommitSha('abcdef1');
+  final history = HistoryState(worktree: 'unused', head: sha);
+  final start = RebaseStart(history: history, onto: sha, commits: [sha]);
   const strategy = MergeStrategy.defaultStrategy;
 
-  GitActionsService service(_FakeWrite write) => GitActionsService(
+  GitActionsService service(
+    _FakeWrite write, [
+    FakeRestorePoints? points,
+  ]) => GitActionsService(
     write: write,
-    restorePoints: FakeRestorePoints(),
+    restorePoints: points ?? FakeRestorePoints(),
     resolveProfile: (_) async => null,
     errorText: (e) => e.toString(),
   );
@@ -192,7 +231,7 @@ void main() {
 
   test('reset success → success', () async {
     final write = _FakeWrite()..resetResult = const GitSuccess<void>(null);
-    final r = await service(write).reset(repo, sha, ResetMode.hard);
+    final r = await service(write).reset(repo, sha, ResetMode.hard, history);
     expect(r.outcome, ActionOutcome.success);
   });
 
@@ -203,7 +242,7 @@ void main() {
         'nope',
         'nope',
       );
-    final r = await service(write).reset(repo, sha, ResetMode.hard);
+    final r = await service(write).reset(repo, sha, ResetMode.hard, history);
     expect(r.outcome, ActionOutcome.failed);
     expect(r.message, contains('Reset failed'));
   });
@@ -323,7 +362,7 @@ void main() {
         );
       final r = await service(
         write,
-      ).interactiveRebase(repo, sha, const <RebaseTodoEntry>[]);
+      ).interactiveRebase(repo, start, const <RebaseTodoEntry>[]);
       expect(r.outcome, ActionOutcome.conflict);
       expect(r.message, contains('2 file(s)'));
     },
@@ -340,11 +379,54 @@ void main() {
         );
       final r = await service(
         write,
-      ).interactiveRebase(repo, sha, const <RebaseTodoEntry>[]);
+      ).interactiveRebase(repo, start, const <RebaseTodoEntry>[]);
       expect(r.outcome, ActionOutcome.failed);
       expect(r.message, contains('Rebase failed'));
     },
   );
+
+  test('a changed history stops before the restore point and gives the typed '
+      'message back', () async {
+    const changed = GitFailure<Never>(
+      GitErrorKind.other,
+      historyChangedMessage,
+      '',
+    );
+    final write = _FakeWrite()
+      ..historyResult = changed
+      ..pathsResult = changed;
+    final points = FakeRestorePoints();
+    final reset = await service(
+      write,
+      points,
+    ).reset(repo, sha, ResetMode.soft, history);
+    final reword = await service(
+      write,
+      points,
+    ).rewordCommit(repo, sha, 'msg', history);
+
+    expect(reset.message, historyChangedMessage);
+    expect(reword.message, historyChangedMessage);
+    expect(reword.unapplied.single.text, 'msg');
+    expect(points.actions, isEmpty);
+  });
+
+  test('the restore point is completed only when the rebase ends', () async {
+    final write = _FakeWrite();
+    final points = FakeRestorePoints();
+    final sut = service(write, points);
+    await sut.interactiveRebase(repo, start, const []);
+    expect(points.actions, hasLength(1));
+    expect(points.completed, 0);
+
+    write.ended = RebaseEnd(
+      point: 'point',
+      unapplied: [UnappliedMessage(sha, 'left')],
+    );
+    final result = await sut.rebaseAbort(repo);
+    expect(points.completed, 1);
+    expect(result.unapplied.single.text, 'left');
+  });
 
   test('rewordCommit failure → failed + "Reword failed:" message', () async {
     final write = _FakeWrite()
@@ -353,7 +435,7 @@ void main() {
         'no parent',
         'no parent',
       );
-    final r = await service(write).rewordCommit(repo, sha, 'msg');
+    final r = await service(write).rewordCommit(repo, sha, 'msg', history);
     expect(r.outcome, ActionOutcome.failed);
     expect(r.message, contains('Reword failed'));
   });
@@ -363,7 +445,7 @@ void main() {
       ..interactiveResult = const GitSuccess<RebaseOutcome>(
         RebaseStoppedForEdit(),
       );
-    final r = await service(write).editAtCommit(repo, sha);
+    final r = await service(write).editAtCommit(repo, sha, history);
     expect(r.outcome, ActionOutcome.success);
     expect(r.message, contains('Continue'));
     expect(r.severity, MessageSeverity.info);
@@ -374,7 +456,7 @@ void main() {
       ..interactiveResult = const GitSuccess<RebaseOutcome>(
         RebaseConflict(['a.txt']),
       );
-    final r = await service(write).editAtCommit(repo, sha);
+    final r = await service(write).editAtCommit(repo, sha, history);
     expect(r.outcome, ActionOutcome.conflict);
     expect(r.message, contains('1 file(s)'));
   });

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,17 +15,23 @@ import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/interactive_rebase_dialog.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
-CommitInfo _commit(String shaChar, String summary) {
+CommitInfo _commit(String shaChar, String summary, {int parents = 1}) {
   final sig = CommitSignature('Ada', 'a@x.io', DateTime.utc(2026, 6));
   return CommitInfo(
     sha: CommitSha(shaChar * 40),
-    parentShas: const [],
+    parentShas: [for (var i = 0; i < parents; i++) CommitSha('$i' * 40)],
     author: sig,
     committer: sig,
     summary: summary,
     message: '$summary\n\nbody of $summary',
   );
 }
+
+final _history = HistoryState(
+  worktree: 'unused',
+  branch: 'refs/heads/main',
+  head: CommitSha('b' * 40),
+);
 
 final class _FakeReadOps implements GitReadOperations {
   // Newest-first, like `git log`.
@@ -36,11 +44,25 @@ final class _FakeReadOps implements GitReadOperations {
   Stream<CommitInfo> getCommits(RepoLocation repo, CommitQuery query) =>
       Stream.fromIterable(commits);
 
+  /// Completes the original messages when set, instead of at once.
+  Completer<String>? message;
+  ({String upstream, int commits})? published;
+
   @override
   Future<String?> getCommitFullMessage(
     RepoLocation repo,
     CommitSha sha,
-  ) async => 'original message of ${sha.short()}';
+  ) async => await message?.future ?? 'original message of ${sha.short()}';
+
+  @override
+  Future<HistoryState> getHistory(RepoLocation repo) async => _history;
+
+  @override
+  Future<({String upstream, int commits})?> countPublished(
+    RepoLocation repo,
+    CommitSha onto,
+    HistoryState history,
+  ) async => published;
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>
@@ -48,15 +70,15 @@ final class _FakeReadOps implements GitReadOperations {
 }
 
 void main() {
-  List<RebaseTodoEntry>? result;
+  ConfirmedRebase? confirmed;
 
-  Future<void> pump(WidgetTester tester) async {
-    result = null;
+  Future<void> pump(WidgetTester tester, [_FakeReadOps? reads]) async {
+    confirmed = null;
     final repo = RepoLocation(RepoId.newId(), 'unused', 'repo');
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
-          gitReadOperationsProvider.overrideWithValue(_FakeReadOps()),
+          gitReadOperationsProvider.overrideWithValue(reads ?? _FakeReadOps()),
         ],
         child: MaterialApp(
           theme: ThemeData(extensions: [AppPalette.dark()]),
@@ -65,7 +87,7 @@ void main() {
               builder: (context) => Center(
                 child: ElevatedButton(
                   onPressed: () async {
-                    result = await InteractiveRebaseDialog.show(
+                    confirmed = await InteractiveRebaseDialog.show(
                       context,
                       repo: repo,
                       onto: CommitSha('0' * 40),
@@ -119,12 +141,18 @@ void main() {
     await tester.tap(find.text('Start rebase'));
     await tester.pumpAndSettle();
 
+    final result = confirmed?.entries;
+    expect(confirmed?.start.history, _history);
+    expect(
+      [for (final c in confirmed!.start.commits) c.value[0]],
+      ['a', 'b'],
+    );
     // Returned oldest-first: [first(pick), second(reword + message)].
     expect(result, isNotNull);
     expect(result!.length, 2);
-    expect(result![0].action, RebaseTodoAction.pick);
-    expect(result![1].action, RebaseTodoAction.reword);
-    expect(result![1].message, 'second, reworded');
+    expect(result[0].action, RebaseTodoAction.pick);
+    expect(result[1].action, RebaseTodoAction.reword);
+    expect(result[1].message, 'second, reworded');
   });
 
   testWidgets('a fold-first plan blocks Start with a validation message', (
@@ -139,6 +167,91 @@ void main() {
       find.widgetWithText(AppButton, 'Start rebase'),
     );
     expect(button.onPressed, isNull);
+  });
+
+  AppButton startButton(WidgetTester tester) => tester.widget<AppButton>(
+    find.widgetWithText(AppButton, 'Start rebase'),
+  );
+
+  testWidgets('an untouched original message never becomes the combined one', (
+    tester,
+  ) async {
+    await pump(tester);
+    await selectAction(tester, 'second', 'reword');
+    await tester.tap(find.text('reword'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('squash').last);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      isEmpty,
+    );
+
+    await tester.tap(find.text('Start rebase'));
+    await tester.pumpAndSettle();
+    expect(confirmed!.entries.last.action, RebaseTodoAction.squash);
+    expect(confirmed!.entries.last.message, isNull);
+  });
+
+  testWidgets('text typed before the original loads is kept', (tester) async {
+    final reads = _FakeReadOps()..message = Completer();
+    await pump(tester, reads);
+    await selectAction(tester, 'second', 'reword');
+    await tester.enterText(find.byType(TextField), 'typed early');
+    reads.message!.complete('original');
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Start rebase'));
+    await tester.pumpAndSettle();
+    expect(confirmed!.entries.last.message, 'typed early');
+  });
+
+  testWidgets('two different messages in one fold group block Start', (
+    tester,
+  ) async {
+    await pump(tester);
+    await selectAction(tester, 'first', 'reword');
+    await tester.enterText(find.byType(TextField), 'one');
+    await selectAction(tester, 'second', 'squash');
+    await tester.enterText(find.byType(TextField).first, 'two');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('only one message'), findsOneWidget);
+    expect(startButton(tester).onPressed, isNull);
+
+    await tester.enterText(find.byType(TextField).first, '');
+    await tester.pumpAndSettle();
+    expect(startButton(tester).onPressed, isNotNull);
+  });
+
+  testWidgets('a merge in the range cannot start', (tester) async {
+    final reads = _FakeReadOps();
+    reads.commits[0] = _commit('b', 'second', parents: 2);
+    await pump(tester, reads);
+    expect(find.textContaining('include a merge'), findsOneWidget);
+    expect(startButton(tester).onPressed, isNull);
+  });
+
+  testWidgets('says how many commits the upstream already has', (tester) async {
+    // The smallest window, with larger text.
+    await tester.binding.setSurfaceSize(const Size(800, 500));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final reads = _FakeReadOps()
+      ..published = (upstream: 'origin/main', commits: 1);
+    reads.commits.insertAll(0, [
+      for (final c in '3456789cdef'.split('')) _commit(c, 'commit $c'),
+    ]);
+    await pump(tester, reads);
+    expect(
+      find.text('1 of 13 commits already on origin/main.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('says nothing about the upstream without one', (tester) async {
+    await pump(tester);
+    expect(find.textContaining('already on'), findsNothing);
   });
 
   testWidgets('drag handles render one per row', (tester) async {

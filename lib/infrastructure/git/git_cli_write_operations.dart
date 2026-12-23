@@ -275,8 +275,16 @@ final class GitCliWriteOperations implements GitWriteOperations {
       _refs.stashDrop(r, stash);
 
   @override
-  Future<GitResult<void>> reset(RepoLocation r, CommitSha to, ResetMode mode) =>
-      _refs.reset(r, to, mode);
+  Future<GitResult<void>> checkHistory(RepoLocation r, HistoryState expected) =>
+      _refs.checkHistory(r, expected);
+
+  @override
+  Future<GitResult<void>> reset(
+    RepoLocation r,
+    CommitSha to,
+    ResetMode mode,
+    HistoryState expected,
+  ) => _refs.reset(r, to, mode, expected);
 
   @override
   Future<GitResult<void>> updateSubmodule(
@@ -313,40 +321,66 @@ final class GitCliWriteOperations implements GitWriteOperations {
       _sequencer.previewMerge(r, ref);
 
   @override
-  Future<GitResult<RebaseOutcome>> rebase(RepoLocation r, String upstream) =>
-      _sequencer.rebase(r, upstream);
+  Future<GitResult<List<String>>> rebasePaths(
+    RepoLocation r,
+    String onto,
+    HistoryState expected,
+  ) => _sequencer.rebasePaths(r, onto, expected);
+
+  @override
+  Future<GitResult<RebaseOutcome>> rebase(
+    RepoLocation r,
+    String upstream,
+    HistoryState expected, {
+    String? point,
+    OnRebaseEnded? onEnded,
+  }) => _sequencer.rebase(r, upstream, expected, point, onEnded);
 
   @override
   Future<GitResult<RebaseOutcome>> interactiveRebase(
     RepoLocation r,
-    CommitSha onto,
-    List<RebaseTodoEntry> plan,
-  ) => _sequencer.interactiveRebase(r, onto, plan);
+    RebaseStart start,
+    List<RebaseTodoEntry> plan, {
+    String? point,
+    OnRebaseEnded? onEnded,
+  }) => _sequencer.interactiveRebase(r, start, plan, point, onEnded);
 
   @override
-  Future<GitResult<void>> rebaseAbort(RepoLocation r) =>
-      _sequencer.rebaseAbort(r);
+  Future<GitResult<void>> rebaseAbort(
+    RepoLocation r, {
+    OnRebaseEnded? onEnded,
+  }) => _sequencer.rebaseAbort(r, onEnded);
 
   @override
-  Future<GitResult<CommitSha>> rebaseContinue(RepoLocation r) =>
-      _sequencer.rebaseContinue(r);
+  Future<GitResult<CommitSha>> rebaseContinue(
+    RepoLocation r, {
+    OnRebaseEnded? onEnded,
+  }) => _sequencer.rebaseContinue(r, onEnded);
 
   @override
-  Future<GitResult<void>> rebaseSkip(RepoLocation r) =>
-      _sequencer.rebaseSkip(r);
+  Future<GitResult<void>> rebaseSkip(
+    RepoLocation r, {
+    OnRebaseEnded? onEnded,
+  }) => _sequencer.rebaseSkip(r, onEnded);
 
   @override
   Future<GitResult<RebaseOutcome>> rewordCommit(
     RepoLocation r,
     CommitSha sha,
     String message,
-  ) => _sequencer.rewordCommit(r, sha, message);
+    HistoryState expected, {
+    String? point,
+    OnRebaseEnded? onEnded,
+  }) => _sequencer.rewordCommit(r, sha, message, expected, point, onEnded);
 
   @override
   Future<GitResult<RebaseOutcome>> editAtCommit(
     RepoLocation r,
     CommitSha sha,
-  ) => _sequencer.editAtCommit(r, sha);
+    HistoryState expected, {
+    String? point,
+    OnRebaseEnded? onEnded,
+  }) => _sequencer.editAtCommit(r, sha, expected, point, onEnded);
 
   @override
   Future<GitResult<CherryPickOutcome>> cherryPick(

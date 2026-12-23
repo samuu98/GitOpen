@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/git/branch_deletion_flow.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
+import 'package:gitopen/application/git/rebase_plan.dart';
 import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/git/stash_safety_operations.dart';
 import 'package:gitopen/application/providers.dart';
@@ -206,11 +208,11 @@ class GitActionsController {
   Future<ActionResult> rebase(
     RepoLocation repo,
     String upstream,
-  ) => _runLocal(
+    HistoryState expected,
+  ) => _runRewrite(
     repo,
     key: 'rebase:$upstream',
-    scopes: _fullScopes,
-    () => _ref.read(gitActionsServiceProvider).rebase(repo, upstream),
+    () => _ref.read(gitActionsServiceProvider).rebase(repo, upstream, expected),
   );
 
   /// `git cherry-pick <sha>` onto the current branch.
@@ -240,25 +242,25 @@ class GitActionsController {
     RepoLocation repo,
     CommitSha to,
     ResetMode mode,
-  ) => _runLocal(
+    HistoryState expected,
+  ) => _runRewrite(
     repo,
     key: 'reset:${to.value}',
-    scopes: _fullScopes,
-    () => _ref.read(gitActionsServiceProvider).reset(repo, to, mode),
+    () => _ref.read(gitActionsServiceProvider).reset(repo, to, mode, expected),
   );
 
   /// `git rebase -i` driven by a scripted [plan].
   Future<ActionResult> interactiveRebase(
     RepoLocation repo,
-    CommitSha onto,
+    RebaseStart start,
     List<RebaseTodoEntry> plan,
-  ) => _runLocal(
+  ) => _runRewrite(
     repo,
-    key: 'rebase-i:${onto.value}',
-    scopes: _fullScopes,
+    key: 'rebase-i:${start.onto.value}',
     () => _ref
         .read(gitActionsServiceProvider)
-        .interactiveRebase(repo, onto, plan),
+        .interactiveRebase(repo, start, plan),
+    typed: typedMessages(plan),
   );
 
   /// Rewrites [sha]'s commit message via a scripted rebase.
@@ -266,22 +268,26 @@ class GitActionsController {
     RepoLocation repo,
     CommitSha sha,
     String message,
-  ) => _runLocal(
+    HistoryState expected,
+  ) => _runRewrite(
     repo,
     key: 'reword:${sha.value}',
-    scopes: _fullScopes,
-    () => _ref.read(gitActionsServiceProvider).rewordCommit(repo, sha, message),
+    () => _ref
+        .read(gitActionsServiceProvider)
+        .rewordCommit(repo, sha, message, expected),
+    typed: [UnappliedMessage(sha, message)],
   );
 
   /// Starts a rebase paused at [sha] for amending.
   Future<ActionResult> editAtCommit(
     RepoLocation repo,
     CommitSha sha,
-  ) => _runLocal(
+    HistoryState expected,
+  ) => _runRewrite(
     repo,
     key: 'edit:${sha.value}',
-    scopes: _fullScopes,
-    () => _ref.read(gitActionsServiceProvider).editAtCommit(repo, sha),
+    () =>
+        _ref.read(gitActionsServiceProvider).editAtCommit(repo, sha, expected),
   );
 
   /// Switches branches or detaches at an explicit tag or commit, after
@@ -770,6 +776,49 @@ class GitActionsController {
     );
   }
 
+  /// Local action that rewrites the history the user saw in [repo]. Another
+  /// repository opened meanwhile stops it, and the messages in [typed] are
+  /// shown again when nothing runs.
+  Future<ActionResult> _runRewrite(
+    RepoLocation repo,
+    Future<ActionResult> Function() op, {
+    required String key,
+    List<UnappliedMessage> typed = const [],
+  }) async {
+    if (_ref.read(activeWorkspaceIdProvider) != repo.id) {
+      _ref
+          .read(actionFeedbackProvider)
+          .showActionFailure(historyChangedMessage);
+      _showUnapplied(typed);
+      return const ActionResult(ActionOutcome.failed);
+    }
+    var ran = false;
+    final result = await _runLocal(
+      repo,
+      () {
+        ran = true;
+        return op();
+      },
+      key: key,
+      scopes: _fullScopes,
+    );
+    if (!ran) _showUnapplied(typed);
+    return result;
+  }
+
+  void _showUnapplied(List<UnappliedMessage> messages) {
+    if (messages.isEmpty) return;
+    _ref
+        .read(actionFeedbackProvider)
+        .showActionFailure(
+          [
+            for (final UnappliedMessage(:commit, :text) in messages)
+              '${commit.short()}:\n$text',
+          ].join('\n\n'),
+          label: 'Commit messages not applied',
+        );
+  }
+
   /// Surfaces the action's own message (git's words) on the shared feedback
   /// surface. A refresh failure is reported by the runner instead, so it can
   /// never read as a failed command. When a lock the app itself left is in the
@@ -808,6 +857,7 @@ class GitActionsController {
         feedback.showActionSuccess(message);
       }
     }
+    _showUnapplied(result.unapplied);
     return result;
   }
 }

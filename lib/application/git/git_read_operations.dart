@@ -1,5 +1,6 @@
 import 'package:gitopen/application/git/bisect_state.dart';
 import 'package:gitopen/application/git/git_result.dart';
+import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/domain/blame/blame_line.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -80,6 +81,25 @@ abstract interface class GitReadOperations {
 
   Future<RepoStatus> getStatus(RepoLocation repo);
   Stream<CommitInfo> getCommits(RepoLocation repo, CommitQuery query);
+
+  /// Where the worktree is now, for an action that rewrites its history.
+  Future<HistoryState> getHistory(RepoLocation repo);
+
+  /// Whether [sha] can be replayed on its parent with every commit after it:
+  /// it is in [history], and there is no merge from it on.
+  Future<bool> canReplay(
+    RepoLocation repo,
+    CommitSha sha,
+    HistoryState history,
+  );
+
+  /// How many commits in `onto..HEAD` of [history] the upstream of its branch
+  /// already has; null without an upstream.
+  Future<({String upstream, int commits})?> countPublished(
+    RepoLocation repo,
+    CommitSha onto,
+    HistoryState history,
+  );
 
   /// Whether a full ref or commit ID resolves to a commit.
   Future<bool> commitExists(RepoLocation repo, String ref);

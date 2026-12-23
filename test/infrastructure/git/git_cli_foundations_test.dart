@@ -19,6 +19,7 @@ import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:path/path.dart' as p;
 
 import '../../_helpers/git_sandbox.dart' show stashAt;
+import '../../_helpers/history.dart';
 import '../../_helpers/repo_fixture.dart';
 
 Future<String> git(RepoLocation repo, List<String> args) async {
@@ -288,7 +289,13 @@ void main() {
       await File(p.join(f.path, 'topic.txt')).writeAsString('topic\n');
       await git(repo, ['add', 'topic.txt']);
       await git(repo, ['commit', '-qm', 'topic']);
-      success(await write.rebase(repo, 'refs/heads/release'));
+      success(
+        await write.rebase(
+          repo,
+          'refs/heads/release',
+          await historyOf(repo),
+        ),
+      );
       expect((await git(repo, ['rev-parse', 'HEAD^'])).trim(), f.headSha);
     },
   );
@@ -403,7 +410,14 @@ void main() {
         );
         expect(await writer.stageFiles(repo, ['file_0.txt']), message);
         expect(await writer.merge(repo, 'master'), message);
-        expect(await writer.rebase(repo, 'master'), message);
+        expect(
+          await writer.rebase(
+            repo,
+            'master',
+            HistoryState(worktree: f.path, head: CommitSha(f.headSha)),
+          ),
+          message,
+        );
         expect(await writer.cherryPick(repo, CommitSha(f.headSha)), message);
         await expectLater(
           reader.getStatus(repo),
@@ -496,12 +510,17 @@ void main() {
       final sha = CommitSha(id);
       expect(await read.getCommitFullMessage(repo, sha), isNull);
       expect(
-        await write.rewordCommit(repo, sha, 'edited'),
+        await write.rewordCommit(
+          repo,
+          sha,
+          'edited',
+          await historyOf(repo),
+        ),
         isA<GitFailure<Object?>>(),
       );
       expect((await git(repo, ['rev-parse', 'HEAD'])).trim(), id);
       expect(
-        await write.interactiveRebase(repo, CommitSha(f.headSha), [
+        await write.interactiveRebase(repo, await startFrom(repo, f.headSha), [
           RebaseTodoEntry(sha, RebaseTodoAction.reword, message: 'edited'),
         ]),
         isA<GitFailure<Object?>>(),

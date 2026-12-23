@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/branch_visibility_provider.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
+import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -19,6 +21,7 @@ import 'package:gitopen/ui/dialogs/delete_branch_dialog.dart';
 import 'package:gitopen/ui/dialogs/interactive_rebase_dialog.dart';
 import 'package:gitopen/ui/dialogs/merge_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/sidebar/branch_tree.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -319,6 +322,16 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
             .merge(widget.repo, branch.fullName, strategy);
 
       case 'rebase':
+        final repo = widget.repo;
+        final HistoryState history;
+        try {
+          history = await ref.read(gitReadOperationsProvider).getHistory(repo);
+        } on GitReadException catch (error) {
+          if (context.mounted) {
+            ref.read(actionFeedbackProvider).showActionFailure(error.message);
+          }
+          return;
+        }
         if (!context.mounted) return;
         final confirmed = await ConfirmDialog.show(
           context,
@@ -328,23 +341,20 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
               'Its commits will be rewritten.',
           confirmLabel: 'Rebase',
         );
-        if (!confirmed || !context.mounted) return;
-        await ref
-            .read(gitActionsControllerProvider)
-            .rebase(widget.repo, branch.fullName);
+        if (!confirmed) return;
+        await actions.rebase(repo, branch.fullName, history);
 
       case 'interactive_rebase':
         final tip = branch.tipSha;
         if (tip == null || !context.mounted) return;
+        final repo = widget.repo;
         final plan = await InteractiveRebaseDialog.show(
           context,
-          repo: widget.repo,
+          repo: repo,
           onto: tip,
         );
-        if (plan == null || !context.mounted) return;
-        await ref
-            .read(gitActionsControllerProvider)
-            .interactiveRebase(widget.repo, tip, plan);
+        if (plan == null) return;
+        await actions.interactiveRebase(repo, plan.start, plan.entries);
 
       case 'compare_current':
         final tip = branch.tipSha;

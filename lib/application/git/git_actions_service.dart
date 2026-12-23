@@ -9,6 +9,7 @@ import 'package:gitopen/application/git/git_progress.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
+import 'package:gitopen/application/git/rebase_plan.dart';
 import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -49,6 +50,7 @@ final class ActionResult {
     this.severity,
     this.operationId,
     this.restorePoint,
+    this.unapplied = const [],
   });
 
   /// What happened.
@@ -69,6 +71,9 @@ final class ActionResult {
   /// discarded files.
   final String? restorePoint;
 
+  /// Messages the user typed for a rebase that ended without them.
+  final List<UnappliedMessage> unapplied;
+
   /// The same result, carrying [id] as its unfinished progress record.
   ActionResult withOperation(String? id) => ActionResult(
     outcome,
@@ -76,6 +81,7 @@ final class ActionResult {
     severity: severity,
     operationId: id ?? operationId,
     restorePoint: restorePoint,
+    unapplied: unapplied,
   );
 }
 
@@ -460,12 +466,26 @@ final class GitActionsService {
   );
 
   /// `git rebase <upstream>`.
-  Future<ActionResult> rebase(RepoLocation repo, String upstream) async =>
-      _conflictable(
-        await _write.rebase(repo, upstream),
-        'Rebase',
-        (o) => o is RebaseConflict ? o.conflictedPaths : null,
-      );
+  Future<ActionResult> rebase(
+    RepoLocation repo,
+    String upstream,
+    HistoryState expected,
+  ) => _startRebase(
+    repo,
+    'Rebase onto ${upstream.replaceFirst(RegExp('^refs/[^/]+/'), '')}',
+    upstream,
+    expected,
+    (point, onEnded) async => _rebaseResult(
+      await _write.rebase(
+        repo,
+        upstream,
+        expected,
+        point: point,
+        onEnded: onEnded,
+      ),
+      'Rebase',
+    ),
+  );
 
   /// `git cherry-pick <sha>`.
   Future<ActionResult> cherryPick(RepoLocation repo, CommitSha sha) async =>
@@ -488,26 +508,46 @@ final class GitActionsService {
     RepoLocation repo,
     CommitSha to,
     ResetMode mode,
-  ) => _simple(
-    'Reset',
-    _restorePoints.protect(
-      repo,
-      'Reset to ${to.short()}',
-      RestoreWriteSet.reset(to, mode),
-      () => _write.reset(repo, to, mode),
-    ),
-  );
+    HistoryState expected,
+  ) async {
+    if (await _write.checkHistory(repo, expected) case GitFailure(
+      :final message,
+    )) {
+      return _refused(message);
+    }
+    return _simple(
+      'Reset',
+      _restorePoints.protect(
+        repo,
+        'Reset to ${to.short()}',
+        RestoreWriteSet.reset(to, mode),
+        () => _write.reset(repo, to, mode, expected),
+      ),
+    );
+  }
 
   /// `git rebase -i` driven by a scripted [plan] (no editor). Conflict-bearing,
   /// like [rebase].
   Future<ActionResult> interactiveRebase(
     RepoLocation repo,
-    CommitSha onto,
+    RebaseStart start,
     List<RebaseTodoEntry> plan,
-  ) async => _conflictable(
-    await _write.interactiveRebase(repo, onto, plan),
-    'Rebase',
-    (o) => o is RebaseConflict ? o.conflictedPaths : null,
+  ) => _startRebase(
+    repo,
+    'Rebase onto ${start.onto.short()}',
+    start.onto.value,
+    start.history,
+    (point, onEnded) async => _rebaseResult(
+      await _write.interactiveRebase(
+        repo,
+        start,
+        plan,
+        point: point,
+        onEnded: onEnded,
+      ),
+      'Rebase',
+    ),
+    typed: typedMessages(plan),
   );
 
   /// Rewrites [sha]'s commit message via a scripted `rebase -i` (reword).
@@ -516,17 +556,44 @@ final class GitActionsService {
     RepoLocation repo,
     CommitSha sha,
     String message,
-  ) async => _conflictable(
-    await _write.rewordCommit(repo, sha, message),
-    'Reword',
-    (o) => o is RebaseConflict ? o.conflictedPaths : null,
+    HistoryState expected,
+  ) => _startRebase(
+    repo,
+    'Reword ${sha.short()}',
+    '${sha.value}^',
+    expected,
+    (point, onEnded) async => _rebaseResult(
+      await _write.rewordCommit(
+        repo,
+        sha,
+        message,
+        expected,
+        point: point,
+        onEnded: onEnded,
+      ),
+      'Reword',
+    ),
+    typed: [UnappliedMessage(sha, message)],
   );
 
   /// Starts a rebase paused at [sha] so the user can amend it; the in-progress
   /// panel then offers Continue/Abort.
-  Future<ActionResult> editAtCommit(RepoLocation repo, CommitSha sha) async {
-    final result = await _write.editAtCommit(repo, sha);
-    return switch (result) {
+  Future<ActionResult> editAtCommit(
+    RepoLocation repo,
+    CommitSha sha,
+    HistoryState expected,
+  ) => _startRebase(
+    repo,
+    'Edit ${sha.short()}',
+    '${sha.value}^',
+    expected,
+    (point, onEnded) async => switch (await _write.editAtCommit(
+      repo,
+      sha,
+      expected,
+      point: point,
+      onEnded: onEnded,
+    )) {
       GitSuccess(value: RebaseStoppedForEdit()) => const ActionResult(
         ActionOutcome.success,
         message:
@@ -549,8 +616,80 @@ final class GitActionsService {
         message: 'Edit failed: $message',
         severity: MessageSeverity.error,
       ),
-    };
+    },
+  );
+
+  /// Runs [start] behind a restore point, which stays open while the rebase
+  /// is in progress. Nothing runs when the history is not the [expected] one,
+  /// and the [typed] messages come back.
+  Future<ActionResult> _startRebase(
+    RepoLocation repo,
+    String action,
+    String onto,
+    HistoryState expected,
+    Future<ActionResult> Function(String point, OnRebaseEnded onEnded) start, {
+    List<UnappliedMessage> typed = const [],
+  }) async {
+    final List<String> paths;
+    switch (await _write.rebasePaths(repo, onto, expected)) {
+      case GitFailure(:final message):
+        return _refused(message, typed);
+      case GitSuccess(:final value):
+        paths = value;
+    }
+    switch (await _restorePoints.captureConfirmed(
+      repo,
+      action,
+      RestoreWriteSet(
+        head: true,
+        index: RestoreScope.changed,
+        files: RestoreScope.changed,
+        target: onto,
+        paths: paths,
+      ),
+    )) {
+      case GitFailure(:final message):
+        return _refused(message, typed);
+      case GitSuccess(value: final point):
+        return _rebaseStep(repo, (onEnded) => start(point, onEnded));
+    }
   }
+
+  /// Runs a [step] of a rebase. When that ends the rebase, records what it
+  /// left in its restore point and returns the messages it did not use.
+  Future<ActionResult> _rebaseStep(
+    RepoLocation repo,
+    Future<ActionResult> Function(OnRebaseEnded onEnded) step,
+  ) async {
+    RebaseEnd? ended;
+    final result = await step((end) => ended = end);
+    if (ended?.point case final point?) {
+      await _restorePoints.complete(repo, point);
+    }
+    return ActionResult(
+      result.outcome,
+      message: result.message,
+      severity: result.severity,
+      unapplied: ended?.unapplied ?? const [],
+    );
+  }
+
+  ActionResult _refused(
+    String message, [
+    List<UnappliedMessage> unapplied = const [],
+  ]) => ActionResult(
+    ActionOutcome.failed,
+    message: message,
+    severity: MessageSeverity.error,
+    unapplied: unapplied,
+  );
+
+  ActionResult _rebaseResult(GitResult<RebaseOutcome> result, String label) =>
+      _conflictable(
+        result,
+        label,
+        (o) => o is RebaseConflict ? o.conflictedPaths : null,
+      );
 
   // ---- Ref / stash CRUD ---------------------------------------------------
   // Pure bookkeeping ops: success refreshes reads; failure surfaces the git
@@ -816,15 +955,26 @@ final class GitActionsService {
   );
 
   /// `git rebase --abort`.
-  Future<ActionResult> rebaseAbort(RepoLocation repo) => _simple(
-    'Abort rebase',
-    _write.rebaseAbort(repo),
+  Future<ActionResult> rebaseAbort(RepoLocation repo) => _rebaseStep(
+    repo,
+    (onEnded) =>
+        _simple('Abort rebase', _write.rebaseAbort(repo, onEnded: onEnded)),
   );
 
   /// `git rebase --continue`.
-  Future<ActionResult> rebaseContinue(RepoLocation repo) => _simple(
-    'Continue rebase',
-    _write.rebaseContinue(repo),
+  Future<ActionResult> rebaseContinue(RepoLocation repo) => _rebaseStep(
+    repo,
+    (onEnded) => _simple(
+      'Continue rebase',
+      _write.rebaseContinue(repo, onEnded: onEnded),
+    ),
+  );
+
+  /// `git rebase --skip`.
+  Future<ActionResult> rebaseSkip(RepoLocation repo) => _rebaseStep(
+    repo,
+    (onEnded) =>
+        _simple('Skip commit', _write.rebaseSkip(repo, onEnded: onEnded)),
   );
 
   /// Maps a plain write result to an [ActionResult]: failure adds a

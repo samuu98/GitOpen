@@ -44,6 +44,64 @@ final class RebaseTodoEntry {
   final String? message;
 }
 
+/// Shown when a rewrite is refused because the history is not the one the
+/// user was looking at.
+const historyChangedMessage = 'History changed: open it again';
+
+/// Where a worktree was when the user chose to rewrite its history.
+final class HistoryState extends Equatable {
+  const HistoryState({
+    required this.worktree,
+    required this.head,
+    this.branch,
+  });
+
+  /// Root folder of the worktree.
+  final String worktree;
+
+  /// Full name of the branch HEAD is on, or null when it is detached.
+  final String? branch;
+  final CommitSha head;
+
+  @override
+  List<Object?> get props => [worktree, branch, head.value];
+}
+
+/// The commits an interactive rebase was planned on.
+final class RebaseStart {
+  const RebaseStart({
+    required this.history,
+    required this.onto,
+    required this.commits,
+  });
+
+  final HistoryState history;
+  final CommitSha onto;
+
+  /// Every commit in `onto..HEAD`, OLDEST-FIRST.
+  final List<CommitSha> commits;
+}
+
+/// A message the user typed for [commit] that no commit has.
+final class UnappliedMessage {
+  const UnappliedMessage(this.commit, this.text);
+  final CommitSha commit;
+  final String text;
+}
+
+/// How a rebase that is no longer in progress ended.
+final class RebaseEnd {
+  const RebaseEnd({this.point, this.unapplied = const []});
+
+  /// Restore point taken before the rebase started.
+  final String? point;
+  final List<UnappliedMessage> unapplied;
+}
+
+/// Called when a rebase step leaves no rebase in progress, even when it
+/// failed or never started.
+typedef OnRebaseEnded = void Function(RebaseEnd end);
+
 /// What a discard before a checkout removes, as it was when it was listed.
 final class DiscardSelection extends Equatable {
   const DiscardSelection({
@@ -473,38 +531,80 @@ abstract interface class GitWriteOperations {
   Future<GitResult<void>> revertAbort(RepoLocation r);
   Future<GitResult<CommitSha>> revertContinue(RepoLocation r);
 
-  Future<GitResult<void>> reset(RepoLocation r, CommitSha to, ResetMode mode);
+  /// Refuses when the worktree is not where [expected] says any more.
+  Future<GitResult<void>> checkHistory(RepoLocation r, HistoryState expected);
 
-  Future<GitResult<RebaseOutcome>> rebase(RepoLocation r, String upstream);
+  Future<GitResult<void>> reset(
+    RepoLocation r,
+    CommitSha to,
+    ResetMode mode,
+    HistoryState expected,
+  );
 
-  /// Runs a non-interactive *interactive* rebase: replays [plan] onto [onto]
-  /// using a scripted todo list, with no editor prompts. [plan] lists the
-  /// commits in their desired FINAL order, OLDEST-FIRST (git todo order);
-  /// `squash`/`fixup` fold a commit into the entry above it, `drop` removes it.
+  /// Paths changed by the commits a rebase of [expected] onto [onto] replays.
+  Future<GitResult<List<String>>> rebasePaths(
+    RepoLocation r,
+    String onto,
+    HistoryState expected,
+  );
+
+  /// Every rebase keeps [point], the restore point taken for it, until it
+  /// ends, and gives it back to [onEnded].
+  Future<GitResult<RebaseOutcome>> rebase(
+    RepoLocation r,
+    String upstream,
+    HistoryState expected, {
+    String? point,
+    OnRebaseEnded? onEnded,
+  });
+
+  /// Runs a non-interactive *interactive* rebase: replays [plan] onto the base
+  /// of [start] using a scripted todo list, with no editor prompts. [plan]
+  /// lists every commit of [start] once, in the desired FINAL order,
+  /// OLDEST-FIRST (git todo order); `squash`/`fixup` fold a commit into the
+  /// entry above it, `drop` removes it. Refuses when the commits are not those
+  /// of [start] any more, or when one is a merge.
   /// Returns the same [RebaseOutcome] variants as [rebase].
   Future<GitResult<RebaseOutcome>> interactiveRebase(
     RepoLocation r,
-    CommitSha onto,
-    List<RebaseTodoEntry> plan,
-  );
+    RebaseStart start,
+    List<RebaseTodoEntry> plan, {
+    String? point,
+    OnRebaseEnded? onEnded,
+  });
 
-  Future<GitResult<void>> rebaseAbort(RepoLocation r);
-  Future<GitResult<CommitSha>> rebaseContinue(RepoLocation r);
-  Future<GitResult<void>> rebaseSkip(RepoLocation r);
+  Future<GitResult<void>> rebaseAbort(RepoLocation r, {OnRebaseEnded? onEnded});
+  Future<GitResult<CommitSha>> rebaseContinue(
+    RepoLocation r, {
+    OnRebaseEnded? onEnded,
+  });
 
-  /// Rewrites the message of [sha] (which must be reachable from HEAD and
-  /// not the root commit) via a scripted `rebase -i`, replaying the commits
-  /// after it. Conflict-bearing like [rebase].
+  /// Refuses to skip a commit that later ones fold into: git would fold them
+  /// into the commit before it.
+  Future<GitResult<void>> rebaseSkip(RepoLocation r, {OnRebaseEnded? onEnded});
+
+  /// Rewrites the message of [sha] (which must be reachable from HEAD without
+  /// merges, and not the root commit) via a scripted `rebase -i`, replaying
+  /// the commits after it. Conflict-bearing like [rebase].
   Future<GitResult<RebaseOutcome>> rewordCommit(
     RepoLocation r,
     CommitSha sha,
     String message,
-  );
+    HistoryState expected, {
+    String? point,
+    OnRebaseEnded? onEnded,
+  });
 
   /// Starts a scripted `rebase -i` that pauses at [sha] (todo `edit`) so the
   /// user can amend it; returns [RebaseStoppedForEdit] once paused. Finish
   /// with [rebaseContinue] or back out with [rebaseAbort].
-  Future<GitResult<RebaseOutcome>> editAtCommit(RepoLocation r, CommitSha sha);
+  Future<GitResult<RebaseOutcome>> editAtCommit(
+    RepoLocation r,
+    CommitSha sha,
+    HistoryState expected, {
+    String? point,
+    OnRebaseEnded? onEnded,
+  });
 
   Stream<GitProgress> clone(String url, String destination, {AuthSpec? auth});
 

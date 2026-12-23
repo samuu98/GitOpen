@@ -29,6 +29,32 @@ Future<bool> isAncestor(
   return result.exitCode == 0;
 }
 
+/// Where the worktree of [repo] is now.
+Future<HistoryState> readHistory(
+  GitProcessRunner runner,
+  RepoLocation repo,
+) async {
+  final [root, head, branch, ...] = const LineSplitter().convert(
+    await runner.run(repo.path, [
+      'rev-parse',
+      '--show-toplevel',
+      'HEAD^{commit}',
+      '--symbolic-full-name',
+      'HEAD',
+    ]),
+  );
+  return HistoryState(
+    worktree: root,
+    head: CommitSha(head),
+    branch: branch == 'HEAD' ? null : branch,
+  );
+}
+
+const historyChanged = GitFailure<Never>(
+  GitErrorKind.other,
+  historyChangedMessage,
+);
+
 /// Ref bookkeeping (branch/remote/tag/stash CRUD, reset, submodule update)
 /// for the write-operations facade.  Every command is a classified
 /// fire-and-forget `runVoid`.  Moved verbatim from `GitCliWriteOperations`.
@@ -404,12 +430,26 @@ final class GitCliRefWriter {
     }
   }
 
-  Future<GitResult<void>> reset(RepoLocation r, CommitSha to, ResetMode mode) {
+  Future<GitResult<void>> checkHistory(RepoLocation r, HistoryState expected) =>
+      _git.guard(
+        () async => await readHistory(_git.runner, r) == expected
+            ? const GitSuccess(null)
+            : historyChanged,
+      );
+
+  Future<GitResult<void>> reset(
+    RepoLocation r,
+    CommitSha to,
+    ResetMode mode,
+    HistoryState expected,
+  ) async {
     final flag = switch (mode) {
       ResetMode.soft => '--soft',
       ResetMode.mixed => '--mixed',
       ResetMode.hard => '--hard',
     };
+    final checked = await checkHistory(r, expected);
+    if (checked is GitFailure<void>) return checked;
     return _git.runVoid(r, ['reset', flag, to.value]);
   }
 
