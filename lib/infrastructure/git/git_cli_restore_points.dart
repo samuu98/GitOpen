@@ -904,30 +904,18 @@ final class GitCliRestorePoints implements RestorePoints {
     final state = await store.read(id);
     final before = _Snapshot.fromJson(state['before'] as Map<String, dynamic>);
     final head = before.tree;
+    final names = await _freeBranchFolder(repo, 'recovered/$id');
     final branches = {
       for (final MapEntry(key: ref, value: sha) in before.refs.entries)
-        'recovered/$id/${ref.substring('refs/'.length)}': ?sha,
-      if (head != null && head.branch == null) 'recovered/$id/head': head.sha!,
+        '$names/${ref.substring('refs/'.length)}': ?sha,
+      if (head != null && head.branch == null) '$names/head': head.sha!,
       for (final MapEntry(key: ref, value: sha)
           in (summary['server'] as Map).cast<String, String>().entries)
-        'recovered/$id/server/$ref': sha,
+        '$names/server/$ref': sha,
     };
-    if (branches.isNotEmpty) {
-      await _runner.runWithStdin(
-        repo.path,
-        ['update-ref', '--stdin'],
-        [
-          for (final MapEntry(key: name, value: sha) in branches.entries)
-            'create $_heads$name $sha\n',
-        ].join(),
-      );
-    }
     final stashes = before.stashes == null
         ? const <StashEntry>[]
         : _missing(before.stashes!, await _stashes.read(repo.path));
-    for (final entry in stashes.reversed) {
-      await _stashes.store(repo.path, entry);
-    }
     final trees = [
       if ((head?.index.isNotEmpty ?? false) ||
           (head?.files.isNotEmpty ?? false))
@@ -935,11 +923,33 @@ final class GitCliRestorePoints implements RestorePoints {
       ...before.worktrees.values.nonNulls,
     ];
     final restorer = WorktreeRestorer(_runner, store);
-    for (final (i, tree) in trees.indexed) {
-      final path = trees.length == 1
-          ? folder
-          : p.join(folder, '${i + 1}-${p.basename(tree.path)}');
-      await _build(repo, store, restorer, tree, path);
+    final built = <String>[];
+    // The folder can fail halfway, so it comes first: after a failure nothing
+    // is left, and the same folder can be chosen again.
+    try {
+      for (final (i, tree) in trees.indexed) {
+        final path = trees.length == 1
+            ? folder
+            : p.join(folder, '${i + 1}-${p.basename(tree.path)}');
+        built.add(path);
+        await _build(repo, store, restorer, tree, path);
+      }
+      if (branches.isNotEmpty) {
+        await _runner.runWithStdin(
+          repo.path,
+          ['update-ref', '--stdin'],
+          [
+            for (final MapEntry(key: name, value: sha) in branches.entries)
+              'create $_heads$name $sha\n',
+          ].join(),
+        );
+      }
+    } on Object {
+      await _removeCopies(repo, built, folder);
+      rethrow;
+    }
+    for (final entry in stashes.reversed) {
+      await _stashes.store(repo.path, entry);
     }
     return RecoveredData(
       branches: branches.keys.toList(),
@@ -947,6 +957,43 @@ final class GitCliRestorePoints implements RestorePoints {
       stashes: stashes.length,
     );
   });
+
+  /// [name], or the first `name-2`, `name-3`… that holds no branch: a point
+  /// can be copied more than once.
+  Future<String> _freeBranchFolder(RepoLocation repo, String name) async {
+    for (var n = 1; ; n++) {
+      final folder = n == 1 ? name : '$name-$n';
+      final taken = await _runner.run(repo.path, [
+        'for-each-ref',
+        '--count=1',
+        '$_heads$folder',
+      ]);
+      if (taken.isEmpty) return folder;
+    }
+  }
+
+  /// Removes the worktrees [built] in [folder], which this copy created.
+  Future<void> _removeCopies(
+    RepoLocation repo,
+    List<String> built,
+    String folder,
+  ) async {
+    for (final path in built) {
+      await _runner.capture(repo.path, [
+        'worktree',
+        'remove',
+        '--force',
+        '--',
+        path,
+      ]);
+    }
+    try {
+      final dir = Directory(folder);
+      if (dir.existsSync()) await dir.delete(recursive: true);
+    } on FileSystemException {
+      // The reason the copy failed says more.
+    }
+  }
 
   bool _equal(Map<String, String> a, Map<String, String> b) =>
       a.length == b.length && a.entries.every((e) => b[e.key] == e.value);

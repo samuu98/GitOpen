@@ -688,6 +688,47 @@ void main() {
       expect(await sha(dir, data.branches.single), tip);
       expect(read(folder, 'untracked.txt'), 'only here\n');
       expect(read(folder, 's.txt'), 'side\n');
+
+      // The same point can be copied again.
+      final again = p.join(temp().path, 'again');
+      final second = ok(await points.recover(repo, id, again));
+      expect(second.branches.single, isNot(data.branches.single));
+      expect(await sha(dir, second.branches.single), tip);
+      expect(read(again, 'untracked.txt'), 'only here\n');
+    });
+
+    test('a copy that fails leaves nothing behind', () async {
+      await git(dir, ['branch', 'side']);
+      write(dir, 'untracked.txt', 'only here\n');
+      final id = await capture(
+        'Delete side',
+        const RestoreWriteSet(
+          refs: {'refs/heads/side'},
+          files: RestoreScope.everything,
+        ),
+      );
+      final state = await stateOf(dir);
+      final worktrees = await git(dir, ['worktree', 'list']);
+      final folder = p.join(temp().path, 'saved');
+      // Refuses the branches, after the folder was built.
+      final hook = File(p.join(dir, '.git', 'hooks', 'reference-transaction'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          '#!/bin/sh\n'
+          r'test "$1" != prepared || ! grep -q refs/heads/recovered/'
+          '\n',
+        );
+      if (!Platform.isWindows) {
+        await Process.run('chmod', ['+x', hook.path]);
+      }
+      refusal(await points.recover(repo, id, folder));
+      expect(Directory(folder).existsSync(), isFalse);
+      expect(await stateOf(dir), state);
+      expect(await git(dir, ['worktree', 'list']), worktrees);
+
+      hook.deleteSync();
+      ok(await points.recover(repo, id, folder));
+      expect(read(folder, 'untracked.txt'), 'only here\n');
     });
   });
 }
