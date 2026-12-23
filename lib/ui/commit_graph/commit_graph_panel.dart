@@ -1,10 +1,11 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
-import 'package:gitopen/application/commit_graph/commit_node.dart';
+import 'package:gitopen/application/commit_graph/graph_pages.dart';
 import 'package:gitopen/application/commit_search_provider.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
@@ -50,6 +51,9 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
   final ValueNotifier<DateTime> _now = ValueNotifier(DateTime.now());
   late final Timer _minutes;
 
+  /// The reveal request being looked for in older commits.
+  CommitSha? _revealing;
+
   @override
   void initState() {
     super.initState();
@@ -64,14 +68,23 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
   /// unless a load is already in flight or there is nothing more to fetch.
   void _maybeLoadMore() {
     if (!_controller.hasClients) return;
-    final pos = _controller.position;
-    if (pos.pixels < pos.maxScrollExtent - 800) return;
-    final async = ref.read(commitGraphDataProvider(widget.repo));
+    final graph = commitGraphDataProvider(widget.repo);
+    final async = ref.read(graph);
     final data = async.value;
-    if (data == null || !data.hasMore || async.isLoading) return;
-    ref
-        .read(graphLimitProvider(widget.repo).notifier)
-        .update((n) => n + graphPageSize);
+    if (data == null || async.isLoading) return;
+    final pos = _controller.position;
+    final rows =
+        (pos.pixels + pos.viewportDimension + 800) /
+        AppSpacing.of(context).graph.rowHeight;
+    final wanted = math.max(1, (rows / graphPageSize).ceil()) * graphPageSize;
+    ref.read(graphPagesProvider(widget.repo)).rowsInUse = wanted;
+    if (!data.hasMore || wanted <= data.nodes.length) return;
+    final limit = ref.read(graphLimitProvider(widget.repo).notifier);
+    if (limit.state == wanted) {
+      ref.invalidate(graph);
+    } else {
+      limit.state = wanted;
+    }
   }
 
   @override
@@ -82,15 +95,70 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     super.dispose();
   }
 
-  void _scrollToSha(CommitSha sha, List<CommitNode> nodes) {
-    final index = nodes.indexWhere((n) => n.commit.sha == sha);
-    if (index < 0 || !_controller.hasClients) return;
-    final rowHeight = AppSpacing.of(context).graph.rowHeight;
+  /// Shows the commit of a reveal request, first reading the older commits
+  /// down to it. The request stays until this either shows it or says why not.
+  Future<void> _reveal(CommitSha sha) async {
+    if (!mounted || ref.read(scrollRequestProvider) != sha) return;
+    final repo = widget.repo;
+    final graph = commitGraphDataProvider(repo);
+    final data = ref.read(graph).value;
+    if (data == null) return;
+    final index = data.nodes.indexWhere((n) => n.commit.sha == sha);
+    if (index >= 0) {
+      if (!_controller.hasClients) return;
+      _scrollToRow(index, data);
+      ref.read(scrollRequestProvider.notifier).state = null;
+      return;
+    }
+    final feedback = ref.read(actionFeedbackProvider);
+    if (!ref.read(commitSearchProvider(repo.id)).isEmpty) {
+      ref.read(commitSearchTextProvider(repo.id).notifier).state = '';
+      feedback.showActionSuccess('Search cleared to show ${sha.short()}');
+      return;
+    }
+    var failure =
+        'No visible branch or tag contains commit ${sha.short()}.';
+    if (data.hasMore) {
+      _revealing = sha;
+      try {
+        final found = await ref
+            .read(graphPagesProvider(repo))
+            .loadUntil(ref.read(gitReadOperationsProvider), repo, sha);
+        if (!mounted) return;
+        if (found) {
+          ref.invalidate(graph);
+          return;
+        }
+      } on GraphReadReplaced {
+        return;
+      } on GitReadException catch (error) {
+        failure = error.message;
+      } on TimeoutException {
+        failure = 'git log took too long to reach ${sha.short()}.';
+      } finally {
+        _revealing = null;
+      }
+    }
+    if (!mounted || ref.read(scrollRequestProvider) != sha) return;
+    ref.read(scrollRequestProvider.notifier).state = null;
+    feedback.showActionFailure(failure, label: 'Could not show the commit');
+  }
+
+  void _scrollToRow(int index, GraphData data) {
+    final spacing = AppSpacing.of(context);
+    final rowHeight = spacing.graph.rowHeight;
     final motion = AppMotion.of(context);
     final target = index * rowHeight;
     final position = _controller.position;
     final viewport = position.viewportDimension;
-    final maxScroll = position.maxScrollExtent;
+    // A list that has grown out of view measures itself again only when it
+    // scrolls, and until then would stop at its old end.
+    final rows = data.nodes.length + (data.hasMore ? 1 : 0);
+    final maxScroll = math.max<double>(
+      0,
+      rows * rowHeight + spacing.sm * 2 - viewport,
+    );
+    position.applyContentDimensions(0, maxScroll);
     // Center the row in the viewport if possible.
     final centered = (target - viewport / 2 + rowHeight / 2).clamp(
       0.0,
@@ -116,17 +184,19 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     final bisectAsync = ref.watch(bisectStateProvider(repo));
     final palette = AppPalette.of(context);
 
-    // Listen for scroll requests from the sidebar / other panels.
-    ref.listen<CommitSha?>(scrollRequestProvider, (prev, next) {
-      if (next == null) return;
-      final data = ref.read(commitGraphDataProvider(repo)).value;
-      if (data == null) return;
+    // A scroll request from the sidebar or another panel may be older than
+    // this panel, and waits for the commits on their way.
+    final wanted = ref.watch(scrollRequestProvider);
+    if (wanted != null &&
+        wanted != _revealing &&
+        async.hasValue &&
+        !async.isLoading &&
+        !async.hasError) {
       // Schedule after the current frame so the ListView has measured.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _scrollToSha(next, data.nodes);
-        ref.read(scrollRequestProvider.notifier).state = null;
-      });
-    });
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => unawaited(_reveal(wanted)),
+      );
+    }
 
     final searchActive = !ref.watch(
       commitSearchProvider(repo.id),

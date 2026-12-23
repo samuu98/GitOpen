@@ -33,6 +33,7 @@ final class _ReadOps implements GitReadOperations {
     RepoLocation repo,
     DiffSpec spec, {
     bool ignoreWhitespace = false,
+    Future<void>? cancel,
   }) async {
     calls++;
     if (calls == 1) throw StateError('diff unavailable');

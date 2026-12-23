@@ -11,6 +11,7 @@ import 'package:gitopen/application/watch/repo_change.dart';
 import 'package:gitopen/application/watch/repo_watcher.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/refs/branch.dart';
+import 'package:gitopen/domain/refs/tag.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
@@ -64,6 +65,8 @@ class _CountingRead implements GitReadOperations {
   Future<List<Branch>> getRemoteBranches(RepoLocation repo) async => const [];
   @override
   Future<List<Branch>> getBranches(RepoLocation repo) async => const [];
+  @override
+  Future<List<Tag>> getTags(RepoLocation repo) async => const [];
   @override
   dynamic noSuchMethod(Invocation i) =>
       throw UnimplementedError('${i.memberName} not faked');

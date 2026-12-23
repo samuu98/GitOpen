@@ -11,6 +11,24 @@ abstract interface class CommitGraphLayout {
   List<CommitNode> compute(List<CommitInfo> commitsNewestFirst);
 }
 
+/// Where the lanes stand after a row, so the next page goes on from there.
+final class CommitGraphState {
+  const CommitGraphState({
+    this.lanes = const [],
+    this.colors = const [],
+    this.nextColor = 0,
+    this.maxLane = 0,
+  });
+
+  /// The commit each lane waits for, or null for a free lane.
+  final List<CommitSha?> lanes;
+  final List<int?> colors;
+  final int nextColor;
+
+  /// The widest lane of every row so far.
+  final int maxLane;
+}
+
 /// Lays commits out into lanes and assigns a stable colour to each branch
 /// "strand" (a chain of commits linked by first-parent edges).
 ///
@@ -23,21 +41,28 @@ final class DefaultCommitGraphLayout implements CommitGraphLayout {
   const DefaultCommitGraphLayout();
 
   @override
-  List<CommitNode> compute(List<CommitInfo> commitsNewestFirst) {
-    if (commitsNewestFirst.isEmpty) return const [];
+  List<CommitNode> compute(List<CommitInfo> commitsNewestFirst) =>
+      computeFrom(const CommitGraphState(), commitsNewestFirst).nodes;
 
+  /// Lays out the commits that follow [start]: page after page gives the same
+  /// lanes and colours as all the commits at once.
+  ({List<CommitNode> nodes, CommitGraphState end}) computeFrom(
+    CommitGraphState start,
+    List<CommitInfo> commitsNewestFirst,
+  ) {
     // Active lanes: index -> sha each lane is currently waiting to render,
     // with a parallel array tracking the lane's current strand colour.
-    final lanes = <CommitSha?>[];
-    final laneColors = <int?>[];
-    var nextColor = 0;
+    final lanes = [...start.lanes];
+    final laneColors = [...start.colors];
+    var nextColor = start.nextColor;
+    var maxLane = start.maxLane;
     final result = <CommitNode>[];
 
     // Snapshot of `lanes`/`laneColors` at the end of the previous row, used
     // to draw top segments (connections from the previous row's lane
     // positions to this row's lane positions).
-    var prevLanes = <CommitSha?>[];
-    var prevColors = <int?>[];
+    var prevLanes = start.lanes;
+    var prevColors = start.colors;
 
     for (final commit in commitsNewestFirst) {
       // 1) Find this commit's lane. If no lane is waiting for it, this
@@ -145,6 +170,9 @@ final class DefaultCommitGraphLayout implements CommitGraphLayout {
         laneColors.removeLast();
       }
 
+      if (ownLane > maxLane) maxLane = ownLane;
+      if (lanes.length - 1 > maxLane) maxLane = lanes.length - 1;
+
       // 5) Bottom segments:
       //    a) Every strand that was passing through this row (snapshot
       //       taken AFTER we freed our own lane but BEFORE parent
@@ -179,6 +207,14 @@ final class DefaultCommitGraphLayout implements CommitGraphLayout {
       prevColors = List<int?>.of(laneColors);
     }
 
-    return result;
+    return (
+      nodes: result,
+      end: CommitGraphState(
+        lanes: prevLanes,
+        colors: prevColors,
+        nextColor: nextColor,
+        maxLane: maxLane,
+      ),
+    );
   }
 }

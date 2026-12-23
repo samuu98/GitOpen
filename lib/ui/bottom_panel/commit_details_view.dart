@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,7 +14,6 @@ import 'package:gitopen/domain/commits/commit_signature.dart';
 import 'package:gitopen/domain/commits/gpg_signature_status.dart';
 import 'package:gitopen/domain/diff/file_diff.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
-import 'package:gitopen/ui/bottom_panel/diff_view.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
@@ -55,6 +56,19 @@ final _commitFullMessageProvider = FutureProvider.family
           .getCommitFullMessage(key.repo, key.sha);
     });
 
+/// The files of a commit. Leaving the commit stops its git process.
+final _commitFilesProvider = FutureProvider.family
+    .autoDispose<List<FileDiff>, ({RepoLocation repo, CommitSha sha})>((
+      ref,
+      key,
+    ) {
+      final left = Completer<void>();
+      ref.onDispose(left.complete);
+      return ref
+          .watch(gitReadOperationsProvider)
+          .getCommitFiles(key.repo, key.sha, cancel: left.future);
+    });
+
 class CommitDetailsView extends ConsumerWidget {
   const CommitDetailsView({required this.repo, required this.sha, super.key});
   final RepoLocation repo;
@@ -67,6 +81,7 @@ class CommitDetailsView extends ConsumerWidget {
     final key = (repo: repo, sha: sha);
     final async = ref.watch(_commitInfoProvider(key));
     final messageAsync = ref.watch(_commitFullMessageProvider(key));
+    final files = ref.watch(_commitFilesProvider(key));
     return async.when(
       // Keep the commit details visible during background reloads.
       skipLoadingOnReload: true,
@@ -86,40 +101,53 @@ class CommitDetailsView extends ConsumerWidget {
         final fullMessage = messageAsync.value ?? c.summary;
         final (summary, body) = _splitMessage(fullMessage);
         final sameSignature = _sameSignature(c.author, c.committer);
-        return SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _Hero(
-                summary: summary,
-                sha: c.sha,
-                signatureStatus: c.signatureStatus,
-              ),
-              const SizedBox(height: 16),
+        final head = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _Hero(
+              summary: summary,
+              sha: c.sha,
+              signatureStatus: c.signatureStatus,
+            ),
+            const SizedBox(height: 16),
+            _PersonRow(
+              role: 'authored',
+              signature: c.author,
+              date: _dateFmt.format(c.author.when.toLocal()),
+            ),
+            if (!sameSignature) ...[
+              const SizedBox(height: 10),
               _PersonRow(
-                role: 'authored',
-                signature: c.author,
-                date: _dateFmt.format(c.author.when.toLocal()),
+                role: 'committed',
+                signature: c.committer,
+                date: _dateFmt.format(c.committer.when.toLocal()),
               ),
-              if (!sameSignature) ...[
-                const SizedBox(height: 10),
-                _PersonRow(
-                  role: 'committed',
-                  signature: c.committer,
-                  date: _dateFmt.format(c.committer.when.toLocal()),
-                ),
-              ],
-              const SizedBox(height: 16),
-              _ParentsRow(parents: c.parentShas, repo: repo),
-              if (body.isNotEmpty) ...[
-                const SizedBox(height: 16),
-                _MessageBlock(body: body),
-              ],
-              const SizedBox(height: 16),
-              _ChangedFiles(repo: repo, sha: sha),
             ],
-          ),
+            const SizedBox(height: 16),
+            _ParentsRow(parents: c.parentShas, repo: repo),
+            if (body.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              _MessageBlock(body: body),
+            ],
+            const SizedBox(height: 16),
+          ],
+        );
+        return CustomScrollView(
+          slivers: [
+            SliverPadding(
+              padding: const EdgeInsets.all(20),
+              sliver: SliverMainAxisGroup(
+                slivers: [
+                  SliverToBoxAdapter(child: head),
+                  _ChangedFiles(
+                    repo: repo,
+                    files: files,
+                    onRetry: () => ref.invalidate(_commitFilesProvider(key)),
+                  ),
+                ],
+              ),
+            ),
+          ],
         );
       },
     );
@@ -136,36 +164,58 @@ bool _sameSignature(CommitSignature a, CommitSignature b) =>
   return (trimmed.substring(0, nl).trim(), trimmed.substring(nl + 1).trim());
 }
 
-/// The commit's changed files (kind + path + +/- counts). Reuses the shared
-/// [commitDiffProvider] (so opening this also warms the Changes cache); tapping
-/// a row switches to the Changes tab and reveals that file.
-class _ChangedFiles extends ConsumerWidget {
-  const _ChangedFiles({required this.repo, required this.sha});
+/// The commit's changed files (kind + path + +/- counts) as a sliver, building
+/// the rows in view only. Tapping a row switches to the Changes tab, which
+/// reads the patch, and reveals that file.
+class _ChangedFiles extends StatelessWidget {
+  const _ChangedFiles({
+    required this.repo,
+    required this.files,
+    required this.onRetry,
+  });
   final RepoLocation repo;
-  final CommitSha sha;
+  final AsyncValue<List<FileDiff>> files;
+  final VoidCallback onRetry;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final async = ref.watch(
-      commitDiffProvider((repo: repo, sha: sha, ignoreWhitespace: false)),
-    );
-    final files = async.value?.files ?? const <FileDiff>[];
-    if (files.isEmpty) return const SizedBox.shrink();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'Files changed (${files.length})',
-          style: TextStyle(
-            color: palette.fg2,
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-          ),
+    return files.when(
+      skipLoadingOnReload: true,
+      loading: () => const SliverToBoxAdapter(child: AppLoadingState.detail()),
+      error: (e, _) => SliverToBoxAdapter(
+        child: AppErrorState(
+          message: 'Failed to load the changed files',
+          detail: '$e',
+          onRetry: onRetry,
         ),
-        const SizedBox(height: 8),
-        for (final f in files) _ChangedFileRow(repo: repo, file: f),
-      ],
+      ),
+      data: (files) => SliverMainAxisGroup(
+        slivers: [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                files.isEmpty
+                    ? 'No files changed'
+                    : 'Files changed (${files.length})',
+                style: TextStyle(
+                  color: palette.fg2,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+          if (files.isNotEmpty)
+            SliverPrototypeExtentList.builder(
+              prototypeItem: _ChangedFileRow(repo: repo, file: files.first),
+              itemCount: files.length,
+              itemBuilder: (context, i) =>
+                  _ChangedFileRow(repo: repo, file: files[i]),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -197,6 +247,7 @@ class _ChangedFileRow extends ConsumerWidget {
           Expanded(
             child: Text(
               label,
+              maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(color: palette.fg0, fontSize: 12.5),
             ),

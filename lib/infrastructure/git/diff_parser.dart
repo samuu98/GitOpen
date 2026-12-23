@@ -22,6 +22,55 @@ const gitDiffOptions = [
   '--dst-prefix=b/',
 ];
 
+FileChangeKind _changeKind(String status) => switch (status) {
+  'A' => FileChangeKind.added,
+  'D' => FileChangeKind.deleted,
+  'R' => FileChangeKind.renamed,
+  'C' => FileChangeKind.copied,
+  'T' => FileChangeKind.typeChanged,
+  'U' => FileChangeKind.unmerged,
+  _ => FileChangeKind.modified,
+};
+
+/// Parses `--raw --numstat -z`: every file with its line counts, no hunks.
+/// A renamed file takes three fields there, any other file one.
+List<FileDiff> parseChangedFiles(String stdout) {
+  final fields = stdout.split('\x00');
+  final status = <String, String>{};
+  var i = 0;
+  while (i + 1 < fields.length && fields[i].startsWith(':')) {
+    final letter = fields[i++].split(' ').last[0];
+    if (letter == 'R' || letter == 'C') i++;
+    if (i < fields.length) status[fields[i++]] = letter;
+  }
+  final files = <FileDiff>[];
+  while (i < fields.length) {
+    final counts = _numstat.firstMatch(fields[i++]);
+    if (counts == null) continue;
+    var path = counts[3]!;
+    String? oldPath;
+    if (path.isEmpty) {
+      if (i + 1 >= fields.length) break;
+      oldPath = fields[i++];
+      path = fields[i++];
+    }
+    files.add(
+      FileDiff(
+        path: path,
+        oldPath: oldPath,
+        changeKind: _changeKind(status[path] ?? 'M'),
+        isBinary: counts[1] == '-',
+        linesAdded: int.tryParse(counts[1]!) ?? 0,
+        linesDeleted: int.tryParse(counts[2]!) ?? 0,
+        hunks: const [],
+      ),
+    );
+  }
+  return files;
+}
+
+final _numstat = RegExp(r'^(\d+|-)\t(\d+|-)\t(.*)$', dotAll: true);
+
 /// Parses Git's combined raw status and unified diff output.
 class DiffParser {
   DiffParser(this._stdout);
@@ -168,15 +217,7 @@ class DiffParser {
       final path = newPath ?? oldPath ?? _fallbackPath(header, rawByPath.keys);
       if (path == null) continue;
       final raw = rawByPath[path];
-      final changeKind = switch (raw?.status ?? status) {
-        'A' => FileChangeKind.added,
-        'D' => FileChangeKind.deleted,
-        'R' => FileChangeKind.renamed,
-        'C' => FileChangeKind.copied,
-        'T' => FileChangeKind.typeChanged,
-        'U' => FileChangeKind.unmerged,
-        _ => FileChangeKind.modified,
-      };
+      final changeKind = _changeKind(raw?.status ?? status);
       files.add(
         FileDiff(
           path: path,

@@ -234,6 +234,20 @@ void main() {
       expect(find.text('Start one'), findsNothing);
     });
 
+    inWindow('is empty after another view cleared the search', (app) async {
+      await app.press(LogicalKeyboardKey.keyF, control: true);
+      await app.tester.enterText(search, 'second');
+      await app.settle();
+      final repo = app.container.read(activeWorkspaceIdProvider)!;
+      final text = commitSearchTextProvider(repo);
+      await app.waitFor(find.byTooltip('Clear'));
+      expect(app.container.read(text), 'second');
+
+      app.container.read(text.notifier).state = '';
+      await app.waitFor(find.text('Start one'));
+      expect(textOf(app, search), isEmpty);
+    });
+
     inWindow('is cleared by Esc and by its button', (app) async {
       await app.press(LogicalKeyboardKey.keyF, control: true);
       await app.tester.enterText(search, 'second');

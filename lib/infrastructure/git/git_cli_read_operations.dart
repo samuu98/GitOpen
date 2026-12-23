@@ -9,6 +9,7 @@ import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/diff/diff_result.dart';
 import 'package:gitopen/domain/diff/diff_spec.dart';
+import 'package:gitopen/domain/diff/file_diff.dart';
 import 'package:gitopen/domain/files/file_content.dart';
 import 'package:gitopen/domain/files/file_revision.dart';
 import 'package:gitopen/domain/files/file_tree_entry.dart';
@@ -176,15 +177,24 @@ final class GitCliReadOperations implements GitReadOperations {
     RepoLocation repo,
     DiffSpec spec, {
     bool ignoreWhitespace = false,
+    Future<void>? cancel,
   }) => _guard(
     () async => capDiffResult(
       await _files.getDiff(
         repo,
         spec,
         ignoreWhitespace: ignoreWhitespace,
+        cancel: cancel,
       ),
     ),
   );
+
+  @override
+  Future<List<FileDiff>> getCommitFiles(
+    RepoLocation repo,
+    CommitSha sha, {
+    Future<void>? cancel,
+  }) => _guard(() => _files.getCommitFiles(repo, sha, cancel: cancel));
 
   @override
   Future<DiffResult> getDiffForFile(

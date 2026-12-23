@@ -103,6 +103,13 @@ class _CommitGraphSearchFieldState
   @override
   Widget build(BuildContext context) {
     final repo = widget.repo;
+    if (repo != null) {
+      // Revealing a commit the search leaves out clears the search.
+      ref.listen(commitSearchTextProvider(repo.id), (_, text) {
+        if (text == _text.text || (_debounce?.isActive ?? false)) return;
+        _text.text = text;
+      });
+    }
     final count = repo == null
         ? null
         : ref.watch(commitCountProvider(repo)).value;

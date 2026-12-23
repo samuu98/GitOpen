@@ -21,6 +21,7 @@ class _CannedRunner extends GitProcessRunner {
     String workingDir,
     List<String> args, {
     Duration? timeout,
+    Future<void>? cancel,
   }) async => stdout;
 
   @override

@@ -232,6 +232,7 @@ class _FailApplyRunner extends GitProcessRunner {
     String workingDir,
     List<String> args, {
     Duration? timeout,
+    Future<void>? cancel,
   }) {
     if (args.length >= 3 && args[0] == 'stash' && args[1] == 'apply') {
       throw GitProcessException(args, 1, 'injected failure');
@@ -249,6 +250,7 @@ class _FailSecondDropRunner extends GitProcessRunner {
     String workingDir,
     List<String> args, {
     Duration? timeout,
+    Future<void>? cancel,
   }) {
     if (args.length >= 2 && args[0] == 'stash' && args[1] == 'drop') {
       drops++;
