@@ -23,6 +23,8 @@ final class GitCliStatusReader {
     var detached = false;
     var ahead = 0;
     var behind = 0;
+    String? upstream;
+    var compared = false;
     final entries = <WorkingFileEntry>[];
 
     // With -z, records are NUL-terminated. Split on NUL to get tokens.
@@ -52,7 +54,13 @@ final class GitCliStatusReader {
         i++;
         continue;
       }
+      if (tok.startsWith('# branch.upstream ')) {
+        upstream = tok.substring('# branch.upstream '.length);
+        i++;
+        continue;
+      }
       if (tok.startsWith('# branch.ab ')) {
+        compared = true;
         // Format: "# branch.ab +<ahead> -<behind>"
         final value = tok.substring('# branch.ab '.length);
         final m = RegExp(r'\+(\d+)\s+-(\d+)').firstMatch(value);
@@ -167,6 +175,9 @@ final class GitCliStatusReader {
       entries: entries,
       ahead: ahead,
       behind: behind,
+      upstream: upstream,
+      // Without its upstream git has nothing to compare the branch with.
+      isUpstreamGone: upstream != null && headSha != null && !compared,
     );
   }
 

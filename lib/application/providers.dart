@@ -30,6 +30,7 @@ import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/application/settings/app_settings_notifier.dart';
 import 'package:gitopen/application/watch/repo_watcher.dart';
+import 'package:gitopen/application/workspaces/repo_glance.dart';
 import 'package:gitopen/application/workspaces/repo_organizer.dart';
 import 'package:gitopen/application/workspaces/repo_tree_node.dart';
 import 'package:gitopen/application/workspaces/repo_tree_store.dart';
@@ -50,6 +51,7 @@ import 'package:gitopen/infrastructure/git/git_cli_branch_deletion_inspector.dar
 import 'package:gitopen/infrastructure/git/git_cli_commit_template_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_file_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_read_operations.dart';
+import 'package:gitopen/infrastructure/git/git_cli_repo_glance_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_repo_overview_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_stash_safety_operations.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
@@ -58,6 +60,7 @@ import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_remote_url_reader.dart';
 import 'package:gitopen/infrastructure/git/git_repo_identity_reader.dart';
 import 'package:gitopen/infrastructure/git/io_git_dir_probe.dart';
+import 'package:gitopen/infrastructure/git/unattended_git_runner.dart';
 import 'package:gitopen/infrastructure/git_lfs/git_cli_lfs_operations.dart';
 import 'package:gitopen/infrastructure/github/github_rest_api.dart';
 import 'package:gitopen/infrastructure/launcher/io_repo_folder_scanner.dart';
@@ -241,14 +244,29 @@ final gitErrorTextProvider = Provider<String Function(Object error)>(
 /// Pure orchestrator for git actions (progress + auth-retry + declarative
 /// invalidation). The UI's `GitActionsController` drives it with concrete
 /// ports.
-final gitActionsServiceProvider = Provider<GitActionsService>((ref) {
-  return GitActionsService(
-    write: ref.watch(gitWriteOperationsProvider),
-    resolveProfile: (repo) =>
-        ref.read(authResolverProvider).resolveForRepo(repo),
-    errorText: ref.watch(gitErrorTextProvider),
-  );
-});
+final gitActionsServiceProvider = Provider<GitActionsService>(
+  (ref) => _gitActions(ref, ref.watch(gitWriteOperationsProvider)),
+);
+
+/// The same actions with the same accounts, for work nobody watches: git never
+/// opens a window or a prompt of its own, and its argument ends it even when it
+/// hangs.
+final unattendedGitActionsProvider =
+    Provider<GitActionsService Function(Future<void> stop)>(
+      (ref) =>
+          (stop) => _gitActions(
+            ref,
+            GitCliWriteOperations(runner: UnattendedGitRunner(stop: stop)),
+          ),
+    );
+
+GitActionsService _gitActions(Ref ref, GitWriteOperations write) =>
+    GitActionsService(
+      write: write,
+      resolveProfile: (repo) =>
+          ref.read(authResolverProvider).resolveForRepo(repo),
+      errorText: ref.read(gitErrorTextProvider),
+    );
 
 final activityLogRepositoryProvider = Provider<ActivityLogRepository>((ref) {
   return ActivityLogRepository(ref.watch(appDatabaseProvider));
@@ -475,6 +493,11 @@ final availableEditorsProvider = FutureProvider<List<EditorTarget>>((ref) {
 /// step of an operation.
 final repoOverviewReaderProvider = Provider<RepoOverviewReader>((ref) {
   return GitCliRepoOverviewReader(runner: ref.watch(gitProcessRunnerProvider));
+});
+
+/// Reads a repository that need not be open.
+final repoGlanceReaderProvider = Provider<RepoGlanceReader>((ref) {
+  return GitCliRepoGlanceReader(runner: ref.watch(gitProcessRunnerProvider));
 });
 
 /// How many commits History can show, over the same refs. Counted again only

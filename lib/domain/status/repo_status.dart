@@ -13,6 +13,8 @@ final class RepoStatus extends Equatable {
     this.headSha,
     this.ahead = 0,
     this.behind = 0,
+    this.upstream,
+    this.isUpstreamGone = false,
   });
   final String? currentBranch;
   final CommitSha? headSha;
@@ -26,7 +28,22 @@ final class RepoStatus extends Equatable {
   final int ahead;
   final int behind;
 
+  /// The remote branch the current one follows, such as "origin/main".
+  final String? upstream;
+
+  /// The branch follows [upstream], which is no longer there.
+  final bool isUpstreamGone;
+
   @override
-  List<Object?> get props =>
-      [currentBranch, headSha, isDetached, isBare, entries, ahead, behind];
+  List<Object?> get props => [
+    currentBranch,
+    headSha,
+    isDetached,
+    isBare,
+    entries,
+    ahead,
+    behind,
+    upstream,
+    isUpstreamGone,
+  ];
 }

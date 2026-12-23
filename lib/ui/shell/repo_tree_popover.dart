@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/workspaces/repo_tree_node.dart';
@@ -121,6 +122,16 @@ class _RepoTreePopoverState extends ConsumerState<RepoTreePopover> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                _action(
+                  palette,
+                  Icons.table_rows_outlined,
+                  'All repositories',
+                  () {
+                    showView(ref, MainView.repositories);
+                    widget.onDismiss();
+                  },
+                ),
+                Divider(height: 1, color: palette.border),
                 Flexible(
                   child: rows.isEmpty
                       ? _empty(palette)
@@ -173,20 +184,17 @@ class _RepoTreePopoverState extends ConsumerState<RepoTreePopover> {
   }
 
   void _selectRepo(RepoLocation location) {
-    final manager = ref.read(workspaceManagerProvider.notifier);
-    final activeNotifier = ref.read(activeWorkspaceIdProvider.notifier);
-    final ops = ref.read(operationsProvider.notifier);
+    unawaited(
+      openKnownRepository(
+        ref,
+        location,
+        // The page of all the repositories is not a view of the one chosen.
+        show: ref.read(mainViewProvider) == MainView.repositories
+            ? MainView.graph
+            : null,
+      ),
+    );
     widget.onDismiss();
-    final opId = ops.start(OpKind.other, 'Open repository');
-    unawaited(() async {
-      try {
-        final workspace = await manager.open(location.path);
-        activeNotifier.state = workspace.location.id;
-        ops.finishSuccess(opId);
-      } on Object catch (error) {
-        ops.finishFailure(opId, '$error');
-      }
-    }());
   }
 
   Widget _draggableRow(VisibleRow row, RepoId? activeId) {
@@ -552,6 +560,27 @@ class _DragTreeRowState extends State<DragTreeRow> {
 // So every provider/notifier must be read BEFORE the first await; using `ref`
 // after the async gap would throw — and with no try/catch that error is
 // swallowed, silently doing nothing (the repo never gets added).
+
+/// Opens a repository of the list, on the view [show] or on the current one.
+Future<void> openKnownRepository(
+  WidgetRef ref,
+  RepoLocation location, {
+  MainView? show,
+}) async {
+  final manager = ref.read(workspaceManagerProvider.notifier);
+  final activeNotifier = ref.read(activeWorkspaceIdProvider.notifier);
+  final viewNotifier = ref.read(mainViewProvider.notifier);
+  final ops = ref.read(operationsProvider.notifier);
+  final opId = ops.start(OpKind.other, 'Open repository');
+  try {
+    final workspace = await manager.open(location.path);
+    activeNotifier.state = workspace.location.id;
+    if (show != null) viewNotifier.state = show;
+    ops.finishSuccess(opId);
+  } on Object catch (error) {
+    ops.finishFailure(opId, '$error');
+  }
+}
 
 Future<void> openRepository(WidgetRef ref) async {
   final picker = ref.read(folderPickerProvider);

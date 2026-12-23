@@ -16,6 +16,8 @@ import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/operations/activity_panel.dart';
 import 'package:gitopen/ui/operations/blocking_overlay.dart';
 import 'package:gitopen/ui/operations/toast_overlay.dart';
+import 'package:gitopen/ui/repositories/repositories_page.dart';
+import 'package:gitopen/ui/repositories/repositories_providers.dart';
 import 'package:gitopen/ui/settings/settings_page.dart';
 import 'package:gitopen/ui/shell/branch_drawer.dart';
 import 'package:gitopen/ui/shell/repo_body.dart';
@@ -53,6 +55,7 @@ class _ShellState extends ConsumerState<Shell> {
     'commandPalette': () => unawaited(_openCommandPalette()),
     'viewHistory': () => showView(ref, MainView.graph),
     'viewActivity': () => showView(ref, MainView.activity),
+    'viewRepositories': () => showView(ref, MainView.repositories),
     if (repo != null) ...{
       'commit': () => ref.read(triggerCommitProvider.notifier).state++,
       'commitAndPush': () =>
@@ -71,6 +74,10 @@ class _ShellState extends ConsumerState<Shell> {
       'toggleBranches': () => toggleBranchDrawer(ref),
       'showStashes': () => showStashes(ref),
     },
+    if (ref.watch(mainViewProvider) == MainView.repositories &&
+        !ref.watch(settingsOpenProvider))
+      'refresh': () =>
+          ref.read(repositoryGlancesProvider.notifier).readAll(),
   };
 
   @override
@@ -110,10 +117,16 @@ class _ShellState extends ConsumerState<Shell> {
                     ShellBody.settings => const SettingsPage(),
                     ShellBody.welcome when view == MainView.activity =>
                       const ActivityPanel(),
+                    ShellBody.welcome when view == MainView.repositories =>
+                      const RepositoriesPage(),
                     ShellBody.welcome => const WelcomeScreen(),
                     ShellBody.repo => BranchDrawer(
                       repo: repo!,
-                      child: RepoBody(repo: repo),
+                      // Not inside the body, whose banner speaks of one
+                      // repository.
+                      child: view == MainView.repositories
+                          ? const RepositoriesPage()
+                          : RepoBody(repo: repo),
                     ),
                   },
                 ),

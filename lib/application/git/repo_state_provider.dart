@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/git/bisect_state.dart';
+import 'package:gitopen/application/git/git_dir_probe.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 
@@ -10,10 +11,13 @@ final bisectStateProvider = FutureProvider.family
   return ref.watch(gitReadOperationsProvider).getBisectState(repo);
 });
 
-final repoStateProvider =
-    FutureProvider.family.autoDispose<InProgressOp, RepoLocation>(
-        (ref, repo) async {
-  final probe = ref.watch(gitDirProbeProvider);
+final repoStateProvider = FutureProvider.family
+    .autoDispose<InProgressOp, RepoLocation>(
+      (ref, repo) async => inProgressOpOf(ref.watch(gitDirProbeProvider), repo),
+    );
+
+/// The operation [repo] is stopped in, as [probe] finds it.
+InProgressOp inProgressOpOf(GitDirProbe probe, RepoLocation repo) {
   if (probe.fileExists(repo, 'MERGE_HEAD')) return InProgressOp.merge;
   if (probe.fileExists(repo, 'CHERRY_PICK_HEAD')) {
     return InProgressOp.cherryPick;
@@ -32,4 +36,4 @@ final repoStateProvider =
     return InProgressOp.bisect;
   }
   return InProgressOp.none;
-});
+}

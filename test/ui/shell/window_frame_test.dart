@@ -405,6 +405,7 @@ void main() {
         'Pull', 'Push', 'Commit', 'Commit and push', 'Refresh',
         'Add remote…', 'Create tag…', 'Add worktree…',
         'Search commits', 'History', 'Changes', 'Stashes', 'Activity',
+        'All repositories',
         'Open or close the branches', 'Checkout fix/clock',
         'Switch repository…', 'Open repository…', 'Open folder of repos…',
         'Clone repository…', 'Open settings',

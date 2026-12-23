@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
@@ -42,6 +43,7 @@ class AppWindow {
     required Size size,
     required AppTheme theme,
     String? repoPath,
+    List<Override> overrides = const [],
   }) async {
     BitsdojoWindowPlatform.instance = _FakeWindowPlatform();
     _FakeWindow.calls.clear();
@@ -57,6 +59,7 @@ class AppWindow {
         gitHubApiProvider.overrideWithValue(_NoGitHub()),
         updaterProvider.overrideWithValue(_NoUpdater()),
         appVersionProvider.overrideWith((ref) async => '1.14.1'),
+        ...overrides,
       ],
     );
     final window = AppWindow._(tester, container);
