@@ -29,6 +29,7 @@ import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/application/settings/app_settings_notifier.dart';
+import 'package:gitopen/application/updates/update_controller.dart';
 import 'package:gitopen/application/watch/repo_watcher.dart';
 import 'package:gitopen/application/workspaces/repo_organizer.dart';
 import 'package:gitopen/application/workspaces/repo_tree_node.dart';
@@ -73,6 +74,7 @@ import 'package:gitopen/infrastructure/persistence/settings_repository.dart';
 import 'package:gitopen/infrastructure/persistence/workspace_persistence_impl.dart';
 import 'package:gitopen/infrastructure/updates/github_release_updater.dart';
 import 'package:gitopen/infrastructure/watch/io_repo_watcher.dart';
+import 'package:gitopen/ui/services/app_quitter.dart';
 import 'package:gitopen/ui/services/folder_picker.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -413,6 +415,16 @@ final updaterProvider = Provider<GitHubReleaseUpdater>((ref) {
     },
   );
 });
+
+/// The update flow. It outlives the settings page that shows it.
+final updateControllerProvider =
+    StateNotifierProvider<UpdateController, UpdateState>((ref) {
+      return UpdateController(
+        updater: ref.watch(updaterProvider),
+        currentVersion: () => ref.read(appVersionProvider.future),
+        quit: () => ref.read(appQuitterProvider)(),
+      );
+    });
 
 /// The installed app version (e.g. `0.1.25`), read from the platform package
 /// metadata. Used by the update check instead of a hard-coded string.

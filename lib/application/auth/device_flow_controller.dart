@@ -13,9 +13,11 @@ abstract interface class DeviceFlowSession {
 
 /// Application port over the OAuth device-flow transport (implemented in
 /// infrastructure with real HTTP).
-// ignore: one_member_abstracts
 abstract interface class DeviceFlowPort {
   Future<DeviceFlowSession> requestDeviceCode();
+
+  /// Stops the request or the poll in flight; its future then fails.
+  void cancel();
 }
 
 /// States of the device-flow sign-in, in the order they normally occur.
@@ -57,9 +59,9 @@ final class DeviceFlowFailed extends DeviceFlowState {
 /// idle → requestingCode → awaitingAuthorization → succeeded | failed.
 ///
 /// Pure application logic — the transport is behind [DeviceFlowPort] — so the
-/// transitions are unit-testable with fakes. [cancel] makes any in-flight
-/// result a no-op (used when the dialog closes mid-poll, so a token that
-/// arrives later can't fire callbacks on a dead widget).
+/// transitions are unit-testable with fakes. [cancel] stops the transport and
+/// makes any in-flight result a no-op (used when the dialog closes mid-poll,
+/// so a token that arrives later can't fire callbacks on a dead widget).
 final class DeviceFlowController {
   DeviceFlowController(this._port);
   final DeviceFlowPort _port;
@@ -112,6 +114,7 @@ final class DeviceFlowController {
   void cancel() {
     if (_cancelled) return;
     _cancelled = true;
+    _port.cancel();
     unawaited(_states.close());
   }
 

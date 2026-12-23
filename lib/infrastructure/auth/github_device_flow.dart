@@ -22,10 +22,49 @@ import 'package:http/http.dart' as http;
 /// `client_id` and pass it to the constructor.
 class GitHubDeviceFlow {
 
-  GitHubDeviceFlow({required this.clientId, http.Client? client})
-      : _client = client ?? http.Client();
+  GitHubDeviceFlow({
+    required this.clientId,
+    http.Client? client,
+    this.requestTimeout = const Duration(seconds: 30),
+  }) : _client = client ?? http.Client();
   final String clientId;
   final http.Client _client;
+
+  /// The most one request may take, up to the last byte of the answer.
+  final Duration requestTimeout;
+  final _cancelled = Completer<void>();
+
+  /// Stops the request in flight and the poll.
+  void cancel() {
+    if (!_cancelled.isCompleted) _cancelled.complete();
+  }
+
+  /// Sends one form and reads the whole answer within [limit].
+  Future<http.Response> _post(
+    Uri uri,
+    Map<String, String> form,
+    Duration limit,
+  ) async {
+    final stop = Completer<void>();
+    final request =
+        http.AbortableRequest(
+            'POST',
+            uri,
+            abortTrigger: Future.any([stop.future, _cancelled.future]),
+          )
+          ..headers['Accept'] = 'application/json'
+          ..bodyFields = form;
+    try {
+      return await _client
+          .send(request)
+          .then(http.Response.fromStream)
+          .timeout(limit);
+    } on TimeoutException {
+      throw TimeoutException('GitHub did not respond in time. Try again.');
+    } finally {
+      stop.complete();
+    }
+  }
 
   /// Requests a device + user code from GitHub.
   ///
@@ -38,10 +77,10 @@ class GitHubDeviceFlow {
     if (clientId.isEmpty) {
       throw StateError('GitHub Client ID not configured. Settings → GitHub.');
     }
-    final r = await _client.post(
+    final r = await _post(
       Uri.parse('https://github.com/login/device/code'),
-      headers: {'Accept': 'application/json'},
-      body: {'client_id': clientId, 'scope': scope},
+      {'client_id': clientId, 'scope': scope},
+      requestTimeout,
     );
     if (r.statusCode != 200) {
       throw HttpException(
@@ -73,18 +112,24 @@ class GitHubDeviceFlow {
     final deadline = DateTime.now().add(resp.expiresIn);
     var pollInterval = resp.interval;
 
-    while (DateTime.now().isBefore(deadline)) {
-      await Future<void>.delayed(pollInterval);
+    while (true) {
+      await Future.any([
+        Future<void>.delayed(pollInterval),
+        _cancelled.future,
+      ]);
+      if (_cancelled.isCompleted) throw StateError('Sign-in cancelled.');
+      final left = deadline.difference(DateTime.now());
+      if (left <= Duration.zero) break;
       final Map<String, dynamic> m;
       try {
-        final response = await _client.post(
+        final response = await _post(
           Uri.parse('https://github.com/login/oauth/access_token'),
-          headers: {'Accept': 'application/json'},
-          body: {
+          {
             'client_id': clientId,
             'device_code': resp.deviceCode,
             'grant_type': 'urn:ietf:params:oauth:grant-type:device_code',
           },
+          left < requestTimeout ? left : requestTimeout,
         );
         m = jsonDecode(response.body) as Map<String, dynamic>;
       } on Object {
@@ -121,6 +166,9 @@ class GitHubDeviceFlowPort implements DeviceFlowPort {
     final resp = await _flow.requestDeviceCode();
     return _GitHubDeviceFlowSession(_flow, resp);
   }
+
+  @override
+  void cancel() => _flow.cancel();
 }
 
 class _GitHubDeviceFlowSession implements DeviceFlowSession {

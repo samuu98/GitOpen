@@ -130,13 +130,20 @@ class ActionRunner {
   bool _disposed = false;
   final List<_ActiveRefresh> _active = [];
 
-  /// The refreshes in flight, with the watcher scopes they already cover, so
-  /// the repo auto-refresh can join them instead of starting a second one.
-  ({Future<void> done, Set<RepoRefreshScope> covered})? get activeRefresh {
-    if (_active.isEmpty) return null;
+  /// The refreshes of [repo] in flight, with the watcher scopes they already
+  /// cover, so the repo auto-refresh can join them instead of starting a
+  /// second one.
+  ({Future<void> done, Set<RepoRefreshScope> covered})? activeRefresh(
+    RepoLocation repo,
+  ) {
+    final active = [
+      for (final a in _active)
+        if (a.repo == repo.id) a,
+    ];
+    if (active.isEmpty) return null;
     return (
-      done: Future.wait([for (final a in _active) a.settled.future]),
-      covered: {for (final a in _active) ...a.covered},
+      done: Future.wait([for (final a in active) a.settled.future]),
+      covered: {for (final a in active) ...a.covered},
     );
   }
 
@@ -170,7 +177,7 @@ class ActionRunner {
     busy.begin(scopedKey, label);
     // Tracked from the first line: the git write fires watcher events while it
     // is still running, and those must join this refresh, not race it.
-    return _tracked(scopes, () async {
+    return _tracked(repo, scopes, () async {
       try {
         return await _run(
           repo: repo,
@@ -248,7 +255,7 @@ class ActionRunner {
   }) async {
     if (_disposed) return;
     try {
-      await _tracked(scopes, () => _refresh(repo, scopes, gitHub));
+      await _tracked(repo, scopes, () => _refresh(repo, scopes, gitHub));
     } on Object {
       _ref
           .read(actionFeedbackProvider)
@@ -267,10 +274,11 @@ class ActionRunner {
   /// Publishes the work as the active refresh for its whole life, so watcher
   /// events can wait for it and skip what it already covers.
   Future<T> _tracked<T>(
+    RepoLocation repo,
     Set<RefreshScope> scopes,
     Future<T> Function() body,
   ) async {
-    final active = _ActiveRefresh(_watcherScopes(scopes));
+    final active = _ActiveRefresh(repo.id, _watcherScopes(scopes));
     _active.add(active);
     try {
       return await body();
@@ -447,7 +455,8 @@ bool _readsGit(RefreshScope scope) => switch (scope) {
 };
 
 class _ActiveRefresh {
-  _ActiveRefresh(this.covered);
+  _ActiveRefresh(this.repo, this.covered);
+  final RepoId repo;
   final Set<RepoRefreshScope> covered;
 
   /// Completes (never with an error) when the refresh settles; the watcher
