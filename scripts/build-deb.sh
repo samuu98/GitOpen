@@ -14,6 +14,11 @@ VERSION="${1:-$(awk '/^version:/{print $2}' pubspec.yaml | cut -d+ -f1)}"
 PKG_DIR="build/deb-staging/gitopen_${VERSION}_amd64"
 OUT="build/gitopen_${VERSION}_amd64.deb"
 
+# Desktops match a running window to its launcher by application ID, so the
+# .desktop file takes its name from the ID the runner is built with.
+APP_ID="$(sed -n 's/^set(APPLICATION_ID "\([^"]*\)").*/\1/p' linux/CMakeLists.txt)"
+: "${APP_ID:?APPLICATION_ID not found in linux/CMakeLists.txt}"
+
 flutter build linux --release
 
 rm -rf build/deb-staging
@@ -35,12 +40,13 @@ exec /opt/gitopen/gitopen "$@"
 EOF
 chmod 0755 "${PKG_DIR}/usr/bin/gitopen"
 
-cat > "${PKG_DIR}/usr/share/applications/gitopen.desktop" <<EOF
+cat > "${PKG_DIR}/usr/share/applications/${APP_ID}.desktop" <<EOF
 [Desktop Entry]
 Name=GitOpen
 Comment=Cross-platform desktop git client
 Exec=/opt/gitopen/gitopen %U
 Icon=gitopen
+StartupWMClass=${APP_ID}
 Type=Application
 Categories=Development;RevisionControl;
 Terminal=false

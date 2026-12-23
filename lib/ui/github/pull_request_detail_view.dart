@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/github/github_api.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -39,13 +40,21 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
   bool _pending = false;
   final List<QueuedReviewComment> _queuedComments = [];
 
+  GitHubPrKey get _key =>
+      (slug: widget.slug, token: widget.token, number: widget.number);
+
   @override
   Widget build(BuildContext context) {
-    final key = (
-      slug: widget.slug,
-      token: widget.token,
-      number: widget.number,
-    );
+    final key = _key;
+    // The merge sends the head sha of the detail, so the files on screen must
+    // belong to that same head.
+    ref.listen(githubPullRequestDetailProvider(key), (previous, next) {
+      final before = previous?.value?.headSha;
+      final after = next.value?.headSha;
+      if (before != null && after != null && before != after) {
+        ref.invalidate(githubPullRequestFilesProvider(key));
+      }
+    });
     final detailAsync = ref.watch(githubPullRequestDetailProvider(key));
     return detailAsync.when(
       skipLoadingOnReload: true,
@@ -161,7 +170,10 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
   }
 
   Future<void> _merge(PullRequestDetail detail) async {
-    final result = await showMergePullRequestDialog(context);
+    final result = await showMergePullRequestDialog(
+      context,
+      headSha: detail.headSha,
+    );
     if (result == null || !mounted) return;
     await _runMutation(
       () async {
@@ -204,6 +216,11 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
     } on Object catch (e) {
       if (!mounted) return;
       setState(() => _error = '$e');
+      if (merge &&
+          e is GitHubApiException &&
+          e.kind == GitHubApiErrorKind.conflict) {
+        ref.invalidate(githubPullRequestDetailProvider(_key));
+      }
     } finally {
       if (mounted) setState(() => _pending = false);
     }

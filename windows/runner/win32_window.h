@@ -82,8 +82,8 @@ class Win32Window {
  private:
   friend class WindowClassRegistrar;
 
-  // True between a WM_SIZE/SIZE_MINIMIZED and the WM_SIZE that restores the
-  // window, so the restore can be told apart from a plain resize.
+  // True from the WM_WINDOWPOSCHANGED that minimizes the window to the one that
+  // restores it, so the restore can be told apart from a plain resize.
   bool is_minimized_ = false;
 
   // OS callback called by message pump. Handles the WM_NCCREATE message which
