@@ -709,6 +709,11 @@ void main() {
       );
       final state = await stateOf(dir);
       final worktrees = await git(dir, ['worktree', 'list']);
+      // The folder cannot be made below a file.
+      final file = File(p.join(temp().path, 'file'))..writeAsStringSync('');
+      refusal(await points.recover(repo, id, p.join(file.path, 'saved')));
+      expect(await stateOf(dir), state);
+
       final folder = p.join(temp().path, 'saved');
       // Refuses the branches, after the folder was built.
       final hook = File(p.join(dir, '.git', 'hooks', 'reference-transaction'))
