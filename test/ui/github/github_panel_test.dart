@@ -775,9 +775,15 @@ void main() {
       for (var i = 0; i < 20; i++) {
         await tester.sendKeyEvent(LogicalKeyboardKey.tab);
         await tester.pump();
-        if (Focus.of(tester.element(find.text('Actions'))).hasFocus) break;
+        if (Focus.of(tester.element(find.text('Pull requests'))).hasFocus) {
+          break;
+        }
       }
-      expect(Focus.of(tester.element(find.text('Actions'))).hasFocus, isTrue);
+      // The tabs are one stop of the Tab key; the arrows go on from there.
+      expect(
+        Focus.of(tester.element(find.text('Pull requests'))).hasFocus,
+        isTrue,
+      );
       await tester.pump(const Duration(milliseconds: 250));
       await capture('tabs_focus');
       await tester.tap(find.text('Actions'));

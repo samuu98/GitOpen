@@ -7,6 +7,7 @@ import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/operations/sync_operations.dart';
 import 'package:gitopen/ui/status_bar/status_bar.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -47,10 +48,12 @@ class _ToastOverlayState extends ConsumerState<ToastOverlay> {
   @override
   Widget build(BuildContext context) {
     final ops = ref.watch(operationsProvider);
+    // What a button of the bar already tells.
+    final told = ref.watch(syncOperationsProvider).told;
     final now = DateTime.now();
     final visible = ops
         .where((o) {
-          if (_dismissed.contains(o.id)) return false;
+          if (_dismissed.contains(o.id) || told.contains(o.id)) return false;
           if (o.status == OperationStatus.running ||
               o.status == OperationStatus.pending) {
             return true;

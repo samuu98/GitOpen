@@ -6,6 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/app_select.dart';
+import 'package:gitopen/ui/common/segmented_choice.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/settings/settings_widgets.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -36,45 +38,33 @@ class GeneralSection extends ConsumerWidget {
                 SettingsRow(
                   label: 'Theme',
                   description: 'Colours of the whole window.',
-                  child: SegmentedButton<AppTheme>(
-                    showSelectedIcon: false,
-                    style: ButtonStyle(
-                      visualDensity: VisualDensity.compact,
-                      textStyle: WidgetStateProperty.all(typography.body),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: SegmentedChoice<AppTheme>(
+                      label: 'Theme',
+                      options: const {
+                        AppTheme.dark: 'Dark',
+                        AppTheme.light: 'Light',
+                      },
+                      value: s.theme,
+                      onChanged: notifier.setTheme,
                     ),
-                    segments: const [
-                      ButtonSegment(value: AppTheme.dark, label: Text('Dark')),
-                      ButtonSegment(
-                        value: AppTheme.light,
-                        label: Text('Light'),
-                      ),
-                    ],
-                    selected: {s.theme},
-                    onSelectionChanged: (v) => notifier.setTheme(v.first),
                   ),
                 ),
                 SettingsRow(
                   label: 'History density',
                   description: 'Compact fits more commits on the screen.',
-                  child: SegmentedButton<GraphDensity>(
-                    showSelectedIcon: false,
-                    style: ButtonStyle(
-                      visualDensity: VisualDensity.compact,
-                      textStyle: WidgetStateProperty.all(typography.body),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: SegmentedChoice<GraphDensity>(
+                      label: 'History density',
+                      options: const {
+                        GraphDensity.comfortable: 'Comfortable',
+                        GraphDensity.compact: 'Compact',
+                      },
+                      value: s.graphDensity,
+                      onChanged: notifier.setGraphDensity,
                     ),
-                    segments: const [
-                      ButtonSegment(
-                        value: GraphDensity.comfortable,
-                        label: Text('Comfortable'),
-                      ),
-                      ButtonSegment(
-                        value: GraphDensity.compact,
-                        label: Text('Compact'),
-                      ),
-                    ],
-                    selected: {s.graphDensity},
-                    onSelectionChanged: (v) =>
-                        notifier.setGraphDensity(v.first),
                   ),
                 ),
                 SettingsRow(
@@ -165,30 +155,21 @@ class GeneralSection extends ConsumerWidget {
                 SettingsRow(
                   label: 'Pull strategy',
                   description: 'Behaviour when pull diverges from upstream.',
-                  child: DropdownButton<DefaultPullStrategy>(
-                    value: s.defaultPullStrategy,
-                    isDense: true,
-                    underline: const SizedBox.shrink(),
-                    style: typography.body.copyWith(color: palette.fg0),
-                    items: const [
-                      DropdownMenuItem(
-                        value: DefaultPullStrategy.merge,
-                        child: Text('Merge'),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: SizedBox(
+                      width: 200,
+                      child: AppSelect<DefaultPullStrategy>(
+                        label: 'Pull strategy',
+                        value: s.defaultPullStrategy,
+                        options: const {
+                          DefaultPullStrategy.merge: 'Merge',
+                          DefaultPullStrategy.rebase: 'Rebase',
+                          DefaultPullStrategy.ffOnly: 'Fast-forward only',
+                        },
+                        onChanged: notifier.setDefaultPullStrategy,
                       ),
-                      DropdownMenuItem(
-                        value: DefaultPullStrategy.rebase,
-                        child: Text('Rebase'),
-                      ),
-                      DropdownMenuItem(
-                        value: DefaultPullStrategy.ffOnly,
-                        child: Text('Fast-forward only'),
-                      ),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) {
-                        unawaited(notifier.setDefaultPullStrategy(v));
-                      }
-                    },
+                    ),
                   ),
                 ),
                 SettingsRow(

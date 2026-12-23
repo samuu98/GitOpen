@@ -1,14 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
-import 'package:gitopen/ui/common/search_box.dart';
+import 'package:gitopen/ui/common/expanding_search.dart';
 import 'package:gitopen/ui/dialogs/add_worktree_dialog.dart';
 import 'package:gitopen/ui/dialogs/branch_create_dialog.dart';
 import 'package:gitopen/ui/dialogs/tag_create_dialog.dart';
@@ -26,7 +25,7 @@ import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/toolbar/branch_dropdown.dart';
 import 'package:gitopen/ui/toolbar/stash_dropdown.dart';
 
-/// What the branch drawer holds: the filter, then branches, remotes, tags,
+/// What the branch drawer holds: its filter, then branches, remotes, tags,
 /// stashes, submodules and worktrees of [repo]. The rows live in their own
 /// files; this one owns the panel and the sections.
 class Sidebar extends ConsumerStatefulWidget {
@@ -34,7 +33,7 @@ class Sidebar extends ConsumerStatefulWidget {
 
   final RepoLocation repo;
 
-  /// The focus of the filter, where the drawer puts the user when it opens.
+  /// The focus of the lens, where the drawer puts the user when it opens.
   final FocusNode filterFocus;
 
   @override
@@ -105,71 +104,62 @@ class _SidebarState extends ConsumerState<Sidebar> {
     if (ref.watch(drawerSectionRequestProvider) != null && async.hasValue) {
       _showStashes();
     }
-    return ColoredBox(
-      color: AppPalette.of(context).bg2,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: EdgeInsets.all(spacing.sm),
-            child: Row(
-              children: [
-                Expanded(
-                  child: CallbackShortcuts(
-                    bindings: {
-                      const SingleActivator(LogicalKeyboardKey.arrowDown):
-                          _goToFirstResult,
-                      // Without a text to clear, Esc closes the drawer.
-                      if (_filter.text.isNotEmpty)
-                        const SingleActivator(LogicalKeyboardKey.escape): () {
-                          _filter.clear();
-                          _onFilter('');
-                        },
-                    },
-                    child: SearchBox(
-                      controller: _filter,
-                      focusNode: widget.filterFocus,
-                      hint: 'Filter branches and tags',
-                      onChanged: _onFilter,
-                      onSubmitted: _goToFirstResult,
-                    ),
+    return ExpandingSearch(
+      title: 'Branches',
+      hint: 'Filter branches and tags',
+      controller: _filter,
+      lensFocus: widget.filterFocus,
+      onChanged: _onFilter,
+      onSubmitted: _goToFirstResult,
+      builder: (context, search) => ColoredBox(
+        color: AppPalette.of(context).bg2,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: EdgeInsets.all(spacing.sm),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: search,
                   ),
-                ),
-                SizedBox(width: spacing.xs),
-                AppIconButton(
-                  icon: pinned ? Icons.push_pin : Icons.push_pin_outlined,
-                  tooltip: pinned ? 'Unpin' : 'Keep open beside the content',
-                  selected: pinned,
-                  onPressed: () {
-                    // Unpinning must not close it as well.
-                    ref.read(branchDrawerRequestProvider.notifier).state = true;
-                    unawaited(
-                      ref
-                          .read(appSettingsProvider.notifier)
-                          .toggleBranchDrawerPin(),
-                    );
-                  },
-                ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: async.when(
-              // Keep the current branches/refs on screen while an
-              // auto-refresh (fetch / focus regain) reloads in the
-              // background — otherwise the whole panel flickers to a
-              // spinner. Mirrors the commit graph panel.
-              skipLoadingOnReload: true,
-              data: _sections,
-              loading: () => const AppLoadingState.list(rows: 10),
-              error: (e, _) => AppErrorState(
-                message: 'Could not load the branches',
-                detail: '$e',
-                onRetry: () => ref.invalidate(sidebarDataProvider(repo)),
+                  SizedBox(width: spacing.xs),
+                  AppIconButton(
+                    icon: pinned ? Icons.push_pin : Icons.push_pin_outlined,
+                    tooltip: pinned ? 'Unpin' : 'Keep open beside the content',
+                    selected: pinned,
+                    onPressed: () {
+                      // Unpinning must not close it as well.
+                      ref.read(branchDrawerRequestProvider.notifier).state =
+                          true;
+                      unawaited(
+                        ref
+                            .read(appSettingsProvider.notifier)
+                            .toggleBranchDrawerPin(),
+                      );
+                    },
+                  ),
+                ],
               ),
             ),
-          ),
-        ],
+            Expanded(
+              child: async.when(
+                // Keep the current branches/refs on screen while an
+                // auto-refresh (fetch / focus regain) reloads in the
+                // background — otherwise the whole panel flickers to a
+                // spinner. Mirrors the commit graph panel.
+                skipLoadingOnReload: true,
+                data: _sections,
+                loading: () => const AppLoadingState.list(rows: 10),
+                error: (e, _) => AppErrorState(
+                  message: 'Could not load the branches',
+                  detail: '$e',
+                  onRetry: () => ref.invalidate(sidebarDataProvider(repo)),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

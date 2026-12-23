@@ -167,7 +167,7 @@ class _CommitComposeState extends ConsumerState<CommitCompose> {
                 enabled: canCommit,
                 amend: _amend,
                 onCommit: () => unawaited(_commit()),
-                onCaret: (pos) => unawaited(_commitMenu(pos)),
+                onCaret: (caret) => unawaited(_commitMenu(caret)),
               ),
             ],
           ),
@@ -177,10 +177,9 @@ class _CommitComposeState extends ConsumerState<CommitCompose> {
   }
 
   /// Opens the Commit button's caret menu (currently just "Commit and Push").
-  Future<void> _commitMenu(Offset globalPos) async {
-    final selected = await AppContextMenu.show<String>(
-      context,
-      globalPosition: globalPos,
+  Future<void> _commitMenu(BuildContext caret) async {
+    final selected = await AppContextMenu.showFor<String>(
+      caret,
       entries: const [
         AppMenuItem(
           value: 'commit_push',
@@ -542,7 +541,7 @@ class _CommitSplitButton extends StatelessWidget {
   final bool enabled;
   final bool amend;
   final VoidCallback onCommit;
-  final void Function(Offset globalPosition) onCaret;
+  final void Function(BuildContext caret) onCaret;
 
   @override
   Widget build(BuildContext context) {
@@ -579,17 +578,12 @@ class _CommitSplitButton extends StatelessWidget {
           builder: (caretContext) => AppIconButton(
             icon: Icons.expand_more,
             tooltip: 'Commit and Push',
-            onPressed: enabled ? () => _openCaretMenu(caretContext) : null,
+            onPressed: enabled ? () => onCaret(caretContext) : null,
             size: 28,
             iconSize: 16,
           ),
         ),
       ],
     );
-  }
-
-  void _openCaretMenu(BuildContext context) {
-    final box = context.findRenderObject()! as RenderBox;
-    onCaret(box.localToGlobal(Offset(0, box.size.height)));
   }
 }

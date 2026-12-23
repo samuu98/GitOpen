@@ -2,14 +2,17 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/line_icon.dart';
+import 'package:gitopen/ui/common/progress_button.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/dialogs/push_branch_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/operations/sync_operations.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/toolbar/repo_action.dart';
 import 'package:gitopen/ui/toolbar/toolbar_buttons.dart';
@@ -76,50 +79,124 @@ class GitToolbar extends ConsumerWidget {
         : ref.watch(repoStatusProvider(repo)).value;
     final ahead = status?.ahead ?? 0;
     final behind = status?.behind ?? 0;
+    final sync = ref.watch(syncOperationsProvider).buttons;
+    // Git does one of the two at a time.
+    final off =
+        repo == null ||
+        sync.values.any(
+          (shown) =>
+              shown.settling ||
+              shown.operation.status == OperationStatus.running,
+        );
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        ToolbarSplitButton(
-          icon: LineIcons.pull,
-          label: 'Pull',
-          count: behind,
-          semanticLabel: behind == 0
-              ? 'Pull'
-              : 'Pull, ${commitsInWords(behind)} to pull',
-          tooltip: 'Pull from origin',
-          onTap: repo == null
-              ? null
-              : () => unawaited(SyncActions(context, ref).pull(repo)),
-          menuTooltip: 'Fetch and ways to pull',
-          onMenu: (context) => unawaited(
-            showActionMenu(
-              context,
-              ref,
-              pullActions(
-                repo!,
-                strategy: ref.read(appSettingsProvider).defaultPullStrategy,
+        _SyncProgress(
+          key: ValueKey((repo?.id, SyncButton.pull)),
+          shown: sync[SyncButton.pull],
+          child: ToolbarSplitButton(
+            icon: LineIcons.pull,
+            label: 'Pull',
+            count: behind,
+            semanticLabel: behind == 0
+                ? 'Pull'
+                : 'Pull, ${commitsInWords(behind)} to pull',
+            tooltip: 'Pull from origin',
+            onTap: off
+                ? null
+                : () => unawaited(SyncActions(context, ref).pull(repo)),
+            menuTooltip: 'Fetch and ways to pull',
+            onMenu: (context) => unawaited(
+              showActionMenu(
+                context,
+                ref,
+                pullActions(
+                  repo!,
+                  strategy: ref.read(appSettingsProvider).defaultPullStrategy,
+                ),
               ),
             ),
           ),
         ),
         SizedBox(width: AppSpacing.of(context).sm),
-        ToolbarSplitButton(
-          icon: LineIcons.push,
-          label: 'Push',
-          count: ahead,
-          filled: ahead > 0,
-          semanticLabel: ahead == 0
-              ? 'Push'
-              : 'Push, ${commitsInWords(ahead)} to push',
-          tooltip: 'Push to origin',
-          onTap: repo == null
-              ? null
-              : () => unawaited(SyncActions(context, ref).push(repo)),
-          menuTooltip: 'More push options',
-          onMenu: (context) =>
-              unawaited(showActionMenu(context, ref, pushActions(repo!))),
+        _SyncProgress(
+          key: ValueKey((repo?.id, SyncButton.push)),
+          shown: sync[SyncButton.push],
+          child: ToolbarSplitButton(
+            icon: LineIcons.push,
+            label: 'Push',
+            count: ahead,
+            filled: ahead > 0,
+            semanticLabel: ahead == 0
+                ? 'Push'
+                : 'Push, ${commitsInWords(ahead)} to push',
+            tooltip: 'Push to origin',
+            onTap: off
+                ? null
+                : () => unawaited(SyncActions(context, ref).push(repo)),
+            menuTooltip: 'More push options',
+            onMenu: (context) =>
+                unawaited(showActionMenu(context, ref, pushActions(repo!))),
+          ),
         ),
       ],
+    );
+  }
+}
+
+/// Pull or Push, with the operation it shows, if any.
+class _SyncProgress extends ConsumerWidget {
+  const _SyncProgress({required this.shown, required this.child, super.key});
+
+  final SyncOperation? shown;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final shown = this.shown;
+    if (shown == null) {
+      return ProgressButton(work: null, succeeded: false, child: child);
+    }
+    final (:operation, action: _, :settling) = shown;
+    final status = operation.status;
+    final (doing, title) = switch (operation.kind) {
+      OpKind.fetch => ('Fetching', 'Fetch failed'),
+      OpKind.pull => ('Pulling', 'Pull failed'),
+      _ => ('Pushing', 'Push failed'),
+    };
+    void dismiss() =>
+        ref.read(syncOperationsProvider.notifier).dismiss(operation);
+    return ProgressButton(
+      succeeded: status == OperationStatus.success,
+      work: switch (status) {
+        OperationStatus.running => ButtonWork(
+          name: doing,
+          phase: operation.phase,
+          fraction: operation.progress,
+          onCancel: operation.onCancel == null
+              ? null
+              : () =>
+                    ref.read(operationsProvider.notifier).cancel(operation.id),
+        ),
+        OperationStatus.cancelled when settling => const ButtonWork(
+          name: 'Stopping',
+        ),
+        OperationStatus.failed when settling => ButtonWork(name: doing),
+        _ => null,
+      },
+      failure: status == OperationStatus.failed && !settling
+          ? ButtonFailure(
+              // Git did its part when what can be tried again is not git.
+              title: operation.onRetry == null ? title : 'Views not updated',
+              reason: operation.errorMessage ?? 'Git did not say why.',
+              onDismiss: dismiss,
+              onRetry: () {
+                dismiss();
+                SyncActions(context, ref)._again(shown);
+              },
+            )
+          : null,
+      child: child,
     );
   }
 }
@@ -168,6 +245,37 @@ class SyncActions {
       body: body,
       confirmLabel: confirmLabel,
     );
+  }
+
+  /// Runs once more what [failed] was, asking nothing.
+  void _again(SyncOperation failed) {
+    final (:operation, :action, settling: _) = failed;
+    final onRetry = operation.onRetry;
+    if (onRetry != null) return onRetry();
+    final repo = operation.repo!;
+    final actions = ref.read(gitActionsControllerProvider);
+    final colon = action.indexOf(':');
+    final target = colon < 0 ? '' : action.substring(colon + 1);
+    final run = switch (colon < 0 ? action : action.substring(0, colon)) {
+      'fetch' when target.isEmpty => actions.fetch(context, repo),
+      'fetch' => actions.fetchRemote(context, repo, target),
+      'pull' => actions.pull(context, repo),
+      'push-tag' => actions.pushTag(context, repo, target),
+      _ when target.length > 1 => actions.push(
+        context,
+        repo,
+        remote: target.substring(0, target.indexOf('/')),
+        branch: target.substring(target.indexOf('/') + 1),
+      ),
+      _ => actions.push(
+        context,
+        repo,
+        // The one trace the service leaves of how it pushed.
+        forceWithLease: operation.label == 'Force-pushing',
+        pushTags: operation.label == 'Pushing tags',
+      ),
+    };
+    unawaited(run);
   }
 
   Future<void> _runFromPushMenu(RepoLocation repo, String selected) async {

@@ -61,8 +61,16 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
     return id;
   }
 
+  /// A null [fraction] says that how much of [phase] is done is not known.
   void updateProgress(String id, double? fraction, String phase) {
-    _update(id, (op) => op.copyWith(progress: fraction, phase: phase));
+    _update(
+      id,
+      (op) => op.copyWith(
+        progress: fraction,
+        unknownProgress: fraction == null,
+        phase: phase,
+      ),
+    );
   }
 
   void appendStderr(String id, String line) {

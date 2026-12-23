@@ -18,6 +18,8 @@ import 'package:gitopen/ui/toolbar/open_dropdown.dart';
 class TopBar extends ConsumerWidget {
   const TopBar({required this.repo, super.key});
 
+  static const double height = 40;
+
   /// Null while no repository is open.
   final RepoLocation? repo;
 
@@ -27,7 +29,7 @@ class TopBar extends ConsumerWidget {
     final spacing = AppSpacing.of(context);
     final repo = this.repo;
     return Container(
-      height: 40,
+      height: height,
       decoration: BoxDecoration(
         color: palette.bg2,
         border: Border(bottom: BorderSide(color: palette.border)),

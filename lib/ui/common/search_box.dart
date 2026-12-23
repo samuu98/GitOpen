@@ -15,7 +15,15 @@ class SearchBox extends StatelessWidget {
     required this.onSubmitted,
     super.key,
     this.enabled = true,
+    this.selectAllOnFocus,
   });
+
+  static const double lensSize = 15;
+
+  /// How far the lens is from the left of the box.
+  static const double lensLeft = _padding + borderWidth;
+  static const double borderWidth = 1.5;
+  static const double _padding = 8;
 
   final TextEditingController controller;
   final FocusNode focusNode;
@@ -25,6 +33,9 @@ class SearchBox extends StatelessWidget {
   final ValueChanged<String> onChanged;
   final VoidCallback onSubmitted;
   final bool enabled;
+
+  /// Null is the habit of the platform.
+  final bool? selectAllOnFocus;
 
   @override
   Widget build(BuildContext context) {
@@ -41,7 +52,7 @@ class SearchBox extends StatelessWidget {
             listenable: Listenable.merge([controller, focusNode]),
             builder: (context, _) => Container(
               height: height,
-              padding: const EdgeInsets.only(left: 8),
+              padding: const EdgeInsets.only(left: _padding),
               decoration: BoxDecoration(
                 color: palette.bg3,
                 borderRadius: AppRadii.of(context).controlRadius,
@@ -49,18 +60,23 @@ class SearchBox extends StatelessWidget {
                   color: focusNode.hasFocus
                       ? palette.interactionFocusRing
                       : Colors.transparent,
-                  width: 1.5,
+                  width: borderWidth,
                 ),
               ),
               child: Row(
                 children: [
-                  LineIcon(LineIcons.search, size: 15, color: palette.fg2),
+                  LineIcon(
+                    LineIcons.search,
+                    size: lensSize,
+                    color: palette.fg2,
+                  ),
                   const SizedBox(width: 7),
                   Expanded(
                     child: TextField(
                       controller: controller,
                       focusNode: focusNode,
                       enabled: enabled,
+                      selectAllOnFocus: selectAllOnFocus,
                       style: style.copyWith(color: palette.fg0),
                       cursorHeight: 15,
                       decoration: InputDecoration.collapsed(

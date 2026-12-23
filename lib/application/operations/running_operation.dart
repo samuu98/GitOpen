@@ -56,6 +56,7 @@ class RunningOperation extends Equatable {
   RunningOperation copyWith({
     OperationStatus? status,
     double? progress,
+    bool unknownProgress = false,
     String? phase,
     List<String>? stderrTail,
     DateTime? finishedAt,
@@ -66,7 +67,7 @@ class RunningOperation extends Equatable {
     return RunningOperation(
       id: id, kind: kind, label: label, repo: repo, startedAt: startedAt,
       status: status ?? this.status,
-      progress: progress ?? this.progress,
+      progress: unknownProgress ? null : progress ?? this.progress,
       phase: phase ?? this.phase,
       stderrTail: stderrTail ?? this.stderrTail,
       finishedAt: finishedAt ?? this.finishedAt,

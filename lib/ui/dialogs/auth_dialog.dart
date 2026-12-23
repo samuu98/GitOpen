@@ -4,6 +4,7 @@ import 'package:gitopen/application/auth/account_emails.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/ui/common/segmented_choice.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/github_oauth_tab.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -88,15 +89,23 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          TabBar(
-            controller: _tabs,
-            labelStyle: const TextStyle(fontSize: 12.5),
-            tabs: [
-              const Tab(text: 'HTTPS Token'),
-              const Tab(text: 'SSH Key'),
-              if (isGitHub) const Tab(text: 'GitHub Login'),
-            ],
+          SizedBox(
+            width: double.infinity,
+            child: ListenableBuilder(
+              listenable: _tabs,
+              builder: (context, _) => SegmentedChoice<int>.tabs(
+                label: 'Kind of credential',
+                options: {
+                  0: 'HTTPS Token',
+                  1: 'SSH Key',
+                  if (isGitHub) 2: 'GitHub Login',
+                },
+                value: _tabs.index,
+                onChanged: _tabs.animateTo,
+              ),
+            ),
           ),
+          Divider(height: 1, thickness: 1, color: palette.border),
           SizedBox(
             height: 240,
             child: TabBarView(

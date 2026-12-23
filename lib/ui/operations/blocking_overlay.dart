@@ -1,15 +1,21 @@
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/operations/sync_operations.dart';
+import 'package:gitopen/ui/shell/top_bar.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// Full-screen modal shown while a git operation runs. Absorbs all input so
 /// the user can't navigate or start another action mid-operation. Shows a
 /// Cancel button when a cancelable (network) operation is running.
+///
+/// Fetch, Pull and Push show themselves in the bar instead. A pull still keeps
+/// the rest of the window shut: it ends in the branch that is current then.
 class BlockingOverlay extends ConsumerWidget {
   const BlockingOverlay({super.key});
 
@@ -18,16 +24,30 @@ class BlockingOverlay extends ConsumerWidget {
     final busy = ref.watch(busyProvider);
     // Visible, not busy: an action that beats the show delay never flashes an
     // overlay, and one that got shown keeps it for the minimum window.
-    if (!busy.isVisible) return const SizedBox.shrink();
+    final shown = busy.actions.where((a) => a.visible);
+    final blocking = shown.where((a) => !isSyncAction(a.key));
     final palette = AppPalette.of(context);
+    if (blocking.isEmpty) {
+      final repo = ref.watch(activeWorkspaceIdProvider);
+      if (!shown.any((a) => a.key == '${repo?.value}/pull')) {
+        return const SizedBox.shrink();
+      }
+      return Positioned.fill(
+        top: TopBar.height,
+        child: ModalBarrier(dismissible: false, color: palette.scrim),
+      );
+    }
 
     // Cancel comes from a running network op that registered an onCancel.
     final cancelable = ref
         .watch(operationsProvider)
         .firstWhereOrNull(
-          (o) => o.status == OperationStatus.running && o.onCancel != null,
+          (o) =>
+              o.status == OperationStatus.running &&
+              o.onCancel != null &&
+              syncActionOf(o, busy) == null,
         );
-    final label = busy.visibleLabel ?? cancelable?.label ?? 'Working…';
+    final label = blocking.last.label ?? cancelable?.label ?? 'Working…';
 
     return Positioned.fill(
       child: Stack(

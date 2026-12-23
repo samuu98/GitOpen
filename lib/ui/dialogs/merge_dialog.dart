@@ -4,6 +4,7 @@ import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/common/app_select.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -204,33 +205,17 @@ class _StrategyRow extends StatelessWidget {
           ),
         ),
         Expanded(
-          child: Container(
-            decoration: BoxDecoration(
-              color: palette.bg1,
-              border: Border.all(color: palette.border),
-              borderRadius: BorderRadius.circular(5),
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<MergeStrategy>(
-                value: value,
-                isExpanded: true,
-                dropdownColor: palette.bg2,
-                style: AppTypography.of(context)
-                    .body
-                    .copyWith(color: palette.fg0),
-                iconEnabledColor: palette.fg2,
-                items: MergeStrategy.values
-                    .map((s) => DropdownMenuItem(
-                          value: s,
-                          child: _StrategyEntry(strategy: s, palette: palette),
-                        ))
-                    .toList(),
-                onChanged: (v) {
-                  if (v != null) onChanged(v);
+          child: AppSelect<MergeStrategy>(
+            label: 'Merge option',
+            value: value,
+            options: {
+              for (final s in MergeStrategy.values)
+                s: switch (_strategyLabels(s)) {
+                  (final title, final description, _) => '$title, $description',
                 },
-              ),
-            ),
+            },
+            content: (s) => _StrategyEntry(strategy: s, palette: palette),
+            onChanged: onChanged,
           ),
         ),
       ],

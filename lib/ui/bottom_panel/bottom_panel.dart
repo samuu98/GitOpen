@@ -7,8 +7,7 @@ import 'package:gitopen/ui/bottom_panel/commit_details_view.dart';
 import 'package:gitopen/ui/bottom_panel/diff_view.dart';
 import 'package:gitopen/ui/bottom_panel/file_tree_view.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
-import 'package:gitopen/ui/common/app_interactive_surface.dart';
-import 'package:gitopen/ui/theme/app_design_tokens.dart';
+import 'package:gitopen/ui/common/segmented_choice.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 class BottomPanel extends ConsumerStatefulWidget {
@@ -69,84 +68,19 @@ class _TabsBar extends StatelessWidget {
   final ValueChanged<String> onSelect;
 
   @override
-  Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    return Container(
-      color: palette.bg2,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: Row(
-        children: [
-          _Tab(
-            label: 'Commit',
-            value: 'commit',
-            active: active,
-            onSelect: onSelect,
-          ),
-          _Tab(
-            label: 'Changes',
-            value: 'changes',
-            active: active,
-            onSelect: onSelect,
-          ),
-          _Tab(
-            label: 'File tree',
-            value: 'files',
-            active: active,
-            onSelect: onSelect,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _Tab extends StatelessWidget {
-  const _Tab({
-    required this.label,
-    required this.value,
-    required this.active,
-    required this.onSelect,
-  });
-  final String label;
-  final String value;
-  final String active;
-  final ValueChanged<String> onSelect;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    final spacing = AppSpacing.of(context);
-    final isActive = active == value;
-    return AppInteractiveSurface(
-      onTap: () => onSelect(value),
-      selected: isActive,
-      tooltip: 'Show $label',
-      semanticLabel: 'Show $label',
-      alignment: null,
-      selectedColor: palette.bgAccent,
-      padding: EdgeInsets.symmetric(
-        horizontal: spacing.lg,
-        vertical: spacing.sm,
-      ),
-      child: (context, visual) => DecoratedBox(
-        decoration: BoxDecoration(
-          border: Border(
-            bottom: BorderSide(
-              color: isActive ? palette.accentCurrent : Colors.transparent,
-              width: 2,
-            ),
-          ),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 4),
-          child: Text(
-            label,
-            style: AppTypography.of(context).body.copyWith(
-              color: isActive ? palette.fg0 : palette.fg2,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => Container(
+    color: AppPalette.of(context).bg2,
+    padding: const EdgeInsets.symmetric(horizontal: 12),
+    alignment: Alignment.centerLeft,
+    child: SegmentedChoice<String>.tabs(
+      label: 'Selected commit',
+      options: const {
+        'commit': 'Commit',
+        'changes': 'Changes',
+        'files': 'File tree',
+      },
+      value: active,
+      onChanged: onSelect,
+    ),
+  );
 }

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/common/app_select.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -29,7 +30,6 @@ class PushBranchDialog {
     return showDialog<({String branch, String remote})>(
       context: context,
       builder: (ctx) {
-        final palette = AppPalette.of(ctx);
         return StatefulBuilder(
           builder: (ctx, setState) => AppDialog(
             title: 'Push branch',
@@ -38,32 +38,20 @@ class PushBranchDialog {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                DropdownButtonFormField<String>(
-                  initialValue: branch,
-                  decoration: appInputDecoration(ctx, label: 'Branch'),
-                  dropdownColor: palette.bg2,
-                  style: AppTypography.of(
-                    ctx,
-                  ).body.copyWith(color: palette.fg0),
-                  items: [
-                    for (final b in branches)
-                      DropdownMenuItem(value: b.name, child: Text(b.name)),
-                  ],
-                  onChanged: (v) => setState(() => branch = v ?? branch),
+                const _FieldName('Branch'),
+                AppSelect<String>(
+                  label: 'Branch',
+                  value: branch,
+                  options: {for (final b in branches) b.name: b.name},
+                  onChanged: (v) => setState(() => branch = v),
                 ),
                 const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  initialValue: remote,
-                  decoration: appInputDecoration(ctx, label: 'Remote'),
-                  dropdownColor: palette.bg2,
-                  style: AppTypography.of(
-                    ctx,
-                  ).body.copyWith(color: palette.fg0),
-                  items: [
-                    for (final r in remotes)
-                      DropdownMenuItem(value: r.name, child: Text(r.name)),
-                  ],
-                  onChanged: (v) => setState(() => remote = v ?? remote),
+                const _FieldName('Remote'),
+                AppSelect<String>(
+                  label: 'Remote',
+                  value: remote,
+                  options: {for (final r in remotes) r.name: r.name},
+                  onChanged: (v) => setState(() => remote = v),
                 ),
               ],
             ),
@@ -83,4 +71,22 @@ class PushBranchDialog {
       },
     );
   }
+}
+
+class _FieldName extends StatelessWidget {
+  const _FieldName(this.name);
+  final String name;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: EdgeInsets.only(bottom: AppSpacing.of(context).xxs),
+    child: ExcludeSemantics(
+      child: Text(
+        name,
+        style: AppTypography.of(
+          context,
+        ).caption.copyWith(color: AppPalette.of(context).fg2),
+      ),
+    ),
+  );
 }

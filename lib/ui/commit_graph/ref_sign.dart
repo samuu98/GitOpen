@@ -132,18 +132,15 @@ class MoreSigns extends StatelessWidget {
   /// Every name on the commit, for the tooltip.
   final List<String> names;
 
-  /// Receives where the list opens, in global coordinates.
-  final void Function(Offset position) onOpen;
+  /// Receives the button the list opens from.
+  final void Function(BuildContext button) onOpen;
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
     return AppInteractiveSurface(
-      onTap: () {
-        final box = context.findRenderObject()! as RenderBox;
-        onOpen(box.localToGlobal(Offset(0, box.size.height)));
-      },
+      onTap: () => onOpen(context),
       tooltip: names.join('\n'),
       semanticLabel: '$count more: show all branches and tags of this commit',
       alignment: null,

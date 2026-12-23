@@ -295,7 +295,7 @@ void main() {
     late String opId;
     final gitDone = Completer<void>();
     final run = container.read(actionRunnerProvider).runAndRefresh<String>(
-      key: 'fetch',
+      key: 'lfs:fetch',
       repo: repo,
       scopes: const {RefreshScope.status, RefreshScope.graph},
       action: () async {

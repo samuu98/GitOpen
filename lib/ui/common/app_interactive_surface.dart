@@ -46,6 +46,7 @@ class AppInteractiveSurface extends StatefulWidget {
     this.alignment = Alignment.center,
     this.focusNode,
     this.focusOnTap = false,
+    this.marked = false,
   });
 
   final Widget Function(BuildContext context, AppInteractionVisual visual)
@@ -84,6 +85,9 @@ class AppInteractiveSurface extends StatefulWidget {
   /// so the keys act on the row last clicked.
   final bool focusOnTap;
 
+  /// Leaves the ground of the selection to the marker of its group.
+  final bool marked;
+
   /// Resolve a state set for themed controls and deterministic previews.
   static AppInteractionVisual resolve(
     AppPalette palette,
@@ -103,6 +107,15 @@ class AppInteractiveSurface extends StatefulWidget {
     final base = selected
         ? selectedColor ?? palette.bgAccent
         : baseColor ?? Colors.transparent;
+    if (disabled && baseColor != null) {
+      // Turned off, a filled control loses its colour and not its words.
+      return AppInteractionVisual(
+        background: palette.bg3,
+        foreground: palette.fg2,
+        border: Colors.transparent,
+        opacity: 1,
+      );
+    }
     final background = disabled
         ? base
         : pressed
@@ -145,6 +158,20 @@ class _AppInteractiveSurfaceState extends State<AppInteractiveSurface> {
   FocusNode? get _node =>
       widget.focusNode ?? (widget.focusOnTap ? _ownNode ??= FocusNode() : null);
 
+  bool get _enabled =>
+      widget.onTap != null || widget.onSecondaryTapDown != null;
+
+  /// Just turned on or off: the ground changes at once, as its words do.
+  bool _turned = false;
+
+  @override
+  void didUpdateWidget(AppInteractiveSurface oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _turned =
+        _enabled !=
+        (oldWidget.onTap != null || oldWidget.onSecondaryTapDown != null);
+  }
+
   @override
   void dispose() {
     _ownNode?.dispose();
@@ -173,7 +200,7 @@ class _AppInteractiveSurfaceState extends State<AppInteractiveSurface> {
   Widget build(BuildContext context) {
     final onTap = widget.onTap;
     final hasMenu = widget.onSecondaryTapDown != null;
-    final enabled = onTap != null || hasMenu;
+    final enabled = _enabled;
     final states = <WidgetState>{
       if (!enabled) WidgetState.disabled,
       if (widget.selected) WidgetState.selected,
@@ -220,10 +247,15 @@ class _AppInteractiveSurfaceState extends State<AppInteractiveSurface> {
               excludeFromSemantics: true,
               hoverColor: Colors.transparent,
               focusColor: Colors.transparent,
+              // The ink of the theme sparkles even when it is transparent.
+              splashFactory: NoSplash.splashFactory,
               splashColor: Colors.transparent,
               highlightColor: Colors.transparent,
               borderRadius: radius,
-              onHover: (value) => setState(() => _hovered = value),
+              onHover: (value) => setState(() {
+                _hovered = value;
+                _turned = false;
+              }),
               onHighlightChanged: (value) => setState(() => _pressed = value),
               onFocusChange: (value) => setState(() {
                 _focused = value && !_clicked;
@@ -237,14 +269,18 @@ class _AppInteractiveSurfaceState extends State<AppInteractiveSurface> {
                       }
                     : null,
                 child: AnimatedContainer(
-                  duration: AppMotion.of(context).fast,
+                  duration: _turned
+                      ? Duration.zero
+                      : AppMotion.of(context).fast,
                   curve: AppMotion.of(context).curve,
                   height: widget.height,
                   width: widget.width,
                   padding: widget.padding,
                   alignment: widget.alignment,
                   decoration: BoxDecoration(
-                    color: visual.background,
+                    color: widget.marked && widget.selected
+                        ? Colors.transparent
+                        : visual.background,
                     borderRadius: radius,
                     border: Border.all(
                       color: visual.border,

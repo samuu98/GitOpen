@@ -9,6 +9,7 @@ import 'package:gitopen/application/settings/settings_open_provider.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
+import 'package:gitopen/ui/common/gliding_marker.dart';
 import 'package:gitopen/ui/common/line_icon.dart';
 import 'package:gitopen/ui/common/shortcut_label.dart';
 import 'package:gitopen/ui/github/github_providers.dart';
@@ -40,6 +41,12 @@ typedef _Item = ({
   String inWords,
   VoidCallback onTap,
 });
+
+extension on _Item {
+  /// Opens and closes the drawer beside the current view, so it keeps a ground
+  /// of its own while the marker stays on the view.
+  bool get isToggle => icon == LineIcons.branches;
+}
 
 /// The column of the views, on the left of the window: one stop of the Tab
 /// key, with the arrows moving inside it.
@@ -214,6 +221,21 @@ class _SideRailState extends ConsumerState<SideRail> {
     return KeyEventResult.handled;
   }
 
+  static const double _gap = 4;
+
+  /// Where each button is: one after the other, the settings at the bottom.
+  static Map<Object, Rect> _places(Size size, List<_Item> items) => {
+    for (final (i, item) in items.indexed)
+      item.icon: Rect.fromLTWH(
+        (size.width - _RailButton.side) / 2,
+        item.icon == LineIcons.settings
+            ? size.height - _RailButton.side
+            : i * (_RailButton.side + _gap),
+        _RailButton.side,
+        _RailButton.side,
+      ),
+  };
+
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
@@ -238,18 +260,37 @@ class _SideRailState extends ConsumerState<SideRail> {
           canRequestFocus: false,
           skipTraversal: true,
           onKeyEvent: (_, event) => _onKey(event, items),
-          child: Column(
+          child: Stack(
+            fit: StackFit.passthrough,
             children: [
-              for (final item in items) ...[
-                if (item.icon == LineIcons.settings) const Spacer(),
-                _RailButton(
-                  key: ValueKey(item.icon),
-                  item: item,
-                  tooltip: withShortcut(item.label, bindings[item.binding]),
-                  focusNode: _nodes[item.icon]!..skipTraversal = item != stop,
+              Positioned.fill(
+                child: GlidingMarker(
+                  selected: items
+                      .where((item) => item.selected && !item.isToggle)
+                      .firstOrNull
+                      ?.icon,
+                  places: (size) => _places(size, items),
+                  color: palette.bg1,
+                  radius: AppRadii.of(context).controlRadius,
+                  axis: Axis.vertical,
                 ),
-                if (item.icon != LineIcons.settings) const SizedBox(height: 4),
-              ],
+              ),
+              Column(
+                children: [
+                  for (final item in items) ...[
+                    if (item.icon == LineIcons.settings) const Spacer(),
+                    _RailButton(
+                      key: ValueKey(item.icon),
+                      item: item,
+                      tooltip: withShortcut(item.label, bindings[item.binding]),
+                      focusNode: _nodes[item.icon]!
+                        ..skipTraversal = item != stop,
+                    ),
+                    if (item.icon != LineIcons.settings)
+                      const SizedBox(height: _gap),
+                  ],
+                ],
+              ),
             ],
           ),
         ),
@@ -265,6 +306,8 @@ class _RailButton extends StatelessWidget {
     required this.focusNode,
     super.key,
   });
+
+  static const double side = 40;
 
   final _Item item;
   final String tooltip;
@@ -284,8 +327,9 @@ class _RailButton extends StatelessWidget {
               ? item.label
               : '${item.label}, ${item.inWords}',
           focusNode: focusNode,
-          width: 40,
-          height: 40,
+          width: side,
+          height: side,
+          marked: !item.isToggle,
           selectedColor: palette.bg1,
           hoverColor: palette.bg4,
           foregroundColor: item.selected ? palette.accentCurrent : palette.fg2,

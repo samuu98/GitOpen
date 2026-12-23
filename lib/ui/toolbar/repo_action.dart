@@ -8,16 +8,14 @@ typedef RepoAction = Future<void> Function(BuildContext context, WidgetRef ref);
 
 typedef RepoActionEntry = AppContextMenuEntry<RepoAction>;
 
-/// Opens [entries] under the widget of [context] and runs the chosen one.
+/// Opens [entries] from the button of [context] and runs the chosen one.
 Future<void> showActionMenu(
   BuildContext context,
   WidgetRef ref,
   List<RepoActionEntry> entries,
 ) async {
-  final box = context.findRenderObject()! as RenderBox;
-  final run = await AppContextMenu.show<RepoAction>(
+  final run = await AppContextMenu.showFor<RepoAction>(
     context,
-    globalPosition: box.localToGlobal(Offset(0, box.size.height)),
     entries: entries,
   );
   if (run == null || !context.mounted) return;

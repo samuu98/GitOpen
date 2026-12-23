@@ -60,19 +60,26 @@ class ToolbarSplitButton extends StatelessWidget {
           focusColor: ring,
           borderRadius: BorderRadius.horizontal(left: corner),
           padding: const EdgeInsets.only(left: 10, right: 8),
-          child: (context, visual) => Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              LineIcon(icon, size: 15, color: visual.foreground),
-              const SizedBox(width: 7),
-              ExcludeSemantics(
-                child: Text(
-                  count == 0 ? label : '$label $count',
-                  style: (filled ? typography.bodyStrong : typography.body)
-                      .copyWith(color: visual.foreground),
+          child: (context, visual) => ConstrainedBox(
+            // Room for the words of its progress, which has the same width.
+            constraints: BoxConstraints(
+              minWidth: MediaQuery.textScalerOf(context).scale(58),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                LineIcon(icon, size: 15, color: visual.foreground),
+                const SizedBox(width: 7),
+                ExcludeSemantics(
+                  child: Text(
+                    count == 0 ? label : '$label $count',
+                    style: (filled ? typography.bodyStrong : typography.body)
+                        .copyWith(color: visual.foreground),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
         const SizedBox(width: 1),

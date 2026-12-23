@@ -1,0 +1,188 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/auth/auth_spec.dart';
+import 'package:gitopen/application/git/git_actions_service.dart';
+import 'package:gitopen/application/git/git_progress.dart';
+import 'package:gitopen/application/git/git_write_operations.dart';
+import 'package:gitopen/application/operations/operations_notifier.dart';
+import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/settings/app_settings_notifier.dart';
+import 'package:gitopen/domain/repositories/repo_id.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/domain/status/repo_status.dart';
+import 'package:gitopen/ui/operations/blocking_overlay.dart';
+import 'package:gitopen/ui/operations/toast_overlay.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
+import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/ui/toolbar/git_toolbar.dart';
+
+import 'fake_settings_store.dart';
+import 'operations.dart';
+
+/// The network commands of git, held open by the test: each run is a stream
+/// that says what the test says.
+class HeldGit implements GitWriteOperations {
+  final List<String> runs = [];
+  late StreamController<GitProgress> _run;
+
+  void say(String phase, [double? fraction]) =>
+      _run.add(GitProgress(phase: phase, rawLine: phase, fraction: fraction));
+  void finish() => unawaited(_run.close());
+  void fail(String reason) {
+    _run.addError(Exception(reason));
+    unawaited(_run.close());
+  }
+
+  Stream<GitProgress> _start(String run) {
+    runs.add(run);
+    return (_run = StreamController<GitProgress>()).stream;
+  }
+
+  @override
+  Stream<GitProgress> fetch(
+    RepoLocation r, {
+    String? remote,
+    bool all = false,
+    AuthSpec? auth,
+  }) => _start('fetch ${remote ?? ''}'.trim());
+
+  @override
+  Stream<GitProgress> pull(
+    RepoLocation r,
+    PullStrategy strategy, {
+    AuthSpec? auth,
+  }) => _start('pull');
+
+  @override
+  Stream<GitProgress> push(
+    RepoLocation r, {
+    String? remote,
+    String? ref,
+    bool forceWithLease = false,
+    bool pushTags = false,
+    AuthSpec? auth,
+  }) => _start(
+    [
+      'push',
+      ?remote,
+      ?ref,
+      if (forceWithLease) 'force',
+      if (pushTags) 'tags',
+    ].join(' '),
+  );
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName} not faked');
+}
+
+/// Pull and Push of the bar over a window, with git held by the test.
+class SyncBar {
+  SyncBar._(this.container);
+
+  final HeldGit git = HeldGit();
+  final ProviderContainer container;
+  static final RepoLocation repo = RepoLocation(RepoId.newId(), 'one', 'one');
+  static final RepoLocation other = RepoLocation(RepoId.newId(), 'two', 'two');
+
+  static Future<SyncBar> pump(
+    WidgetTester tester, {
+    AppPalette? palette,
+    bool reducedMotion = false,
+    double textScale = 1,
+    int ahead = 0,
+    bool asksFirst = false,
+    Key? boundary,
+  }) async {
+    late final SyncBar bar;
+    final container = ProviderContainer(
+      overrides: [
+        operationsProvider.overrideWith(
+          (ref) => OperationsNotifier(InMemoryActivityLog()),
+        ),
+        appSettingsProvider.overrideWith(
+          (ref) => AppSettingsNotifier(
+            FakeSettingsStore({'confirm_push_pull': asksFirst}),
+          ),
+        ),
+        gitActionsServiceProvider.overrideWith(
+          (ref) => GitActionsService(
+            write: bar.git,
+            resolveProfile: (_) async => null,
+            errorText: (e) => '$e'.replaceFirst('Exception: ', ''),
+          ),
+        ),
+        repoStatusProvider.overrideWith(
+          (ref, repo) => RepoStatus(
+            currentBranch: 'main',
+            isDetached: false,
+            isBare: false,
+            entries: const [],
+            ahead: ahead,
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    bar = SyncBar._(container);
+    // Its values load on the first read.
+    container.read(appSettingsProvider);
+    container.read(activeWorkspaceIdProvider.notifier).state = repo.id;
+    final colors = palette ?? AppPalette.dark();
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: ThemeData(
+            fontFamily: AppTypography.family,
+            extensions: [
+              colors,
+              const AppSpacing.desktop(),
+              const AppRadii.desktop(),
+              const AppTypography.desktop(),
+              const AppMotion.standard(),
+            ],
+          ),
+          builder: (context, app) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              disableAnimations: reducedMotion,
+              textScaler: TextScaler.linear(textScale),
+            ),
+            child: RepaintBoundary(key: boundary, child: app),
+          ),
+          home: Scaffold(
+            backgroundColor: colors.bg1,
+            body: Stack(
+              children: [
+                Align(
+                  alignment: Alignment.topRight,
+                  child: Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Consumer(
+                      builder: (context, ref, _) {
+                        final open = ref.watch(activeWorkspaceIdProvider);
+                        return GitToolbar(repo: open == repo.id ? repo : other);
+                      },
+                    ),
+                  ),
+                ),
+                const ToastOverlay(),
+                const BlockingOverlay(),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    return bar;
+  }
+
+  void open(RepoLocation repo) =>
+      container.read(activeWorkspaceIdProvider.notifier).state = repo.id;
+}

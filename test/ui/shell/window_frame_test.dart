@@ -114,6 +114,7 @@ void main() {
     ),
     matching: find.byType(TextField),
   );
+  final lens = find.byTooltip('Filter branches and tags');
   Finder railItem(String label) => find.bySemanticsLabel(RegExp('^$label'));
   MainView viewOf(AppWindow app) => app.container.read(mainViewProvider);
   String textOf(AppWindow app, Finder field) =>
@@ -269,8 +270,8 @@ void main() {
     inWindow('Ctrl+B opens it with the focus, Esc gives it back', (app) async {
       await app.press(LogicalKeyboardKey.keyF, control: true);
       await app.press(LogicalKeyboardKey.keyB, control: true);
-      await app.waitFor(filter);
-      expect(app.tester.widget<TextField>(filter).focusNode!.hasFocus, isTrue);
+      await app.waitFor(lens);
+      expect(FocusManager.instance.primaryFocus!.debugLabel, 'drawer filter');
       expect(app.tester.getSize(find.byType(Sidebar)).width, 280);
 
       await app.press(LogicalKeyboardKey.escape);
@@ -304,6 +305,9 @@ void main() {
       // A closed folder opens for the results, and is closed again after.
       await app.tap(find.text('feature'));
       expect(find.text('wind-rose'), findsNothing);
+      // From the row just clicked, typing is enough.
+      await app.press(LogicalKeyboardKey.keyR);
+      expect(textOf(app, filter), 'r');
       await app.tester.enterText(filter, 'rose');
       await app.settle();
       expect(find.text('wind-rose'), findsOneWidget);
@@ -325,7 +329,8 @@ void main() {
       await app.settle();
       expect(find.textContaining('Nothing matches'), findsOneWidget);
       await app.press(LogicalKeyboardKey.escape);
-      expect(textOf(app, filter), isEmpty);
+      expect(filter, findsNothing);
+      expect(find.byType(Sidebar), findsOneWidget);
       expect(find.text('clock'), findsOneWidget);
       expect(find.text('wind-rose'), findsNothing);
     });
@@ -333,7 +338,7 @@ void main() {
     inWindow('the pin puts it beside the content', (app) async {
       final graphLeft = app.tester.getTopLeft(find.text('Second step')).dx;
       await app.press(LogicalKeyboardKey.keyB, control: true);
-      await app.waitFor(filter);
+      await app.waitFor(lens);
       expect(app.tester.getTopLeft(find.text('Second step')).dx, graphLeft);
       await app.tap(find.byTooltip('Keep open beside the content'));
       expect(

@@ -208,15 +208,14 @@ class CommitRow extends StatelessWidget {
         MoreSigns(
           count: names.length - _maxSigns,
           names: [for (final (ref, server) in names) server ?? ref.name],
-          onOpen: (position) => _openSignList(context, position),
+          onOpen: _openSignList,
         ),
     ];
   }
 
-  Future<void> _openSignList(BuildContext context, Offset position) async {
-    final picked = await AppContextMenu.show<RefDecoration>(
-      context,
-      globalPosition: position,
+  Future<void> _openSignList(BuildContext button) async {
+    final picked = await AppContextMenu.showFor<RefDecoration>(
+      button,
       entries: [
         for (final ref in refs)
           AppMenuItem(

@@ -52,7 +52,7 @@ Future<void> _graph(AppWindow app, DemoRepo? repo) => _selectCommit(app);
 
 Future<void> _graphDiff(AppWindow app, DemoRepo? repo) async {
   await _selectCommit(app);
-  await app.tap(find.byTooltip('Show Changes'));
+  await app.tap(find.text('Changes'));
   await app.waitFor(find.textContaining('refresh.ts'));
 }
 

@@ -10,6 +10,7 @@ import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/app_select.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -352,36 +353,13 @@ class _PlanRowTile extends StatelessWidget {
               const SizedBox(width: 6),
               SizedBox(
                 width: 132,
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: palette.bg1,
-                    border: Border.all(color: palette.border),
-                    borderRadius: BorderRadius.circular(5),
-                  ),
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<RebaseTodoAction>(
-                      value: row.action,
-                      isExpanded: true,
-                      isDense: true,
-                      dropdownColor: palette.bg2,
-                      style: AppTypography.of(
-                        context,
-                      ).body.copyWith(color: palette.fg0),
-                      iconEnabledColor: palette.fg2,
-                      items: RebaseTodoAction.values
-                          .map(
-                            (a) => DropdownMenuItem(
-                              value: a,
-                              child: Text(_actionLabel(a)),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (a) {
-                        if (a != null) onActionChanged(a);
-                      },
-                    ),
-                  ),
+                child: AppSelect<RebaseTodoAction>(
+                  label: 'Action for ${row.commit.summary}',
+                  value: row.action,
+                  options: {
+                    for (final a in RebaseTodoAction.values) a: _actionLabel(a),
+                  },
+                  onChanged: onActionChanged,
                 ),
               ),
               const SizedBox(width: 10),

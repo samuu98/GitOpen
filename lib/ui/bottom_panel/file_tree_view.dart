@@ -7,6 +7,7 @@ import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/files/file_tree_entry.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/bottom_panel/file_history_dialog.dart';
+import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
@@ -253,19 +254,14 @@ class _FileRowState extends State<_FileRow> {
   );
 
   Future<void> _showMenu(Offset globalPosition) async {
-    final overlay =
-        Overlay.of(context).context.findRenderObject()! as RenderBox;
-    final selected = await showMenu<String>(
-      context: context,
-      position: RelativeRect.fromRect(
-        Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 0, 0),
-        Offset.zero & overlay.size,
-      ),
-      items: const [
-        PopupMenuItem<String>(
+    final selected = await AppContextMenu.show<String>(
+      context,
+      globalPosition: globalPosition,
+      entries: const [
+        AppMenuItem(
           value: 'history',
-          height: 36,
-          child: Text('File history', style: TextStyle(fontSize: 12.5)),
+          label: 'File history',
+          icon: Icons.history,
         ),
       ],
     );

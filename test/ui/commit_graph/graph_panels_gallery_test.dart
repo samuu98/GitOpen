@@ -234,14 +234,19 @@ void main() {
         find.byKey(key),
         matchesGoldenFile('graph_sign_focus_$name.png'),
       );
-      await mouse.moveTo(tester.getCenter(find.bySemanticsLabel('Changes')));
+      // The tabs of the commit have a "Changes" too.
+      final changes = find.descendant(
+        of: find.byType(SideRail),
+        matching: find.bySemanticsLabel('Changes'),
+      );
+      await mouse.moveTo(tester.getCenter(changes));
       await tester.pump(const Duration(milliseconds: 200));
       await expectLater(
         find.byKey(key),
         matchesGoldenFile('rail_hover_$name.png'),
       );
       await mouse.moveTo(const Offset(990, 1540));
-      await tester.tap(find.bySemanticsLabel('Changes'));
+      await tester.tap(changes);
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.pump(const Duration(milliseconds: 200));

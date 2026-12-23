@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/shortcut_label.dart';
 import 'package:gitopen/ui/shell/repo_tree_popover.dart';
@@ -117,7 +118,10 @@ class _RepoSelectorState extends ConsumerState<RepoSelector> {
           offset: const Offset(0, 4),
           child: Align(
             alignment: Alignment.topLeft,
-            child: RepoTreePopover(onDismiss: portal.hide),
+            child: GrowIn(
+              from: Alignment.topLeft,
+              child: RepoTreePopover(onDismiss: portal.hide),
+            ),
           ),
         ),
       ],
