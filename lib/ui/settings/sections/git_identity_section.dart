@@ -9,6 +9,7 @@ import 'package:gitopen/ui/common/author_avatar.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/settings/settings_widgets.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 final _activeRepoIdentityProvider = FutureProvider.autoDispose
@@ -168,7 +169,7 @@ class _CurrentIdentityCard extends ConsumerWidget {
                     const SizedBox(height: 4),
                     Text(
                       'Effective values — local config overrides global.',
-                      style: TextStyle(color: palette.fg3, fontSize: 11),
+                      style: TextStyle(color: palette.fg2, fontSize: 11),
                     ),
                   ],
                 ),
@@ -222,11 +223,9 @@ class _ProfileTile extends ConsumerWidget {
                 const SizedBox(height: 2),
                 Text(
                   '${identity.name} <${identity.email}>',
-                  style: TextStyle(
-                    color: palette.fg2,
-                    fontSize: 11.5,
-                    fontFamily: 'monospace',
-                  ),
+                  style: AppTypography.of(
+                    context,
+                  ).meta.copyWith(color: palette.fg2),
                 ),
               ],
             ),
@@ -375,7 +374,7 @@ class _Field extends StatelessWidget {
             width: 80,
             child: Text(
               label,
-              style: TextStyle(color: palette.fg1, fontSize: 12.5),
+              style: TextStyle(color: palette.fg2, fontSize: 12.5),
             ),
           ),
           Expanded(

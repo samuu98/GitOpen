@@ -134,7 +134,7 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
                     widget.remote.name,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: palette.fg1,
+                      color: palette.fg2,
                       fontSize: 12.5,
                       fontWeight: FontWeight.w500,
                     ),
@@ -157,7 +157,7 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
                   Text(
                     '$branchCount',
                     style: TextStyle(
-                      color: palette.fg3,
+                      color: palette.fg2,
                       fontSize: 11,
                     ),
                   ),

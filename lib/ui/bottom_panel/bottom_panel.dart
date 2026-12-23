@@ -72,7 +72,7 @@ class _TabsBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     return Container(
-      color: palette.bg3,
+      color: palette.bg2,
       padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Row(
         children: [
@@ -142,7 +142,7 @@ class _Tab extends StatelessWidget {
           child: Text(
             label,
             style: AppTypography.of(context).body.copyWith(
-              color: isActive ? palette.fg0 : palette.fg1,
+              color: isActive ? palette.fg0 : palette.fg2,
             ),
           ),
         ),

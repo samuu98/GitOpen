@@ -53,7 +53,7 @@ class _BisectBannerState extends State<BisectBanner> {
     final found = state.firstBad;
     return Container(
       width: double.infinity,
-      color: palette.accentWarn.withValues(alpha: 0.12),
+      color: palette.warnBg,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

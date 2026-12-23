@@ -64,7 +64,7 @@ class _State extends ConsumerState<BranchCreateDialog> {
               ),
               Text(
                 'Switch to this branch',
-                style: TextStyle(color: palette.fg1, fontSize: 12.5),
+                style: TextStyle(color: palette.fg2, fontSize: 12.5),
               ),
             ],
           ),

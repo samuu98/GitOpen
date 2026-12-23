@@ -276,7 +276,7 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
                     prefixIcon:
                         Icon(Icons.search, size: 18, color: palette.fg2),
                     hintText: 'Type a command or branch…',
-                    hintStyle: typography.body.copyWith(color: palette.fg3),
+                    hintStyle: typography.body.copyWith(color: palette.fg2),
                     border: InputBorder.none,
                   ),
                 ),
@@ -297,8 +297,8 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
                         itemBuilder: (_, i) {
                           final c = filtered[i];
                           final isSel = i == _selected;
-                          final fg = isSel ? palette.fg0 : palette.fg1;
-                          final catFg = isSel ? palette.fg0 : palette.fg3;
+                          final fg = isSel ? palette.fg0 : palette.fg2;
+                          final catFg = isSel ? palette.fg0 : palette.fg2;
                           return InkWell(
                             onTap: () => _pick(c),
                             child: Container(

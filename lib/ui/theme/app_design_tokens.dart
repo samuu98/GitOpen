@@ -1,5 +1,63 @@
 import 'package:flutter/material.dart';
 
+/// Measures of the metro map in History: one set per density.
+enum GraphMetrics {
+  comfortable(
+    rowHeight: 42,
+    laneGap: 42,
+    lanePad: 34,
+    laneTail: 30,
+    lineWidth: 4,
+    stopRadius: 6.5,
+    stopStroke: 3.5,
+    headRadius: 9,
+    headStroke: 5,
+    signHeight: 24,
+  ),
+  compact(
+    rowHeight: 28,
+    laneGap: 24,
+    lanePad: 20,
+    laneTail: 18,
+    lineWidth: 3,
+    stopRadius: 4.5,
+    stopStroke: 2.5,
+    headRadius: 6.5,
+    headStroke: 3.5,
+    signHeight: 20,
+  );
+
+  const GraphMetrics({
+    required this.rowHeight,
+    required this.laneGap,
+    required this.lanePad,
+    required this.laneTail,
+    required this.lineWidth,
+    required this.stopRadius,
+    required this.stopStroke,
+    required this.headRadius,
+    required this.headStroke,
+    required this.signHeight,
+  });
+
+  final double rowHeight;
+
+  /// Distance between two parallel lines.
+  final double laneGap;
+
+  /// From the left edge to the centre of the first line.
+  final double lanePad;
+
+  /// From the centre of the last line to the signs and the message.
+  final double laneTail;
+  final double lineWidth;
+  final double stopRadius;
+  final double stopStroke;
+  final double headRadius;
+  final double headStroke;
+  final double signHeight;
+}
+
 @immutable
 final class AppSpacing extends ThemeExtension<AppSpacing> {
   const AppSpacing({
@@ -12,7 +70,7 @@ final class AppSpacing extends ThemeExtension<AppSpacing> {
     required this.xxl,
     this.compactControlHeight = 28,
     this.regularControlHeight = 38,
-    this.graphRowHeight = 26,
+    this.graph = GraphMetrics.comfortable,
     this.listRowHeight = 30,
     this.menuRowHeight = 30,
     this.statusIconSize = 11,
@@ -34,7 +92,7 @@ final class AppSpacing extends ThemeExtension<AppSpacing> {
       xxl = 32,
       compactControlHeight = 28,
       regularControlHeight = 38,
-      graphRowHeight = 26,
+      graph = GraphMetrics.comfortable,
       listRowHeight = 30,
       menuRowHeight = 30,
       statusIconSize = 11,
@@ -52,7 +110,7 @@ final class AppSpacing extends ThemeExtension<AppSpacing> {
   final double xxl;
   final double compactControlHeight;
   final double regularControlHeight;
-  final double graphRowHeight;
+  final GraphMetrics graph;
   final double listRowHeight;
   final double menuRowHeight;
   final double statusIconSize;
@@ -79,7 +137,7 @@ final class AppSpacing extends ThemeExtension<AppSpacing> {
     double? xxl,
     double? compactControlHeight,
     double? regularControlHeight,
-    double? graphRowHeight,
+    GraphMetrics? graph,
     double? listRowHeight,
     double? menuRowHeight,
     double? statusIconSize,
@@ -98,7 +156,7 @@ final class AppSpacing extends ThemeExtension<AppSpacing> {
       xxl: xxl ?? this.xxl,
       compactControlHeight: compactControlHeight ?? this.compactControlHeight,
       regularControlHeight: regularControlHeight ?? this.regularControlHeight,
-      graphRowHeight: graphRowHeight ?? this.graphRowHeight,
+      graph: graph ?? this.graph,
       listRowHeight: listRowHeight ?? this.listRowHeight,
       menuRowHeight: menuRowHeight ?? this.menuRowHeight,
       statusIconSize: statusIconSize ?? this.statusIconSize,
@@ -130,7 +188,7 @@ final class AppSpacing extends ThemeExtension<AppSpacing> {
         other.regularControlHeight,
         t,
       ),
-      graphRowHeight: _lerpDouble(graphRowHeight, other.graphRowHeight, t),
+      graph: t < 0.5 ? graph : other.graph,
       listRowHeight: _lerpDouble(listRowHeight, other.listRowHeight, t),
       menuRowHeight: _lerpDouble(menuRowHeight, other.menuRowHeight, t),
       statusIconSize: _lerpDouble(statusIconSize, other.statusIconSize, t),
@@ -156,7 +214,7 @@ final class AppRadii extends ThemeExtension<AppRadii> {
     required this.row,
     required this.panel,
     required this.dialog,
-    required this.pill,
+    required this.sign,
   });
 
   const factory AppRadii.desktop() = AppRadii._desktop;
@@ -165,20 +223,20 @@ final class AppRadii extends ThemeExtension<AppRadii> {
     : control = 4,
       row = 4,
       panel = 6,
-      dialog = 8,
-      pill = 999;
+      dialog = 6,
+      sign = 3;
 
   final double control;
   final double row;
   final double panel;
   final double dialog;
-  final double pill;
+  final double sign;
 
   BorderRadius get controlRadius => BorderRadius.circular(control);
   BorderRadius get rowRadius => BorderRadius.circular(row);
   BorderRadius get panelRadius => BorderRadius.circular(panel);
   BorderRadius get dialogRadius => BorderRadius.circular(dialog);
-  BorderRadius get pillRadius => BorderRadius.circular(pill);
+  BorderRadius get signRadius => BorderRadius.circular(sign);
 
   @override
   AppRadii copyWith({
@@ -186,14 +244,14 @@ final class AppRadii extends ThemeExtension<AppRadii> {
     double? row,
     double? panel,
     double? dialog,
-    double? pill,
+    double? sign,
   }) {
     return AppRadii(
       control: control ?? this.control,
       row: row ?? this.row,
       panel: panel ?? this.panel,
       dialog: dialog ?? this.dialog,
-      pill: pill ?? this.pill,
+      sign: sign ?? this.sign,
     );
   }
 
@@ -205,7 +263,7 @@ final class AppRadii extends ThemeExtension<AppRadii> {
       row: _lerpDouble(row, other.row, t),
       panel: _lerpDouble(panel, other.panel, t),
       dialog: _lerpDouble(dialog, other.dialog, t),
-      pill: _lerpDouble(pill, other.pill, t),
+      sign: _lerpDouble(sign, other.sign, t),
     );
   }
 
@@ -218,9 +276,13 @@ final class AppTypography extends ThemeExtension<AppTypography> {
   const AppTypography({
     required this.caption,
     required this.captionStrong,
+    required this.meta,
     required this.body,
     required this.bodyStrong,
+    required this.message,
+    required this.sign,
     required this.title,
+    required this.pageTitle,
     required this.mono,
     required this.monoSmall,
   });
@@ -228,44 +290,149 @@ final class AppTypography extends ThemeExtension<AppTypography> {
   const factory AppTypography.desktop() = AppTypography._desktop;
 
   const AppTypography._desktop()
-    : caption = const TextStyle(fontSize: 11.5),
+    : caption = const TextStyle(
+        fontFamily: family,
+        fontSize: 11.5,
+      ),
       captionStrong = const TextStyle(
+        fontFamily: family,
         fontSize: 11.5,
         fontWeight: FontWeight.w600,
+        fontVariations: [FontVariation('wght', 600)],
       ),
-      body = const TextStyle(fontSize: 12.5),
+      meta = const TextStyle(
+        fontFamily: family,
+        fontSize: 12,
+      ),
+      body = const TextStyle(
+        fontFamily: family,
+        fontSize: 13,
+      ),
       bodyStrong = const TextStyle(
-        fontSize: 12.5,
+        fontFamily: family,
+        fontSize: 13,
         fontWeight: FontWeight.w600,
+        fontVariations: [FontVariation('wght', 600)],
       ),
-      title = const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
-      mono = const TextStyle(fontSize: 12, fontFamily: 'monospace'),
-      monoSmall = const TextStyle(fontSize: 11, fontFamily: 'monospace');
+      message = const TextStyle(
+        fontFamily: family,
+        fontSize: 14,
+      ),
+      sign = const TextStyle(
+        fontFamily: family,
+        fontSize: 12.5,
+        fontWeight: FontWeight.w700,
+        fontVariations: [FontVariation('wght', 700)],
+      ),
+      title = const TextStyle(
+        fontFamily: family,
+        fontSize: 16,
+        fontWeight: FontWeight.w700,
+        fontVariations: [FontVariation('wght', 700)],
+      ),
+      pageTitle = const TextStyle(
+        fontFamily: family,
+        fontSize: 22,
+        fontWeight: FontWeight.w700,
+        fontVariations: [FontVariation('wght', 700)],
+      ),
+      mono = const TextStyle(
+        fontSize: 12.5,
+        fontFamily: monoFamily,
+        fontFeatures: _noLigatures,
+      ),
+      monoSmall = const TextStyle(
+        fontSize: 12,
+        fontFamily: monoFamily,
+        fontFeatures: _noLigatures,
+      );
 
+  /// Takes out the letter spacing Material adds for Roboto.
+  static const spacing = TextTheme(
+    bodyLarge: _unspaced,
+    bodyMedium: _unspaced,
+    bodySmall: _unspaced,
+    labelLarge: _unspaced,
+    labelMedium: _unspaced,
+    labelSmall: _unspaced,
+    titleMedium: _unspaced,
+    titleSmall: _unspaced,
+  );
+  static const _unspaced = TextStyle(letterSpacing: 0);
+
+  /// The interface family, also set on the theme for text without a role; a
+  /// role names it because some Material widgets do not merge their style.
+  ///
+  /// Both families are bundled variable fonts: a role heavier than 400 names
+  /// its `wght` too, and a text at 400 names neither, so a heavier child style
+  /// is never held back.
+  static const family = 'Overpass';
+
+  /// Code, commit ids and commands only.
+  static const monoFamily = 'Overpass Mono';
+
+  static const _noLigatures = [
+    FontFeature.disable('liga'),
+    FontFeature.disable('calt'),
+  ];
+
+  /// Badges.
   final TextStyle caption;
+
+  /// Badges that must stand out.
   final TextStyle captionStrong;
+
+  /// Foot, dates and other data about the content.
+  final TextStyle meta;
+
+  /// Interface text.
   final TextStyle body;
+
+  /// Emphasis inside interface text.
   final TextStyle bodyStrong;
+
+  /// Commit messages in History.
+  final TextStyle message;
+
+  /// Branch and tag signs.
+  final TextStyle sign;
+
+  /// Titles of panels and dialogs.
   final TextStyle title;
+
+  /// Titles of whole pages.
+  final TextStyle pageTitle;
+
+  /// Code and commands.
   final TextStyle mono;
+
+  /// Commit ids and line numbers.
   final TextStyle monoSmall;
 
   @override
   AppTypography copyWith({
     TextStyle? caption,
     TextStyle? captionStrong,
+    TextStyle? meta,
     TextStyle? body,
     TextStyle? bodyStrong,
+    TextStyle? message,
+    TextStyle? sign,
     TextStyle? title,
+    TextStyle? pageTitle,
     TextStyle? mono,
     TextStyle? monoSmall,
   }) {
     return AppTypography(
       caption: caption ?? this.caption,
       captionStrong: captionStrong ?? this.captionStrong,
+      meta: meta ?? this.meta,
       body: body ?? this.body,
       bodyStrong: bodyStrong ?? this.bodyStrong,
+      message: message ?? this.message,
+      sign: sign ?? this.sign,
       title: title ?? this.title,
+      pageTitle: pageTitle ?? this.pageTitle,
       mono: mono ?? this.mono,
       monoSmall: monoSmall ?? this.monoSmall,
     );
@@ -277,9 +444,13 @@ final class AppTypography extends ThemeExtension<AppTypography> {
     return AppTypography(
       caption: TextStyle.lerp(caption, other.caption, t)!,
       captionStrong: TextStyle.lerp(captionStrong, other.captionStrong, t)!,
+      meta: TextStyle.lerp(meta, other.meta, t)!,
       body: TextStyle.lerp(body, other.body, t)!,
       bodyStrong: TextStyle.lerp(bodyStrong, other.bodyStrong, t)!,
+      message: TextStyle.lerp(message, other.message, t)!,
+      sign: TextStyle.lerp(sign, other.sign, t)!,
       title: TextStyle.lerp(title, other.title, t)!,
+      pageTitle: TextStyle.lerp(pageTitle, other.pageTitle, t)!,
       mono: TextStyle.lerp(mono, other.mono, t)!,
       monoSmall: TextStyle.lerp(monoSmall, other.monoSmall, t)!,
     );
@@ -294,8 +465,10 @@ final class AppMotion extends ThemeExtension<AppMotion> {
   const AppMotion({
     required this.fast,
     required this.normal,
-    required this.slow,
+    required this.rearrange,
+    required this.cycle,
     required this.curve,
+    required this.rearrangeCurve,
     required this.indicatorDelay,
     required this.indicatorMinimum,
   });
@@ -304,16 +477,28 @@ final class AppMotion extends ThemeExtension<AppMotion> {
 
   const AppMotion._standard()
     : fast = const Duration(milliseconds: 120),
-      normal = const Duration(milliseconds: 160),
-      slow = const Duration(milliseconds: 200),
-      curve = Curves.easeOutCubic,
+      normal = const Duration(milliseconds: 200),
+      rearrange = const Duration(milliseconds: 460),
+      cycle = const Duration(milliseconds: 900),
+      curve = const Cubic(0.2, 0.8, 0.2, 1),
+      rearrangeCurve = Curves.easeOutQuart,
       indicatorDelay = const Duration(milliseconds: 150),
       indicatorMinimum = const Duration(milliseconds: 400);
 
+  /// Feedback on hover, press and focus.
   final Duration fast;
+
+  /// Panels and cards.
   final Duration normal;
-  final Duration slow;
+
+  /// Lines and stops sliding to a new place.
+  final Duration rearrange;
+
+  /// One turn of a repeated movement: the branch of the app mark drawing
+  /// itself, the breathing of a loading list.
+  final Duration cycle;
   final Curve curve;
+  final Curve rearrangeCurve;
 
   /// How long an action may run before its pending indicator appears. Anything
   /// that finishes sooner shows nothing at all instead of flashing a spinner.
@@ -327,16 +512,20 @@ final class AppMotion extends ThemeExtension<AppMotion> {
   AppMotion copyWith({
     Duration? fast,
     Duration? normal,
-    Duration? slow,
+    Duration? rearrange,
+    Duration? cycle,
     Curve? curve,
+    Curve? rearrangeCurve,
     Duration? indicatorDelay,
     Duration? indicatorMinimum,
   }) {
     return AppMotion(
       fast: fast ?? this.fast,
       normal: normal ?? this.normal,
-      slow: slow ?? this.slow,
+      rearrange: rearrange ?? this.rearrange,
+      cycle: cycle ?? this.cycle,
       curve: curve ?? this.curve,
+      rearrangeCurve: rearrangeCurve ?? this.rearrangeCurve,
       indicatorDelay: indicatorDelay ?? this.indicatorDelay,
       indicatorMinimum: indicatorMinimum ?? this.indicatorMinimum,
     );
@@ -348,8 +537,10 @@ final class AppMotion extends ThemeExtension<AppMotion> {
     return AppMotion(
       fast: _lerpDuration(fast, other.fast, t),
       normal: _lerpDuration(normal, other.normal, t),
-      slow: _lerpDuration(slow, other.slow, t),
+      rearrange: _lerpDuration(rearrange, other.rearrange, t),
+      cycle: _lerpDuration(cycle, other.cycle, t),
       curve: t < 0.5 ? curve : other.curve,
+      rearrangeCurve: t < 0.5 ? rearrangeCurve : other.rearrangeCurve,
       indicatorDelay: _lerpDuration(
         indicatorDelay,
         other.indicatorDelay,
@@ -363,8 +554,19 @@ final class AppMotion extends ThemeExtension<AppMotion> {
     );
   }
 
-  static AppMotion of(BuildContext context) =>
-      Theme.of(context).extension<AppMotion>() ?? _defaultMotion;
+  /// The one place that decides on reduced motion. `MediaQuery` carries the
+  /// system setting, and the app root adds the app's own; when either is on,
+  /// every movement takes no time. The indicator waits are not movement.
+  static AppMotion of(BuildContext context) {
+    final motion = Theme.of(context).extension<AppMotion>() ?? _defaultMotion;
+    if (!(MediaQuery.maybeDisableAnimationsOf(context) ?? false)) return motion;
+    return motion.copyWith(
+      fast: Duration.zero,
+      normal: Duration.zero,
+      rearrange: Duration.zero,
+      cycle: Duration.zero,
+    );
+  }
 }
 
 /// Canonical desktop defaults, used by the `of(context)` accessors when a

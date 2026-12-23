@@ -4,6 +4,7 @@ import 'package:gitopen/domain/diff/diff_line.dart';
 import 'package:gitopen/ui/common/app_animated_row.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/diff_horizontal_scroll.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 class HunkRow extends StatelessWidget {
@@ -42,7 +43,7 @@ class HunkRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     return ColoredBox(
-      color: palette.bg0,
+      color: palette.bg2,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -83,11 +84,9 @@ class HunkRow extends StatelessWidget {
                       child: Text(
                         hunk.header,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: palette.accentRemote,
-                          fontSize: 11,
-                          fontFamily: 'monospace',
-                        ),
+                        style: AppTypography.of(
+                          context,
+                        ).monoSmall.copyWith(color: palette.accentRemote),
                       ),
                     ),
                     if (selectable && !staged)
@@ -153,11 +152,8 @@ class _HunkLineRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final (prefix, bg) = switch (line.kind) {
-      DiffLineKind.addition => (
-        '+',
-        palette.accentCurrent.withValues(alpha: 0.08),
-      ),
-      DiffLineKind.deletion => ('-', palette.accentErr.withValues(alpha: 0.10)),
+      DiffLineKind.addition => ('+', palette.addedBg),
+      DiffLineKind.deletion => ('-', palette.removedBg),
       DiffLineKind.context => (' ', Colors.transparent),
     };
     final changeLabel = line.kind == DiffLineKind.addition
@@ -204,21 +200,17 @@ class _HunkLineRow extends StatelessWidget {
                 width: 12,
                 child: Text(
                   prefix,
-                  style: TextStyle(
-                    color: palette.fg3,
-                    fontSize: 11,
-                    fontFamily: 'monospace',
-                  ),
+                  style: AppTypography.of(
+                    context,
+                  ).monoSmall.copyWith(color: palette.fg2),
                 ),
               ),
               Text(
                 line.content,
                 softWrap: false,
-                style: TextStyle(
-                  color: palette.fg1,
-                  fontSize: 11,
-                  fontFamily: 'monospace',
-                ),
+                style: AppTypography.of(
+                  context,
+                ).monoSmall.copyWith(color: palette.fg2),
               ),
             ],
           ),

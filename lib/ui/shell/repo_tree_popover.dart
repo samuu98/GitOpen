@@ -246,7 +246,7 @@ class _RepoTreePopoverState extends ConsumerState<RepoTreePopover> {
       decoration: InputDecoration(
         isDense: true,
         hintText: 'Folder name',
-        hintStyle: TextStyle(color: palette.fg3, fontSize: 12.5),
+        hintStyle: TextStyle(color: palette.fg2, fontSize: 12.5),
         border: const OutlineInputBorder(),
       ),
       onSubmitted: (_) => _confirmNewFolder(),
@@ -282,7 +282,7 @@ class _RepoTreePopoverState extends ConsumerState<RepoTreePopover> {
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
         child: Row(
           children: [
-            Icon(icon, size: 16, color: palette.fg1),
+            Icon(icon, size: 16, color: palette.fg2),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
@@ -508,7 +508,7 @@ class _DragTreeRowState extends State<DragTreeRow> {
             Icon(
               widget.isFolder ? Icons.folder : Icons.folder_outlined,
               size: 14,
-              color: palette.fg1,
+              color: palette.fg2,
             ),
             const SizedBox(width: 6),
             Text(

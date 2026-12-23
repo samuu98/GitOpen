@@ -50,17 +50,15 @@ class SubmoduleRow extends ConsumerWidget {
               child: Text(
                 submodule.path,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: palette.fg1, fontSize: 12.5),
+                style: TextStyle(color: palette.fg2, fontSize: 12.5),
               ),
             ),
             const SizedBox(width: 6),
             Text(
               submodule.sha.short(),
-              style: TextStyle(
-                color: palette.fg3,
-                fontSize: 11,
-                fontFamily: 'monospace',
-              ),
+              style: AppTypography.of(
+                context,
+              ).monoSmall.copyWith(color: palette.fg2),
             ),
             const SizedBox(width: 6),
             if (pending)
@@ -131,16 +129,24 @@ class _SubmoduleStatusBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final (label, color) = switch (status) {
-      SubmoduleStatus.uninitialized => ('uninit', palette.fg3),
-      SubmoduleStatus.upToDate => ('ok', palette.accentCurrent),
-      SubmoduleStatus.modified => ('modified', palette.accentWarn),
-      SubmoduleStatus.mergeConflict => ('conflict', palette.accentErr),
+    final (label, color, ground) = switch (status) {
+      SubmoduleStatus.uninitialized => ('uninit', palette.fg2, palette.bg3),
+      SubmoduleStatus.upToDate => ('ok', palette.onAdded, palette.addedBg),
+      SubmoduleStatus.modified => (
+        'modified',
+        palette.accentWarn,
+        palette.warnBg,
+      ),
+      SubmoduleStatus.mergeConflict => (
+        'conflict',
+        palette.accentErr,
+        palette.removedBg,
+      ),
     };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.15),
+        color: ground,
         borderRadius: BorderRadius.circular(3),
       ),
       child: Text(

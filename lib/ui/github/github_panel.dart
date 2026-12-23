@@ -30,7 +30,7 @@ class _GitHubPanelState extends ConsumerState<GitHubPanel> {
         child: Text(
           'Not a GitHub repository',
           style: TextStyle(
-            color: palette.fg3,
+            color: palette.fg2,
             fontSize: 12.5,
             fontStyle: FontStyle.italic,
           ),

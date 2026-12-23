@@ -17,7 +17,7 @@ class GitHubTabsBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     return Container(
-      color: palette.bg3,
+      color: palette.bg2,
       padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Row(
         children: [

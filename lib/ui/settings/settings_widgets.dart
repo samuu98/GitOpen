@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// Title strip at the top of every settings section: bold page name plus an
@@ -18,18 +19,17 @@ class SettingsPageHeader extends StatelessWidget {
         children: [
           Text(
             title,
-            style: TextStyle(
-              color: palette.fg0,
-              fontSize: 18,
-              fontWeight: FontWeight.w600,
-              letterSpacing: -0.1,
-            ),
+            style: AppTypography.of(
+              context,
+            ).pageTitle.copyWith(color: palette.fg0),
           ),
           if (description != null) ...[
             const SizedBox(height: 4),
             Text(
               description!,
-              style: TextStyle(color: palette.fg2, fontSize: 12.5),
+              style: AppTypography.of(
+                context,
+              ).body.copyWith(color: palette.fg2),
             ),
           ],
         ],
@@ -38,8 +38,7 @@ class SettingsPageHeader extends StatelessWidget {
   }
 }
 
-/// Subsection title — small uppercase label with a hairline underline
-/// for the card that follows it.
+/// Title of the card that follows it.
 class SettingsSectionTitle extends StatelessWidget {
   const SettingsSectionTitle(this.text, {super.key});
   final String text;
@@ -50,23 +49,21 @@ class SettingsSectionTitle extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(top: 4, bottom: 8),
       child: Text(
-        text.toUpperCase(),
-        style: TextStyle(
-          color: palette.fg2,
-          fontSize: 10.5,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 0.7,
-        ),
+        text,
+        style: AppTypography.of(
+          context,
+        ).bodyStrong.copyWith(color: palette.fg0),
       ),
     );
   }
 }
 
 /// Rounded panel used for groups of settings rows. Matches the dialog frame
-/// look — bg2 with a 1px border and 8px radius.
+/// look: chrome with a hairline.
 class SettingsCard extends StatelessWidget {
   const SettingsCard({
-    required this.child, super.key,
+    required this.child,
+    super.key,
     this.padding = const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
   });
   final Widget child;
@@ -79,7 +76,7 @@ class SettingsCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: palette.bg2,
         border: Border.all(color: palette.border),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: AppRadii.of(context).panelRadius,
       ),
       padding: padding,
       child: child,
@@ -91,7 +88,9 @@ class SettingsCard extends StatelessWidget {
 /// divider below.
 class SettingsRow extends StatelessWidget {
   const SettingsRow({
-    required this.label, required this.child, super.key,
+    required this.label,
+    required this.child,
+    super.key,
     this.description,
     this.divider = true,
     this.labelWidth = 180,
@@ -109,7 +108,8 @@ class SettingsRow extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 12),
       decoration: divider
           ? BoxDecoration(
-              border: Border(bottom: BorderSide(color: palette.border)))
+              border: Border(bottom: BorderSide(color: palette.border)),
+            )
           : null,
       child: Row(
         children: [
@@ -121,7 +121,9 @@ class SettingsRow extends StatelessWidget {
               children: [
                 Text(
                   label,
-                  style: TextStyle(color: palette.fg0, fontSize: 12.5),
+                  style: AppTypography.of(
+                    context,
+                  ).body.copyWith(color: palette.fg0),
                 ),
                 if (description != null) ...[
                   const SizedBox(height: 2),
@@ -129,8 +131,9 @@ class SettingsRow extends StatelessWidget {
                     padding: const EdgeInsets.only(right: 12),
                     child: Text(
                       description!,
-                      style:
-                          TextStyle(color: palette.fg3, fontSize: 11),
+                      style: AppTypography.of(
+                        context,
+                      ).caption.copyWith(color: palette.fg2),
                     ),
                   ),
                 ],

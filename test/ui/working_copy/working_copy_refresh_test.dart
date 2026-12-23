@@ -27,7 +27,6 @@ import 'package:gitopen/ui/working_copy/discard_changes.dart';
 
 import '../../_helpers/operations.dart';
 import '../../_helpers/screenshot.dart';
-import 'working_copy_screenshot_fonts.dart';
 
 final _screenshots = PipelineScreenshotComparator('ux-l6-working-copy');
 
@@ -92,7 +91,7 @@ const _status = RepoStatus(
 );
 
 void main() {
-  setUpAll(loadWorkingCopyFonts);
+  setUpAll(loadAppFonts);
   for (final (themeName, palette) in [
     ('dark', AppPalette.dark()),
     ('light', AppPalette.light()),
@@ -147,7 +146,7 @@ void main() {
               ],
               child: MaterialApp(
                 theme: ThemeData(
-                  fontFamily: 'Roboto',
+                  fontFamily: AppTypography.family,
                   extensions: [
                     palette,
                     const AppSpacing.desktop(),
@@ -160,7 +159,7 @@ void main() {
                   body: RepaintBoundary(
                     key: key,
                     child: ColoredBox(
-                      color: palette.bg0,
+                      color: palette.bg1,
                       child: Consumer(
                         builder: (context, ref, _) {
                           ref

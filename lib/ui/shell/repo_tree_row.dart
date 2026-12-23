@@ -41,7 +41,7 @@ class FolderRow extends ConsumerWidget {
               color: palette.fg2,
             ),
             const SizedBox(width: 4),
-            Icon(Icons.folder, size: 15, color: palette.fg1),
+            Icon(Icons.folder, size: 15, color: palette.fg2),
             const SizedBox(width: 8),
             Expanded(
               child: Text(
@@ -105,14 +105,14 @@ class RepoRow extends StatelessWidget {
                     location.displayName,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: isActive ? palette.fg0 : palette.fg1,
+                      color: isActive ? palette.fg0 : palette.fg2,
                       fontSize: 12.5,
                     ),
                   ),
                   Text(
                     location.path,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: palette.fg3, fontSize: 11),
+                    style: TextStyle(color: palette.fg2, fontSize: 11),
                   ),
                 ],
               ),

@@ -15,6 +15,7 @@ import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/bottom_panel/bottom_panel.dart';
 import 'package:gitopen/ui/commit_graph/bisect_banner.dart';
 import 'package:gitopen/ui/commit_graph/commit_row.dart';
+import 'package:gitopen/ui/commit_graph/graph_layout.dart';
 import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/shell/view_selector.dart';
@@ -85,7 +86,7 @@ Widget _gallery(AppPalette palette, RepoLocation repo, Key key) {
     ],
     child: screenshotApp(
       theme: ThemeData(
-        fontFamily: 'Roboto',
+        fontFamily: AppTypography.family,
         extensions: [
           palette,
           const AppSpacing.desktop(),
@@ -95,25 +96,29 @@ Widget _gallery(AppPalette palette, RepoLocation repo, Key key) {
         ],
       ),
       home: Scaffold(
-        backgroundColor: palette.bg0,
+        backgroundColor: palette.bg1,
         body: RepaintBoundary(
           key: key,
           child: ColoredBox(
-            color: palette.bg0,
+            color: palette.bg1,
             child: Padding(
               padding: const EdgeInsets.all(20),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Graph row and ref pills',
+                    'Graph row and signs',
                     style: TextStyle(color: palette.fg0),
                   ),
                   SizedBox(
                     width: 950,
                     child: CommitRow(
                       node: node,
-                      maxLane: 0,
+                      layout: const GraphLayout(
+                        graphWidth: 64,
+                        showAuthorName: false,
+                      ),
+                      now: ValueNotifier(DateTime(2026, 1, 3)),
                       refs: const [
                         RefDecoration(
                           name: 'main',
@@ -205,14 +210,14 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
       await expectLater(
         find.byKey(key),
-        matchesGoldenFile('graph_pill_hover_$name.png'),
+        matchesGoldenFile('graph_sign_hover_$name.png'),
       );
       await mouse.moveTo(const Offset(990, 1250));
       Focus.of(tester.element(find.text('v1.2.3'))).requestFocus();
       await tester.pump(const Duration(milliseconds: 200));
       await expectLater(
         find.byKey(key),
-        matchesGoldenFile('graph_pill_focus_$name.png'),
+        matchesGoldenFile('graph_sign_focus_$name.png'),
       );
       await mouse.moveTo(tester.getCenter(find.text('Changes').first));
       await tester.pump(const Duration(milliseconds: 200));

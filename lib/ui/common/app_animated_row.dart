@@ -12,6 +12,8 @@ class AppAnimatedRow extends StatelessWidget {
     this.onSecondaryTapDown,
     this.height,
     this.padding,
+    this.borderRadius,
+    this.hoverColor,
     this.tooltip,
     this.autofocus = false,
     this.visualStates = const {},
@@ -24,6 +26,8 @@ class AppAnimatedRow extends StatelessWidget {
   final GestureTapDownCallback? onSecondaryTapDown;
   final double? height;
   final EdgeInsetsGeometry? padding;
+  final BorderRadius? borderRadius;
+  final Color? hoverColor;
   final String? tooltip;
   final bool autofocus;
   final Set<WidgetState> visualStates;
@@ -41,7 +45,8 @@ class AppAnimatedRow extends StatelessWidget {
       onSecondaryTapDown: onSecondaryTapDown,
       height: height,
       padding: padding ?? spacing.row,
-      borderRadius: AppRadii.of(context).rowRadius,
+      borderRadius: borderRadius ?? AppRadii.of(context).rowRadius,
+      hoverColor: hoverColor,
       alignment: Alignment.centerLeft,
       child: (context, visual) => child,
     );

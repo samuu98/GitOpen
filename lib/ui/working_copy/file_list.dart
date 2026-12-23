@@ -268,7 +268,7 @@ class _DirRow extends StatelessWidget {
                 name,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: palette.fg1,
+                  color: palette.fg2,
                   fontSize: 12.5,
                   fontWeight: FontWeight.w500,
                 ),
@@ -309,7 +309,7 @@ class Header extends StatelessWidget {
           Text(
             title,
             style: TextStyle(
-              color: palette.fg1,
+              color: palette.fg2,
               fontSize: 11.5,
               fontWeight: FontWeight.w600,
             ),

@@ -30,7 +30,7 @@ class StatusBar extends ConsumerWidget {
         .firstOrNull;
 
     if (active == null) {
-      return Container(height: 22, color: p.bg3);
+      return Container(height: 22, color: p.bg2);
     }
     final repo = active.location;
     final branchesAsync = ref.watch(branchesProvider(repo));
@@ -43,7 +43,7 @@ class StatusBar extends ConsumerWidget {
 
     return Container(
       height: 22,
-      color: p.bg3,
+      color: p.bg2,
       padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Row(
         children: [
@@ -82,12 +82,12 @@ class StatusBar extends ConsumerWidget {
                   if ((statusAsync.value?.ahead ?? 0) > 0)
                     Text(
                       ' ↑${statusAsync.value!.ahead}',
-                      style: t.caption.copyWith(color: p.accentCurrent),
+                      style: t.caption.copyWith(color: p.onAdded),
                     ),
                   if ((statusAsync.value?.behind ?? 0) > 0)
                     Text(
                       ' ↓${statusAsync.value!.behind}',
-                      style: t.caption.copyWith(color: p.accentTag),
+                      style: t.caption.copyWith(color: p.accentWarn),
                     ),
                 ],
               );
@@ -114,12 +114,12 @@ class StatusBar extends ConsumerWidget {
             Icon(
               Icons.warning_amber,
               size: spacing.statusIconSize,
-              color: p.accentTag,
+              color: p.accentWarn,
             ),
             const SizedBox(width: 4),
             Text(
               inProgressAsync.value!.name,
-              style: t.caption.copyWith(color: p.accentTag),
+              style: t.caption.copyWith(color: p.accentWarn),
             ),
             const SizedBox(width: 12),
           ],
@@ -176,7 +176,7 @@ class _ActiveAccountChip extends ConsumerWidget {
     final async = ref.watch(repoActiveProfileProvider(repo));
     final current = async.value;
     final label = current?.username ?? 'no account';
-    final color = current == null ? p.fg2 : p.fg1;
+    final color = current == null ? p.fg2 : p.fg2;
     return AppInteractiveSurface(
       onTap: () => _switch(context, ref, current: current),
       tooltip: 'Switch account',

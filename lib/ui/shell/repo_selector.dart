@@ -135,7 +135,7 @@ class _SelectorButtonState extends State<_SelectorButton> {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.folder_outlined, size: 14, color: palette.fg1),
+                  Icon(Icons.folder_outlined, size: 14, color: palette.fg2),
                   const SizedBox(width: 8),
                   Flexible(
                     child: Text(

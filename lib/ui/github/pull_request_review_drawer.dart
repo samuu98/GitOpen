@@ -90,7 +90,7 @@ class _PullRequestReviewDrawerState
             const SizedBox(height: 6),
             Text(
               '${widget.queuedComments.length} queued line comment(s)',
-              style: TextStyle(color: palette.fg3, fontSize: 11.5),
+              style: TextStyle(color: palette.fg2, fontSize: 11.5),
             ),
             const SizedBox(height: 6),
             TextField(

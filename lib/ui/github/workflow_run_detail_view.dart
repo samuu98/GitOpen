@@ -12,6 +12,7 @@ import 'package:gitopen/ui/github/github_api_state.dart';
 import 'package:gitopen/ui/github/github_mutation.dart';
 import 'package:gitopen/ui/github/github_providers.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -26,9 +27,9 @@ import 'package:url_launcher/url_launcher.dart';
   return switch (conclusion) {
     'success' => (Icons.check_circle_outline, palette.accentCurrent),
     'failure' => (Icons.cancel_outlined, palette.accentErr),
-    'cancelled' => (Icons.do_not_disturb_on_outlined, palette.fg3),
-    'skipped' => (Icons.skip_next_outlined, palette.fg3),
-    _ => (Icons.remove_circle_outline, palette.fg3),
+    'cancelled' => (Icons.do_not_disturb_on_outlined, palette.fg2),
+    'skipped' => (Icons.skip_next_outlined, palette.fg2),
+    _ => (Icons.remove_circle_outline, palette.fg2),
   };
 }
 
@@ -302,7 +303,7 @@ class _JobTile extends ConsumerWidget {
                 if (duration != null)
                   Text(
                     _fmtDuration(duration),
-                    style: TextStyle(color: palette.fg3, fontSize: 11),
+                    style: TextStyle(color: palette.fg2, fontSize: 11),
                   ),
                 const SizedBox(width: 4),
                 AppIconButton(
@@ -350,7 +351,7 @@ class _StepRow extends StatelessWidget {
             child: Text(
               step.name,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: palette.fg1, fontSize: 11.5),
+              style: TextStyle(color: palette.fg2, fontSize: 11.5),
             ),
           ),
         ],
@@ -458,11 +459,9 @@ class _WorkflowLogDialogState extends ConsumerState<WorkflowLogDialog> {
                       scrollDirection: Axis.horizontal,
                       child: SelectableText(
                         text.isEmpty ? '(empty log)' : text,
-                        style: TextStyle(
-                          color: palette.fg1,
-                          fontSize: 11.5,
-                          fontFamily: 'monospace',
-                        ),
+                        style: AppTypography.of(
+                          context,
+                        ).monoSmall.copyWith(color: palette.fg2),
                       ),
                     ),
                   );

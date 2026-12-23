@@ -8,6 +8,7 @@ import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/common/author_avatar.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:intl/intl.dart';
 
@@ -317,11 +318,9 @@ class _ShaTag extends StatelessWidget {
       ),
       child: Text(
         sha,
-        style: TextStyle(
-          color: palette.accentRemote,
-          fontFamily: 'monospace',
-          fontSize: 11,
-        ),
+        style: AppTypography.of(
+          context,
+        ).monoSmall.copyWith(color: palette.accentRemote),
       ),
     );
   }
@@ -383,18 +382,16 @@ class _BlameRow extends StatelessWidget {
                 children: [
                   Text(
                     line.sha.short(),
-                    style: TextStyle(
-                      color: palette.accentRemote,
-                      fontFamily: 'monospace',
-                      fontSize: 11,
-                    ),
+                    style: AppTypography.of(
+                      context,
+                    ).monoSmall.copyWith(color: palette.accentRemote),
                   ),
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
                       line.authorName,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: palette.fg3, fontSize: 11),
+                      style: TextStyle(color: palette.fg2, fontSize: 11),
                     ),
                   ),
                 ],
@@ -407,10 +404,8 @@ class _BlameRow extends StatelessWidget {
             child: Text(
               '${line.lineNumber}',
               textAlign: TextAlign.right,
-              style: TextStyle(
-                color: palette.fg3,
-                fontFamily: 'monospace',
-                fontSize: 11,
+              style: AppTypography.of(context).monoSmall.copyWith(
+                color: palette.fg2,
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
@@ -419,10 +414,8 @@ class _BlameRow extends StatelessWidget {
           Expanded(
             child: Text(
               line.content.isEmpty ? ' ' : line.content,
-              style: TextStyle(
-                color: palette.fg1,
-                fontFamily: 'monospace',
-                fontSize: 12,
+              style: AppTypography.of(context).mono.copyWith(
+                color: palette.fg2,
                 height: 1.45,
               ),
             ),

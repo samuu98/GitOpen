@@ -23,7 +23,6 @@ import 'package:gitopen/ui/working_copy/working_copy_panel.dart';
 import 'package:gitopen/ui/working_copy/working_copy_providers.dart';
 
 import '../../_helpers/screenshot.dart';
-import 'working_copy_screenshot_fonts.dart';
 
 const _entry = WorkingFileEntry(
   path: 'lib/app.dart',
@@ -69,7 +68,7 @@ class _Write implements GitWriteOperations {
 }
 
 void main() {
-  setUpAll(loadWorkingCopyFonts);
+  setUpAll(loadAppFonts);
   for (final (name, palette) in [
     ('dark', AppPalette.dark()),
     ('light', AppPalette.light()),
@@ -99,7 +98,7 @@ void main() {
           ],
           child: screenshotApp(
             theme: ThemeData(
-              fontFamily: 'Roboto',
+              fontFamily: AppTypography.family,
               extensions: [
                 palette,
                 const AppSpacing.desktop(),
@@ -112,7 +111,7 @@ void main() {
               body: RepaintBoundary(
                 key: key,
                 child: ColoredBox(
-                  color: palette.bg0,
+                  color: palette.bg1,
                   child: Consumer(
                     builder: (context, ref, _) {
                       ref.watch(repoStatusProvider(repo));
@@ -208,7 +207,7 @@ void main() {
           ],
           child: screenshotApp(
             theme: ThemeData(
-              fontFamily: 'Roboto',
+              fontFamily: AppTypography.family,
               extensions: [
                 palette,
                 const AppSpacing.desktop(),
@@ -221,7 +220,7 @@ void main() {
               body: RepaintBoundary(
                 key: key,
                 child: ColoredBox(
-                  color: palette.bg0,
+                  color: palette.bg1,
                   child: WorkingCopyPanel(repo: repo),
                 ),
               ),

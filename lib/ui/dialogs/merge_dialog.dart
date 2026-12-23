@@ -5,6 +5,7 @@ import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// Asks the user which merge strategy to use before kicking off a merge,
@@ -168,12 +169,8 @@ class _RefRow extends StatelessWidget {
           child: Text(
             ref,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: palette.fg0,
-              fontSize: 12.5,
-              fontWeight: FontWeight.w500,
-              fontFamily: 'monospace',
-            ),
+            style: AppTypography.of(context).mono.copyWith(color: palette.fg0,
+              fontWeight: FontWeight.w500,),
           ),
         ),
       ],
@@ -219,7 +216,9 @@ class _StrategyRow extends StatelessWidget {
                 value: value,
                 isExpanded: true,
                 dropdownColor: palette.bg2,
-                style: TextStyle(color: palette.fg0, fontSize: 12.5),
+                style: AppTypography.of(context)
+                    .body
+                    .copyWith(color: palette.fg0),
                 iconEnabledColor: palette.fg2,
                 items: MergeStrategy.values
                     .map((s) => DropdownMenuItem(
@@ -262,11 +261,9 @@ class _StrategyEntry extends StatelessWidget {
           const SizedBox(width: 12),
           Text(
             flag,
-            style: TextStyle(
-              color: palette.fg3,
-              fontSize: 11.5,
-              fontFamily: 'monospace',
-            ),
+            style: AppTypography.of(context)
+                .monoSmall
+                .copyWith(color: palette.fg2),
           ),
         ],
       ],
@@ -351,7 +348,7 @@ class _PreviewBanner extends StatelessWidget {
                 size: 16, color: palette.accentCurrent),
             const SizedBox(width: 8),
             Text('Merge will apply cleanly',
-                style: TextStyle(color: palette.fg1, fontSize: 12)),
+                style: TextStyle(color: palette.fg2, fontSize: 12)),
           ]);
         }
         final conflicts = (preview as MergePreviewConflicts).conflictedPaths;
@@ -369,7 +366,7 @@ class _PreviewBanner extends StatelessWidget {
                     : 'Merge will cause conflicts in $n '
                         'file${n == 1 ? '' : 's'}',
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: palette.fg1, fontSize: 12),
+                style: TextStyle(color: palette.fg2, fontSize: 12),
               ),
             ),
           ]),

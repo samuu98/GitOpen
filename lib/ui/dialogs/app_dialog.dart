@@ -51,10 +51,7 @@ class AppDialog extends StatelessWidget {
                 children: [
                   Text(
                     title,
-                    style: typography.title.copyWith(
-                      color: palette.fg0,
-                      fontWeight: FontWeight.w600,
-                    ),
+                    style: typography.title.copyWith(color: palette.fg0),
                   ),
                   if (subtitle != null) ...[
                     const SizedBox(height: 4),
@@ -201,7 +198,9 @@ class AppButton extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 14),
       alignment: null,
       baseColor: bg,
-      hoverColor: kind == AppButtonKind.secondary ? palette.bg4 : null,
+      hoverColor: kind == AppButtonKind.secondary
+          ? palette.bg4
+          : Color.lerp(bg, palette.fg0, 0.12),
       foregroundColor: fg,
       borderColor: border,
       child: (context, visual) => Row(
@@ -211,11 +210,16 @@ class AppButton extends StatelessWidget {
             Icon(icon, size: spacing.regularIconSize, color: visual.foreground),
             const SizedBox(width: 6),
           ],
-          Text(
-            label,
-            style: AppTypography.of(context).body.copyWith(
-              color: visual.foreground,
-              fontWeight: FontWeight.w500,
+          Padding(
+            // Overpass sits high in its box.
+            padding: const EdgeInsets.only(top: 1),
+            child: Text(
+              label,
+              style:
+                  (kind == AppButtonKind.secondary
+                          ? AppTypography.of(context).body
+                          : AppTypography.of(context).bodyStrong)
+                      .copyWith(color: visual.foreground),
             ),
           ),
         ],
@@ -239,7 +243,7 @@ InputDecoration appInputDecoration(
     hintText: hint,
     isDense: true,
     labelStyle: typography.caption.copyWith(color: palette.fg2),
-    hintStyle: typography.caption.copyWith(color: palette.fg3),
+    hintStyle: typography.caption.copyWith(color: palette.fg2),
     contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
     filled: true,
     fillColor: palette.bg1,

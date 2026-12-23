@@ -5,6 +5,7 @@ import 'package:gitopen/domain/refs/reflog_entry.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// Read-only HEAD reflog viewer. Clicking an entry reveals that commit in
@@ -83,22 +84,18 @@ class _ReflogDialogState extends ConsumerState<ReflogDialog> {
                           width: 86,
                           child: Text(
                             e.selector,
-                            style: TextStyle(
-                              color: palette.fg2,
-                              fontSize: 11.5,
-                              fontFamily: 'monospace',
-                            ),
+                            style: AppTypography.of(context)
+                                .monoSmall
+                                .copyWith(color: palette.fg2),
                           ),
                         ),
                         SizedBox(
                           width: 70,
                           child: Text(
                             e.sha.short(),
-                            style: TextStyle(
-                              color: palette.accentCurrent,
-                              fontSize: 11.5,
-                              fontFamily: 'monospace',
-                            ),
+                            style: AppTypography.of(context)
+                                .monoSmall
+                                .copyWith(color: palette.accentRemote),
                           ),
                         ),
                         const SizedBox(width: 8),
@@ -107,7 +104,7 @@ class _ReflogDialogState extends ConsumerState<ReflogDialog> {
                             e.message,
                             overflow: TextOverflow.ellipsis,
                             style:
-                                TextStyle(color: palette.fg1, fontSize: 12.5),
+                                TextStyle(color: palette.fg2, fontSize: 12.5),
                           ),
                         ),
                       ],

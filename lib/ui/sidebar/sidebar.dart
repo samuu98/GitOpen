@@ -343,7 +343,7 @@ class _EmptyHint extends StatelessWidget {
     child: Text(
       text,
       style: AppTypography.of(context).caption.copyWith(
-        color: AppPalette.of(context).fg3,
+        color: AppPalette.of(context).fg2,
         fontStyle: FontStyle.italic,
       ),
     ),

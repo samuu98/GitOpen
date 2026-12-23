@@ -117,7 +117,7 @@ class _RowState extends State<_Row> {
                 ),
                 Text(
                   op.startedAt.toLocal().toString().substring(11, 19),
-                  style: TextStyle(color: palette.fg3, fontSize: 11),
+                  style: TextStyle(color: palette.fg2, fontSize: 11),
                 ),
               ],
             ),
@@ -132,11 +132,9 @@ class _RowState extends State<_Row> {
                   ),
                   child: Text(
                     op.stderrTail.join('\n'),
-                    style: TextStyle(
-                      color: palette.fg1,
-                      fontSize: 11,
-                      fontFamily: 'monospace',
-                    ),
+                    style: AppTypography.of(
+                      context,
+                    ).monoSmall.copyWith(color: palette.fg2),
                   ),
                 ),
               ),

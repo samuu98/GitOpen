@@ -103,7 +103,7 @@ class _RemoveWorktreeState extends ConsumerState<RemoveWorktreeDialog> {
           const SizedBox(height: 6),
           Text(
             'Branch: ${widget.worktree.branch ?? '(detached)'}',
-            style: TextStyle(color: palette.fg1),
+            style: TextStyle(color: palette.fg2),
           ),
           if (status?.dirty == true) ...[
             const SizedBox(height: 10),

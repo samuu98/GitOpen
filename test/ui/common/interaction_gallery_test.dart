@@ -87,8 +87,8 @@ Widget _gallery(AppPalette palette, Key key) {
       _headerHeight + _rowHeight * _controls.length * _densities.length;
   return screenshotApp(
     theme: ThemeData(
-      fontFamily: 'Roboto',
-      brightness: palette.bg0.computeLuminance() < 0.5
+      fontFamily: AppTypography.family,
+      brightness: palette.bg1.computeLuminance() < 0.5
           ? Brightness.dark
           : Brightness.light,
       extensions: [
@@ -100,11 +100,11 @@ Widget _gallery(AppPalette palette, Key key) {
       ],
     ),
     home: Scaffold(
-      backgroundColor: palette.bg0,
+      backgroundColor: palette.bg1,
       body: RepaintBoundary(
         key: key,
         child: ColoredBox(
-          color: palette.bg0,
+          color: palette.bg1,
           child: SizedBox(
             width: width,
             height: height,

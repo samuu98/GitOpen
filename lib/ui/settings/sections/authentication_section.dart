@@ -184,7 +184,7 @@ class _ProfileRow extends StatelessWidget {
             child: Icon(
               Icons.account_circle_outlined,
               size: 18,
-              color: palette.fg1,
+              color: palette.fg2,
             ),
           ),
           const SizedBox(width: 12),

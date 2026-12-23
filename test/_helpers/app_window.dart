@@ -117,7 +117,8 @@ class AppWindow {
       tap(finder, buttons: kSecondaryButton);
 
   /// Does what the Windows engine does and the test engine does not: text
-  /// with no family draws in Segoe UI (not as boxes), and symbols such as
+  /// with no family draws in Segoe UI (not as boxes, and logged, because
+  /// every text should name a bundled font), and symbols such as
   /// ✓ and ⌘ fall back to Segoe UI Symbol. Call right before a capture.
   Future<void> applySystemFonts() async {
     for (final paragraph
@@ -131,6 +132,7 @@ class AppWindow {
     if (span is! TextSpan) return span;
     var style = span.style;
     if (root && style?.fontFamily == null) {
+      debugPrint('FONTLESS ${span.toPlainText()}');
       style = (style ?? const TextStyle()).copyWith(fontFamily: 'Segoe UI');
     }
     if (style?.fontFamily != null) {
@@ -158,7 +160,6 @@ class AppWindow {
 /// Real Windows fonts under the family names the app asks for.
 const _windowsFonts = {
   'Segoe UI': ['segoeui.ttf', 'segoeuib.ttf', 'seguisb.ttf', 'segoeuii.ttf'],
-  'monospace': ['consola.ttf', 'consolab.ttf'],
   'Consolas': ['consola.ttf', 'consolab.ttf'],
   'Segoe UI Symbol': ['seguisym.ttf'],
 };

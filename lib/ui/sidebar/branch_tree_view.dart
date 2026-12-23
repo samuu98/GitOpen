@@ -505,7 +505,7 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
                       ? Text(
                           '✓',
                           style: TextStyle(
-                            color: AppPalette.of(context).accentCurrent,
+                            color: AppPalette.of(context).onAdded,
                             fontSize: 11,
                           ),
                         )
@@ -518,7 +518,7 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: current
-                          ? AppPalette.of(context).accentCurrent
+                          ? AppPalette.of(context).onAdded
                           : visual.foreground,
                       fontSize: 12.5,
                       fontWeight: current ? FontWeight.w600 : FontWeight.normal,

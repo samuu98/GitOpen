@@ -41,7 +41,7 @@ class ConfirmDialog extends StatelessWidget {
       width: 420,
       content: Text(
         body,
-        style: TextStyle(color: palette.fg1, fontSize: 12.5, height: 1.4),
+        style: TextStyle(color: palette.fg2, fontSize: 12.5, height: 1.4),
       ),
       actions: [
         AppButton.secondary(

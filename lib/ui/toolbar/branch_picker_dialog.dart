@@ -62,7 +62,7 @@ class _BranchPickerDialogState extends State<BranchPickerDialog> {
                         b,
                         style: TextStyle(
                           fontSize: 13,
-                          color: selected ? palette.fg0 : palette.fg1,
+                          color: selected ? palette.fg0 : palette.fg2,
                           fontWeight: selected
                               ? FontWeight.w600
                               : FontWeight.normal,

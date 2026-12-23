@@ -350,9 +350,9 @@ Future<void> _pump(
         child: screenshotApp(
           theme: ThemeData(extensions: [palette ?? AppPalette.dark()]),
           home: Scaffold(
-            backgroundColor: (palette ?? AppPalette.dark()).bg0,
+            backgroundColor: (palette ?? AppPalette.dark()).bg1,
             body: ColoredBox(
-              color: (palette ?? AppPalette.dark()).bg0,
+              color: (palette ?? AppPalette.dark()).bg1,
               child: GitHubPanel(key: ValueKey(api), repo: repo),
             ),
           ),

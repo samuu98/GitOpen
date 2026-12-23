@@ -13,6 +13,7 @@ import 'package:gitopen/ui/github/github_providers.dart';
 import 'package:gitopen/ui/github/pull_request_files_view.dart';
 import 'package:gitopen/ui/github/pull_request_forms.dart';
 import 'package:gitopen/ui/github/pull_request_review_drawer.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 class PullRequestDetailView extends ConsumerStatefulWidget {
@@ -269,11 +270,9 @@ class _PullRequestHeader extends StatelessWidget {
             children: [
               Text(
                 'PR #${detail.number}',
-                style: TextStyle(
-                  color: palette.accentRemote,
-                  fontFamily: 'monospace',
-                  fontSize: 12,
-                ),
+                style: AppTypography.of(
+                  context,
+                ).body.copyWith(color: palette.accentRemote),
               ),
               const SizedBox(width: 8),
               _StateChip(detail: detail),
@@ -301,7 +300,7 @@ class _PullRequestHeader extends StatelessWidget {
             detail.body.isEmpty ? 'No description' : detail.body,
             maxLines: 5,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: palette.fg1, fontSize: 12.5, height: 1.35),
+            style: TextStyle(color: palette.fg2, fontSize: 12.5, height: 1.35),
           ),
           const SizedBox(height: 10),
           Wrap(
@@ -384,21 +383,17 @@ class _StateChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final label = detail.isDraft ? 'DRAFT' : detail.state.toUpperCase();
-    final color = detail.isDraft
-        ? palette.fg2
-        : detail.isOpen
-        ? palette.accentCurrent
-        : palette.fg3;
+    final open = detail.isOpen && !detail.isDraft;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.16),
+        color: open ? palette.addedBg : palette.bg3,
         borderRadius: BorderRadius.circular(3),
       ),
       child: Text(
         label,
         style: TextStyle(
-          color: color,
+          color: open ? palette.onAdded : palette.fg2,
           fontSize: 9.5,
           fontWeight: FontWeight.w700,
         ),

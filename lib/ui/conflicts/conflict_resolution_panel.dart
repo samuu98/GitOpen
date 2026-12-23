@@ -163,15 +163,13 @@ class _Header extends StatelessWidget {
   Widget build(BuildContext context) {
     final resolved = conflictCount == 0;
     return Container(
-      color: (resolved ? palette.accentCurrent : palette.accentWarn).withValues(
-        alpha: 0.15,
-      ),
+      color: resolved ? palette.addedBg : palette.warnBg,
       padding: const EdgeInsets.all(12),
       child: Row(
         children: [
           Icon(
             resolved ? Icons.check_circle_outline : Icons.warning_amber,
-            color: resolved ? palette.accentCurrent : palette.accentTag,
+            color: resolved ? palette.onAdded : palette.accentWarn,
             size: 16,
           ),
           const SizedBox(width: 8),

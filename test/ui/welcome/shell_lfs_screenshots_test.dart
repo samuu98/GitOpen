@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -46,8 +45,8 @@ Widget _frame(AppPalette palette, Key key, Widget child) => RepaintBoundary(
   key: key,
   child: screenshotApp(
     theme: ThemeData(
-      fontFamily: 'Roboto',
-      brightness: palette.bg0.computeLuminance() < 0.5
+      fontFamily: AppTypography.family,
+      brightness: palette.bg1.computeLuminance() < 0.5
           ? Brightness.dark
           : Brightness.light,
       extensions: [
@@ -59,9 +58,9 @@ Widget _frame(AppPalette palette, Key key, Widget child) => RepaintBoundary(
       ],
     ),
     home: Scaffold(
-      backgroundColor: palette.bg0,
+      backgroundColor: palette.bg1,
       body: ColoredBox(
-        color: palette.bg0,
+        color: palette.bg1,
         child: SizedBox(width: 900, height: 520, child: child),
       ),
     ),
@@ -124,21 +123,7 @@ Widget _lfs({
 );
 
 void main() {
-  setUpAll(() async {
-    await loadAppFonts();
-    final root = Platform.environment['FLUTTER_ROOT'];
-    if (root != null) {
-      final file = File(
-        '$root/bin/cache/artifacts/material_fonts/roboto-regular.ttf',
-      );
-      if (file.existsSync()) {
-        final bytes = file.readAsBytesSync();
-        await (FontLoader(
-          'monospace',
-        )..addFont(Future.value(ByteData.view(bytes.buffer)))).load();
-      }
-    }
-  });
+  setUpAll(loadAppFonts);
 
   for (final (name, palette) in [
     ('dark', AppPalette.dark()),

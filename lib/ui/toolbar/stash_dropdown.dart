@@ -13,6 +13,7 @@ import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/toolbar/toolbar_buttons.dart';
 import 'package:gitopen/ui/working_copy/diff_preview_pane.dart';
@@ -474,11 +475,9 @@ class _StashList extends StatelessWidget {
                 children: [
                   Text(
                     'stash@{${stash.index}}',
-                    style: TextStyle(
+                    style: AppTypography.of(context).mono.copyWith(
                       color: palette.fg0,
-                      fontSize: 12.5,
                       fontWeight: FontWeight.w600,
-                      fontFamily: 'monospace',
                     ),
                   ),
                   const SizedBox(height: 2),
@@ -528,7 +527,7 @@ class _StashDiffPreview extends ConsumerWidget {
             return Center(
               child: Text(
                 'No patch in this stash.',
-                style: TextStyle(color: palette.fg3, fontSize: 12),
+                style: TextStyle(color: palette.fg2, fontSize: 12),
               ),
             );
           }

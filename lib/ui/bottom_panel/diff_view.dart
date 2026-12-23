@@ -101,7 +101,8 @@ class _DiffViewState extends ConsumerState<DiffView> {
       unawaited(
         Scrollable.ensureVisible(
           ctx,
-          duration: const Duration(milliseconds: 250),
+          duration: AppMotion.of(ctx).normal,
+          curve: AppMotion.of(ctx).curve,
           alignment: 0.05,
         ),
       );
@@ -382,11 +383,9 @@ class _FileDiffBlockState extends ConsumerState<_FileDiffBlock> {
           child: SelectionContainer.disabled(
             child: Text(
               h.header,
-              style: TextStyle(
+              style: AppTypography.of(context).monoSmall.copyWith(
                 color: palette.fg2,
-                fontSize: 11.5,
                 fontStyle: FontStyle.italic,
-                fontFamily: 'monospace',
               ),
             ),
           ),

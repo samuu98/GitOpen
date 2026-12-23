@@ -127,9 +127,9 @@ void main() {
       );
     });
 
-    test('props enumerates all sixteen fields', () {
+    test('props enumerates all eighteen fields', () {
       const state = AppSettingsState();
-      expect(state.props, hasLength(16));
+      expect(state.props, hasLength(18));
     });
 
     test('pinnedBranches defaults empty and copyWith overrides it', () {
@@ -152,6 +152,22 @@ void main() {
     expect(notifier.state.defaultPullStrategy, DefaultPullStrategy.merge);
     expect(notifier.state.commitSignoffDefault, isFalse);
     expect(notifier.state.gpgSignByDefault, isFalse);
+    await db.close();
+  });
+
+  test('graph density and reduced motion persist and re-load', () async {
+    final db = newInMemoryDb();
+    final notifier = AppSettingsNotifier(SettingsRepository(db));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(notifier.state.graphDensity, GraphDensity.comfortable);
+    expect(notifier.state.reduceMotion, isFalse);
+    await notifier.setGraphDensity(GraphDensity.compact);
+    await notifier.setReduceMotion(true);
+
+    final reloaded = AppSettingsNotifier(SettingsRepository(db));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(reloaded.state.graphDensity, GraphDensity.compact);
+    expect(reloaded.state.reduceMotion, isTrue);
     await db.close();
   });
 

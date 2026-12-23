@@ -28,7 +28,6 @@ class FileKindBadge extends StatelessWidget {
           color: fg,
           fontSize: 10,
           fontWeight: FontWeight.w600,
-          letterSpacing: 0.3,
         ),
       ),
     );
@@ -45,24 +44,12 @@ class FileKindBadge extends StatelessWidget {
   };
 
   (Color, Color) _colors(AppPalette p) => switch (kind) {
-    FileChangeKind.added => (
-      p.accentCurrent.withValues(alpha: 0.18),
-      p.accentCurrent,
-    ),
+    FileChangeKind.added => (p.addedBg, p.onAdded),
     FileChangeKind.deleted ||
-    FileChangeKind.unmerged => (
-      p.accentErr.withValues(alpha: 0.18),
-      p.accentErr,
-    ),
-    FileChangeKind.modified => (
-      p.accentTag.withValues(alpha: 0.18),
-      p.accentTag,
-    ),
+    FileChangeKind.unmerged => (p.removedBg, p.accentErr),
+    FileChangeKind.modified => (p.warnBg, p.accentWarn),
     FileChangeKind.renamed ||
-    FileChangeKind.copied => (
-      p.accentRemote.withValues(alpha: 0.18),
-      p.accentRemote,
-    ),
-    FileChangeKind.typeChanged => (p.bg4, p.fg1),
+    FileChangeKind.copied => (p.bgAccent, p.accentRemote),
+    FileChangeKind.typeChanged => (p.bg4, p.fg2),
   };
 }

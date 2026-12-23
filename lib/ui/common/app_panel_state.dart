@@ -82,7 +82,7 @@ class AppErrorState extends StatelessWidget {
             Text(
               message,
               textAlign: TextAlign.center,
-              style: typography.bodyStrong.copyWith(color: palette.fg1),
+              style: typography.bodyStrong.copyWith(color: palette.fg2),
             ),
             if (detail != null && detail!.isNotEmpty) ...[
               SizedBox(height: spacing.xxs),
@@ -91,7 +91,7 @@ class AppErrorState extends StatelessWidget {
                 child: Text(
                   detail!,
                   textAlign: TextAlign.center,
-                  style: typography.body.copyWith(color: palette.fg3),
+                  style: typography.body.copyWith(color: palette.fg2),
                 ),
               ),
             ],

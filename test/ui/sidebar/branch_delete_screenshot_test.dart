@@ -155,7 +155,7 @@ void main() {
           child: screenshotApp(
             theme: ThemeData(
               brightness: Brightness.dark,
-              scaffoldBackgroundColor: AppPalette.dark().bg0,
+              scaffoldBackgroundColor: AppPalette.dark().bg1,
               extensions: [
                 AppPalette.dark(),
                 const AppSpacing.desktop(),

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -30,8 +32,19 @@ class _SkeletonListState extends State<SkeletonList>
     with SingleTickerProviderStateMixin {
   late final AnimationController _ctl = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 900),
-  )..repeat(reverse: true);
+    value: 0.5,
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final period = AppMotion.of(context).cycle;
+    if (period == Duration.zero) {
+      _ctl.value = 0.5;
+    } else if (!_ctl.isAnimating) {
+      unawaited(_ctl.repeat(reverse: true, period: period));
+    }
+  }
 
   // Deterministic pseudo-random widths so the bars read like varied content
   // without needing Random (unavailable in some contexts / breaks resume).

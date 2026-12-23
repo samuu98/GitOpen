@@ -9,9 +9,10 @@ import 'package:flutter/material.dart';
 /// Cached at the framework level (Image.network keeps an in-memory cache),
 /// so the same avatar rendered many times in a list re-uses one download.
 class AuthorAvatar extends StatelessWidget {
-
   const AuthorAvatar({
-    required this.name, required this.email, super.key,
+    required this.name,
+    required this.email,
+    super.key,
     this.size = 18,
   });
   final String name;
@@ -37,8 +38,7 @@ class AuthorAvatar extends StatelessWidget {
           height: size,
           fit: BoxFit.cover,
           gaplessPlayback: true,
-          errorBuilder: (_, e, s) =>
-              _initials(context, name, email, size),
+          errorBuilder: (_, e, s) => _initials(context, name, email, size),
           loadingBuilder: (ctx, child, progress) {
             if (progress == null) return child;
             return _initials(ctx, name, email, size);
@@ -52,7 +52,6 @@ class AuthorAvatar extends StatelessWidget {
 /// Always renders the initials disc; the network image stacks on top
 /// when it loads so there is no empty flash.
 class _Fallback extends StatelessWidget {
-
   const _Fallback({
     required this.name,
     required this.email,
@@ -87,10 +86,8 @@ String _gravatarHash(String email) {
 /// Identicon-style coloured disc with one or two initials. The hue is a
 /// deterministic function of the email so the same author always gets the
 /// same colour across the app.
-Widget _initials(
-    BuildContext context, String name, String email, double size) {
-  final bg = _colorForEmail(email);
-  final fg = _readableForeground(bg);
+Widget _initials(BuildContext context, String name, String email, double size) {
+  final bg = avatarColorFor(email);
   final initials = _initialsFor(name, email);
   return Container(
     width: size,
@@ -100,7 +97,7 @@ Widget _initials(
     child: Text(
       initials,
       style: TextStyle(
-        color: fg,
+        color: Colors.white,
         fontSize: size * 0.42,
         fontWeight: FontWeight.w700,
         height: 1,
@@ -124,7 +121,7 @@ String _initialsFor(String name, String email) {
   return (local.characters.firstOrNull ?? '?').toUpperCase();
 }
 
-Color _colorForEmail(String email) {
+Color avatarColorFor(String email) {
   // Deterministic hue from the email — the avatar's identity colour
   // should never drift between sessions.
   final bytes = utf8.encode(email.trim().toLowerCase());
@@ -133,11 +130,11 @@ Color _colorForEmail(String email) {
     h = (h * 31 + b) & 0x7fffffff;
   }
   final hue = (h % 360).toDouble();
-  return HSLColor.fromAHSL(1, hue, 0.55, 0.45).toColor();
-}
-
-Color _readableForeground(Color bg) {
-  // Standard luminance check — light text on dark backgrounds and vice
-  // versa.
-  return bg.computeLuminance() > 0.5 ? Colors.black87 : Colors.white;
+  // Yellow and green look lighter than blue at the same lightness: darken
+  // them until white initials read (4.5:1).
+  var color = HSLColor.fromAHSL(1, hue, 0.55, 0.45);
+  while (color.toColor().computeLuminance() > 1.05 / 4.5 - 0.05) {
+    color = color.withLightness(color.lightness - 0.02);
+  }
+  return color.toColor();
 }

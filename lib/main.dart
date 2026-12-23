@@ -5,6 +5,7 @@ import 'package:bitsdojo_window/bitsdojo_window.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
@@ -20,6 +21,7 @@ import 'package:gitopen/ui/bottom_panel/bottom_panel.dart';
 import 'package:gitopen/ui/command_palette/command_palette.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_panel.dart';
 import 'package:gitopen/ui/commit_graph/detached_head_banner.dart';
+import 'package:gitopen/ui/common/app_mark.dart';
 import 'package:gitopen/ui/common/app_scroll_configuration.dart';
 import 'package:gitopen/ui/common/horizontal_splitter.dart';
 import 'package:gitopen/ui/common/vertical_splitter.dart';
@@ -45,8 +47,22 @@ import 'package:logger/logger.dart';
 
 final Logger _log = appLog;
 
+/// The Open Font License of the two bundled families, for the licence page.
+Stream<LicenseEntry> bundledFontLicenses() async* {
+  for (final (family, file) in [
+    (AppTypography.family, 'Overpass-OFL.txt'),
+    (AppTypography.monoFamily, 'OverpassMono-OFL.txt'),
+  ]) {
+    yield LicenseEntryWithLineBreaks(
+      [family],
+      await rootBundle.loadString('assets/fonts/$file'),
+    );
+  }
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  LicenseRegistry.addLicense(bundledFontLicenses);
 
   // Block until the file sink is open, otherwise the very first lines we
   // log (about repo rehydration) would race the file init.
@@ -171,6 +187,12 @@ class GitOpenApp extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = ref.watch(appSettingsProvider.select((s) => s.theme));
+    final density = ref.watch(
+      appSettingsProvider.select((s) => s.graphDensity),
+    );
+    final reduceMotion = ref.watch(
+      appSettingsProvider.select((s) => s.reduceMotion),
+    );
     final palette = theme == AppTheme.dark
         ? AppPalette.dark()
         : AppPalette.light();
@@ -192,7 +214,12 @@ class GitOpenApp extends ConsumerWidget {
           onSurface: palette.fg0,
           outline: palette.borderStrong,
         );
-    const spacing = AppSpacing.desktop();
+    final spacing = const AppSpacing.desktop().copyWith(
+      graph: switch (density) {
+        GraphDensity.comfortable => GraphMetrics.comfortable,
+        GraphDensity.compact => GraphMetrics.compact,
+      },
+    );
     const radii = AppRadii.desktop();
     const typography = AppTypography.desktop();
     const motion = AppMotion.standard();
@@ -202,13 +229,22 @@ class GitOpenApp extends ConsumerWidget {
       theme: ThemeData(
         useMaterial3: true,
         brightness: brightness,
+        fontFamily: AppTypography.family,
+        textTheme: AppTypography.spacing,
         colorScheme: colorScheme,
         scaffoldBackgroundColor: palette.bg1,
         splashFactory: InkSparkle.splashFactory,
         hoverColor: palette.bg3,
         focusColor: palette.accentRemote.withValues(alpha: 0.22),
+        segmentedButtonTheme: SegmentedButtonThemeData(
+          style: ButtonStyle(
+            shape: WidgetStatePropertyAll(
+              RoundedRectangleBorder(borderRadius: radii.controlRadius),
+            ),
+          ),
+        ),
         tooltipTheme: TooltipThemeData(
-          waitDuration: motion.slow,
+          waitDuration: motion.normal,
           showDuration: const Duration(seconds: 4),
           decoration: BoxDecoration(
             color: palette.bg5,
@@ -224,15 +260,24 @@ class GitOpenApp extends ConsumerWidget {
                 : palette.fg3.withValues(alpha: 0.65);
           }),
           trackColor: WidgetStateProperty.all(palette.bg2),
-          radius: Radius.circular(radii.pill),
+          radius: Radius.circular(radii.control),
           thickness: WidgetStateProperty.resolveWith((states) {
             return states.contains(WidgetState.hovered) ? 8 : 6;
           }),
         ),
         extensions: [palette, spacing, radii, typography, motion],
       ),
-      builder: (context, child) =>
-          AppScrollConfiguration(child: child ?? const SizedBox.shrink()),
+      builder: (context, child) {
+        final media = MediaQuery.of(context);
+        return MediaQuery(
+          data: media.copyWith(
+            disableAnimations: media.disableAnimations || reduceMotion,
+          ),
+          child: AppScrollConfiguration(
+            child: child ?? const SizedBox.shrink(),
+          ),
+        );
+      },
       home: const Shell(),
     );
   }
@@ -362,7 +407,7 @@ class _ShellState extends ConsumerState<Shell> {
               return Scaffold(
                 backgroundColor: palette.bg1,
                 body: WindowBorder(
-                  color: palette.bg3,
+                  color: palette.border,
                   width: 1,
                   child: Stack(
                     children: [
@@ -438,7 +483,8 @@ class _RepoBody extends ConsumerWidget {
     // the user with no continue/abort UI at all.
     // A bisect is not a conflict: it keeps the normal views, and the graph
     // shows its banner.
-    final hasConflict = inProgressOp != null &&
+    final hasConflict =
+        inProgressOp != null &&
         inProgressOp != InProgressOp.none &&
         inProgressOp != InProgressOp.bisect;
     return RepoAutoRefreshScope(
@@ -489,7 +535,7 @@ class _TitleBar extends ConsumerWidget {
         : workspaces.firstWhereOrNull((w) => w.location.id == activeId);
     return WindowTitleBarBox(
       child: ColoredBox(
-        color: palette.bg3,
+        color: palette.bg2,
         child: LayoutBuilder(
           builder: (context, constraints) {
             final compact = constraints.maxWidth < 1100;
@@ -520,7 +566,7 @@ class _TitleBar extends ConsumerWidget {
                 Expanded(child: MoveWindow()),
                 // Settings icon button.
                 IconButton(
-                  icon: Icon(Icons.settings, size: 16, color: palette.fg1),
+                  icon: Icon(Icons.settings, size: 16, color: palette.fg2),
                   tooltip: 'Settings',
                   onPressed: () =>
                       ref.read(settingsOpenProvider.notifier).state = true,
@@ -536,32 +582,26 @@ class _TitleBar extends ConsumerWidget {
   }
 }
 
-class _Brand extends StatelessWidget {
+class _Brand extends ConsumerWidget {
   const _Brand();
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final palette = AppPalette.of(context);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            width: 10,
-            height: 10,
-            decoration: BoxDecoration(
-              color: palette.accentCurrent,
-              shape: BoxShape.circle,
-            ),
+          AppMark(
+            working: ref.watch(busyProvider.select((b) => b.isVisible)),
           ),
           const SizedBox(width: 8),
           Text(
             'GitOpen',
-            style: TextStyle(
+            style: AppTypography.of(context).bodyStrong.copyWith(
               color: palette.fg0,
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
+              height: 1,
             ),
           ),
         ],
@@ -577,14 +617,14 @@ class _WindowControls extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final colors = WindowButtonColors(
-      iconNormal: palette.fg1,
+      iconNormal: palette.fg2,
       mouseOver: palette.bg4,
       mouseDown: palette.bg5,
       iconMouseOver: palette.fg0,
       iconMouseDown: palette.fg0,
     );
     final closeColors = WindowButtonColors(
-      iconNormal: palette.fg1,
+      iconNormal: palette.fg2,
       mouseOver: palette.accentErr,
       mouseDown: palette.accentErr,
       iconMouseOver: palette.onAccentErr,

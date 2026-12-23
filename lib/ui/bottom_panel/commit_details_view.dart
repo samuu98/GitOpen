@@ -18,6 +18,7 @@ import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/common/author_avatar.dart';
 import 'package:gitopen/ui/common/file_kind_badge.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:intl/intl.dart';
 
@@ -157,7 +158,7 @@ class _ChangedFiles extends ConsumerWidget {
         Text(
           'Files changed (${files.length})',
           style: TextStyle(
-            color: palette.fg1,
+            color: palette.fg2,
             fontSize: 12,
             fontWeight: FontWeight.w600,
           ),
@@ -258,14 +259,16 @@ class _SignatureBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final (icon, color) = switch (status) {
+    final (icon, color, ground) = switch (status) {
       GpgSignatureStatus.good => (
         Icons.verified_user_outlined,
-        palette.accentCurrent,
+        palette.onAdded,
+        palette.addedBg,
       ),
       GpgSignatureStatus.unsigned => (
         Icons.shield_outlined,
-        palette.fg3,
+        palette.fg2,
+        palette.bg3,
       ),
       GpgSignatureStatus.unknownValidity ||
       GpgSignatureStatus.expiredSignature ||
@@ -273,10 +276,12 @@ class _SignatureBadge extends StatelessWidget {
       GpgSignatureStatus.missingKey => (
         Icons.gpp_maybe_outlined,
         palette.accentWarn,
+        palette.warnBg,
       ),
       GpgSignatureStatus.bad || GpgSignatureStatus.revokedKey => (
         Icons.gpp_bad_outlined,
         palette.accentErr,
+        palette.removedBg,
       ),
     };
     return Tooltip(
@@ -284,7 +289,7 @@ class _SignatureBadge extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
         decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.12),
+          color: ground,
           border: Border.all(color: color.withValues(alpha: 0.45)),
           borderRadius: BorderRadius.circular(4),
         ),
@@ -350,11 +355,9 @@ class _ShaPillState extends State<_ShaPill> {
           const SizedBox(width: 4),
           Text(
             widget.sha.short(),
-            style: TextStyle(
-              color: palette.fg0,
-              fontFamily: 'monospace',
-              fontSize: 11.5,
-            ),
+            style: AppTypography.of(
+              context,
+            ).monoSmall.copyWith(color: palette.fg0),
           ),
         ],
       ),
@@ -401,7 +404,7 @@ class _PersonRow extends StatelessWidget {
                   Text(
                     role,
                     style: TextStyle(
-                      color: palette.fg3,
+                      color: palette.fg2,
                       fontSize: 11.5,
                     ),
                   ),
@@ -444,7 +447,7 @@ class _ParentsRow extends ConsumerWidget {
           Text(
             '(root commit)',
             style: TextStyle(
-              color: palette.fg3,
+              color: palette.fg2,
               fontSize: 12,
               fontStyle: FontStyle.italic,
             ),
@@ -498,11 +501,9 @@ class _ParentPillState extends State<_ParentPill> {
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       child: (context, visual) => Text(
         widget.sha.short(),
-        style: TextStyle(
-          color: palette.accentRemote,
-          fontFamily: 'monospace',
-          fontSize: 11.5,
-        ),
+        style: AppTypography.of(
+          context,
+        ).monoSmall.copyWith(color: palette.accentRemote),
       ),
     );
   }
@@ -519,7 +520,7 @@ class _Label extends StatelessWidget {
       child: Text(
         text.toUpperCase(),
         style: TextStyle(
-          color: palette.fg3,
+          color: palette.fg2,
           fontSize: 10.5,
           fontWeight: FontWeight.w600,
           letterSpacing: 0.5,
@@ -546,10 +547,8 @@ class _MessageBlock extends StatelessWidget {
       ),
       child: SelectableText(
         body,
-        style: TextStyle(
-          color: palette.fg1,
-          fontFamily: 'monospace',
-          fontSize: 12,
+        style: AppTypography.of(context).body.copyWith(
+          color: palette.fg2,
           height: 1.55,
         ),
       ),

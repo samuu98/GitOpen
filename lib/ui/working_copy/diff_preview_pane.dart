@@ -14,6 +14,7 @@ import 'package:gitopen/ui/common/diff_line_row.dart';
 import 'package:gitopen/ui/common/diff_prefs.dart';
 import 'package:gitopen/ui/common/image_diff_view.dart';
 import 'package:gitopen/ui/common/truncated_diff_banner.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/working_copy/working_copy_providers.dart';
 
@@ -256,11 +257,9 @@ class HunkBlock extends StatelessWidget {
             child: SelectionContainer.disabled(
               child: Text(
                 hunk.header,
-                style: TextStyle(
+                style: AppTypography.of(context).monoSmall.copyWith(
                   color: palette.fg2,
-                  fontSize: 11.5,
                   fontStyle: FontStyle.italic,
-                  fontFamily: 'monospace',
                 ),
               ),
             ),

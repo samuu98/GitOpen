@@ -7,6 +7,7 @@ import 'package:gitopen/application/auth/device_flow_controller.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -98,7 +99,7 @@ class _GitHubOAuthTabState extends ConsumerState<GitHubOAuthTab> {
       children: [
         Text(
           'Enter this code on GitHub:',
-          style: TextStyle(color: palette.fg1, fontSize: 12),
+          style: TextStyle(color: palette.fg2, fontSize: 12),
         ),
         const SizedBox(height: 10),
         Row(
@@ -106,12 +107,11 @@ class _GitHubOAuthTabState extends ConsumerState<GitHubOAuthTab> {
           children: [
             SelectableText(
               userCode,
-              style: TextStyle(
+              style: AppTypography.of(context).mono.copyWith(
                 color: palette.fg0,
                 fontSize: 22,
                 fontWeight: FontWeight.w700,
                 letterSpacing: 4,
-                fontFamily: 'monospace',
               ),
             ),
             const SizedBox(width: 8),
@@ -159,7 +159,7 @@ class _GitHubOAuthTabState extends ConsumerState<GitHubOAuthTab> {
           const SizedBox(height: 12),
           Text(
             'Waiting for GitHub authorisation…',
-            style: TextStyle(color: palette.fg1, fontSize: 12),
+            style: TextStyle(color: palette.fg2, fontSize: 12),
           ),
         ],
       ),

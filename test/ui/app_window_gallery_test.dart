@@ -18,9 +18,7 @@ import '../_helpers/screenshot.dart';
 
 enum _Fixture { working, github, conflicted, none }
 
-const _desktop = Size(1440, 900);
-const _small = Size(1000, 700);
-const _wide = Size(2200, 1200);
+const _sizes = [Size(1000, 700), Size(1440, 900), Size(2200, 1200)];
 
 /// The commit the scenes select: it changes several files.
 const _commit = 'Debounce the dashboard refresh';
@@ -67,7 +65,12 @@ Future<void> _mergeDialog(AppWindow app, DemoRepo? repo) async {
 }
 
 Future<void> _interactiveRebase(AppWindow app, DemoRepo? repo) async {
-  await app.rightClick(find.text('Add a high-contrast theme'));
+  final commit = find.text('Add a high-contrast theme');
+  await app.waitFor(find.text(_commit));
+  if (commit.evaluate().isEmpty) {
+    await app.tester.drag(find.text(_commit), const Offset(0, -250));
+  }
+  await app.rightClick(commit);
   await app.tap(find.text('Interactive rebase from here…'));
   await app.waitFor(find.text('Interactive rebase'));
 }
@@ -86,6 +89,7 @@ Future<void> _deleteBranch(AppWindow app, DemoRepo? repo) async {
 }
 
 Future<void> _settings(AppWindow app, DemoRepo? repo) async {
+  await app.waitFor(find.text(_commit));
   app.container.read(settingsOpenProvider.notifier).state = true;
   await app.waitFor(find.text('General'));
 }
@@ -136,31 +140,25 @@ void main() {
           String,
           Future<void> Function(AppWindow app, DemoRepo? repo),
           _Fixture,
-          List<Size>,
         )
       >[
-        ('graph', _graph, _Fixture.working, [_desktop, _small, _wide]),
-        ('graph_diff', _graphDiff, _Fixture.working, [_desktop]),
-        ('graph_split', _graphSplit, _Fixture.working, [_desktop]),
-        ('changes', _changes, _Fixture.working, [_desktop, _small]),
-        ('conflict', _conflict, _Fixture.conflicted, [_desktop]),
-        ('merge_dialog', _mergeDialog, _Fixture.working, [_desktop]),
-        (
-          'interactive_rebase',
-          _interactiveRebase,
-          _Fixture.working,
-          [_desktop],
-        ),
-        ('command_palette', _commandPalette, _Fixture.working, [_desktop]),
-        ('delete_branch', _deleteBranch, _Fixture.working, [_desktop]),
-        ('settings', _settings, _Fixture.working, [_desktop]),
-        ('welcome', _welcome, _Fixture.none, [_desktop]),
-        ('file_history', _fileHistory, _Fixture.working, [_desktop]),
-        ('github_signed_out', _githubSignedOut, _Fixture.github, [_desktop]),
+        ('graph', _graph, _Fixture.working),
+        ('graph_diff', _graphDiff, _Fixture.working),
+        ('graph_split', _graphSplit, _Fixture.working),
+        ('changes', _changes, _Fixture.working),
+        ('conflict', _conflict, _Fixture.conflicted),
+        ('merge_dialog', _mergeDialog, _Fixture.working),
+        ('interactive_rebase', _interactiveRebase, _Fixture.working),
+        ('command_palette', _commandPalette, _Fixture.working),
+        ('delete_branch', _deleteBranch, _Fixture.working),
+        ('settings', _settings, _Fixture.working),
+        ('welcome', _welcome, _Fixture.none),
+        ('file_history', _fileHistory, _Fixture.working),
+        ('github_signed_out', _githubSignedOut, _Fixture.github),
       ];
 
-  for (final (name, scene, fixture, sizes) in scenes) {
-    for (final size in sizes) {
+  for (final (name, scene, fixture) in scenes) {
+    for (final size in _sizes) {
       for (final theme in [AppTheme.light, AppTheme.dark]) {
         final shot = '${name}_${theme.name}_${size.width.toInt()}';
         testWidgets(

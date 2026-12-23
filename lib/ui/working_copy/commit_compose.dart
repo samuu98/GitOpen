@@ -286,10 +286,8 @@ class _IdentityStrip extends StatelessWidget {
         AuthorAvatar(name: name, email: email),
         const SizedBox(width: 8),
         Expanded(
-          child: RichText(
-            overflow: TextOverflow.ellipsis,
-            text: TextSpan(
-              style: TextStyle(color: palette.fg2, fontSize: 11.5, height: 1.2),
+          child: Text.rich(
+            TextSpan(
               children: [
                 const TextSpan(text: 'Committing as '),
                 TextSpan(
@@ -301,13 +299,15 @@ class _IdentityStrip extends StatelessWidget {
                 ),
               ],
             ),
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: palette.fg2, fontSize: 11.5, height: 1.2),
           ),
         ),
         if (amend)
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
             decoration: BoxDecoration(
-              color: palette.accentWarn.withValues(alpha: 0.18),
+              color: palette.warnBg,
               border: Border.all(color: palette.accentWarn),
               borderRadius: AppRadii.of(context).controlRadius,
             ),
@@ -392,10 +392,8 @@ class _MessageFieldState extends State<_MessageField> {
             focusNode: widget.focusNode,
             minLines: 3,
             maxLines: 6,
-            style: TextStyle(
+            style: AppTypography.of(context).body.copyWith(
               color: palette.fg0,
-              fontSize: 12.5,
-              fontFamily: 'monospace',
               height: 1.45,
             ),
             decoration: InputDecoration(
@@ -403,10 +401,8 @@ class _MessageFieldState extends State<_MessageField> {
               contentPadding: const EdgeInsets.fromLTRB(10, 10, 10, 10),
               hintText:
                   'Summary\n\nDetails (optional)\n\n⌘/Ctrl + Enter to commit',
-              hintStyle: TextStyle(
-                color: palette.fg3,
-                fontSize: 12.5,
-                fontFamily: 'monospace',
+              hintStyle: AppTypography.of(context).body.copyWith(
+                color: palette.fg2,
                 height: 1.45,
               ),
               border: InputBorder.none,
@@ -468,7 +464,7 @@ class _SubjectMeter extends StatelessWidget {
         const SizedBox(width: 8),
         Text(
           hint,
-          style: TextStyle(color: palette.fg3, fontSize: 10.5),
+          style: TextStyle(color: palette.fg2, fontSize: 10.5),
         ),
       ],
     );
@@ -496,7 +492,7 @@ class _OptionPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final active = this.active;
-    final fg = active ? palette.fg0 : palette.fg1;
+    final fg = active ? palette.fg0 : palette.fg2;
     final tip = tooltipLabel ?? label;
     return AppInteractiveSurface(
       onTap: onTap,

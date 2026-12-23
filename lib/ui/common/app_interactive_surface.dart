@@ -39,6 +39,8 @@ class AppInteractiveSurface extends StatefulWidget {
     this.selectedColor,
     this.foregroundColor,
     this.borderColor,
+    this.borderWidth = 1,
+    this.focusColor,
     this.visualStates = const {},
     this.alignment = Alignment.center,
   });
@@ -60,6 +62,10 @@ class AppInteractiveSurface extends StatefulWidget {
   final Color? selectedColor;
   final Color? foregroundColor;
   final Color? borderColor;
+  final double borderWidth;
+
+  /// Replaces the shared focus ring where it would not show on [baseColor].
+  final Color? focusColor;
 
   /// Additional visual states supplied by a parent or component gallery.
   final Set<WidgetState> visualStates;
@@ -76,6 +82,7 @@ class AppInteractiveSurface extends StatefulWidget {
     Color? selectedColor,
     Color? foregroundColor,
     Color? borderColor,
+    Color? focusColor,
   }) {
     final disabled = states.contains(WidgetState.disabled);
     final selected = states.contains(WidgetState.selected);
@@ -83,7 +90,7 @@ class AppInteractiveSurface extends StatefulWidget {
     final pressed = states.contains(WidgetState.pressed);
     final focused = states.contains(WidgetState.focused);
     final base = selected
-        ? selectedColor ?? palette.interactionSelected
+        ? selectedColor ?? palette.bgAccent
         : baseColor ?? Colors.transparent;
     final background = disabled
         ? base
@@ -105,9 +112,7 @@ class AppInteractiveSurface extends StatefulWidget {
           ? palette.interactionDisabledForeground
           : foregroundColor ?? palette.fg0,
       border: focused && !disabled
-          ? palette.interactionFocusRing
-          : selected
-          ? palette.borderStrong
+          ? focusColor ?? palette.interactionFocusRing
           : borderColor ?? Colors.transparent,
       opacity: disabled ? palette.interactionDisabledOpacity : 1,
     );
@@ -141,6 +146,7 @@ class _AppInteractiveSurfaceState extends State<AppInteractiveSurface> {
       selectedColor: widget.selectedColor,
       foregroundColor: widget.foregroundColor,
       borderColor: widget.borderColor,
+      focusColor: widget.focusColor,
     );
     final radius = widget.borderRadius ?? AppRadii.of(context).controlRadius;
     final surface = Semantics(
@@ -184,7 +190,7 @@ class _AppInteractiveSurfaceState extends State<AppInteractiveSurface> {
                       color: visual.border,
                       width: states.contains(WidgetState.focused) && enabled
                           ? 1.5
-                          : 1,
+                          : widget.borderWidth,
                     ),
                   ),
                   child: widget.child(context, visual),

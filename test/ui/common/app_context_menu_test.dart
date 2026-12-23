@@ -31,7 +31,7 @@ void main() {
     final background = button.style!.backgroundColor!;
     expect(
       background.resolve({WidgetState.selected}),
-      palette.interactionSelected,
+      palette.bgAccent,
     );
     expect(
       background.resolve({WidgetState.hovered}),
@@ -39,7 +39,7 @@ void main() {
     );
     expect(
       background.resolve({WidgetState.pressed}),
-      Color.lerp(palette.interactionSelected, palette.interactionPressed, 0.25),
+      Color.lerp(palette.bgAccent, palette.interactionPressed, 0.25),
     );
     expect(
       button.style!.minimumSize!.resolve({})!.height,

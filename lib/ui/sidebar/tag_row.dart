@@ -60,7 +60,7 @@ class TagRow extends ConsumerWidget {
                 tag.name,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: AppPalette.of(context).fg1,
+                  color: AppPalette.of(context).fg2,
                   fontSize: 12.5,
                 ),
               ),

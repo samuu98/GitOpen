@@ -78,8 +78,8 @@ class _UpdatesSectionState extends ConsumerState<UpdatesSection> {
                           _status!,
                           style: TextStyle(
                             color: _update != null
-                                ? palette.accentCurrent
-                                : palette.fg1,
+                                ? palette.onAdded
+                                : palette.fg2,
                             fontSize: 12.5,
                           ),
                         ),
@@ -167,7 +167,7 @@ class _UpdatesSectionState extends ConsumerState<UpdatesSection> {
         content: Text(
           'GitOpen will download the update, then close and reopen on the new '
           'version. Continue?',
-          style: TextStyle(color: palette.fg1, fontSize: 12.5),
+          style: TextStyle(color: palette.fg2, fontSize: 12.5),
         ),
         actions: [
           AppButton.secondary(

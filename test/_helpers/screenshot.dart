@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 
 /// Shared app shell for every screenshot gallery: turns the debug banner off
 /// so it never shows up in a captured PNG (the GitHub gallery leaked it into
@@ -31,10 +32,19 @@ Future<void> pumpUntilPending(
   await tester.pump(const Duration(milliseconds: 400));
 }
 
-/// Loads Roboto and Material Icons from the Flutter SDK so screenshots show
-/// real glyphs instead of the Ahem test font. Without `FLUTTER_ROOT` (set by
-/// `flutter test`) the test fonts stay in place.
+/// Loads the bundled fonts, and Roboto and Material Icons from the Flutter
+/// SDK, so screenshots show real glyphs instead of the Ahem test font.
+/// Without `FLUTTER_ROOT` (set by `flutter test`) only the bundled ones load.
 Future<void> loadAppFonts() async {
+  for (final (family, file) in [
+    (AppTypography.family, 'Overpass.ttf'),
+    (AppTypography.monoFamily, 'OverpassMono.ttf'),
+  ]) {
+    final bytes = File('assets/fonts/$file').readAsBytesSync();
+    await (FontLoader(
+      family,
+    )..addFont(Future.value(ByteData.view(bytes.buffer)))).load();
+  }
   final flutterRoot = Platform.environment['FLUTTER_ROOT'];
   if (flutterRoot == null) return;
   final fontDir = Directory(

@@ -6,6 +6,7 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/diff/merge_conflict.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// In-place 3-way merge resolver for a single conflicted file.
@@ -311,10 +312,8 @@ class _PlainView extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       child: Text(
         display,
-        style: TextStyle(
+        style: AppTypography.of(context).mono.copyWith(
           color: palette.fg2,
-          fontSize: 12,
-          fontFamily: 'monospace',
           height: 1.35,
         ),
       ),
@@ -367,7 +366,7 @@ class _ConflictView extends StatelessWidget {
                   ? 'Base'
                   : 'Base (${segment.baseLabel})',
               body: segment.base!,
-              accent: palette.fg3,
+              accent: palette.fg2,
               palette: palette,
               highlighted: false,
             ),
@@ -483,10 +482,8 @@ class _SidePane extends StatelessWidget {
           const SizedBox(height: 4),
           SelectableText(
             display.isEmpty ? '(empty)' : display,
-            style: TextStyle(
-              color: display.isEmpty ? palette.fg3 : palette.fg0,
-              fontSize: 12,
-              fontFamily: 'monospace',
+            style: AppTypography.of(context).mono.copyWith(
+              color: display.isEmpty ? palette.fg2 : palette.fg0,
               height: 1.35,
               fontStyle: display.isEmpty ? FontStyle.italic : FontStyle.normal,
             ),
@@ -534,7 +531,7 @@ class _ChoiceChip extends StatelessWidget {
             child: Text(
               label,
               style: TextStyle(
-                color: selected ? palette.onAccentCurrent : palette.fg1,
+                color: selected ? palette.onAccentCurrent : palette.fg2,
                 fontSize: 12,
                 fontWeight: FontWeight.w500,
               ),
@@ -569,7 +566,7 @@ class _Message extends StatelessWidget {
         Expanded(
           child: Text(
             text,
-            style: TextStyle(color: palette.fg1, fontSize: 12.5, height: 1.4),
+            style: TextStyle(color: palette.fg2, fontSize: 12.5, height: 1.4),
           ),
         ),
       ],

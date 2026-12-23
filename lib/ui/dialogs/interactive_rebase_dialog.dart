@@ -11,6 +11,7 @@ import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// A row in the editable rebase plan: a commit plus the chosen action.
@@ -364,7 +365,9 @@ class _PlanRowTile extends StatelessWidget {
                       isExpanded: true,
                       isDense: true,
                       dropdownColor: palette.bg2,
-                      style: TextStyle(color: palette.fg0, fontSize: 12.5),
+                      style: AppTypography.of(
+                        context,
+                      ).body.copyWith(color: palette.fg0),
                       iconEnabledColor: palette.fg2,
                       items: RebaseTodoAction.values
                           .map(
@@ -384,11 +387,9 @@ class _PlanRowTile extends StatelessWidget {
               const SizedBox(width: 10),
               Text(
                 row.commit.sha.short(),
-                style: TextStyle(
-                  color: palette.fg2,
-                  fontSize: 11.5,
-                  fontFamily: 'monospace',
-                ),
+                style: AppTypography.of(
+                  context,
+                ).monoSmall.copyWith(color: palette.fg2),
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -396,7 +397,7 @@ class _PlanRowTile extends StatelessWidget {
                   row.commit.summary,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: dropped ? palette.fg3 : palette.fg0,
+                    color: dropped ? palette.fg2 : palette.fg0,
                     fontSize: 12.5,
                     decoration: dropped
                         ? TextDecoration.lineThrough
@@ -432,7 +433,7 @@ class _PlanRowTile extends StatelessWidget {
                   hintText: row.action == RebaseTodoAction.squash
                       ? "Combined message (leave empty to keep git's)"
                       : 'New commit message',
-                  hintStyle: TextStyle(color: palette.fg3, fontSize: 11.5),
+                  hintStyle: TextStyle(color: palette.fg2, fontSize: 11.5),
                 ),
               ),
             ),

@@ -117,7 +117,7 @@ class _Shell extends ConsumerWidget {
               children: [
                 Container(
                   height: 38,
-                  color: palette.bg0,
+                  color: palette.bg1,
                   padding: EdgeInsets.symmetric(horizontal: spacing.md),
                   alignment: Alignment.centerLeft,
                   child: Row(
@@ -127,7 +127,7 @@ class _Shell extends ConsumerWidget {
                           padding: EdgeInsets.only(right: spacing.lg),
                           child: Text(
                             label,
-                            style: TextStyle(color: palette.fg1, fontSize: 13),
+                            style: TextStyle(color: palette.fg2, fontSize: 13),
                           ),
                         ),
                     ],
@@ -140,7 +140,7 @@ class _Shell extends ConsumerWidget {
                       SizedBox(
                         width: 220,
                         child: ColoredBox(
-                          color: palette.bg0,
+                          color: palette.bg1,
                           child: Padding(
                             padding: EdgeInsets.all(spacing.md),
                             child: Column(

@@ -184,7 +184,7 @@ class _RecentRepos extends StatelessWidget {
               child: Text(
                 'RECENT',
                 style: TextStyle(
-                  color: palette.fg3,
+                  color: palette.fg2,
                   fontSize: 10.5,
                   fontWeight: FontWeight.w700,
                   letterSpacing: 0.7,
@@ -242,7 +242,7 @@ class _RecentTile extends StatelessWidget {
                     Text(
                       loc.path,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: palette.fg3, fontSize: 11),
+                      style: TextStyle(color: palette.fg2, fontSize: 11),
                     ),
                   ],
                 ),

@@ -125,12 +125,10 @@ class _Sidebar extends StatelessWidget {
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
                     child: Text(
-                      group.title.toUpperCase(),
-                      style: AppTypography.of(context).caption.copyWith(
-                        color: palette.fg3,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.7,
-                      ),
+                      group.title,
+                      style: AppTypography.of(
+                        context,
+                      ).captionStrong.copyWith(color: palette.fg2),
                     ),
                   ),
                   for (final id in items)
@@ -160,7 +158,7 @@ class _Header extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(16, 14, 8, 14),
       child: Row(
         children: [
-          Icon(Icons.tune, size: 16, color: palette.fg1),
+          Icon(Icons.tune, size: 16, color: palette.fg2),
           const SizedBox(width: 8),
           Text(
             'Settings',
@@ -216,7 +214,7 @@ class _NavItemState extends State<_NavItem> {
     final (icon, label) = _meta(widget.section);
     final fg = widget.selected
         ? palette.fg0
-        : (_hover ? palette.fg0 : palette.fg1);
+        : (_hover ? palette.fg0 : palette.fg2);
     return Semantics(
       button: true,
       selected: widget.selected,

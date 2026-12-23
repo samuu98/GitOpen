@@ -221,7 +221,7 @@ class _RunRow extends ConsumerWidget {
               const SizedBox(width: 10),
               Text(
                 '${run.duration.inMinutes}m ${run.duration.inSeconds % 60}s',
-                style: TextStyle(color: palette.fg3, fontSize: 11),
+                style: TextStyle(color: palette.fg2, fontSize: 11),
               ),
             ],
             const SizedBox(width: 6),

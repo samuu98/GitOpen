@@ -13,6 +13,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/bottom_panel/diff_syntax.dart';
 import 'package:gitopen/ui/common/image_diff_view.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/working_copy/diff_preview_pane.dart'
     show DiffHeader, HunkBlock;
@@ -129,7 +130,7 @@ class CompareRefsDialog extends ConsumerWidget {
             Text(
               'CHANGES (${from.name} → ${to.name})',
               style: TextStyle(
-                color: palette.fg3,
+                color: palette.fg2,
                 fontSize: 10.5,
                 fontWeight: FontWeight.w600,
                 letterSpacing: 0.5,
@@ -179,7 +180,7 @@ class _CommitListColumn extends ConsumerWidget {
             child: Text(
               title,
               style: TextStyle(
-                color: palette.fg1,
+                color: palette.fg2,
                 fontSize: 11.5,
                 fontWeight: FontWeight.w600,
               ),
@@ -199,7 +200,7 @@ class _CommitListColumn extends ConsumerWidget {
                       child: Text(
                         'No unique commits',
                         style: TextStyle(
-                          color: palette.fg3,
+                          color: palette.fg2,
                           fontSize: 11.5,
                           fontStyle: FontStyle.italic,
                         ),
@@ -218,11 +219,9 @@ class _CommitListColumn extends ConsumerWidget {
                             children: [
                               Text(
                                 c.sha.short(),
-                                style: TextStyle(
-                                  color: palette.accentRemote,
-                                  fontFamily: 'monospace',
-                                  fontSize: 11,
-                                ),
+                                style: AppTypography.of(context)
+                                    .monoSmall
+                                    .copyWith(color: palette.accentRemote),
                               ),
                               const SizedBox(width: 8),
                               Expanded(
@@ -239,7 +238,7 @@ class _CommitListColumn extends ConsumerWidget {
                               Text(
                                 _dateFmt.format(c.author.when.toLocal()),
                                 style: TextStyle(
-                                  color: palette.fg3,
+                                  color: palette.fg2,
                                   fontSize: 10.5,
                                 ),
                               ),
@@ -277,7 +276,7 @@ class _CompareDiff extends ConsumerWidget {
               child: Text(
                 'No changes between the two refs',
                 style: TextStyle(
-                  color: palette.fg3,
+                  color: palette.fg2,
                   fontSize: 12,
                   fontStyle: FontStyle.italic,
                 ),

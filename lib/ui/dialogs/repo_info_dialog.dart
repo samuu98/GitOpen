@@ -188,7 +188,7 @@ class _InfoRow extends StatelessWidget {
               value,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: muted ? palette.fg3 : palette.fg0,
+                color: muted ? palette.fg2 : palette.fg0,
                 fontSize: 12.5,
               ),
             ),

@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/ui/common/app_mark.dart';
 import 'package:gitopen/ui/settings/settings_widgets.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 class AboutSection extends ConsumerWidget {
@@ -25,18 +27,7 @@ class AboutSection extends ConsumerWidget {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  width: 56,
-                  height: 56,
-                  decoration: BoxDecoration(
-                    color: palette.bgAccent.withValues(alpha: 0.30),
-                    border: Border.all(color: palette.bgAccent),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  alignment: Alignment.center,
-                  child: Icon(Icons.account_tree,
-                      size: 28, color: palette.accentCurrent),
-                ),
+                const AppMark(size: 56),
                 const SizedBox(width: 18),
                 Expanded(
                   child: Column(
@@ -44,18 +35,16 @@ class AboutSection extends ConsumerWidget {
                     children: [
                       Text(
                         'GitOpen',
-                        style: TextStyle(
-                          color: palette.fg0,
-                          fontSize: 20,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: -0.1,
-                        ),
+                        style: AppTypography.of(
+                          context,
+                        ).pageTitle.copyWith(color: palette.fg0),
                       ),
                       const SizedBox(height: 2),
                       Text(
                         'Cross-platform desktop git client',
-                        style:
-                            TextStyle(color: palette.fg2, fontSize: 12.5),
+                        style: AppTypography.of(
+                          context,
+                        ).body.copyWith(color: palette.fg2),
                       ),
                       const SizedBox(height: 14),
                       _Meta(label: 'Version', value: version),
@@ -63,6 +52,22 @@ class AboutSection extends ConsumerWidget {
                       const _Meta(label: 'License', value: 'MIT'),
                       const SizedBox(height: 4),
                       const _Meta(label: 'Fork', value: 'zN3utr4l'),
+                      const SizedBox(height: 4),
+                      const _Meta(
+                        label: 'Fonts',
+                        value:
+                            'Overpass, Overpass Mono (SIL Open Font '
+                            'License 1.1)',
+                      ),
+                      const SizedBox(height: 14),
+                      TextButton(
+                        onPressed: () => showLicensePage(
+                          context: context,
+                          applicationName: 'GitOpen',
+                          applicationVersion: version,
+                        ),
+                        child: const Text('View licenses'),
+                      ),
                     ],
                   ),
                 ),
@@ -89,16 +94,17 @@ class _Meta extends StatelessWidget {
           width: 70,
           child: Text(
             label,
-            style: TextStyle(
-              color: palette.fg3,
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 0.4,
-            ),
+            style: AppTypography.of(
+              context,
+            ).body.copyWith(color: palette.fg2),
           ),
         ),
-        Text(value,
-            style: TextStyle(color: palette.fg1, fontSize: 12.5)),
+        Expanded(
+          child: Text(
+            value,
+            style: AppTypography.of(context).body.copyWith(color: palette.fg0),
+          ),
+        ),
       ],
     );
   }

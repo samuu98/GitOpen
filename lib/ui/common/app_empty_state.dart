@@ -38,7 +38,7 @@ class AppEmptyState extends StatelessWidget {
             Text(
               title,
               textAlign: TextAlign.center,
-              style: typography.bodyStrong.copyWith(color: palette.fg1),
+              style: typography.bodyStrong.copyWith(color: palette.fg2),
             ),
             if (message != null) ...[
               SizedBox(height: spacing.xxs),
@@ -47,7 +47,7 @@ class AppEmptyState extends StatelessWidget {
                 child: Text(
                   message!,
                   textAlign: TextAlign.center,
-                  style: typography.body.copyWith(color: palette.fg3),
+                  style: typography.body.copyWith(color: palette.fg2),
                 ),
               ),
             ],

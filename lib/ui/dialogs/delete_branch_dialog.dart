@@ -78,7 +78,7 @@ class _DeleteBranchDialogState extends State<DeleteBranchDialog> {
               subtitle: t.localIsCurrent
                   ? Text(
                       'Current branch — checkout another first',
-                      style: TextStyle(color: palette.fg3, fontSize: 11),
+                      style: TextStyle(color: palette.fg2, fontSize: 11),
                     )
                   : null,
             ),
@@ -95,7 +95,7 @@ class _DeleteBranchDialogState extends State<DeleteBranchDialog> {
               ),
               subtitle: Text(
                 'Deletes it on the server (push --delete)',
-                style: TextStyle(color: palette.fg3, fontSize: 11),
+                style: TextStyle(color: palette.fg2, fontSize: 11),
               ),
             ),
         ],
@@ -397,7 +397,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
           if (_busy)
             Text(
               'Deleting $_done of $_total…',
-              style: TextStyle(color: palette.fg1),
+              style: TextStyle(color: palette.fg2),
             ),
           if (_error != null)
             Text(_error!, style: TextStyle(color: palette.accentErr)),

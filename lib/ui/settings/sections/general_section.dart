@@ -8,6 +8,7 @@ import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/settings/settings_widgets.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 class GeneralSection extends ConsumerWidget {
@@ -16,6 +17,7 @@ class GeneralSection extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = AppPalette.of(context);
+    final typography = AppTypography.of(context);
     final s = ref.watch(appSettingsProvider);
     final notifier = ref.read(appSettingsProvider.notifier);
     return SingleChildScrollView(
@@ -33,14 +35,12 @@ class GeneralSection extends ConsumerWidget {
               children: [
                 SettingsRow(
                   label: 'Theme',
-                  description: 'Dark works best with the default palette.',
+                  description: 'Colours of the whole window.',
                   child: SegmentedButton<AppTheme>(
                     showSelectedIcon: false,
                     style: ButtonStyle(
                       visualDensity: VisualDensity.compact,
-                      textStyle: WidgetStateProperty.all(
-                        const TextStyle(fontSize: 12),
-                      ),
+                      textStyle: WidgetStateProperty.all(typography.body),
                     ),
                     segments: const [
                       ButtonSegment(value: AppTheme.dark, label: Text('Dark')),
@@ -54,6 +54,43 @@ class GeneralSection extends ConsumerWidget {
                   ),
                 ),
                 SettingsRow(
+                  label: 'History density',
+                  description: 'Compact fits more commits on the screen.',
+                  child: SegmentedButton<GraphDensity>(
+                    showSelectedIcon: false,
+                    style: ButtonStyle(
+                      visualDensity: VisualDensity.compact,
+                      textStyle: WidgetStateProperty.all(typography.body),
+                    ),
+                    segments: const [
+                      ButtonSegment(
+                        value: GraphDensity.comfortable,
+                        label: Text('Comfortable'),
+                      ),
+                      ButtonSegment(
+                        value: GraphDensity.compact,
+                        label: Text('Compact'),
+                      ),
+                    ],
+                    selected: {s.graphDensity},
+                    onSelectionChanged: (v) =>
+                        notifier.setGraphDensity(v.first),
+                  ),
+                ),
+                SettingsRow(
+                  label: 'Reduce motion',
+                  description:
+                      'Changes appear at once instead of moving. Always on '
+                      'when the system asks for it.',
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Switch(
+                      value: s.reduceMotion,
+                      onChanged: notifier.setReduceMotion,
+                    ),
+                  ),
+                ),
+                SettingsRow(
                   label: 'Font size',
                   description: 'Used by the diff view and lists.',
                   divider: false,
@@ -63,7 +100,7 @@ class GeneralSection extends ConsumerWidget {
                       key: ValueKey('font-${s.fontSize}'),
                       initialValue: '${s.fontSize}',
                       keyboardType: TextInputType.number,
-                      style: TextStyle(color: palette.fg0, fontSize: 13),
+                      style: typography.body.copyWith(color: palette.fg0),
                       decoration: appInputDecoration(context, label: ''),
                       onFieldSubmitted: (v) {
                         final i = int.tryParse(v);
@@ -91,7 +128,7 @@ class GeneralSection extends ConsumerWidget {
                     child: TextFormField(
                       key: ValueKey('editor-${s.externalEditorPath}'),
                       initialValue: s.externalEditorPath ?? '',
-                      style: TextStyle(color: palette.fg0, fontSize: 13),
+                      style: typography.body.copyWith(color: palette.fg0),
                       decoration: appInputDecoration(
                         context,
                         label: '',
@@ -132,7 +169,7 @@ class GeneralSection extends ConsumerWidget {
                     value: s.defaultPullStrategy,
                     isDense: true,
                     underline: const SizedBox.shrink(),
-                    style: TextStyle(color: palette.fg0, fontSize: 12.5),
+                    style: typography.body.copyWith(color: palette.fg0),
                     items: const [
                       DropdownMenuItem(
                         value: DefaultPullStrategy.merge,

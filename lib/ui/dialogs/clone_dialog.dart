@@ -97,7 +97,7 @@ class _State extends ConsumerState<CloneDialog> {
                 ),
                 Text(
                   'Open after clone',
-                  style: TextStyle(color: palette.fg1, fontSize: 12.5),
+                  style: TextStyle(color: palette.fg2, fontSize: 12.5),
                 ),
               ],
             ),

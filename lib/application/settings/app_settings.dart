@@ -5,6 +5,9 @@ import 'package:gitopen/application/git_identity/git_identity.dart';
 
 enum AppTheme { dark, light }
 
+/// Row height and line spacing of History.
+enum GraphDensity { comfortable, compact }
+
 enum DefaultPullStrategy { ffOnly, merge, rebase }
 
 final class AppSettingsState extends Equatable {
@@ -21,6 +24,8 @@ final class AppSettingsState extends Equatable {
     this.autoRefresh = true,
     this.confirmPushPull = true,
     this.fileListsAsTree = false,
+    this.graphDensity = GraphDensity.comfortable,
+    this.reduceMotion = false,
     this.keybindings = const {},
     this.gitIdentities = const [],
     this.authRepoBindings = const {},
@@ -51,6 +56,10 @@ final class AppSettingsState extends Equatable {
   /// When true, the working-copy file list and the commit file list render
   /// as a folder tree instead of flat paths. Shared by both lists.
   final bool fileListsAsTree;
+  final GraphDensity graphDensity;
+
+  /// Turns every movement into an immediate change, as the system setting does.
+  final bool reduceMotion;
   final Map<String, LogicalKeySet> keybindings;
   final List<GitIdentity> gitIdentities;
 
@@ -77,6 +86,8 @@ final class AppSettingsState extends Equatable {
     bool? autoRefresh,
     bool? confirmPushPull,
     bool? fileListsAsTree,
+    GraphDensity? graphDensity,
+    bool? reduceMotion,
     Map<String, LogicalKeySet>? keybindings,
     List<GitIdentity>? gitIdentities,
     Map<String, String>? authRepoBindings,
@@ -95,6 +106,8 @@ final class AppSettingsState extends Equatable {
       autoRefresh: autoRefresh ?? this.autoRefresh,
       confirmPushPull: confirmPushPull ?? this.confirmPushPull,
       fileListsAsTree: fileListsAsTree ?? this.fileListsAsTree,
+      graphDensity: graphDensity ?? this.graphDensity,
+      reduceMotion: reduceMotion ?? this.reduceMotion,
       keybindings: keybindings ?? this.keybindings,
       gitIdentities: gitIdentities ?? this.gitIdentities,
       authRepoBindings: authRepoBindings ?? this.authRepoBindings,
@@ -116,6 +129,8 @@ final class AppSettingsState extends Equatable {
     autoRefresh,
     confirmPushPull,
     fileListsAsTree,
+    graphDensity,
+    reduceMotion,
     keybindings,
     gitIdentities,
     authRepoBindings,

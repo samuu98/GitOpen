@@ -36,7 +36,7 @@ class StashRow extends ConsumerWidget {
                 'stash@{${stash.index}} — ${stash.message}',
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: AppPalette.of(context).fg1,
+                  color: AppPalette.of(context).fg2,
                   fontSize: 12.5,
                 ),
               ),

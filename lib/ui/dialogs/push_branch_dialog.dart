@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// Picks a local branch and a remote for `git push <remote> <branch>`.
@@ -41,7 +42,9 @@ class PushBranchDialog {
                   initialValue: branch,
                   decoration: appInputDecoration(ctx, label: 'Branch'),
                   dropdownColor: palette.bg2,
-                  style: TextStyle(color: palette.fg0, fontSize: 13),
+                  style: AppTypography.of(
+                    ctx,
+                  ).body.copyWith(color: palette.fg0),
                   items: [
                     for (final b in branches)
                       DropdownMenuItem(value: b.name, child: Text(b.name)),
@@ -53,7 +56,9 @@ class PushBranchDialog {
                   initialValue: remote,
                   decoration: appInputDecoration(ctx, label: 'Remote'),
                   dropdownColor: palette.bg2,
-                  style: TextStyle(color: palette.fg0, fontSize: 13),
+                  style: AppTypography.of(
+                    ctx,
+                  ).body.copyWith(color: palette.fg0),
                   items: [
                     for (final r in remotes)
                       DropdownMenuItem(value: r.name, child: Text(r.name)),

@@ -7,6 +7,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/dialogs/remove_worktree_dialog.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:path/path.dart' as p;
 
@@ -47,7 +48,7 @@ class WorktreeRow extends ConsumerWidget {
                   ? Text(
                       '✓',
                       style: TextStyle(
-                        color: palette.accentCurrent,
+                        color: palette.onAdded,
                         fontSize: 11,
                       ),
                     )
@@ -61,7 +62,7 @@ class WorktreeRow extends ConsumerWidget {
                 child: Text(
                   p.basename(worktree.path),
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: palette.fg1, fontSize: 12.5),
+                  style: TextStyle(color: palette.fg2, fontSize: 12.5),
                 ),
               ),
             ),
@@ -77,11 +78,9 @@ class WorktreeRow extends ConsumerWidget {
                 label,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.right,
-                style: TextStyle(
-                  color: palette.fg3,
-                  fontSize: 11,
-                  fontFamily: 'monospace',
-                ),
+                style: AppTypography.of(
+                  context,
+                ).meta.copyWith(color: palette.fg2),
               ),
             ),
           ],

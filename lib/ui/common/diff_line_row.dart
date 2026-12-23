@@ -6,6 +6,7 @@ import 'package:gitopen/domain/diff/diff_line.dart';
 import 'package:gitopen/ui/bottom_panel/diff_syntax.dart';
 import 'package:gitopen/ui/common/diff_horizontal_scroll.dart';
 import 'package:gitopen/ui/common/diff_prefs.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// One rendered unified-diff line: old/new line-number gutters, the +/-/space
@@ -38,10 +39,10 @@ class DiffLineRow extends StatelessWidget {
     final String prefix;
     switch (line.kind) {
       case DiffLineKind.addition:
-        bg = palette.accentCurrent.withValues(alpha: 0.10);
+        bg = palette.addedBg;
         prefix = '+';
       case DiffLineKind.deletion:
-        bg = palette.accentErr.withValues(alpha: 0.12);
+        bg = palette.removedBg;
         prefix = '-';
       case DiffLineKind.context:
         bg = Colors.transparent;
@@ -65,11 +66,9 @@ class DiffLineRow extends StatelessWidget {
                   child: Text(
                     line.oldLine?.toString() ?? '',
                     textAlign: TextAlign.right,
-                    style: TextStyle(
-                      color: palette.fg3,
-                      fontSize: 11,
-                      fontFamily: 'monospace',
-                    ),
+                    style: AppTypography.of(
+                      context,
+                    ).monoSmall.copyWith(color: palette.fg2),
                   ),
                 ),
                 const SizedBox(width: 6),
@@ -78,11 +77,9 @@ class DiffLineRow extends StatelessWidget {
                   child: Text(
                     line.newLine?.toString() ?? '',
                     textAlign: TextAlign.right,
-                    style: TextStyle(
-                      color: palette.fg3,
-                      fontSize: 11,
-                      fontFamily: 'monospace',
-                    ),
+                    style: AppTypography.of(
+                      context,
+                    ).monoSmall.copyWith(color: palette.fg2),
                   ),
                 ),
                 const SizedBox(width: 6),
@@ -90,11 +87,9 @@ class DiffLineRow extends StatelessWidget {
                   width: prefixWidth,
                   child: Text(
                     prefix,
-                    style: TextStyle(
-                      color: palette.fg3,
-                      fontSize: 12,
-                      fontFamily: 'monospace',
-                    ),
+                    style: AppTypography.of(
+                      context,
+                    ).mono.copyWith(color: palette.fg2),
                   ),
                 ),
               ],
@@ -102,10 +97,7 @@ class DiffLineRow extends StatelessWidget {
           ),
           Text.rich(
             TextSpan(children: _contentSpans(palette)),
-            style: const TextStyle(
-              fontSize: 12,
-              fontFamily: 'monospace',
-            ),
+            style: AppTypography.of(context).mono,
             softWrap: false,
           ),
         ],
@@ -120,6 +112,7 @@ class DiffLineRow extends StatelessWidget {
         line.content,
         language,
         baseColor: palette.fg0,
+        colors: palette.syntax,
       );
     }
     final (start, end) = range;
@@ -279,8 +272,8 @@ class _SplitCell extends StatelessWidget {
       return ColoredBox(color: palette.bg2.withValues(alpha: 0.4));
     }
     final bg = switch (l.kind) {
-      DiffLineKind.addition => palette.accentCurrent.withValues(alpha: 0.10),
-      DiffLineKind.deletion => palette.accentErr.withValues(alpha: 0.12),
+      DiffLineKind.addition => palette.addedBg,
+      DiffLineKind.deletion => palette.removedBg,
       DiffLineKind.context => Colors.transparent,
     };
     return Container(
@@ -296,11 +289,9 @@ class _SplitCell extends StatelessWidget {
               child: Text(
                 (old ? l.oldLine : l.newLine)?.toString() ?? '',
                 textAlign: TextAlign.right,
-                style: TextStyle(
-                  color: palette.fg3,
-                  fontSize: 11,
-                  fontFamily: 'monospace',
-                ),
+                style: AppTypography.of(
+                  context,
+                ).monoSmall.copyWith(color: palette.fg2),
               ),
             ),
           ),
@@ -311,9 +302,10 @@ class _SplitCell extends StatelessWidget {
                 l.content,
                 language,
                 baseColor: palette.fg0,
+                colors: palette.syntax,
               ),
             ),
-            style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+            style: AppTypography.of(context).mono,
             softWrap: false,
           ),
         ],

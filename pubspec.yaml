@@ -46,6 +46,16 @@ flutter:
   uses-material-design: true
   assets:
     - assets/icon/
+    - assets/fonts/Overpass-OFL.txt
+    - assets/fonts/OverpassMono-OFL.txt
+  fonts:
+    # Variable fonts (weights 100 to 900 in one file).
+    - family: Overpass
+      fonts:
+        - asset: assets/fonts/Overpass.ttf
+    - family: Overpass Mono
+      fonts:
+        - asset: assets/fonts/OverpassMono.ttf
 
 msix_config:
   display_name: GitOpen

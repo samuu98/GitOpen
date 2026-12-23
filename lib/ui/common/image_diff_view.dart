@@ -126,7 +126,7 @@ class _ImageSide extends ConsumerWidget {
       return Text(
         'Not present',
         style: TextStyle(
-          color: palette.fg3,
+          color: palette.fg2,
           fontSize: 12,
           fontStyle: FontStyle.italic,
         ),

@@ -32,12 +32,12 @@ class StateBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = AppPalette.of(context);
-    final (label, color) = _info(state, p);
+    final (label, color, ground) = _info(state, p);
     if (label.isEmpty) return const SizedBox.shrink();
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.18),
+        color: ground,
         borderRadius: BorderRadius.circular(3),
         border: Border.all(color: color.withValues(alpha: 0.5)),
       ),
@@ -52,24 +52,24 @@ class StateBadge extends StatelessWidget {
     );
   }
 
-  (String, Color) _info(WorkingFileState s, AppPalette p) {
+  (String, Color, Color) _info(WorkingFileState s, AppPalette p) {
     switch (s) {
       case WorkingFileState.added:
-        return ('A', p.accentCurrent);
+        return ('A', p.onAdded, p.addedBg);
       case WorkingFileState.modified:
-        return ('M', p.accentTag);
+        return ('M', p.accentWarn, p.warnBg);
       case WorkingFileState.deleted:
-        return ('D', p.accentErr);
+        return ('D', p.accentErr, p.removedBg);
       case WorkingFileState.renamed:
-        return ('R', p.accentRemote);
+        return ('R', p.accentRemote, p.bgAccent);
       case WorkingFileState.untracked:
-        return ('?', p.fg2);
+        return ('?', p.fg2, p.bg3);
       case WorkingFileState.conflicted:
-        return ('U', p.accentWarn);
+        return ('U', p.accentErr, p.removedBg);
       case WorkingFileState.ignored:
-        return ('I', p.fg3);
+        return ('I', p.fg2, p.bg3);
       case WorkingFileState.unmodified:
-        return ('', Colors.transparent);
+        return ('', p.fg2, p.bg3);
     }
   }
 }

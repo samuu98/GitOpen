@@ -8,6 +8,7 @@ import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/lfs/lfs_actions_controller.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// Git LFS daily-driver view: install state, tracked patterns, stored
@@ -114,7 +115,7 @@ class _LfsReady extends ConsumerWidget {
               Text(
                 'Git LFS ${status.version ?? ''}',
                 style: TextStyle(
-                  color: palette.fg1,
+                  color: palette.fg2,
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
                 ),
@@ -304,11 +305,9 @@ class _PatternRow extends ConsumerWidget {
               child: Text(
                 pattern.pattern,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: palette.fg1,
-                  fontSize: 12,
-                  fontFamily: 'monospace',
-                ),
+                style: AppTypography.of(
+                  context,
+                ).mono.copyWith(color: palette.fg2),
               ),
             ),
           ),
@@ -393,14 +392,14 @@ class _FileRow extends StatelessWidget {
               child: Text(
                 file.path,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: palette.fg1, fontSize: 12),
+                style: TextStyle(color: palette.fg2, fontSize: 12),
               ),
             ),
           ),
           const SizedBox(width: 8),
           Text(
             file.sizeLabel,
-            style: TextStyle(color: palette.fg3, fontSize: 11.5),
+            style: TextStyle(color: palette.fg2, fontSize: 11.5),
           ),
         ],
       ),

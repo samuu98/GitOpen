@@ -10,6 +10,7 @@ import 'package:gitopen/application/commit_search_provider.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
+import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
@@ -77,6 +78,8 @@ class GraphData {
     this.refsBySha,
     this.maxLane, {
     required this.hasMore,
+    this.headSha,
+    this.isDetached = false,
   });
   final List<CommitNode> nodes;
   final Map<String, List<RefDecoration>> refsBySha;
@@ -84,6 +87,13 @@ class GraphData {
 
   /// Whether the last page came back full — i.e. older commits likely remain.
   final bool hasMore;
+
+  /// The tip of the current branch.
+  final CommitSha? headSha;
+
+  /// Whether no branch is checked out: the repository status then knows the
+  /// commit, and may come later than the graph.
+  final bool isDetached;
 }
 
 final commitGraphDataProvider =
@@ -153,7 +163,21 @@ final commitGraphDataProvider =
   // Run the layout in a background isolate so a big graph cannot pin the
   // UI thread.  The overhead of [compute] (~tens of ms to spawn) is
   // dwarfed by the layout cost on any non-trivial history.
-  final nodes = await compute(_layoutInIsolate, commits);
+  //
+  // A search leaves out the commits in between, so its lines would lead
+  // nowhere and take a lane each: every hit is a stop on one lane instead.
+  final nodes = search.isEmpty
+      ? await compute(_layoutInIsolate, commits)
+      : [
+          for (final commit in commits)
+            CommitNode(
+              commit: commit,
+              lane: 0,
+              color: 0,
+              topSegments: const [],
+              bottomSegments: const [],
+            ),
+        ];
   logger.i('graph: layout done (${nodes.length} nodes)');
 
   // Bucket all branches by tip sha, splitting locals from remotes.
@@ -271,5 +295,13 @@ final commitGraphDataProvider =
   // A full window back from git means there are (probably) older commits to
   // page in as the user keeps scrolling.
   final hasMore = commits.length >= takeCommits;
-  return GraphData(nodes, refsBySha, maxLane, hasMore: hasMore);
+  final current = branches.where((b) => b.isCurrent).firstOrNull;
+  return GraphData(
+    nodes,
+    refsBySha,
+    maxLane,
+    hasMore: hasMore,
+    headSha: current?.tipSha,
+    isDetached: current == null && branches.isNotEmpty,
+  );
 });

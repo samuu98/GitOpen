@@ -20,6 +20,7 @@ import 'package:gitopen/ui/commit_graph/bisect_banner.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_search_field.dart';
 import 'package:gitopen/ui/commit_graph/commit_row.dart';
+import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
@@ -46,10 +47,18 @@ class CommitGraphPanel extends ConsumerStatefulWidget {
 class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
   final ScrollController _controller = ScrollController();
 
+  /// Read by the relative times only: a tick redraws them and not the rows.
+  final ValueNotifier<DateTime> _now = ValueNotifier(DateTime.now());
+  late final Timer _minutes;
+
   @override
   void initState() {
     super.initState();
     _controller.addListener(_maybeLoadMore);
+    _minutes = Timer.periodic(
+      const Duration(minutes: 1),
+      (_) => _now.value = DateTime.now(),
+    );
   }
 
   /// Grows the loaded window by a page when the user scrolls near the bottom,
@@ -68,6 +77,8 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
 
   @override
   void dispose() {
+    _minutes.cancel();
+    _now.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -75,17 +86,26 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
   void _scrollToSha(CommitSha sha, List<CommitNode> nodes) {
     final index = nodes.indexWhere((n) => n.commit.sha == sha);
     if (index < 0 || !_controller.hasClients) return;
-    final target = index * 26.0;
+    final rowHeight = AppSpacing.of(context).graph.rowHeight;
+    final motion = AppMotion.of(context);
+    final target = index * rowHeight;
     final position = _controller.position;
     final viewport = position.viewportDimension;
     final maxScroll = position.maxScrollExtent;
     // Center the row in the viewport if possible.
-    final centered = (target - viewport / 2 + 13).clamp(0.0, maxScroll);
+    final centered = (target - viewport / 2 + rowHeight / 2).clamp(
+      0.0,
+      maxScroll,
+    );
+    if (motion.normal == Duration.zero) {
+      _controller.jumpTo(centered);
+      return;
+    }
     unawaited(
       _controller.animateTo(
         centered,
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
+        duration: motion.normal,
+        curve: motion.curve,
       ),
     );
   }
@@ -151,22 +171,19 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Expanded(
-                      child: ListView.builder(
+                      child: GraphMap(
                         controller: _controller,
-                        itemExtent: AppSpacing.of(context).graphRowHeight,
-                        itemCount: data.nodes.length + (data.hasMore ? 1 : 0),
-                        itemBuilder: (context, i) {
-                          if (i >= data.nodes.length) {
-                            return const Center(
-                              child: SizedBox(
-                                height: 14,
-                                width: 14,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 1.5,
-                                ),
-                              ),
-                            );
-                          }
+                        nodes: data.nodes,
+                        maxLane: data.maxLane,
+                        headSha: data.isDetached
+                            ? ref.watch(
+                                repoStatusProvider(
+                                  repo,
+                                ).select((s) => s.value?.headSha),
+                              )
+                            : data.headSha,
+                        hasMore: data.hasMore,
+                        rowBuilder: (context, i, layout) {
                           final node = data.nodes[i];
                           final refs =
                               data.refsBySha[node.commit.sha.value] ?? const [];
@@ -174,7 +191,8 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
                           final sha = node.commit.sha;
                           return CommitRow(
                             node: node,
-                            maxLane: data.maxLane,
+                            layout: layout,
+                            now: _now,
                             refs: refs,
                             bisectMarkers: bisect == null
                                 ? const []
@@ -686,11 +704,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
             autofocus: true,
             minLines: 4,
             maxLines: 10,
-            style: TextStyle(
-              color: palette.fg0,
-              fontSize: 13,
-              fontFamily: 'monospace',
-            ),
+            style: AppTypography.of(context).body.copyWith(color: palette.fg0),
             decoration: appInputDecoration(ctx, label: label),
           ),
           actions: [

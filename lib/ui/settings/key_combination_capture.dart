@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 class KeyCombinationCapture extends StatefulWidget {
@@ -86,11 +87,7 @@ class _State extends State<KeyCombinationCapture> {
             children: [
               Text(
                 _describe(_captured),
-                style: TextStyle(
-                  color: p.fg0,
-                  fontSize: 16,
-                  fontFamily: 'monospace',
-                ),
+                style: AppTypography.of(context).title.copyWith(color: p.fg0),
               ),
               if (_error != null) ...[
                 const SizedBox(height: 8),

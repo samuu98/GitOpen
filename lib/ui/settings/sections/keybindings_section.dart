@@ -4,6 +4,7 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/settings/key_combination_capture.dart';
 import 'package:gitopen/ui/settings/settings_widgets.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 class KeybindingsSection extends ConsumerWidget {
@@ -70,8 +71,10 @@ class _KeybindingRow extends ConsumerWidget {
     final keysLabel = keySet == null
         ? '(unbound)'
         : keySet!.keys
-            .map((k) => k.keyLabel.isNotEmpty ? k.keyLabel : k.debugName ?? '?')
-            .join(' + ');
+              .map(
+                (k) => k.keyLabel.isNotEmpty ? k.keyLabel : k.debugName ?? '?',
+              )
+              .join(' + ');
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 10),
       decoration: isLast
@@ -83,13 +86,14 @@ class _KeybindingRow extends ConsumerWidget {
         children: [
           SizedBox(
             width: 220,
-            child: Text(label,
-                style: TextStyle(color: palette.fg0, fontSize: 12.5)),
+            child: Text(
+              label,
+              style: TextStyle(color: palette.fg0, fontSize: 12.5),
+            ),
           ),
           Expanded(
             child: Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               decoration: BoxDecoration(
                 color: palette.bg1,
                 border: Border.all(color: palette.border),
@@ -97,10 +101,8 @@ class _KeybindingRow extends ConsumerWidget {
               ),
               child: Text(
                 keysLabel,
-                style: TextStyle(
-                  color: keySet == null ? palette.fg3 : palette.fg0,
-                  fontFamily: 'monospace',
-                  fontSize: 12,
+                style: AppTypography.of(context).body.copyWith(
+                  color: keySet == null ? palette.fg2 : palette.fg0,
                 ),
               ),
             ),

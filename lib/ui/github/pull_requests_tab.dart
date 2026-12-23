@@ -221,7 +221,7 @@ class _NoPullRequestSelected extends StatelessWidget {
       child: Text(
         'Select a pull request',
         style: TextStyle(
-          color: palette.fg3,
+          color: palette.fg2,
           fontSize: 12.5,
           fontStyle: FontStyle.italic,
         ),
@@ -261,11 +261,9 @@ class _PullRequestRow extends ConsumerWidget {
           children: [
             Text(
               '#${pr.number}',
-              style: TextStyle(
-                color: palette.accentRemote,
-                fontFamily: 'monospace',
-                fontSize: 12,
-              ),
+              style: AppTypography.of(
+                context,
+              ).body.copyWith(color: palette.accentRemote),
             ),
             const SizedBox(width: 10),
             if (pr.isDraft) ...[
@@ -302,7 +300,7 @@ class _PullRequestRow extends ConsumerWidget {
                   Text(
                     pr.author,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: palette.fg3, fontSize: 11),
+                    style: TextStyle(color: palette.fg2, fontSize: 11),
                   ),
                 ],
               ),
@@ -357,7 +355,7 @@ class _CheckChip extends ConsumerWidget {
       CheckState.success => (Icons.check_circle_outline, palette.accentCurrent),
       CheckState.failure => (Icons.cancel_outlined, palette.accentErr),
       CheckState.pending => (Icons.schedule, palette.accentWarn),
-      CheckState.none => (Icons.remove, palette.fg3),
+      CheckState.none => (Icons.remove, palette.fg2),
     };
     return Row(
       mainAxisSize: MainAxisSize.min,

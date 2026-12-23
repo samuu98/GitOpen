@@ -54,6 +54,12 @@ class AppSettingsNotifier extends StateNotifier<AppSettingsState> {
       autoRefresh: (all['auto_refresh'] as bool?) ?? true,
       confirmPushPull: (all['confirm_push_pull'] as bool?) ?? true,
       fileListsAsTree: (all['file_lists_as_tree'] as bool?) ?? false,
+      graphDensity: _enumFromString(
+        all['graph_density'],
+        GraphDensity.values,
+        GraphDensity.comfortable,
+      ),
+      reduceMotion: (all['reduce_motion'] as bool?) ?? false,
       keybindings: _decodeBindings(all['keybindings']) ?? state.keybindings,
       gitIdentities: _decodeIdentities(all['git_identities']),
       authRepoBindings: _decodeStringMap(all['auth_repo_bindings']),
@@ -109,6 +115,19 @@ class AppSettingsNotifier extends StateNotifier<AppSettingsState> {
   Future<void> setTheme(AppTheme v) async {
     state = state.copyWith(theme: v);
     await _repo.put('theme', v.name);
+  }
+
+  Future<void> setGraphDensity(GraphDensity v) async {
+    state = state.copyWith(graphDensity: v);
+    await _repo.put('graph_density', v.name);
+  }
+
+  // Positional bool retained so the method can be used as a void Function(bool)
+  // tear-off for a Switch's onChanged callback in the settings UI.
+  // ignore: avoid_positional_boolean_parameters
+  Future<void> setReduceMotion(bool v) async {
+    state = state.copyWith(reduceMotion: v);
+    await _repo.put('reduce_motion', v);
   }
 
   Future<void> setExternalEditorPath(String? v) async {
