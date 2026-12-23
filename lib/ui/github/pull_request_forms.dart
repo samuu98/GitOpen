@@ -40,11 +40,12 @@ Future<PullRequestEditFormResult?> showEditPullRequestDialog(
 }
 
 Future<PullRequestMergeFormResult?> showMergePullRequestDialog(
-  BuildContext context,
-) {
+  BuildContext context, {
+  required String headSha,
+}) {
   return showDialog<PullRequestMergeFormResult>(
     context: context,
-    builder: (_) => const _MergePullRequestDialog(),
+    builder: (_) => _MergePullRequestDialog(headSha: headSha),
   );
 }
 
@@ -240,7 +241,9 @@ class _EditPullRequestDialogState extends State<_EditPullRequestDialog> {
 }
 
 class _MergePullRequestDialog extends StatefulWidget {
-  const _MergePullRequestDialog();
+  const _MergePullRequestDialog({required this.headSha});
+
+  final String headSha;
 
   @override
   State<_MergePullRequestDialog> createState() =>
@@ -312,6 +315,7 @@ class _MergePullRequestDialogState extends State<_MergePullRequestDialog> {
           onPressed: () => Navigator.of(context).pop(
             PullRequestMergeFormResult(
               MergePullRequestRequest(
+                sha: widget.headSha,
                 method: _method,
                 commitTitle: _title.text.trim(),
                 commitMessage: _message.text.trim(),

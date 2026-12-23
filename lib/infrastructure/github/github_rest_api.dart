@@ -331,11 +331,20 @@ mutation MarkReady($id: ID!) {
     MergePullRequestRequest request, {
     required String token,
   }) async {
-    await _put(
-      '${_pullPath(slug, number)}/merge',
-      token,
-      body: request.toJson(),
-    );
+    try {
+      await _put(
+        '${_pullPath(slug, number)}/merge',
+        token,
+        body: request.toJson(),
+      );
+    } on GitHubApiException catch (e) {
+      if (e.kind != GitHubApiErrorKind.conflict) rethrow;
+      throw const GitHubApiException(
+        GitHubApiErrorKind.conflict,
+        'The pull request changed after you opened it, so it was not merged. '
+        'Review the new commits, then merge again.',
+      );
+    }
   }
 
   @override

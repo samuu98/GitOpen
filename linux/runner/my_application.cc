@@ -1,6 +1,10 @@
 #include "my_application.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <flutter_linux/flutter_linux.h>
+#include <sys/file.h>
+#include <unistd.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
@@ -19,6 +23,48 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
 }
 
+// The folder path_provider resolves for the app state: the one named after the
+// application ID, or the older one named after the executable if only that
+// exists. Creating the first next to the second would hide the existing state.
+static gchar* get_state_dir() {
+  g_autofree gchar* dir =
+      g_build_filename(g_get_user_data_dir(), APPLICATION_ID, nullptr);
+  g_autofree gchar* legacy_dir =
+      g_build_filename(g_get_user_data_dir(), "gitopen", nullptr);
+  gboolean use_legacy = !g_file_test(dir, G_FILE_TEST_IS_DIR) &&
+                        g_file_test(legacy_dir, G_FILE_TEST_IS_DIR);
+  return g_strdup(use_legacy ? legacy_dir : dir);
+}
+
+// GApplication is unique per session bus only: with no bus, or with two buses
+// on one profile, a second process would open the same state. This lock is per
+// profile. The descriptor stays open on purpose: the kernel drops the lock when
+// the process ends, and O_CLOEXEC keeps it out of the git child processes.
+static gboolean lock_profile() {
+  static gboolean locked = FALSE;
+  if (locked) {
+    return TRUE;
+  }
+  g_autofree gchar* dir = get_state_dir();
+  g_autofree gchar* path = g_build_filename(dir, "instance.lock", nullptr);
+  if (g_mkdir_with_parents(dir, 0700) != 0) {
+    g_warning("Cannot create %s: %s", dir, g_strerror(errno));
+    return FALSE;
+  }
+  int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  if (fd < 0) {
+    g_warning("Cannot open %s: %s", path, g_strerror(errno));
+    return FALSE;
+  }
+  if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+    g_warning("Cannot lock %s: %s", path, g_strerror(errno));
+    close(fd);
+    return FALSE;
+  }
+  locked = TRUE;
+  return TRUE;
+}
+
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
@@ -28,6 +74,17 @@ static void my_application_activate(GApplication* application) {
   GList* existing_windows = gtk_application_get_windows(GTK_APPLICATION(application));
   if (existing_windows != nullptr) {
     gtk_window_present(GTK_WINDOW(existing_windows->data));
+    return;
+  }
+
+  // No window is added on failure, so the application then quits by itself.
+  if (!lock_profile()) {
+    GtkWidget* dialog = gtk_message_dialog_new(
+        nullptr, GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE,
+        "GitOpen cannot start: its data folder is in use by another GitOpen, "
+        "or is not writable.");
+    gtk_dialog_run(GTK_DIALOG(dialog));
+    gtk_widget_destroy(dialog);
     return;
   }
 
