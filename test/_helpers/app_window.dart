@@ -19,6 +19,7 @@ import 'package:gitopen/infrastructure/updates/github_release_updater.dart';
 import 'package:gitopen/main.dart';
 import 'package:gitopen/ui/common/line_icon.dart';
 import 'package:gitopen/ui/common/skeleton.dart';
+import 'package:gitopen/ui/common/skeleton_handoff.dart';
 
 import 'in_memory_db.dart';
 import 'screenshot.dart';
@@ -109,7 +110,10 @@ class AppWindow {
   }
 
   static final Finder _loading = find.byWidgetPredicate(
-    (w) => w is ProgressIndicator && w.value == null || w is SkeletonList,
+    (w) =>
+        w is ProgressIndicator && w.value == null ||
+        w is SkeletonList ||
+        w is SkeletonHandoff && w.child == null,
   );
 
   Future<void> tap(Finder finder, {int buttons = kPrimaryButton}) async {

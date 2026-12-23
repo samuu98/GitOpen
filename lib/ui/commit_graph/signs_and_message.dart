@@ -1,32 +1,39 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 /// The signs of a commit, then its message, on one line. When they do not fit,
-/// the longest signs shorten first, down to [minSignWidth]; the message gives
-/// way only after that.
+/// the longest signs shorten first, down to their [minWidths]; the message
+/// gives way only after that.
 class SignsAndMessage extends MultiChildRenderObjectWidget {
   SignsAndMessage({
     required List<Widget> signs,
     required Widget message,
+    required this.minWidths,
     required this.gap,
     super.key,
-  }) : super(children: [...signs, message]);
+  }) : assert(minWidths.length == signs.length, 'one for each sign'),
+       super(children: [...signs, message]);
 
+  /// Leaves a few letters of a name readable, at normal text size.
   static const double minSignWidth = 56;
 
+  final List<double> minWidths;
   final double gap;
 
   @override
   RenderSignsAndMessage createRenderObject(BuildContext context) =>
-      RenderSignsAndMessage(gap);
+      RenderSignsAndMessage(gap, minWidths);
 
   @override
   void updateRenderObject(
     BuildContext context,
     RenderSignsAndMessage renderObject,
-  ) => renderObject.gap = gap;
+  ) => renderObject
+    ..gap = gap
+    ..minWidths = minWidths;
 }
 
 class _ParentData extends ContainerBoxParentData<RenderBox> {}
@@ -35,9 +42,10 @@ class RenderSignsAndMessage extends RenderBox
     with
         ContainerRenderObjectMixin<RenderBox, _ParentData>,
         RenderBoxContainerDefaultsMixin<RenderBox, _ParentData> {
-  RenderSignsAndMessage(this._gap);
+  RenderSignsAndMessage(this._gap, this._minWidths);
 
   double _gap;
+  List<double> _minWidths;
 
   /// Signs at their minimum can still be wider than a very narrow row.
   bool _overflows = false;
@@ -47,6 +55,13 @@ class RenderSignsAndMessage extends RenderBox
   set gap(double value) {
     if (value == _gap) return;
     _gap = value;
+    markNeedsLayout();
+  }
+
+  List<double> get minWidths => _minWidths;
+  set minWidths(List<double> value) {
+    if (listEquals(value, _minWidths)) return;
+    _minWidths = value;
     markNeedsLayout();
   }
 
@@ -101,21 +116,31 @@ class RenderSignsAndMessage extends RenderBox
   }
 
   /// Caps the widest signs so that all of them fit in [room], where that is
-  /// possible without going under the minimum.
-  static List<double> _shorten(List<double> widths, double room) {
-    var cap = widths.reduce(math.max);
-    var left = room;
-    final ascending = [...widths]..sort();
-    for (final (i, width) in ascending.indexed) {
-      final share = left / (ascending.length - i);
-      if (width > share) {
-        cap = share;
+  /// possible without going under their minimum.
+  List<double> _shorten(List<double> widths, double room) {
+    final least = [
+      for (final (i, width) in widths.indexed) math.min(width, _minWidths[i]),
+    ];
+    List<double> at(double cap) => [
+      for (final (i, width) in widths.indexed)
+        math.max(least[i], math.min(width, cap)),
+    ];
+    double total(double cap) => at(cap).reduce((sum, width) => sum + width);
+
+    // A higher cap widens the signs one by one: up to the last step that fits,
+    // then what is left goes to those that still grow.
+    var cap = 0.0;
+    for (final step in [...least, ...widths]..sort()) {
+      if (total(step) > room) {
+        final growing = widths.indexed
+            .where((sign) => least[sign.$1] <= cap && sign.$2 > cap)
+            .length;
+        if (growing > 0) cap += math.max(0, room - total(cap)) / growing;
         break;
       }
-      left -= width;
+      cap = step;
     }
-    cap = math.max(cap, SignsAndMessage.minSignWidth);
-    return [for (final width in widths) math.min(width, cap)];
+    return at(cap);
   }
 
   void _place(RenderBox child, double x) {

@@ -16,21 +16,18 @@ class GraphLinesPainter extends CustomPainter {
     required this.scroll,
     required this.metrics,
     required this.layout,
-    required this.topInset,
     required this.lineColors,
     required this.stopFill,
     required this.headSha,
     required this.hasMore,
-  }) : super(repaint: Listenable.merge([scroll, positions]));
+    required Listenable gaps,
+  }) : super(repaint: Listenable.merge([scroll, positions, gaps]));
 
   final List<CommitNode> nodes;
   final GraphPositions positions;
   final ScrollController scroll;
   final GraphMetrics metrics;
   final GraphLayout layout;
-
-  /// Space the list leaves above its first row.
-  final double topInset;
   final List<Color> lineColors;
   final Color stopFill;
   final CommitSha? headSha;
@@ -44,11 +41,11 @@ class GraphLinesPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (nodes.isEmpty) return;
     final offset = scroll.hasClients ? scroll.offset : 0.0;
-    final height = metrics.rowHeight;
-    final first = math.max(0, ((offset - topInset) / height).floor() - 1);
+    final rows = positions.rows;
+    final first = math.max(0, rows.rowsAbove(offset).floor() - 1);
     final last = math.min(
       nodes.length - 1,
-      ((offset - topInset + size.height) / height).ceil(),
+      rows.rowsAbove(offset + size.height).ceil(),
     );
     final hidden = layout.hiddenFromLane;
     final area = Rect.fromLTWH(0, 0, layout.graphWidth, size.height);
@@ -59,7 +56,7 @@ class GraphLinesPainter extends CustomPainter {
     if (hidden != null) canvas.saveLayer(area, Paint());
     canvas
       ..save()
-      ..translate(0, topInset - offset);
+      ..translate(0, rows.inset - offset);
     _paintLines(canvas, first, last);
     for (var row = first; row <= last; row++) {
       if (hidden == null || nodes[row].lane < hidden) _paintStop(canvas, row);
@@ -69,7 +66,7 @@ class GraphLinesPainter extends CustomPainter {
       _fadeLastLane(canvas, hidden, size.height);
       canvas
         ..restore()
-        ..translate(0, topInset - offset);
+        ..translate(0, rows.inset - offset);
       for (var row = first; row <= last; row++) {
         if (nodes[row].lane >= hidden) _paintHiddenStop(canvas, row, hidden);
       }
@@ -220,7 +217,6 @@ class GraphLinesPainter extends CustomPainter {
       old.scroll != scroll ||
       old.metrics != metrics ||
       old.layout != layout ||
-      old.topInset != topInset ||
       old.lineColors != lineColors ||
       old.stopFill != stopFill ||
       old.headSha != headSha ||

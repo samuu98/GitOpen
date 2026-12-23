@@ -12,6 +12,8 @@ import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/common/file_list_mode_toggle.dart';
+import 'package:gitopen/ui/common/skeleton.dart';
+import 'package:gitopen/ui/common/skeleton_handoff.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -92,56 +94,55 @@ class _FileTreeViewWidgetState extends ConsumerState<FileTreeViewWidget> {
 
   @override
   Widget build(BuildContext context) {
-    final spacing = AppSpacing.of(context);
     final asTree = ref.watch(
       appSettingsProvider.select((s) => s.fileListsAsTree),
     );
     final async = ref.watch(
       _fileTreeProvider((repo: widget.repo, sha: widget.sha)),
     );
-    return async.when(
-      loading: () => const AppLoadingState.detail(),
-      error: (e, _) => AppErrorState(
-        message: 'Failed to load file tree',
-        detail: '$e',
-        onRetry: () => ref.invalidate(
-          _fileTreeProvider((repo: widget.repo, sha: widget.sha)),
-        ),
+    return SkeletonHandoff(
+      skeleton: const SkeletonList(
+        rowHeight: 10,
+        gap: 14,
+        padding: EdgeInsets.fromLTRB(8, 40, 8, 0),
       ),
-      data: (entries) {
-        if (entries.isEmpty) {
-          return const AppEmptyState(
-            icon: Icons.folder_outlined,
-            title: 'No files in this commit',
-          );
-        }
-        _follow(entries, asTree: asTree);
-        return CustomScrollView(
-          slivers: [
-            SliverPadding(
-              padding: spacing.panel,
-              sliver: SliverMainAxisGroup(
-                slivers: [
-                  const SliverToBoxAdapter(
-                    child: Padding(
-                      padding: EdgeInsets.only(bottom: 4),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [FileListModeToggle()],
-                      ),
-                    ),
+      child: async.when(
+        loading: () => null,
+        error: (e, _) => AppErrorState(
+          message: 'Failed to load file tree',
+          detail: '$e',
+          onRetry: () => ref.invalidate(
+            _fileTreeProvider((repo: widget.repo, sha: widget.sha)),
+          ),
+        ),
+        data: (entries) {
+          if (entries.isEmpty) {
+            return const AppEmptyState(
+              icon: Icons.folder_outlined,
+              title: 'No files in this commit',
+            );
+          }
+          _follow(entries, asTree: asTree);
+          return CustomScrollView(
+            slivers: [
+              const SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.only(bottom: 4),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [FileListModeToggle()],
                   ),
-                  SliverPrototypeExtentList.builder(
-                    prototypeItem: _row(_rows.first),
-                    itemCount: _rows.length,
-                    itemBuilder: (context, i) => _row(_rows[i]),
-                  ),
-                ],
+                ),
               ),
-            ),
-          ],
-        );
-      },
+              SliverPrototypeExtentList.builder(
+                prototypeItem: _row(_rows.first),
+                itemCount: _rows.length,
+                itemBuilder: (context, i) => _row(_rows[i]),
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 
@@ -319,7 +320,7 @@ class _FileRowState extends State<_FileRow> {
       child: GestureDetector(
         onSecondaryTapDown: (d) => _showMenu(d.globalPosition),
         child: Material(
-          color: _hover ? palette.bg2 : Colors.transparent,
+          color: _hover ? palette.bg3 : Colors.transparent,
           child: row,
         ),
       ),

@@ -269,6 +269,58 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final tick in [true, false]) {
+    testWidgets('at 800 px with large text the current branch keeps its name'
+        '${tick ? ' beside its tick' : ''}', (tester) async {
+      // What the rail leaves of the window.
+      tester.view.physicalSize = const Size(740, 500);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        _app(
+          [
+            _node(
+              'a',
+              lane: 3,
+              summary: 'Keep the reading position when the list reloads again',
+            ),
+          ],
+          maxLane: 5,
+          textScale: 1.3,
+          refs: [
+            const RefDecoration(
+              name: 'main',
+              syncedRemotes: ['origin/main'],
+              isRemote: false,
+              isTag: false,
+              isCurrent: true,
+            ),
+            if (tick)
+              const RefDecoration(
+                name: 'fix/drift',
+                isRemote: false,
+                isTag: false,
+                isCurrent: false,
+              ),
+          ],
+        ),
+      );
+      expect(find.byIcon(Icons.check), tick ? findsOneWidget : findsNothing);
+      final server = tester.renderObject<RenderBox>(find.text('origin/main'));
+      expect(
+        server.size.width,
+        lessThan(server.getMaxIntrinsicWidth(double.infinity)),
+        reason: 'there is not room for all',
+      );
+      final name = tester.renderObject<RenderBox>(find.text('main'));
+      expect(
+        name.size.width,
+        greaterThanOrEqualTo(name.getMaxIntrinsicWidth(double.infinity)),
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('more than two signs collapse into a list', (tester) async {
     RefDecoration? opened;
     const branch = RefDecoration(

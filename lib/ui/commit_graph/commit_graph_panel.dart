@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/commit_graph/commit_node.dart';
 import 'package:gitopen/application/commit_graph/graph_pages.dart';
 import 'package:gitopen/application/commit_search_provider.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
@@ -16,14 +17,17 @@ import 'package:gitopen/application/scroll_request_provider.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/bottom_panel/opened_commit.dart';
 import 'package:gitopen/ui/checkout/safe_checkout.dart';
 import 'package:gitopen/ui/commit_graph/bisect_banner.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/commit_graph/commit_row.dart';
 import 'package:gitopen/ui/commit_graph/graph_map.dart';
+import 'package:gitopen/ui/commit_graph/graph_skeleton.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
+import 'package:gitopen/ui/common/skeleton_handoff.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/branch_create_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
@@ -46,6 +50,30 @@ class CommitGraphPanel extends ConsumerStatefulWidget {
 
 class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
   final ScrollController _controller = ScrollController();
+  final GlobalKey<GraphMapState> _map = GlobalKey();
+
+  /// The rows are one stop of the Tab key: the list has the focus, and shows
+  /// it on the current row.
+  final FocusNode _rowsFocus = FocusNode(debugLabel: 'commits');
+  bool _focused = false;
+
+  /// The focus did not come from a click, so it shows.
+  bool _byKeys = true;
+
+  /// The current row while no commit is selected.
+  int _firstRow = 0;
+
+  /// What is open was opened with the pointer, and its row stays under it.
+  bool _keepRowStill = false;
+
+  /// A key is held down: the commits only pass by, and none is read.
+  bool _skimming = false;
+
+  /// The height of the opened commit while its edge is dragged.
+  double? _draggedHeight;
+
+  List<CommitNode> _nodes = const [];
+  final Map<CommitSha, int> _found = {};
 
   /// Read by the relative times only: a tick redraws them and not the rows.
   final ValueNotifier<DateTime> _now = ValueNotifier(DateTime.now());
@@ -58,6 +86,8 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
   void initState() {
     super.initState();
     _controller.addListener(_maybeLoadMore);
+    _rowsFocus.addListener(_onFocus);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _selectOpened());
     _minutes = Timer.periodic(
       const Duration(minutes: 1),
       (_) => _now.value = DateTime.now(),
@@ -65,18 +95,21 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
   }
 
   /// Grows the loaded window by a page when the user scrolls near the bottom,
-  /// unless a load is already in flight or there is nothing more to fetch.
-  void _maybeLoadMore() {
+  /// unless a load is already in flight or there is nothing more to fetch. Only
+  /// [scrolled] gives back rows not in use any more: a new layout may be the
+  /// rows of a reveal request, not scrolled to yet.
+  void _maybeLoadMore({bool scrolled = true}) {
     if (!_controller.hasClients) return;
     final graph = commitGraphDataProvider(widget.repo);
     final async = ref.read(graph);
     final data = async.value;
     if (data == null || async.isLoading) return;
     final pos = _controller.position;
-    final rows =
-        (pos.pixels + pos.viewportDimension + 800) /
-        AppSpacing.of(context).graph.rowHeight;
+    final map = _map.currentState;
+    if (map == null) return;
+    final rows = map.rows.rowsAbove(pos.pixels + pos.viewportDimension + 800);
     final wanted = math.max(1, (rows / graphPageSize).ceil()) * graphPageSize;
+    if (!scrolled && wanted <= data.nodes.length) return;
     ref.read(graphPagesProvider(widget.repo)).rowsInUse = wanted;
     if (!data.hasMore || wanted <= data.nodes.length) return;
     final limit = ref.read(graphLimitProvider(widget.repo).notifier);
@@ -92,6 +125,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     _minutes.cancel();
     _now.dispose();
     _controller.dispose();
+    _rowsFocus.dispose();
     super.dispose();
   }
 
@@ -105,9 +139,15 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     if (data == null) return;
     final index = data.nodes.indexWhere((n) => n.commit.sha == sha);
     if (index >= 0) {
-      if (!_controller.hasClients) return;
-      _scrollToRow(index, data);
+      final map = _map.currentState;
+      if (map == null || !_controller.hasClients) return;
       ref.read(scrollRequestProvider.notifier).state = null;
+      final opened = ref.read(openedCommitProvider(repo.id));
+      if (opened == null || opened == sha) {
+        map.show(index);
+      } else {
+        _open(sha, still: false);
+      }
       return;
     }
     final feedback = ref.read(actionFeedbackProvider);
@@ -116,8 +156,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       feedback.showActionSuccess('Search cleared to show ${sha.short()}');
       return;
     }
-    var failure =
-        'No visible branch or tag contains commit ${sha.short()}.';
+    var failure = 'No visible branch or tag contains commit ${sha.short()}.';
     if (data.hasMore) {
       _revealing = sha;
       try {
@@ -144,37 +183,189 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     feedback.showActionFailure(failure, label: 'Could not show the commit');
   }
 
-  void _scrollToRow(int index, GraphData data) {
-    final spacing = AppSpacing.of(context);
-    final rowHeight = spacing.graph.rowHeight;
-    final motion = AppMotion.of(context);
-    final target = index * rowHeight;
-    final position = _controller.position;
-    final viewport = position.viewportDimension;
-    // A list that has grown out of view measures itself again only when it
-    // scrolls, and until then would stop at its old end.
-    final rows = data.nodes.length + (data.hasMore ? 1 : 0);
-    final maxScroll = math.max<double>(
-      0,
-      rows * rowHeight + spacing.sm * 2 - viewport,
-    );
-    position.applyContentDimensions(0, maxScroll);
-    // Center the row in the viewport if possible.
-    final centered = (target - viewport / 2 + rowHeight / 2).clamp(
-      0.0,
-      maxScroll,
-    );
-    if (motion.normal == Duration.zero) {
-      _controller.jumpTo(centered);
-      return;
+  /// The row of [sha], or -1.
+  int _rowOf(CommitSha? sha) => sha == null
+      ? -1
+      : _found[sha] ??= _nodes.indexWhere((n) => n.commit.sha == sha);
+
+  /// The row the keys act from.
+  int get _current {
+    final selected = _rowOf(ref.read(selectedCommitShaProvider));
+    return selected >= 0 ? selected : math.min(_firstRow, _nodes.length - 1);
+  }
+
+  void _onFocus() {
+    final focused = _rowsFocus.hasPrimaryFocus;
+    if (!_rowsFocus.hasFocus) _skimming = false;
+    if (focused == _focused || !mounted) return;
+    setState(() {
+      _focused = focused;
+      if (focused) {
+        _firstRow = _map.currentState?.firstRow ?? 0;
+      } else {
+        _byKeys = true;
+      }
+    });
+    // The Tab key can come back to a row out of view.
+    if (focused && _byKeys && _nodes.isNotEmpty) {
+      _map.currentState?.show(_current, near: true);
     }
-    unawaited(
-      _controller.animateTo(
-        centered,
-        duration: motion.normal,
-        curve: motion.curve,
-      ),
-    );
+  }
+
+  /// A repository comes back with what was open in it.
+  void _selectOpened() {
+    if (!mounted) return;
+    final opened = ref.read(openedCommitProvider(widget.repo.id));
+    if (opened == null || ref.read(selectedCommitShaProvider) != null) return;
+    ref.read(selectedCommitShaProvider.notifier).state = opened;
+  }
+
+  /// Selects a commit, and moves there what is open.
+  void _select(CommitSha sha, {required bool still}) {
+    if (ref.read(openedCommitProvider(widget.repo.id)) != null) {
+      _open(sha, still: still);
+    } else {
+      ref.read(selectedCommitShaProvider.notifier).state = sha;
+    }
+  }
+
+  void _open(CommitSha sha, {required bool still}) {
+    _keepRowStill = still;
+    ref.read(selectedCommitShaProvider.notifier).state = sha;
+    _setOpened(sha);
+  }
+
+  void _setOpened(CommitSha? sha) {
+    // What had the focus in the commit open until now goes away with it.
+    if (_rowsFocus.hasFocus) _rowsFocus.requestFocus();
+    ref.read(openedCommitProvider(widget.repo.id).notifier).state = sha;
+  }
+
+  void _toggle(CommitSha sha, {required bool still}) {
+    if (ref.read(openedCommitProvider(widget.repo.id)) == sha) {
+      _keepRowStill = still;
+      _setOpened(null);
+    } else {
+      _open(sha, still: still);
+    }
+  }
+
+  /// A click acts on the row and leaves the keys there.
+  void _click(VoidCallback act) {
+    setState(() => _byKeys = false);
+    _rowsFocus.requestFocus();
+    act();
+  }
+
+  static bool _isInOpened(FocusNode node) =>
+      node.context!.findAncestorWidgetOfExactType<OpenedCommit>() != null;
+
+  /// The signs of the current row, which the Tab key leaves out.
+  List<FocusNode> _signs() {
+    final place = _map.currentState!.placeOf(_current);
+    return [
+      for (final node in _rowsFocus.descendants)
+        if (node.canRequestFocus &&
+            node.context != null &&
+            !_isInOpened(node) &&
+            place.contains(node.rect.center))
+          node,
+    ]..sort((a, b) => a.rect.left.compareTo(b.rect.left));
+  }
+
+  KeyEventResult _onKey(FocusNode _, KeyEvent event) {
+    if (event is KeyUpEvent) {
+      if (_skimming) setState(() => _skimming = false);
+      return KeyEventResult.ignored;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    final focus = FocusManager.instance.primaryFocus;
+    if (_nodes.isEmpty ||
+        focus?.context == null ||
+        keyboard.isControlPressed ||
+        keyboard.isAltPressed ||
+        keyboard.isMetaPressed ||
+        focus!.context!.findAncestorStateOfType<EditableTextState>() != null) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    final onRows = focus == _rowsFocus;
+    if (key == LogicalKeyboardKey.escape) {
+      if (ref.read(openedCommitProvider(widget.repo.id)) != null) {
+        _keepRowStill = false;
+        _setOpened(null);
+      } else if (!onRows) {
+        _rowsFocus.requestFocus();
+      } else {
+        return KeyEventResult.ignored;
+      }
+      return KeyEventResult.handled;
+    }
+    if (!onRows && _isInOpened(focus)) return KeyEventResult.ignored;
+
+    final current = _current;
+    final page = math.max(1, _map.currentState!.rowsPerPage - 1);
+    final to = switch (key) {
+      LogicalKeyboardKey.arrowDown => current + 1,
+      LogicalKeyboardKey.arrowUp => current - 1,
+      LogicalKeyboardKey.pageDown => current + page,
+      LogicalKeyboardKey.pageUp => current - page,
+      LogicalKeyboardKey.home => 0,
+      LogicalKeyboardKey.end => _nodes.length - 1,
+      _ => null,
+    };
+    if (to != null) {
+      _rowsFocus.requestFocus();
+      _go(to.clamp(0, _nodes.length - 1), held: event is KeyRepeatEvent);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowRight ||
+        key == LogicalKeyboardKey.arrowLeft) {
+      final signs = _signs();
+      final step = key == LogicalKeyboardKey.arrowRight ? 1 : -1;
+      final sign = signs.indexOf(focus) + step;
+      if (sign == -1) {
+        _rowsFocus.requestFocus();
+      } else if (sign >= 0 && sign < signs.length) {
+        signs[sign].requestFocus();
+      }
+      return KeyEventResult.handled;
+    }
+    if (!onRows || event is KeyRepeatEvent) return KeyEventResult.ignored;
+    final commit = _nodes[current].commit;
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter ||
+        key == LogicalKeyboardKey.space) {
+      setState(() => _byKeys = true);
+      _toggle(commit.sha, still: false);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.contextMenu ||
+        key == LogicalKeyboardKey.f10 && keyboard.isShiftPressed) {
+      final place = _map.currentState!.placeOf(current);
+      unawaited(
+        _showCommitContextMenu(
+          context,
+          ref,
+          commit,
+          place.bottomLeft.translate(AppSpacing.of(context).xl, 0),
+        ),
+      );
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  /// Goes to a row from the keyboard.
+  void _go(int row, {required bool held}) {
+    setState(() {
+      _byKeys = true;
+      _skimming = held;
+    });
+    _select(_nodes[row].commit.sha, still: false);
+    if (ref.read(openedCommitProvider(widget.repo.id)) == null) {
+      _map.currentState!.show(row, near: true, instant: true);
+    }
   }
 
   @override
@@ -198,9 +389,11 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       );
     }
 
-    final searchActive = !ref.watch(
-      commitSearchProvider(repo.id),
-    ).isEmpty;
+    final searchActive = !ref
+        .watch(
+          commitSearchProvider(repo.id),
+        )
+        .isEmpty;
 
     return ColoredBox(
       color: palette.bg1,
@@ -225,102 +418,127 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
               ),
             ),
           Expanded(
-            child: async.when(
-              skipLoadingOnReload: true,
-              data: (data) {
-                if (data.nodes.isEmpty) {
-                  return AppEmptyState(
-                    icon: Icons.account_tree_outlined,
-                    title: searchActive
-                        ? 'No commits match the search'
-                        : 'No commits in this repository',
-                  );
-                }
-                final selected = ref.watch(selectedCommitShaProvider);
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Expanded(
-                      child: GraphMap(
-                        controller: _controller,
-                        nodes: data.nodes,
-                        maxLane: data.maxLane,
-                        headSha: data.isDetached
-                            ? ref.watch(
-                                repoStatusProvider(
-                                  repo,
-                                ).select((s) => s.value?.headSha),
-                              )
-                            : data.headSha,
-                        hasMore: data.hasMore,
-                        rowBuilder: (context, i, layout) {
-                          final node = data.nodes[i];
-                          final refs =
-                              data.refsBySha[node.commit.sha.value] ?? const [];
-                          final bisect = bisectAsync.value;
-                          final sha = node.commit.sha;
-                          return CommitRow(
-                            node: node,
-                            layout: layout,
-                            now: _now,
-                            refs: refs,
-                            bisectMarkers: bisect == null
-                                ? const []
-                                : [
-                                    if (bisect.candidate == sha)
-                                      BisectMarker.candidate,
-                                    if (bisect.good.contains(sha))
-                                      BisectMarker.good,
-                                    if (bisect.bad == sha) BisectMarker.bad,
-                                    if (bisect.firstBad == sha)
-                                      BisectMarker.firstBad,
-                                  ],
-                            isSelected: selected == node.commit.sha,
-                            onTap: () {
-                              ref
-                                      .read(selectedCommitShaProvider.notifier)
-                                      .state =
-                                  node.commit.sha;
-                            },
-                            onSecondaryTap: (globalPos) =>
-                                _showCommitContextMenu(
-                                  context,
-                                  ref,
-                                  node.commit,
-                                  globalPos,
-                                ),
-                            onRefTap: (r) {
-                              ref
-                                      .read(selectedCommitShaProvider.notifier)
-                                      .state =
-                                  node.commit.sha;
-                            },
-                            onRefDoubleTap: (r) async {
-                              final ok = await checkoutRef(
-                                context: context,
-                                ref: ref,
-                                repo: widget.repo,
-                                name: r.name,
-                                isRemote: r.isRemote,
-                                isTag: r.isTag,
-                              );
-                              if (ok) {
-                                ref.invalidate(commitGraphDataProvider(repo));
-                              }
-                            },
-                          );
+            child: SkeletonHandoff(
+              skeleton: const GraphSkeleton(),
+              child: async.when(
+                skipLoadingOnReload: true,
+                data: (data) {
+                  if (data.nodes.isEmpty) {
+                    return AppEmptyState(
+                      icon: Icons.account_tree_outlined,
+                      title: searchActive
+                          ? 'No commits match the search'
+                          : 'No commits in this repository',
+                    );
+                  }
+                  if (!identical(data.nodes, _nodes)) {
+                    _nodes = data.nodes;
+                    _found.clear();
+                  }
+                  final selected = ref.watch(selectedCommitShaProvider);
+                  final opened = ref.watch(openedCommitProvider(repo.id));
+                  final openRow = _rowOf(opened);
+                  if (opened != null && openRow < 0 && !async.isLoading) {
+                    _closeLost(opened);
+                  }
+                  final height = opened == null ? 0.0 : _openHeight();
+                  final current = _current;
+                  return FocusTraversalGroup(
+                    child: Focus(
+                      focusNode: _rowsFocus,
+                      includeSemantics: false,
+                      onKeyEvent: _onKey,
+                      // The end of the list also comes nearer when a commit
+                      // closes.
+                      child: NotificationListener<ScrollMetricsNotification>(
+                        onNotification: (notification) {
+                          if (notification.depth == 0) {
+                            _maybeLoadMore(scrolled: false);
+                          }
+                          return false;
                         },
+                        child: GraphMap(
+                          key: _map,
+                          controller: _controller,
+                          nodes: data.nodes,
+                          openIndex: openRow < 0 ? null : openRow,
+                          openHeight: height,
+                          openBuilder: (context) => _opened(opened!),
+                          keepRowStill: _keepRowStill,
+                          instant: _skimming,
+                          maxLane: data.maxLane,
+                          headSha: data.isDetached
+                              ? ref.watch(
+                                  repoStatusProvider(
+                                    repo,
+                                  ).select((s) => s.value?.headSha),
+                                )
+                              : data.headSha,
+                          hasMore: data.hasMore,
+                          rowBuilder: (context, i, layout) {
+                            final node = data.nodes[i];
+                            final refs =
+                                data.refsBySha[node.commit.sha.value] ??
+                                const [];
+                            final bisect = bisectAsync.value;
+                            final sha = node.commit.sha;
+                            return CommitRow(
+                              node: node,
+                              layout: layout,
+                              now: _now,
+                              refs: refs,
+                              bisectMarkers: bisect == null
+                                  ? const []
+                                  : [
+                                      if (bisect.candidate == sha)
+                                        BisectMarker.candidate,
+                                      if (bisect.good.contains(sha))
+                                        BisectMarker.good,
+                                      if (bisect.bad == sha) BisectMarker.bad,
+                                      if (bisect.firstBad == sha)
+                                        BisectMarker.firstBad,
+                                    ],
+                              isSelected: selected == sha,
+                              focused: _focused && i == current,
+                              showFocus: _focused && _byKeys && i == current,
+                              isOpen: opened == sha,
+                              onTap: () =>
+                                  _click(() => _toggle(sha, still: true)),
+                              onSecondaryTap: (globalPos) =>
+                                  _showCommitContextMenu(
+                                    context,
+                                    ref,
+                                    node.commit,
+                                    globalPos,
+                                  ),
+                              onRefTap: (r) =>
+                                  _click(() => _select(sha, still: true)),
+                              onRefDoubleTap: (r) async {
+                                final ok = await checkoutRef(
+                                  context: context,
+                                  ref: ref,
+                                  repo: widget.repo,
+                                  name: r.name,
+                                  isRemote: r.isRemote,
+                                  isTag: r.isTag,
+                                );
+                                if (ok) {
+                                  ref.invalidate(commitGraphDataProvider(repo));
+                                }
+                              },
+                            );
+                          },
+                        ),
                       ),
                     ),
-                  ],
-                );
-              },
-              loading: () =>
-                  const AppLoadingState.list(rows: 18, rowHeight: 11, gap: 15),
-              error: (e, _) => AppErrorState(
-                message: 'Failed to load graph',
-                detail: '$e',
-                onRetry: () => ref.invalidate(commitGraphDataProvider(repo)),
+                  );
+                },
+                loading: () => null,
+                error: (e, _) => AppErrorState(
+                  message: 'Failed to load graph',
+                  detail: '$e',
+                  onRetry: () => ref.invalidate(commitGraphDataProvider(repo)),
+                ),
               ),
             ),
           ),
@@ -328,6 +546,41 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       ),
     );
   }
+
+  /// The opened commit is not in the history any more.
+  void _closeLost(CommitSha sha) =>
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final opened = openedCommitProvider(widget.repo.id);
+        if (ref.read(opened) == sha) ref.read(opened.notifier).state = null;
+      });
+
+  double _openHeight() => math.max(
+    OpenedCommit.minHeight,
+    _draggedHeight ??
+        ref.watch(appSettingsProvider.select((s) => s.openedCommitHeight)),
+  );
+
+  Widget _opened(CommitSha sha) => OpenedCommit(
+    key: ValueKey(sha),
+    repo: widget.repo,
+    sha: sha,
+    passingBy: _skimming,
+    onResize: (height, {required done}) {
+      final wanted = math.max(OpenedCommit.minHeight, height);
+      setState(() => _draggedHeight = done ? null : wanted);
+      if (!done) return;
+      unawaited(
+        ref.read(appSettingsProvider.notifier).setOpenedCommitHeight(wanted),
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final row = _rowOf(sha);
+        if (mounted && row >= 0) {
+          _map.currentState?.show(row, near: true, instant: true);
+        }
+      });
+    },
+  );
 
   Future<void> _showCommitContextMenu(
     BuildContext context,

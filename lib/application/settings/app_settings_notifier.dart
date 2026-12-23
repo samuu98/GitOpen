@@ -81,6 +81,9 @@ class AppSettingsNotifier extends StateNotifier<AppSettingsState> {
       authRepoBindings: _decodeStringMap(all['auth_repo_bindings']),
       pinnedBranches: _decodeStringListMap(all['pinned_branches']),
       branchDrawerPinned: (all['branch_drawer_pinned'] as bool?) ?? false,
+      openedCommitHeight:
+          (all['opened_commit_height'] as num?)?.toDouble() ??
+          AppSettingsState.defaultOpenedCommitHeight,
     );
   }
 
@@ -113,6 +116,11 @@ class AppSettingsNotifier extends StateNotifier<AppSettingsState> {
     final next = !state.branchDrawerPinned;
     state = state.copyWith(branchDrawerPinned: next);
     await _repo.put('branch_drawer_pinned', next);
+  }
+
+  Future<void> setOpenedCommitHeight(double v) async {
+    state = state.copyWith(openedCommitHeight: v);
+    await _repo.put('opened_commit_height', v);
   }
 
   Future<void> setAuthBinding(String repoId, String? profileId) async {

@@ -24,7 +24,10 @@ import 'package:gitopen/ui/common/diff_rows.dart';
 import 'package:gitopen/ui/common/diff_selection.dart';
 import 'package:gitopen/ui/common/file_kind_badge.dart';
 import 'package:gitopen/ui/common/image_diff_view.dart';
+import 'package:gitopen/ui/common/keyboard_scroll.dart';
 import 'package:gitopen/ui/common/measured_height.dart';
+import 'package:gitopen/ui/common/skeleton.dart';
+import 'package:gitopen/ui/common/skeleton_handoff.dart';
 import 'package:gitopen/ui/common/truncated_diff_banner.dart';
 import 'package:gitopen/ui/common/windowed_column.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -73,9 +76,22 @@ final _fullFileProvider = FutureProvider.family
     });
 
 class DiffView extends ConsumerStatefulWidget {
-  const DiffView({required this.repo, required this.sha, super.key});
+  const DiffView({
+    required this.repo,
+    required this.sha,
+    super.key,
+    this.ready = true,
+    this.onFileInView,
+  });
   final RepoLocation repo;
   final CommitSha sha;
+
+  /// False while what is above has not taken its place: the diff loads, and
+  /// shows once it does not have to move any more.
+  final bool ready;
+
+  /// Told the path of the file the diff is at, as it scrolls.
+  final ValueChanged<String>? onFileInView;
 
   @override
   ConsumerState<DiffView> createState() => _DiffViewState();
@@ -106,6 +122,40 @@ class _DiffViewState extends ConsumerState<DiffView> {
   /// The files as drawn last, each with its place in the scroll view.
   List<_FileLayout> _files = const [];
 
+  /// The last file the user chose, while the scroll view moves to it: it may be
+  /// too near the end to come to the top.
+  Object? _revealing;
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(_tellFile);
+  }
+
+  /// Says which file is at the top.
+  void _tellFile() {
+    if (_revealing != null || _files.isEmpty || !_scroll.hasClients) return;
+    final position = _scroll.position;
+    final atEnd =
+        position.maxScrollExtent > 0 &&
+        position.pixels >= position.maxScrollExtent;
+    final line = position.pixels + _revealMargin(position);
+    final file = atEnd
+        ? _files.last
+        : _files.lastWhere((f) => f.top <= line, orElse: () => _files.first);
+    widget.onFileInView?.call(file.file.path);
+  }
+
+  /// Around the files.
+  static EdgeInsets _padding(BuildContext context) {
+    final spacing = AppSpacing.of(context);
+    return EdgeInsets.fromLTRB(spacing.sm, spacing.xxs, spacing.sm, spacing.sm);
+  }
+
+  /// What is left over a file that is scrolled into view.
+  static double _revealMargin(ScrollPosition position) =>
+      position.viewportDimension * 0.05;
+
   @override
   void didUpdateWidget(DiffView oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -130,27 +180,29 @@ class _DiffViewState extends ConsumerState<DiffView> {
     ref.read(revealFilePathProvider.notifier).state = null;
     if (_isCollapsed(path)) setState(() => _collapsed[path] = false);
     // After the layout with the open file, which may be longer.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted || !_scroll.hasClients) return;
       final file = _files.where((f) => f.file.path == path).firstOrNull;
       if (file == null) return;
       final position = _scroll.position;
-      final target = (file.top - position.viewportDimension * 0.05).clamp(
+      final target = (file.top - _revealMargin(position)).clamp(
         0.0,
         position.maxScrollExtent,
       );
       final motion = AppMotion.of(context);
+      final reveal = _revealing = Object();
+      widget.onFileInView?.call(path);
       if (motion.normal == Duration.zero) {
         position.jumpTo(target);
-        return;
-      }
-      unawaited(
-        position.animateTo(
+      } else {
+        await position.animateTo(
           target,
           duration: motion.normal,
           curve: motion.curve,
-        ),
-      );
+        );
+      }
+      // Another choice meanwhile has cut this movement short.
+      if (identical(_revealing, reveal)) _revealing = null;
     });
   }
 
@@ -161,6 +213,9 @@ class _DiffViewState extends ConsumerState<DiffView> {
   void _layOut(BuildContext context, DiffResult diff, double top) {
     if (!identical(diff, _diff)) {
       _diff = diff;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _tellFile();
+      });
       // Bound the work of the first frame: a commit touching many files
       // starts with most of them closed.
       _expanded = initiallyExpandedPaths(diff.files);
@@ -281,8 +336,6 @@ class _DiffViewState extends ConsumerState<DiffView> {
 
   @override
   Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    final spacing = AppSpacing.of(context);
     final ignoreWhitespace = ref.watch(ignoreWhitespaceProvider);
     final reveal = ref.watch(revealFilePathProvider);
     final async = ref.watch(
@@ -292,89 +345,114 @@ class _DiffViewState extends ConsumerState<DiffView> {
         ignoreWhitespace: ignoreWhitespace,
       )),
     );
-    return async.when(
-      // Keep the current diff visible during background reloads.
-      skipLoadingOnReload: true,
-      loading: () => const AppLoadingState.detail(),
-      error: (e, _) => AppErrorState(
-        message: 'Failed to load changes',
-        detail: '$e',
-        onRetry: () => ref.invalidate(
-          commitDiffProvider((
-            repo: widget.repo,
-            sha: widget.sha,
-            ignoreWhitespace: ignoreWhitespace,
-          )),
+    final content = !widget.ready
+        ? null
+        : async.when(
+            // Keep the current diff visible during background reloads.
+            skipLoadingOnReload: true,
+            loading: () => null,
+            error: (e, _) => AppErrorState(
+              message: 'Failed to load changes',
+              detail: '$e',
+              onRetry: () => ref.invalidate(
+                commitDiffProvider((
+                  repo: widget.repo,
+                  sha: widget.sha,
+                  ignoreWhitespace: ignoreWhitespace,
+                )),
+              ),
+            ),
+            data: (d) => _content(context, d, reveal),
+          );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _toolbar(context, content == null ? null : async.value),
+        Expanded(
+          child: SkeletonHandoff(
+            skeleton: const _DiffSkeleton(),
+            child: content,
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Its place is kept while the diff loads.
+  Widget _toolbar(BuildContext context, DiffResult? diff) {
+    final collapsed = diff == null
+        ? 0
+        : diff.files.length - initiallyExpandedPaths(diff.files).length;
+    final spacing = AppSpacing.of(context);
+    return Visibility(
+      visible: diff != null && diff.files.isNotEmpty,
+      maintainSize: true,
+      maintainAnimation: true,
+      maintainState: true,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(spacing.md, spacing.xxs, spacing.sm, 0),
+        child: Row(
+          children: [
+            if (collapsed > 0)
+              Expanded(
+                child: Text(
+                  'Large diff — $collapsed of ${diff!.files.length} '
+                  'files start collapsed. Click a file to expand it.',
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.of(
+                    context,
+                  ).meta.copyWith(color: AppPalette.of(context).fg2),
+                ),
+              )
+            else
+              const Spacer(),
+            const WordDiffToggle(),
+            const SizedBox(width: 4),
+            const IgnoreWhitespaceToggle(),
+            const SizedBox(width: 4),
+            const SplitDiffToggle(),
+          ],
         ),
       ),
-      data: (d) {
-        if (d.files.isEmpty) {
-          return const AppEmptyState(
-            icon: Icons.difference_outlined,
-            title: 'No changes in this commit',
-          );
-        }
-        // Handle a pending reveal only once the files (and their keys) exist.
-        if (reveal != null) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _reveal(reveal);
-          });
-        }
-        _layOut(context, d, spacing.panel.top);
-        final collapsedCount = d.files.length - _expanded.length;
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-              child: Row(
-                children: [
-                  if (collapsedCount > 0)
-                    Expanded(
-                      child: Text(
-                        'Large diff — $collapsedCount of ${d.files.length} '
-                        'files start collapsed. Click a file to expand it.',
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: palette.fg2,
-                          fontSize: 11.5,
-                          fontStyle: FontStyle.italic,
-                        ),
-                      ),
-                    )
-                  else
-                    const Spacer(),
-                  const WordDiffToggle(),
-                  const SizedBox(width: 4),
-                  const IgnoreWhitespaceToggle(),
-                  const SizedBox(width: 4),
-                  const SplitDiffToggle(),
-                ],
-              ),
+    );
+  }
+
+  Widget _content(BuildContext context, DiffResult d, String? reveal) {
+    if (d.files.isEmpty) {
+      return const AppEmptyState(
+        icon: Icons.difference_outlined,
+        title: 'No changes in this commit',
+      );
+    }
+    // Handle a pending reveal only once the files (and their keys) exist.
+    if (reveal != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _reveal(reveal);
+      });
+    }
+    final padding = _padding(context);
+    _layOut(context, d, padding.top);
+    // Make the diff selectable like normal text. Line-number gutters,
+    // the +/- prefix and the hunk/file headers are wrapped in
+    // SelectionContainer.disabled (here and in DiffLineRow) so a
+    // drag-copy yields only the code content.
+    return KeyboardScroll(
+      controller: _scroll,
+      builder: (context, focusNode) => SelectionArea(
+        focusNode: focusNode,
+        child: SelectionContainer(
+          delegate: _selection,
+          child: SingleChildScrollView(
+            controller: _scroll,
+            padding: padding,
+            child: WindowedColumn(
+              top: padding.top,
+              extents: [for (final file in _files) file.height],
+              itemBuilder: _file,
             ),
-            Expanded(
-              // Make the diff selectable like normal text. Line-number gutters,
-              // the +/- prefix and the hunk/file headers are wrapped in
-              // SelectionContainer.disabled (here and in DiffLineRow) so a
-              // drag-copy yields only the code content.
-              child: SelectionArea(
-                child: SelectionContainer(
-                  delegate: _selection,
-                  child: SingleChildScrollView(
-                    controller: _scroll,
-                    padding: spacing.panel,
-                    child: WindowedColumn(
-                      top: spacing.panel.top,
-                      extents: [for (final file in _files) file.height],
-                      itemBuilder: _file,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        );
-      },
+          ),
+        ),
+      ),
     );
   }
 
@@ -526,7 +604,7 @@ class _FileDiffBlock extends StatelessWidget {
                 color: palette.fg3,
               ),
               const SizedBox(width: 6),
-              FileKindBadge(kind: file.changeKind),
+              FileKindBadge(kind: file.changeKind, compact: true),
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
@@ -579,6 +657,26 @@ class _FileDiffBlock extends StatelessWidget {
           onShowInFull: (lines) => onShowInFull(h, lines),
         ),
       ],
+    );
+  }
+}
+
+/// A file and its first lines, where the first file of the diff will be.
+class _DiffSkeleton extends StatelessWidget {
+  const _DiffSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    final line = DiffMetrics.of(context).lineHeight;
+    const bar = 10.0;
+    return SkeletonList(
+      rowHeight: bar,
+      gap: line - bar,
+      padding:
+          _DiffViewState._padding(context) +
+          EdgeInsets.only(
+            top: (_FileDiffBlock.headerHeight(context) - bar) / 2,
+          ),
     );
   }
 }

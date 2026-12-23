@@ -31,6 +31,12 @@ class RefSign extends StatelessWidget {
 
   static const double _border = 1.5;
 
+  /// Room the tick takes from the name.
+  static double tickWidth(BuildContext context) {
+    final spacing = AppSpacing.of(context);
+    return spacing.compactIconSize + spacing.xxs;
+  }
+
   /// Invoked when the user single-clicks the sign.
   final VoidCallback? onTap;
 

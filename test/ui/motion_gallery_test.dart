@@ -18,6 +18,7 @@ import 'package:gitopen/application/settings/app_settings_notifier.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
+import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/expanding_search.dart';
 import 'package:gitopen/ui/common/segmented_choice.dart';
@@ -27,6 +28,7 @@ import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 import '../_helpers/fake_settings_store.dart';
+import '../_helpers/history.dart';
 import '../_helpers/operations.dart';
 import '../_helpers/screenshot.dart';
 import '../_helpers/sync_bar.dart';
@@ -193,6 +195,62 @@ void main() {
           const Offset(780, 580),
           buttons: kSecondaryButton,
         ),
+      );
+    });
+
+    testWidgets('opened commit, $theme', (tester) async {
+      final window = GlobalKey();
+      final commits = [for (var i = 0; i < 40; i++) historyCommit(i)];
+      final history = await HistoryPanel.pump(
+        tester,
+        window: window,
+        palette: palette,
+        width: 860,
+        height: 560,
+        openHeight: 280,
+        git: HistoryGit(
+          message: 'Commit 2\n\nCalm samples no longer count.',
+        ),
+        data: Future.value(
+          historyOf(
+            commits,
+            refs: {
+              shaOf(0).value: const [
+                RefDecoration(
+                  name: 'main',
+                  syncedRemotes: ['origin/main'],
+                  isRemote: false,
+                  isTag: false,
+                  isCurrent: true,
+                ),
+              ],
+            },
+          ),
+        ),
+      );
+      const area = Rect.fromLTWH(0, 0, 860, 560);
+      await _film(
+        tester,
+        window,
+        'commit_open_$theme',
+        area: area,
+        start: () => tester.tap(history.row(2)),
+      );
+      await tester.pumpAndSettle();
+      await _film(
+        tester,
+        window,
+        'commit_next_$theme',
+        area: area,
+        start: () => tester.tap(history.row(4)),
+      );
+      await tester.pumpAndSettle();
+      await _film(
+        tester,
+        window,
+        'commit_close_$theme',
+        area: area,
+        start: () => tester.tap(history.row(4)),
       );
     });
 

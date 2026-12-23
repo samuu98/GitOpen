@@ -4,10 +4,8 @@ import 'package:gitopen/application/commit_search_provider.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
-import 'package:gitopen/ui/bottom_panel/bottom_panel.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_panel.dart';
 import 'package:gitopen/ui/commit_graph/detached_head_banner.dart';
-import 'package:gitopen/ui/common/vertical_splitter.dart';
 import 'package:gitopen/ui/conflicts/conflict_resolution_panel.dart';
 import 'package:gitopen/ui/github/github_panel.dart';
 import 'package:gitopen/ui/lfs/lfs_panel.dart';
@@ -50,9 +48,9 @@ class RepoBody extends ConsumerWidget {
             MainView.github => GitHubPanel(repo: repo),
             MainView.lfs => LfsPanel(repo: repo),
             MainView.activity => const ActivityPanel(),
-            MainView.graph => VerticalSplitter(
-              top: CommitGraphPanel(repo: repo),
-              bottom: BottomPanel(repo: repo),
+            MainView.graph => CommitGraphPanel(
+              key: ValueKey(repo.id),
+              repo: repo,
             ),
           },
         ),

@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/animation.dart';
 import 'package:flutter/foundation.dart';
 import 'package:gitopen/application/commit_graph/commit_node.dart';
+import 'package:gitopen/ui/commit_graph/graph_rows.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 
 /// How one History row shares its width: worked out once for the whole list,
@@ -75,6 +76,7 @@ class GraphPositions extends ChangeNotifier {
     required TickerProvider vsync,
     required List<CommitNode> nodes,
     required GraphMetrics metrics,
+    required this.rows,
   }) : _nodes = nodes,
        _metrics = metrics,
        _controller = AnimationController(vsync: vsync, value: 1) {
@@ -86,6 +88,9 @@ class GraphPositions extends ChangeNotifier {
   GraphMetrics _metrics;
   Curve _curve = Curves.linear;
 
+  /// Where the rows are at this moment, kept level with the gaps by the map.
+  GraphRows rows;
+
   /// How far each row in view started from its place.
   Map<int, Offset> _start = const {};
   final Map<(int, int), Offset> _between = {};
@@ -94,7 +99,7 @@ class GraphPositions extends ChangeNotifier {
 
   Offset _rest(int row, int lane) => Offset(
     _metrics.lanePad + lane * _metrics.laneGap,
-    (row + 0.5) * _metrics.rowHeight,
+    rows.topOf(row) + rows.rowHeight / 2,
   );
 
   Offset at(int row, int lane) {
@@ -148,12 +153,16 @@ class GraphPositions extends ChangeNotifier {
   void moveTo(
     List<CommitNode> nodes, {
     required GraphMetrics metrics,
+    required GraphRows rows,
     required (int, int) oldRows,
     required (int, int) newRows,
     required Duration duration,
     required Curve curve,
   }) {
-    if (identical(nodes, _nodes) && metrics == _metrics) return;
+    if (identical(nodes, _nodes) && metrics == _metrics) {
+      this.rows = rows;
+      return;
+    }
     final before = {
       for (
         var r = oldRows.$1;
@@ -164,6 +173,7 @@ class GraphPositions extends ChangeNotifier {
     };
     _nodes = nodes;
     _metrics = metrics;
+    this.rows = rows;
     _between.clear();
     _start = {
       for (var r = newRows.$1; r <= math.min(newRows.$2, nodes.length - 1); r++)

@@ -11,7 +11,7 @@ import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_panel.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/commit_graph/commit_row.dart';
-import 'package:gitopen/ui/common/app_panel_state.dart';
+import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 import '../../_helpers/graph_repo.dart';
@@ -166,7 +166,7 @@ void main() {
       ..invalidate(commitGraphDataProvider(panel.repo.location));
     var blank = false;
     await panel.waitFor(() {
-      blank |= find.byType(AppLoadingState).evaluate().isNotEmpty;
+      blank |= find.byType(GraphMap).evaluate().isEmpty;
       final graph = panel.container.read(
         commitGraphDataProvider(panel.repo.location),
       );

@@ -4,10 +4,10 @@ import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
-/// One loading rule for every panel: list panels (sidebar, graph) keep their
-/// skeleton silhouette; detail panels (commit details, diff, file tree) get
-/// a single compact centered indicator. Both read their sizes and colours
-/// from [AppSpacing]/[AppPalette] so they always match.
+/// One loading rule for every panel: list panels (such as the sidebar) keep
+/// their skeleton silhouette; detail panels get a single compact centered
+/// indicator. Both read their sizes and colours from
+/// [AppSpacing]/[AppPalette] so they always match.
 class AppLoadingState extends StatelessWidget {
   const AppLoadingState.list({
     super.key,

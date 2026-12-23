@@ -14,6 +14,7 @@ import 'package:gitopen/application/settings/settings_open_provider.dart';
 import 'package:gitopen/main.dart';
 import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/common/diff_prefs.dart';
+import 'package:gitopen/ui/common/file_list_mode_toggle.dart';
 import 'package:gitopen/ui/common/line_icon.dart';
 import 'package:gitopen/ui/sidebar/sidebar.dart';
 
@@ -50,16 +51,23 @@ Future<void> _selectCommit(AppWindow app) async {
 
 Future<void> _graph(AppWindow app, DemoRepo? repo) => _selectCommit(app);
 
-Future<void> _graphDiff(AppWindow app, DemoRepo? repo) async {
+Future<void> _graphCompact(AppWindow app, DemoRepo? repo) async {
+  await app.container
+      .read(appSettingsProvider.notifier)
+      .setGraphDensity(GraphDensity.compact);
   await _selectCommit(app);
-  await app.tap(find.text('Changes'));
-  await app.waitFor(find.textContaining('refresh.ts'));
+}
+
+Future<void> _graphFiles(AppWindow app, DemoRepo? repo) async {
+  await _selectCommit(app);
+  await app.tap(find.byTooltip('All files'));
+  await app.waitFor(find.byType(FileListModeToggle));
 }
 
 Future<void> _graphSplit(AppWindow app, DemoRepo? repo) async {
   app.container.read(diffViewModeProvider.notifier).state =
       DiffViewMode.sideBySide;
-  await _graphDiff(app, repo);
+  await _selectCommit(app);
 }
 
 Future<void> _changes(AppWindow app, DemoRepo? repo) async {
@@ -173,8 +181,10 @@ Future<void> _welcome(AppWindow app, DemoRepo? repo) async {
 }
 
 Future<void> _fileHistory(AppWindow app, DemoRepo? repo) async {
-  await _selectCommit(app);
-  await app.tap(find.byTooltip('Show File tree'));
+  await app.container
+      .read(appSettingsProvider.notifier)
+      .setOpenedCommitHeight(560);
+  await _graphFiles(app, repo);
   await app.rightClick(find.text('CHANGELOG.md'));
   await app.tap(find.text('File history'));
   await app.waitFor(find.text('Start the 2.3 changelog'));
@@ -228,7 +238,8 @@ void main() {
         )
       >[
         ('graph', _graph, _Fixture.working),
-        ('graph_diff', _graphDiff, _Fixture.working),
+        ('graph_compact', _graphCompact, _Fixture.working),
+        ('graph_files', _graphFiles, _Fixture.working),
         ('graph_split', _graphSplit, _Fixture.working),
         ('changes', _changes, _Fixture.working),
         ('conflict', _conflict, _Fixture.conflicted),
@@ -252,7 +263,14 @@ void main() {
       ];
 
   // The frame with larger text too, from the smallest window on.
-  const largeText = {'drawer', 'drawer_pinned', 'rebasing', 'long_names'};
+  const largeText = {
+    'graph',
+    'mockup',
+    'drawer',
+    'drawer_pinned',
+    'rebasing',
+    'long_names',
+  };
 
   for (final (name, scene, fixture) in scenes) {
     for (final (size, textScale) in [

@@ -15,7 +15,6 @@ import 'package:gitopen/domain/commits/commit_signature.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
-import 'package:gitopen/ui/bottom_panel/bottom_panel.dart';
 import 'package:gitopen/ui/commit_graph/bisect_banner.dart';
 import 'package:gitopen/ui/commit_graph/commit_row.dart';
 import 'package:gitopen/ui/commit_graph/graph_layout.dart';
@@ -157,13 +156,6 @@ Widget _gallery(AppPalette palette, RepoLocation repo, Key key) {
                   Text('Rail', style: TextStyle(color: palette.fg0)),
                   SizedBox(height: 300, child: SideRail(repo: repo)),
                   const SizedBox(height: 20),
-                  Text('Bottom tabs', style: TextStyle(color: palette.fg0)),
-                  SizedBox(
-                    width: 950,
-                    height: 150,
-                    child: BottomPanel(repo: repo),
-                  ),
-                  const SizedBox(height: 20),
                   for (final title in ['Commit details', 'Diff', 'File tree'])
                     Row(
                       children: [
@@ -234,11 +226,7 @@ void main() {
         find.byKey(key),
         matchesGoldenFile('graph_sign_focus_$name.png'),
       );
-      // The tabs of the commit have a "Changes" too.
-      final changes = find.descendant(
-        of: find.byType(SideRail),
-        matching: find.bySemanticsLabel('Changes'),
-      );
+      final changes = find.bySemanticsLabel('Changes');
       await mouse.moveTo(tester.getCenter(changes));
       await tester.pump(const Duration(milliseconds: 200));
       await expectLater(

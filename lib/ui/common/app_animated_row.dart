@@ -17,6 +17,8 @@ class AppAnimatedRow extends StatelessWidget {
     this.tooltip,
     this.autofocus = false,
     this.visualStates = const {},
+    this.focused,
+    this.expanded,
   });
 
   final Widget child;
@@ -32,6 +34,10 @@ class AppAnimatedRow extends StatelessWidget {
   final bool autofocus;
   final Set<WidgetState> visualStates;
 
+  /// See [AppInteractiveSurface.focused] and [AppInteractiveSurface.expanded].
+  final bool? focused;
+  final bool? expanded;
+
   @override
   Widget build(BuildContext context) {
     final spacing = AppSpacing.of(context);
@@ -40,6 +46,8 @@ class AppAnimatedRow extends StatelessWidget {
       selected: selected,
       autofocus: autofocus,
       visualStates: visualStates,
+      focused: focused,
+      expanded: expanded,
       semanticLabel: semanticLabel,
       tooltip: tooltip,
       onSecondaryTapDown: onSecondaryTapDown,

@@ -18,6 +18,7 @@ import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_panel.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
+import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -126,7 +127,7 @@ void main() {
 
     final list = tester.state<ScrollableState>(
       find.descendant(
-        of: find.byType(ListView),
+        of: find.byType(GraphMap),
         matching: find.byType(Scrollable),
       ),
     );

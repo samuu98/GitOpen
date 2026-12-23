@@ -127,9 +127,9 @@ void main() {
       );
     });
 
-    test('props enumerates all nineteen fields', () {
+    test('props enumerates all twenty fields', () {
       const state = AppSettingsState();
-      expect(state.props, hasLength(19));
+      expect(state.props, hasLength(20));
     });
 
     test('pinnedBranches defaults empty and copyWith overrides it', () {
@@ -308,6 +308,18 @@ void main() {
     final fresh = AppSettingsNotifier(SettingsRepository(db));
     await Future<void>.delayed(const Duration(milliseconds: 50));
     expect(fresh.state.branchDrawerPinned, isTrue);
+    await db.close();
+  });
+
+  test('the height of the opened commit survives a restart', () async {
+    final db = newInMemoryDb();
+    final notifier = AppSettingsNotifier(SettingsRepository(db));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(notifier.state.openedCommitHeight, 320);
+    await notifier.setOpenedCommitHeight(412.5);
+    final fresh = AppSettingsNotifier(SettingsRepository(db));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(fresh.state.openedCommitHeight, 412.5);
     await db.close();
   });
 

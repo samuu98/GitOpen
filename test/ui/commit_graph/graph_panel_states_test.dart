@@ -17,6 +17,7 @@ import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
+import 'package:gitopen/ui/common/skeleton_handoff.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 void main() {
@@ -47,7 +48,7 @@ void main() {
           ),
         ),
       );
-      expect(find.byType(AppLoadingState), findsOneWidget);
+      expect(find.byType(SkeletonHandoff), findsOneWidget);
       await tester.pump();
       await tester.pump();
       expect(find.byType(AppErrorState), findsOneWidget);

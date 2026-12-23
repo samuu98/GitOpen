@@ -31,6 +31,7 @@ final class AppSettingsState extends Equatable {
     this.authRepoBindings = const {},
     this.pinnedBranches = const {},
     this.branchDrawerPinned = false,
+    this.openedCommitHeight = defaultOpenedCommitHeight,
   });
   final AppTheme theme;
   final String? externalEditorPath;
@@ -77,6 +78,10 @@ final class AppSettingsState extends Equatable {
   /// Keeps the branch drawer open as a column beside the content.
   final bool branchDrawerPinned;
 
+  /// Height of the commit opened in History, as the user left its lower edge.
+  final double openedCommitHeight;
+  static const double defaultOpenedCommitHeight = 320;
+
   AppSettingsState copyWith({
     AppTheme? theme,
     String? externalEditorPath,
@@ -97,6 +102,7 @@ final class AppSettingsState extends Equatable {
     Map<String, String>? authRepoBindings,
     Map<String, List<String>>? pinnedBranches,
     bool? branchDrawerPinned,
+    double? openedCommitHeight,
   }) {
     return AppSettingsState(
       theme: theme ?? this.theme,
@@ -118,6 +124,7 @@ final class AppSettingsState extends Equatable {
       authRepoBindings: authRepoBindings ?? this.authRepoBindings,
       pinnedBranches: pinnedBranches ?? this.pinnedBranches,
       branchDrawerPinned: branchDrawerPinned ?? this.branchDrawerPinned,
+      openedCommitHeight: openedCommitHeight ?? this.openedCommitHeight,
     );
   }
 
@@ -142,5 +149,6 @@ final class AppSettingsState extends Equatable {
     authRepoBindings,
     pinnedBranches,
     branchDrawerPinned,
+    openedCommitHeight,
   ];
 }

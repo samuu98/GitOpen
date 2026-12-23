@@ -56,6 +56,12 @@ void main() {
     expect(pressed.background, palette.interactionPressed);
     expect(focused.border, palette.interactionFocusRing);
     expect(selectedHover.background, palette.interactionSelectedHover);
+    // The selection fades in and out without another colour on the way.
+    final idle = AppInteractiveSurface.resolve(palette, {});
+    final selected = AppInteractiveSurface.resolve(palette, {
+      WidgetState.selected,
+    });
+    expect(idle.background, selected.background.withValues(alpha: 0));
     expect(disabled.foreground, palette.interactionDisabledForeground);
     expect(disabled.opacity, palette.interactionDisabledOpacity);
   });

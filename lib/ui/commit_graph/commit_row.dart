@@ -27,6 +27,9 @@ class CommitRow extends StatelessWidget {
     this.onRefTap,
     this.onRefDoubleTap,
     this.bisectMarkers = const [],
+    this.focused,
+    this.showFocus = false,
+    this.isOpen,
   });
   final CommitNode node;
   final GraphLayout layout;
@@ -38,6 +41,15 @@ class CommitRow extends StatelessWidget {
   final bool isSelected;
   final VoidCallback onTap;
 
+  /// Whether the list, which keeps the focus, is on this row.
+  final bool? focused;
+
+  /// Draws the focus: it came from the keyboard.
+  final bool showFocus;
+
+  /// Whether the commit is open under its row, where rows open.
+  final bool? isOpen;
+
   /// Called when the user right-clicks / secondary-taps on this row.
   /// Receives the global position of the tap for context-menu placement.
   final void Function(Offset globalPosition)? onSecondaryTap;
@@ -48,6 +60,16 @@ class CommitRow extends StatelessWidget {
   /// Called when the user double-clicks one of the signs, or picks it from
   /// the full list.
   final void Function(RefDecoration ref)? onRefDoubleTap;
+
+  /// Width of the columns after the message.
+  static double authorWidth(GraphLayout layout) =>
+      layout.showAuthorName ? 150 : 40;
+  static const double shaWidth = 76;
+  static const double timeWidth = 86;
+
+  /// Left of the message and right of the time, inside the row's own hairline.
+  static EdgeInsets paddingOf(GraphLayout layout) =>
+      EdgeInsets.only(left: layout.graphWidth - 1, right: 17);
 
   /// Signs shown before the rest collapses to "+3".
   static const _maxSigns = 2;
@@ -66,12 +88,19 @@ class CommitRow extends StatelessWidget {
         ? ''
         : ', refs ${refs.map((r) => r.name).join(', ')}';
     final authorEmail = author.email.toLowerCase();
+    final signs = _signs(context);
+    final leastSign = MediaQuery.textScalerOf(
+      context,
+    ).scale(SignsAndMessage.minSignWidth);
     final coAuthors = parseCoAuthors(
       node.commit.message,
     ).where((c) => c.email.toLowerCase() != authorEmail).toList();
 
     return AppAnimatedRow(
       selected: isSelected,
+      focused: focused,
+      visualStates: {if (showFocus) WidgetState.focused},
+      expanded: isOpen,
       semanticLabel:
           'Commit ${node.commit.sha.short()}, ${node.commit.summary}, '
           'by ${author.name}, ${_dateFmt.format(when)}$refLabel',
@@ -82,16 +111,22 @@ class CommitRow extends StatelessWidget {
       height: spacing.graph.rowHeight,
       borderRadius: BorderRadius.zero,
       hoverColor: palette.bg2,
-      // The row's own hairline takes the first pixel on each side.
-      padding: EdgeInsets.only(left: layout.graphWidth - 1, right: 17),
+      padding: paddingOf(layout),
       child: Row(
         children: [
           Expanded(
             child: SignsAndMessage(
               gap: spacing.sm,
               signs: [
-                ..._signs(context),
+                ...signs,
                 for (final marker in bisectMarkers) _BisectSign(marker: marker),
+              ],
+              minWidths: [
+                for (final sign in signs)
+                  sign is RefSign && sign.markCurrent
+                      ? leastSign + RefSign.tickWidth(context)
+                      : leastSign,
+                for (final _ in bisectMarkers) leastSign,
               ],
               message: Text(
                 node.commit.summary,
@@ -103,7 +138,7 @@ class CommitRow extends StatelessWidget {
           ),
           SizedBox(width: spacing.md),
           SizedBox(
-            width: layout.showAuthorName ? 150 : 40,
+            width: authorWidth(layout),
             child: Row(
               children: [
                 if (coAuthors.isEmpty)
@@ -141,7 +176,7 @@ class CommitRow extends StatelessWidget {
           if (layout.showSha) ...[
             SizedBox(width: spacing.md),
             SizedBox(
-              width: 76,
+              width: shaWidth,
               child: Text(
                 node.commit.sha.short(),
                 maxLines: 1,
@@ -151,7 +186,7 @@ class CommitRow extends StatelessWidget {
           ],
           SizedBox(width: spacing.md),
           SizedBox(
-            width: 86,
+            width: timeWidth,
             child: Align(
               alignment: Alignment.centerLeft,
               child: Tooltip(

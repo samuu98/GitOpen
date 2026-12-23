@@ -47,6 +47,8 @@ class AppInteractiveSurface extends StatefulWidget {
     this.focusNode,
     this.focusOnTap = false,
     this.marked = false,
+    this.focused,
+    this.expanded,
   });
 
   final Widget Function(BuildContext context, AppInteractionVisual visual)
@@ -88,6 +90,13 @@ class AppInteractiveSurface extends StatefulWidget {
   /// Leaves the ground of the selection to the marker of its group.
   final bool marked;
 
+  /// Set by a list that keeps the focus itself and says which row has it. The
+  /// surface then takes none, and only tells screen readers.
+  final bool? focused;
+
+  /// Whether what the surface opens is open, when it opens something in place.
+  final bool? expanded;
+
   /// Resolve a state set for themed controls and deterministic previews.
   static AppInteractionVisual resolve(
     AppPalette palette,
@@ -104,9 +113,9 @@ class AppInteractiveSurface extends StatefulWidget {
     final hovered = states.contains(WidgetState.hovered);
     final pressed = states.contains(WidgetState.pressed);
     final focused = states.contains(WidgetState.focused);
-    final base = selected
-        ? selectedColor ?? palette.bgAccent
-        : baseColor ?? Colors.transparent;
+    final accent = selectedColor ?? palette.bgAccent;
+    // Not transparent black: the selection would turn grey as it fades.
+    final base = selected ? accent : baseColor ?? accent.withValues(alpha: 0);
     if (disabled && baseColor != null) {
       // Turned off, a filled control loses its colour and not its words.
       return AppInteractionVisual(
@@ -224,6 +233,9 @@ class _AppInteractiveSurfaceState extends State<AppInteractiveSurface> {
       button: true,
       enabled: enabled,
       selected: states.contains(WidgetState.selected),
+      focusable: widget.focused == null ? null : true,
+      focused: widget.focused,
+      expanded: widget.expanded,
       label: widget.semanticLabel,
       onTap: widget.onTap,
       child: MouseRegion(
@@ -243,7 +255,7 @@ class _AppInteractiveSurfaceState extends State<AppInteractiveSurface> {
                     }
                   : null,
               autofocus: widget.autofocus,
-              canRequestFocus: enabled,
+              canRequestFocus: enabled && widget.focused == null,
               excludeFromSemantics: true,
               hoverColor: Colors.transparent,
               focusColor: Colors.transparent,

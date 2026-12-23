@@ -1,13 +1,21 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:gitopen/application/commit_graph/commit_node.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/ui/commit_graph/graph_gaps.dart';
 import 'package:gitopen/ui/commit_graph/graph_layout.dart';
 import 'package:gitopen/ui/commit_graph/graph_lines_painter.dart';
+import 'package:gitopen/ui/commit_graph/graph_rows.dart';
+import 'package:gitopen/ui/commit_graph/sliver_gap.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// The scrolling list of commits with the metro map drawn over it. When the
-/// commits change place, rows, stops and lines slide there together.
+/// commits change place, rows, stops and lines slide there together. One row
+/// can have something open under it, and the lines stretch through that gap.
 class GraphMap extends StatefulWidget {
   const GraphMap({
     required this.controller,
@@ -17,6 +25,11 @@ class GraphMap extends StatefulWidget {
     required this.hasMore,
     required this.rowBuilder,
     super.key,
+    this.openIndex,
+    this.openHeight = 0,
+    this.openBuilder,
+    this.keepRowStill = false,
+    this.instant = false,
   });
 
   final ScrollController controller;
@@ -29,15 +42,55 @@ class GraphMap extends StatefulWidget {
   final Widget Function(BuildContext context, int index, GraphLayout layout)
   rowBuilder;
 
+  /// The row with something open under it.
+  final int? openIndex;
+
+  /// How much opens, at most what fits in the window under its row.
+  final double openHeight;
+
+  /// What is open, to the right of the map.
+  final WidgetBuilder? openBuilder;
+
+  /// The last change of [openIndex] came from the pointer: that row stays
+  /// under it.
+  final bool keepRowStill;
+
+  /// Opens and closes with no movement, for keys held down.
+  final bool instant;
+
   @override
-  State<GraphMap> createState() => _GraphMapState();
+  State<GraphMap> createState() => GraphMapState();
 }
 
-class _GraphMapState extends State<GraphMap>
-    with SingleTickerProviderStateMixin {
+class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
+  static const _start = ValueKey('start');
+
+  late final GraphGaps _gaps = GraphGaps(
+    vsync: this,
+    scroll: widget.controller,
+    rows: const GraphRows(rowHeight: 1),
+    onSettled: () => setState(() {}),
+  );
   GraphPositions? _positions;
   late GraphMetrics _metrics;
   double _height = 0;
+
+  /// What was open last under each gap, shown until the gap has closed.
+  final Map<CommitSha, Widget> _contents = {};
+
+  int get _count => widget.nodes.length + (widget.hasMore ? 1 : 0);
+
+  @override
+  void initState() {
+    super.initState();
+    _gaps.addListener(() => _positions?.rows = _gaps.rows);
+    if (widget.openIndex != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || widget.openIndex == null) return;
+        show(widget.openIndex!, instant: true);
+      });
+    }
+  }
 
   @override
   void didChangeDependencies() {
@@ -51,41 +104,115 @@ class _GraphMapState extends State<GraphMap>
     _follow();
   }
 
-  /// Moves the map to the current commits and density.
+  /// Moves the map to the current commits, density, window and open row.
   void _follow() {
     final motion = AppMotion.of(context);
-    final metrics = AppSpacing.of(context).graph;
+    final spacing = AppSpacing.of(context);
+    final metrics = spacing.graph;
     final positions = _positions;
+    final oldRows = _rowsInView();
+    final before = _gaps.rows;
+    _gaps.follow(
+      nodes: widget.nodes,
+      count: _count,
+      rowHeight: metrics.rowHeight,
+      inset: spacing.sm,
+      viewport: _height,
+      openRow: widget.openIndex,
+      height: math.min(
+        widget.openHeight,
+        _height == 0
+            ? double.infinity
+            : math.max(0, _height - metrics.rowHeight),
+      ),
+      still: widget.keepRowStill,
+      duration: widget.instant ? Duration.zero : motion.normal,
+      curve: motion.curve,
+    );
     if (positions == null) {
       _positions = GraphPositions(
         vsync: this,
         nodes: widget.nodes,
         metrics: metrics,
+        rows: _gaps.rows,
       );
     } else {
-      positions.moveTo(
-        widget.nodes,
-        metrics: metrics,
-        oldRows: _rowsInView(_metrics),
-        newRows: _rowsInView(metrics),
-        duration: motion.rearrange,
-        curve: motion.rearrangeCurve,
-      );
+      positions
+        ..rows = before
+        ..moveTo(
+          widget.nodes,
+          metrics: metrics,
+          rows: _gaps.rows,
+          oldRows: oldRows,
+          newRows: _rowsInView(),
+          duration: motion.rearrange,
+          curve: motion.rearrangeCurve,
+        );
     }
     _metrics = metrics;
   }
 
-  (int, int) _rowsInView(GraphMetrics metrics) {
-    final offset = widget.controller.hasClients ? widget.controller.offset : 0;
-    final first = offset ~/ metrics.rowHeight;
+  double get _offset =>
+      widget.controller.hasClients ? widget.controller.offset : 0;
+
+  (int, int) _rowsInView() {
+    final rows = _gaps.rows;
     return (
-      first > 0 ? first - 1 : 0,
-      first + (_height / metrics.rowHeight).ceil() + 1,
+      math.max(0, rows.rowsAbove(_offset).floor() - 1),
+      rows.rowsAbove(_offset + _height).ceil(),
+    );
+  }
+
+  /// Where the rows are now.
+  GraphRows get rows => _gaps.rows;
+
+  /// The first row that is whole in the window.
+  int get firstRow => math.max(0, rows.rowsAbove(_offset).ceil());
+
+  /// Rows that fit in the window.
+  int get rowsPerPage => _height ~/ _metrics.rowHeight;
+
+  /// The place of [row] on the screen.
+  Rect placeOf(int row) {
+    final box = context.findRenderObject()! as RenderBox;
+    return box.localToGlobal(Offset(0, rows.offsetOf(row) - _offset)) &
+        Size(box.size.width, _metrics.rowHeight);
+  }
+
+  /// Scrolls [row] to the middle of the window, or just into view when it is
+  /// [near] and the list should move as little as possible.
+  void show(int row, {bool near = false, bool instant = false}) {
+    if (!widget.controller.hasClients) return;
+    final motion = AppMotion.of(context);
+    final end = math.max<double>(0, rows.extentOf(_count) - _height);
+    final top = rows.offsetOf(row);
+    final block = _gaps.all
+        .where((gap) => gap.row == row)
+        .fold(rows.rowHeight, (sum, gap) => sum + gap.height);
+    final double target;
+    if (near) {
+      if (top >= _offset && top + block <= _offset + _height) return;
+      target = top < _offset ? top - rows.inset : top + block - _height;
+    } else {
+      target = math.min(top, top - (_height - block) / 2);
+    }
+    final offset = target.clamp(0.0, end);
+    if (instant || motion.normal == Duration.zero) {
+      widget.controller.jumpTo(offset);
+      return;
+    }
+    unawaited(
+      widget.controller.animateTo(
+        offset,
+        duration: motion.normal,
+        curve: motion.curve,
+      ),
     );
   }
 
   @override
   void dispose() {
+    _gaps.dispose();
     _positions?.dispose();
     super.dispose();
   }
@@ -93,11 +220,13 @@ class _GraphMapState extends State<GraphMap>
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final topInset = AppSpacing.of(context).sm;
     final positions = _positions!;
     return LayoutBuilder(
       builder: (context, constraints) {
-        _height = constraints.maxHeight;
+        if (constraints.maxHeight != _height) {
+          _height = constraints.maxHeight;
+          _follow();
+        }
         final layout = GraphLayout.fit(
           metrics: _metrics,
           maxLane: widget.maxLane,
@@ -106,30 +235,10 @@ class _GraphMapState extends State<GraphMap>
         );
         return Stack(
           children: [
-            ListView.builder(
+            CustomScrollView(
               controller: widget.controller,
-              padding: EdgeInsets.symmetric(vertical: topInset),
-              itemExtent: _metrics.rowHeight,
-              itemCount: widget.nodes.length + (widget.hasMore ? 1 : 0),
-              itemBuilder: (context, i) {
-                if (i >= widget.nodes.length) {
-                  return const Center(
-                    child: SizedBox(
-                      height: 14,
-                      width: 14,
-                      child: CircularProgressIndicator(strokeWidth: 1.5),
-                    ),
-                  );
-                }
-                return AnimatedBuilder(
-                  animation: positions,
-                  builder: (context, row) => Transform.translate(
-                    offset: Offset(0, positions.shiftOf(i)),
-                    child: row,
-                  ),
-                  child: widget.rowBuilder(context, i, layout),
-                );
-              },
+              center: _start,
+              slivers: _slivers(context, layout),
             ),
             Positioned.fill(
               child: IgnorePointer(
@@ -141,11 +250,11 @@ class _GraphMapState extends State<GraphMap>
                       scroll: widget.controller,
                       metrics: _metrics,
                       layout: layout,
-                      topInset: topInset,
                       lineColors: palette.lanePalette,
                       stopFill: palette.bg1,
                       headSha: widget.headSha,
                       hasMore: widget.hasMore,
+                      gaps: _gaps,
                     ),
                   ),
                 ),
@@ -155,5 +264,110 @@ class _GraphMapState extends State<GraphMap>
         );
       },
     );
+  }
+
+  /// Rows, the gap, rows: one more of each while another gap closes.
+  List<Widget> _slivers(BuildContext context, GraphLayout layout) {
+    _contents.removeWhere(
+      (sha, _) => !_gaps.all.any(
+        (gap) => gap.sha == sha && (gap.isOpen || gap.height > 0),
+      ),
+    );
+    final inset = SliverToBoxAdapter(
+      key: _start,
+      child: SizedBox(height: _gaps.rows.inset),
+    );
+    final slivers = <Widget>[
+      SliverGap(changes: _gaps, extent: () => _gaps.lead),
+      inset,
+    ];
+    var first = 0;
+    for (final gap in _gaps.all) {
+      if (gap.row >= first) slivers.add(_rows(first, gap.row + 1, layout));
+      first = gap.row + 1;
+      if (gap.isOpen) {
+        _contents[gap.sha] = Padding(
+          padding: EdgeInsets.only(left: layout.graphWidth),
+          child: Builder(builder: widget.openBuilder!),
+        );
+      }
+      slivers.add(
+        SliverGap(
+          key: ValueKey(gap.sha),
+          changes: Listenable.merge([_gaps, _positions]),
+          extent: () => gap.height,
+          childHeight: gap.full,
+          shift: () => _positions!.shiftOf(gap.row),
+          child: IgnorePointer(
+            ignoring: !gap.isOpen,
+            child: ExcludeFocus(
+              excluding: !gap.isOpen,
+              child: _contents[gap.sha] ?? const SizedBox.shrink(),
+            ),
+          ),
+        ),
+      );
+    }
+    if (first < _count) slivers.add(_rows(first, _count, layout));
+    return slivers..add(
+      SliverGap(
+        changes: _gaps,
+        extent: () => _gaps.tail + _gaps.rows.inset,
+      ),
+    );
+  }
+
+  Widget _rows(int first, int end, GraphLayout layout) {
+    final positions = _positions!;
+    // The rows are one stop of the Tab key, which passes over what is in them.
+    return Focus(
+      key: ValueKey(first),
+      canRequestFocus: false,
+      skipTraversal: true,
+      descendantsAreTraversable: false,
+      includeSemantics: false,
+      child: _RowList(
+        itemExtent: _metrics.rowHeight,
+        delegate: SliverChildBuilderDelegate(childCount: end - first, (
+          context,
+          index,
+        ) {
+          final i = first + index;
+          if (i >= widget.nodes.length) {
+            return const Center(
+              child: SizedBox(
+                height: 14,
+                width: 14,
+                child: CircularProgressIndicator(strokeWidth: 1.5),
+              ),
+            );
+          }
+          return AnimatedBuilder(
+            animation: positions,
+            builder: (context, row) => Transform.translate(
+              offset: Offset(0, positions.shiftOf(i)),
+              child: row,
+            ),
+            child: widget.rowBuilder(context, i, layout),
+          );
+        }),
+      ),
+    );
+  }
+}
+
+/// Rows that measure themselves again when they change. Flutter's own list
+/// does it only once it scrolls, and one that has grown out of view would stop
+/// a scroll at its old end.
+class _RowList extends SliverFixedExtentList {
+  const _RowList({required super.delegate, required super.itemExtent});
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    RenderSliverFixedExtentList renderObject,
+  ) {
+    super.updateRenderObject(context, renderObject);
+    renderObject.markNeedsLayout();
   }
 }

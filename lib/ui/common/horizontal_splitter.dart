@@ -7,8 +7,6 @@ import 'package:gitopen/ui/theme/app_palette.dart';
 /// - Drag the handle to resize.
 /// - Double-click resets the left pane to [defaultLeft].
 /// - Left width is clamped to [minLeft] .. (parent width - [minRight]).
-///
-/// Sibling of VerticalSplitter (which splits top/bottom).
 class HorizontalSplitter extends StatefulWidget {
   const HorizontalSplitter({
     required this.left,
@@ -62,8 +60,7 @@ class _HorizontalSplitterState extends State<HorizontalSplitter> {
               onExit: (_) => setState(() => _hover = false),
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onHorizontalDragStart: (_) =>
-                    setState(() => _dragging = true),
+                onHorizontalDragStart: (_) => setState(() => _dragging = true),
                 onHorizontalDragUpdate: (d) {
                   setState(() {
                     _left = (_left + d.delta.dx).clamp(
