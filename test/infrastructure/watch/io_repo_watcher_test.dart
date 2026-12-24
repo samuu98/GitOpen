@@ -22,7 +22,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 300));
         await File(
           p.join(f.path, '.git', 'HEAD'),
-        ).writeAsString('ref: refs/heads/master\n');
+        ).writeAsString('ref: refs/heads/other\n');
         final event = await first.timeout(const Duration(seconds: 10));
         expect(event, RepoChange.head);
       } finally {

@@ -1,8 +1,6 @@
 @Timeout(Duration(minutes: 4))
 library;
 
-import 'dart:io';
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
@@ -230,12 +228,6 @@ printf 'url=$url\\n\\n' | git credential fill 2> /dev/null |
   sed -n 's/^password=//p' > "$log"
 exit 0
 ''');
-      if (!Platform.isWindows) {
-        await Process.run('chmod', [
-          '+x',
-          p.join(box.dir, '.git/hooks/post-commit'),
-        ]);
-      }
     }
 
     Future<ActionResult> goOn(PullStrategy strategy, [GitActionsService? app]) {

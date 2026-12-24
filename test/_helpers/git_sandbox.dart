@@ -23,9 +23,21 @@ Future<String> git(String dir, List<String> args) async {
 Future<String> sha(String dir, String revision) async =>
     (await git(dir, ['rev-parse', '--verify', revision])).trim();
 
-void write(String dir, String path, String content) => File(p.join(dir, path))
-  ..parent.createSync(recursive: true)
-  ..writeAsBytesSync(utf8.encode(content));
+void write(String dir, String path, String content) {
+  final file = File(p.join(dir, path))
+    ..parent.createSync(recursive: true)
+    ..writeAsBytesSync(utf8.encode(content));
+  // Outside Windows git skips a hook that is not executable.
+  if (!Platform.isWindows && path.startsWith('.git/hooks/')) {
+    Process.runSync('chmod', ['+x', file.path]);
+  }
+}
+
+/// For a repository a test makes: the computer may have no identity set.
+Future<void> identify(String dir) async {
+  await git(dir, ['config', 'user.name', 'Test']);
+  await git(dir, ['config', 'user.email', 'test@example.com']);
+}
 
 String read(String dir, String path) =>
     utf8.decode(File(p.join(dir, path)).readAsBytesSync());
