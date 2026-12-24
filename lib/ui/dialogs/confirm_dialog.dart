@@ -1,18 +1,25 @@
 import 'package:flutter/material.dart';
+import 'package:gitopen/ui/common/hold_button.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 class ConfirmDialog extends StatelessWidget {
-
   const ConfirmDialog({
-    required this.title, required this.body, super.key,
+    required this.title,
+    required this.body,
+    super.key,
     this.confirmLabel,
     this.dangerous = false,
+    this.hold = false,
   });
   final String title;
   final String body;
   final String? confirmLabel;
   final bool dangerous;
+
+  /// Dangerous enough that the mouse must hold the button: see [HoldButton].
+  final bool hold;
 
   static Future<bool> show(
     BuildContext context, {
@@ -20,6 +27,7 @@ class ConfirmDialog extends StatelessWidget {
     required String body,
     String? confirmLabel,
     bool dangerous = false,
+    bool hold = false,
   }) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -28,6 +36,7 @@ class ConfirmDialog extends StatelessWidget {
         body: body,
         confirmLabel: confirmLabel,
         dangerous: dangerous,
+        hold: hold,
       ),
     );
     return ok ?? false;
@@ -35,29 +44,30 @@ class ConfirmDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
+    final label = confirmLabel ?? 'OK';
+    void confirm() => Navigator.pop(context, true);
     return AppDialog(
       title: title,
-      width: 420,
+      width: AppDialog.narrow,
       content: Text(
         body,
-        style: TextStyle(color: palette.fg2, fontSize: 12.5, height: 1.4),
+        style: AppTypography.of(
+          context,
+        ).body.copyWith(color: AppPalette.of(context).fg2),
       ),
       actions: [
         AppButton.secondary(
           label: 'Cancel',
           onPressed: () => Navigator.pop(context, false),
           // Destructive confirmations default focus to the safe choice.
-          autofocus: dangerous,
+          autofocus: dangerous || hold,
         ),
-        if (dangerous) AppButton.danger(
-                label: confirmLabel ?? 'OK',
-                onPressed: () => Navigator.pop(context, true),
-              ) else AppButton.primary(
-                label: confirmLabel ?? 'OK',
-                onPressed: () => Navigator.pop(context, true),
-                autofocus: true,
-              ),
+        if (hold)
+          HoldButton(label: label, onConfirmed: confirm)
+        else if (dangerous)
+          AppButton.danger(label: label, onPressed: confirm)
+        else
+          AppButton.primary(label: label, onPressed: confirm, autofocus: true),
       ],
     );
   }

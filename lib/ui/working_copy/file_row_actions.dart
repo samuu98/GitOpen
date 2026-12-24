@@ -63,7 +63,7 @@ final class FileRowActions {
           : 'Local edits to "${entry.path}" will be lost and the file will '
                 'be restored to its committed state. $restorePointNote',
       confirmLabel: isUntracked ? 'Delete' : 'Discard',
-      dangerous: true,
+      hold: true,
     );
     if (!confirmed || !context.mounted) return;
     await discardEntries(context, _ref, repo, [entry]);
@@ -87,7 +87,7 @@ final class FileRowActions {
             'Local edits in the $what from "$path" will be lost. '
             '$restorePointNote',
         confirmLabel: 'Discard',
-        dangerous: true,
+        hold: true,
       );
       if (!confirmed || !context.mounted) return;
     }

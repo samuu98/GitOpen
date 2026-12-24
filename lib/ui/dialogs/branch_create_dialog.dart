@@ -3,8 +3,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/common/app_check_row.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 class BranchCreateDialog extends ConsumerStatefulWidget {
@@ -12,8 +14,11 @@ class BranchCreateDialog extends ConsumerStatefulWidget {
   final RepoLocation repo;
   final CommitSha? at;
 
-  static Future<bool> show(BuildContext context, RepoLocation r,
-      {CommitSha? at}) async {
+  static Future<bool> show(
+    BuildContext context,
+    RepoLocation r, {
+    CommitSha? at,
+  }) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (_) => BranchCreateDialog(repo: r, at: at),
@@ -38,10 +43,12 @@ class _State extends ConsumerState<BranchCreateDialog> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     return AppDialog(
       title: 'New branch',
       subtitle: widget.at != null ? 'From ${widget.at!.short()}' : null,
-      width: 420,
+      width: AppDialog.narrow,
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -49,24 +56,15 @@ class _State extends ConsumerState<BranchCreateDialog> {
           TextField(
             controller: _ctl,
             autofocus: true,
-            style: TextStyle(color: palette.fg0, fontSize: 13),
-            decoration:
-                appInputDecoration(context, label: 'Branch name'),
+            style: typography.body.copyWith(color: palette.fg0),
+            decoration: appInputDecoration(context, label: 'Branch name'),
             onSubmitted: (_) => _create(),
           ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Checkbox(
-                value: _checkout,
-                onChanged: (v) => setState(() => _checkout = v ?? true),
-                visualDensity: VisualDensity.compact,
-              ),
-              Text(
-                'Switch to this branch',
-                style: TextStyle(color: palette.fg2, fontSize: 12.5),
-              ),
-            ],
+          SizedBox(height: spacing.md),
+          AppCheckRow(
+            label: 'Switch to this branch',
+            value: _checkout,
+            onChanged: (v) => setState(() => _checkout = v),
           ),
         ],
       ),
@@ -85,7 +83,9 @@ class _State extends ConsumerState<BranchCreateDialog> {
 
   Future<void> _create() async {
     if (_ctl.text.trim().isEmpty) return;
-    final result = await ref.read(gitActionsControllerProvider).createBranch(
+    final result = await ref
+        .read(gitActionsControllerProvider)
+        .createBranch(
           widget.repo,
           _ctl.text.trim(),
           at: widget.at,

@@ -11,8 +11,8 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
+import 'package:gitopen/ui/working_copy/changes_reader.dart';
 import 'package:gitopen/ui/working_copy/commit_action.dart';
-import 'package:gitopen/ui/working_copy/working_copy_providers.dart';
 
 /// What was asked of the index and git has not confirmed yet.
 @immutable
@@ -29,9 +29,23 @@ class StagingState {
     return asked?.lines[line] ?? asked?.whole ?? line.taken;
   }
 
-  int takenLines(SheetFile file) => asked.containsKey(file.path)
-      ? file.changes.where((line) => isTaken(file, line)).length
-      : file.takenLines;
+  int takenLines(SheetFile file) {
+    final asked = this.asked[file.path];
+    if (asked == null) return file.takenLines;
+    if (file.isRead) {
+      return file.changes.where((line) => isTaken(file, line)).length;
+    }
+    return switch (asked.whole) {
+      true => file.lineCount,
+      false => 0,
+      null => file.takenLines,
+    };
+  }
+
+  /// See [takenShareProvider].
+  ({int all, int taken}) shareOf(SheetFile file) => file.lineCount == 0
+      ? (all: 1, taken: takes(file) ?? true ? 1 : 0)
+      : (all: file.lineCount, taken: takenLines(file));
 
   /// Whether all, some or nothing of [file] is taken.
   bool? takes(SheetFile file) {
@@ -49,6 +63,48 @@ class StagingState {
 /// The way of the changes of a repository into its index and back.
 final stagingProvider =
     NotifierProvider.family<Staging, StagingState, RepoLocation>(Staging.new);
+
+/// The files as the view shows them: held while git catches up, with the lines
+/// read meanwhile.
+final shownFilesProvider = Provider.autoDispose
+    .family<List<SheetFile>, RepoLocation>((ref, repo) {
+      final now = ref.watch(changesProvider(repo)).value ?? const [];
+      final held = ref.watch(stagingProvider(repo).select((s) => s.held));
+      if (held == null) return now;
+      if (held.every((file) => file.isRead)) return held;
+      final read = {
+        for (final file in now)
+          if (file.isRead) file.path: file,
+      };
+      return [
+        for (final file in held) file.isRead ? file : read[file.path] ?? file,
+      ];
+    });
+
+/// How many of the changed lines are taken; a file without lines counts as one.
+final takenShareProvider = Provider.autoDispose
+    .family<({int all, int taken}), RepoLocation>((ref, repo) {
+      final staging = ref.watch(stagingProvider(repo));
+      var all = 0;
+      var taken = 0;
+      for (final file in ref.watch(shownFilesProvider(repo))) {
+        final share = staging.shareOf(file);
+        all += share.all;
+        taken += share.taken;
+      }
+      return (all: all, taken: taken);
+    });
+
+/// Whether there is something to commit.
+final hasTakenProvider = Provider.autoDispose.family<bool, RepoLocation>((
+  ref,
+  repo,
+) {
+  final staging = ref.watch(stagingProvider(repo));
+  return ref
+      .watch(shownFilesProvider(repo))
+      .any((file) => staging.takes(file) != false);
+});
 
 sealed class _Request {
   const _Request({required this.take});
@@ -145,7 +201,7 @@ class Staging extends Notifier<StagingState> {
       });
       if (ref.mounted && ref.exists(changesProvider(repo))) {
         try {
-          await ref.read(changesProvider(repo).future);
+          await ref.read(changesProvider(repo).notifier).caughtUp();
         } on Object {
           // The view shows the error, with a way to try again.
         }

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/settings/settings_open_provider.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/settings/sections/about_section.dart';
 import 'package:gitopen/ui/settings/sections/authentication_section.dart';
 import 'package:gitopen/ui/settings/sections/general_section.dart';
@@ -65,7 +66,10 @@ class _State extends ConsumerState<SettingsPage> {
           Expanded(
             child: ColoredBox(
               color: palette.bg1,
-              child: _renderSection(_selected),
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: _renderSection(_selected),
+              ),
             ),
           ),
         ],
@@ -103,11 +107,14 @@ class _Sidebar extends StatelessWidget {
   final ValueChanged<SettingsSectionId> onSelect;
   final VoidCallback onClose;
 
+  static const double _width = 240;
+
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
     return Container(
-      width: 240,
+      width: _width,
       decoration: BoxDecoration(
         color: palette.bg2,
         border: Border(right: BorderSide(color: palette.border)),
@@ -119,11 +126,16 @@ class _Sidebar extends StatelessWidget {
           Divider(height: 1, thickness: 1, color: palette.border),
           Expanded(
             child: ListView(
-              padding: const EdgeInsets.symmetric(vertical: 8),
+              padding: EdgeInsets.symmetric(vertical: spacing.sm),
               children: [
                 for (final (group, items) in groups) ...[
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+                    padding: EdgeInsets.fromLTRB(
+                      spacing.lg,
+                      spacing.md,
+                      spacing.lg,
+                      spacing.xs,
+                    ),
                     child: Text(
                       group.title,
                       style: AppTypography.of(
@@ -154,19 +166,22 @@ class _Header extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 14, 8, 14),
+      padding: EdgeInsets.fromLTRB(
+        spacing.lg,
+        spacing.md,
+        spacing.sm,
+        spacing.md,
+      ),
       child: Row(
         children: [
-          Icon(Icons.tune, size: 16, color: palette.fg2),
-          const SizedBox(width: 8),
+          Icon(Icons.tune, size: spacing.regularIconSize, color: palette.fg2),
+          SizedBox(width: spacing.sm),
           Text(
             'Settings',
-            style: TextStyle(
-              color: palette.fg0,
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-            ),
+            style: typography.title.copyWith(color: palette.fg0),
           ),
           const Spacer(),
           _CloseButton(onTap: onClose),
@@ -186,12 +201,11 @@ class _CloseButton extends StatelessWidget {
       icon: Icons.close,
       tooltip: 'Close settings',
       onPressed: onTap,
-      size: 24,
     );
   }
 }
 
-class _NavItem extends StatefulWidget {
+class _NavItem extends StatelessWidget {
   const _NavItem({
     required this.section,
     required this.selected,
@@ -202,58 +216,33 @@ class _NavItem extends StatefulWidget {
   final VoidCallback onTap;
 
   @override
-  State<_NavItem> createState() => _NavItemState();
-}
-
-class _NavItemState extends State<_NavItem> {
-  bool _hover = false;
-
-  @override
   Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    final (icon, label) = _meta(widget.section);
-    final fg = widget.selected
-        ? palette.fg0
-        : (_hover ? palette.fg0 : palette.fg2);
-    return Semantics(
-      button: true,
-      selected: widget.selected,
-      label: label,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: widget.onTap,
-          excludeFromSemantics: true,
-          onHover: (hovered) => setState(() => _hover = hovered),
-          borderRadius: BorderRadius.circular(5),
-          child: Container(
-            margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
-            decoration: BoxDecoration(
-              color: widget.selected
-                  ? palette.bgAccent.withValues(alpha: 0.30)
-                  : (_hover ? palette.bg3 : Colors.transparent),
-              borderRadius: BorderRadius.circular(5),
-              border: widget.selected
-                  ? Border.all(color: palette.bgAccent)
-                  : Border.all(color: Colors.transparent),
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
+    final (icon, label) = _meta(section);
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: spacing.sm),
+      child: AppInteractiveSurface(
+        onTap: onTap,
+        selected: selected,
+        semanticLabel: label,
+        height: spacing.listRowHeight,
+        padding: EdgeInsets.symmetric(horizontal: spacing.sm),
+        borderRadius: AppRadii.of(context).rowRadius,
+        child: (context, visual) => Row(
+          children: [
+            Icon(icon, size: spacing.regularIconSize, color: visual.foreground),
+            SizedBox(width: spacing.sm),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: (selected ? typography.bodyStrong : typography.body)
+                    .copyWith(color: visual.foreground),
+              ),
             ),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-            child: Row(
-              children: [
-                Icon(icon, size: 14, color: fg),
-                const SizedBox(width: 10),
-                Text(
-                  label,
-                  style: AppTypography.of(context).body.copyWith(
-                    color: fg,
-                    fontWeight: widget.selected
-                        ? FontWeight.w600
-                        : FontWeight.normal,
-                  ),
-                ),
-              ],
-            ),
-          ),
+          ],
         ),
       ),
     );

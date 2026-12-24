@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:gitopen/application/git/branch_preview.dart';
+import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
+import 'package:gitopen/ui/merge_preview/sign_drag.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -15,6 +18,7 @@ class RefSign extends StatelessWidget {
     this.markCurrent = false,
     this.onTap,
     this.onDoubleTap,
+    this.commit,
   });
 
   final RefDecoration decoration;
@@ -28,6 +32,9 @@ class RefSign extends StatelessWidget {
 
   /// Adds a tick when the current branch shares its commit with others.
   final bool markCurrent;
+
+  /// The commit it stands on, where it can be dragged from.
+  final CommitSha? commit;
 
   static const double _border = 1.5;
 
@@ -45,6 +52,25 @@ class RefSign extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final sign = _sign(context);
+    final commit = this.commit;
+    if (commit == null) return sign;
+    final name = server ?? decoration.name;
+    return DragHandle(
+      place: DragPlace(
+        end: server != null || decoration.isRemote
+            ? PreviewEnd.remote(name)
+            : PreviewEnd.local(name),
+        sha: commit,
+        isCurrent: decoration.isCurrent && server == null,
+        isTag: decoration.isTag,
+      ),
+      color: decoration.isTag ? AppPalette.of(context).accentTag : color,
+      child: sign,
+    );
+  }
+
+  Widget _sign(BuildContext context) {
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
     final radius = AppRadii.of(context).signRadius;

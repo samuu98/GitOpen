@@ -6,6 +6,7 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/ui/common/progress_button.dart';
 import 'package:gitopen/ui/toolbar/toolbar_buttons.dart';
 
+import '../../_helpers/hold_button.dart';
 import '../../_helpers/screenshot.dart';
 import '../../_helpers/sync_bar.dart';
 
@@ -292,7 +293,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Force push (--force-with-lease)'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Force push'));
+    await holdToConfirm(tester, 'Force push');
     await _settle(tester);
     bar.git.fail('no route to host');
     await _settle(tester);
@@ -300,7 +301,7 @@ void main() {
     await tester.tap(find.text('Retry'));
     await _settle(tester);
     expect(bar.git.runs, ['force push main']);
-    await tester.tap(find.text('Force push'));
+    await holdToConfirm(tester, 'Force push');
     await _settle(tester);
     expect(bar.git.runs, ['force push main', 'force push main']);
     bar.git.finish();

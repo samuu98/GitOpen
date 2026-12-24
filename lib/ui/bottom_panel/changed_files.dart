@@ -9,6 +9,7 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/diff/file_diff.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/file_kind_badge.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -36,6 +37,7 @@ class ChangedFiles extends StatefulWidget {
     required this.current,
     required this.onChoose,
     super.key,
+    this.onHistory,
   });
 
   final List<FileDiff> files;
@@ -43,6 +45,9 @@ class ChangedFiles extends StatefulWidget {
   /// Path of the file the diff is at.
   final ValueListenable<String?> current;
   final ValueChanged<String> onChoose;
+
+  /// Opens the history of a file, from the menu of its row.
+  final ValueChanged<String>? onHistory;
 
   @override
   State<ChangedFiles> createState() => _ChangedFilesState();
@@ -102,6 +107,27 @@ class _ChangedFilesState extends State<ChangedFiles> {
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
+    if (widget.onHistory != null &&
+        (event.logicalKey == LogicalKeyboardKey.contextMenu ||
+            event.logicalKey == LogicalKeyboardKey.f10 &&
+                HardwareKeyboard.instance.isShiftPressed)) {
+      final list = context.findRenderObject()! as RenderBox;
+      final position = _scroll.position;
+      final row =
+          (position.maxScrollExtent + position.viewportDimension) /
+          widget.files.length;
+      final below = math.min(
+        (_index + 1) * row - position.pixels,
+        list.size.height,
+      );
+      unawaited(
+        _showMenu(
+          widget.files[_index],
+          list.localToGlobal(Offset(AppSpacing.of(context).xl, below)),
+        ),
+      );
+      return KeyEventResult.handled;
+    }
     final to = switch (event.logicalKey) {
       LogicalKeyboardKey.arrowDown => _index + 1,
       LogicalKeyboardKey.arrowUp => _index - 1,
@@ -114,6 +140,21 @@ class _ChangedFilesState extends State<ChangedFiles> {
     if (_clicked) setState(() => _clicked = false);
     widget.onChoose(widget.files[to.clamp(0, widget.files.length - 1)].path);
     return KeyEventResult.handled;
+  }
+
+  Future<void> _showMenu(FileDiff file, Offset at) async {
+    final chosen = await AppContextMenu.show<String>(
+      context,
+      globalPosition: at,
+      entries: const [
+        AppMenuItem(
+          value: 'history',
+          label: 'File history',
+          icon: Icons.history,
+        ),
+      ],
+    );
+    if (chosen == 'history' && mounted) widget.onHistory!(file.path);
   }
 
   @override
@@ -149,6 +190,7 @@ class _ChangedFilesState extends State<ChangedFiles> {
         _focus.requestFocus();
         widget.onChoose(file.path);
       },
+      onMenu: widget.onHistory == null ? null : (at) => _showMenu(file, at),
     );
   }
 }
@@ -160,15 +202,18 @@ class _ChangedFileRow extends StatelessWidget {
     required this.focused,
     required this.showFocus,
     required this.onTap,
+    required this.onMenu,
   });
   final FileDiff file;
   final bool current;
   final bool focused;
   final bool showFocus;
   final VoidCallback onTap;
+  final ValueChanged<Offset>? onMenu;
 
   @override
   Widget build(BuildContext context) {
+    final onMenu = this.onMenu;
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
     final typography = AppTypography.of(context);
@@ -181,6 +226,9 @@ class _ChangedFileRow extends StatelessWidget {
     final cut = file.path.lastIndexOf('/');
     return AppInteractiveSurface(
       onTap: onTap,
+      onSecondaryTapDown: onMenu == null
+          ? null
+          : (details) => onMenu(details.globalPosition),
       tooltip: label,
       semanticLabel:
           '$label, ${file.changeKind.name}, ${file.linesAdded} lines added, '

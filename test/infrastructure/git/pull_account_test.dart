@@ -300,6 +300,35 @@ exit 0
       }
     }
 
+    test('a step that stops again keeps it until the end', () async {
+      await conflicting();
+      final own = await commit(box.dir, {'a.txt': 'own 2\n'}, 'own 2');
+      await commit(box.dir, {'b.txt': 'own 3\n'}, 'own 3');
+      expect((await pull(PullStrategy.rebase)).outcome, ActionOutcome.conflict);
+
+      await resolve();
+      final again = await goOn(PullStrategy.rebase);
+      expect(again.outcome, ActionOutcome.conflict, reason: again.message);
+      expect(used(), 'token-a');
+
+      write(box.root.path, 'used', '');
+      await resolve();
+      final empty = await box.service.commitEmpty(box.repo, 'Rebase');
+      expect(empty.message, isNull);
+      expect(read(box.dir, 'b.txt'), 'own 3\n');
+      expect(used(), 'token-a');
+
+      // It ended: the next conflict was not left by a pull.
+      await git(box.dir, ['reset', '-q', '--hard', own]);
+      await expectLater(
+        git(box.dir, ['merge', '-q', 'company/master']),
+        throwsStateError,
+      );
+      await resolve();
+      expect((await goOn(PullStrategy.merge)).message, isNull);
+      expect(used(), isEmpty);
+    });
+
     test('a pull that fails over an open merge does not lend it', () async {
       await conflicting();
       await git(box.dir, ['fetch', '-q', box.server, _master]);

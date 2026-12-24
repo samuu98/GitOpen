@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/commit_graph/commit_node.dart';
 import 'package:gitopen/application/git/repo_overview_reader.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
+import 'package:gitopen/application/git/stopped_operation.dart'
+    show StoppedOperation;
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -14,6 +18,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
+import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/status_bar/status_bar.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -30,10 +35,11 @@ Future<ProviderContainer> _pump(
   bool detached = false,
   bool unborn = false,
   int changed = 0,
+  int conflicted = 0,
   InProgressOp operation = InProgressOp.none,
   OperationStep? step,
+  StoppedOperation? stopped,
   DateTime? fetchedAt,
-  int lane = 0,
 }) async {
   final signature = CommitSignature('Ada', 'ada@meridian.dev', DateTime(2026));
   final container = ProviderContainer(
@@ -52,6 +58,12 @@ Future<ProviderContainer> _pump(
                 path: '$i.txt',
                 indexState: WorkingFileState.unmodified,
                 workingTreeState: WorkingFileState.modified,
+              ),
+            for (var i = 0; i < conflicted; i++)
+              WorkingFileEntry(
+                path: 'c$i.txt',
+                indexState: WorkingFileState.unmodified,
+                workingTreeState: WorkingFileState.conflicted,
               ),
           ],
         ),
@@ -72,32 +84,36 @@ Future<ProviderContainer> _pump(
       ),
       localBranchesProvider(_repo).overrideWith((_) async => []),
       repoStateProvider(_repo).overrideWith((_) async => operation),
+      stoppedOperationProvider(_repo).overrideWith((_) async => stopped),
       repoOverviewReaderProvider.overrideWithValue(
         FakeRepoOverviewReader(fetchedAt: fetchedAt, step: step),
       ),
       commitGraphDataProvider(_repo).overrideWith(
-        (_) async => GraphData(
-          [
-            CommitNode(
-              commit: CommitInfo(
-                sha: _sha,
-                parentShas: const [],
-                author: signature,
-                committer: signature,
-                summary: 'Wind',
-                message: 'Wind',
+        (_) async {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          return GraphData(
+            [
+              CommitNode(
+                commit: CommitInfo(
+                  sha: _sha,
+                  parentShas: const [],
+                  author: signature,
+                  committer: signature,
+                  summary: 'Wind',
+                  message: 'Wind',
+                ),
+                lane: 0,
+                color: 0,
+                topSegments: const [],
+                bottomSegments: const [],
               ),
-              lane: 0,
-              color: lane,
-              topSegments: const [],
-              bottomSegments: const [],
-            ),
-          ],
-          {},
-          0,
-          hasMore: false,
-          headSha: _sha,
-        ),
+            ],
+            {},
+            0,
+            hasMore: false,
+            headSha: _sha,
+          );
+        },
       ),
     ],
   );
@@ -166,6 +182,49 @@ void main() {
     expect(find.text('main'), findsOneWidget);
   });
 
+  testWidgets('an operation counts the files solved, a merge with its branch', (
+    tester,
+  ) async {
+    for (final (stopped, step, conflicted, words) in [
+      (
+        const StoppedOperation(
+          op: InProgressOp.merge,
+          name: 'wind-rose',
+          resolved: ['a.txt'],
+        ),
+        null,
+        1,
+        'Merging wind-rose, 1 of 2 files solved',
+      ),
+      (
+        const StoppedOperation(
+          op: InProgressOp.merge,
+          name: 'wind-rose',
+          resolved: ['a.txt', 'b.txt'],
+        ),
+        null,
+        0,
+        'Merging wind-rose',
+      ),
+      (
+        const StoppedOperation(op: InProgressOp.rebase, name: 'wind-rose'),
+        (current: 2, total: 5),
+        2,
+        'Rebasing, step 2 of 5, 0 of 2 files solved',
+      ),
+    ]) {
+      await _pump(
+        tester,
+        operation: stopped.op,
+        stopped: stopped,
+        step: step,
+        conflicted: conflicted,
+      );
+      expect(find.text(words), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
   testWidgets('the right says what is saved and when git last fetched', (
     tester,
   ) async {
@@ -188,20 +247,29 @@ void main() {
     expect(find.textContaining('work'), findsNothing);
   });
 
+  testWidgets('a refresh with History off screen ends', (tester) async {
+    final container = await _pump(tester);
+    var ended = false;
+    unawaited(
+      container
+          .read(actionRunnerProvider)
+          .refreshOnly(_repo, const {RefreshScope.graph})
+          .then((_) => ended = true),
+    );
+    await tester.pump(const Duration(seconds: 5));
+    expect(ended, isTrue);
+  });
+
   testWidgets('the branch has the colour of its line, once History drew it', (
     tester,
   ) async {
-    final container = await _pump(tester, lane: 1);
+    final container = await _pump(tester);
     final palette = AppPalette.dark();
     Color? color() => tester.widget<Text>(find.text('main')).style!.color;
     expect(color(), palette.accentCurrent);
 
-    final graph = container.listen(commitGraphDataProvider(_repo), (_, _) {});
-    await tester.pumpAndSettle();
-    expect(color(), palette.lanePalette[1]);
-    // Another view in front: the graph goes, the colour stays.
-    graph.close();
-    await tester.pumpAndSettle();
+    container.read(headLineColorProvider(_repo.id).notifier).state = 1;
+    await tester.pump();
     expect(color(), palette.lanePalette[1]);
   });
 }

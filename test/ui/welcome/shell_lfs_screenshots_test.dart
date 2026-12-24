@@ -41,6 +41,7 @@ import 'package:gitopen/ui/welcome/welcome_screen.dart';
 
 import '../../_helpers/fake_repo_overview_reader.dart';
 import '../../_helpers/fake_settings_store.dart';
+import '../../_helpers/repo_list.dart';
 import '../../_helpers/screenshot.dart';
 
 final _screenshots = PipelineScreenshotComparator('ux-l7-shell-lfs');
@@ -80,6 +81,7 @@ List<Override> _repositoryOverrides({
   OperationsNotifier? operations,
 }) => [
   repositoryRegistryProvider.overrideWithValue(_Registry()),
+  repoTreeStoreProvider.overrideWithValue(FakeRepoList({})),
   repositoryValidatorProvider.overrideWithValue(const _Validator()),
   if (operations != null) operationsProvider.overrideWith((ref) => operations),
   repoStatusProvider.overrideWith(
@@ -217,6 +219,8 @@ void main() {
       await _capture('${name}_clone_progress', key);
 
       graph.complete(GraphData([], {}, 0, hasMore: false));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
       expect(find.byType(CloneDialog), findsNothing);
       expect(find.byType(StatusBar), findsOneWidget);

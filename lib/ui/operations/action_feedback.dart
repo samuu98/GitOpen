@@ -28,9 +28,9 @@ class ActionFeedback {
   }
 
   /// Confirms a completed action. Reserve it for work the refreshed view does
-  /// not already make obvious.
-  void showActionSuccess(String message) {
+  /// not already make obvious. [undo] adds an Undo button to the toast.
+  void showActionSuccess(String message, {void Function()? undo}) {
     final ops = _ref.read(operationsProvider.notifier);
-    ops.finishSuccess(ops.start(OpKind.other, message));
+    ops.finishSuccess(ops.start(OpKind.other, message, onUndo: undo));
   }
 }

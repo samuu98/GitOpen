@@ -269,7 +269,7 @@ Future<bool> _leaveCurrent({
           restorePointNote,
         ].join('\n\n'),
         confirmLabel: 'Discard and switch',
-        dangerous: true,
+        hold: true,
       );
       if (!confirmed) return false;
     case CheckoutAction.stash:

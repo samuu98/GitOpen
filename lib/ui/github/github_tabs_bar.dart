@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:gitopen/ui/common/segmented_choice.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 class GitHubTabsBar extends StatelessWidget {
@@ -15,7 +16,9 @@ class GitHubTabsBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
     color: AppPalette.of(context).bg2,
-    padding: const EdgeInsets.symmetric(horizontal: 12),
+    padding: EdgeInsets.symmetric(
+      horizontal: AppSpacing.of(context).md,
+    ),
     alignment: Alignment.centerLeft,
     child: SegmentedChoice<String>.tabs(
       label: 'GitHub',

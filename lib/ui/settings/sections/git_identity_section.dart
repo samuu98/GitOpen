@@ -5,6 +5,7 @@ import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/git_identity/git_identity.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/common/author_avatar.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
@@ -24,6 +25,7 @@ class GitIdentitySection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final spacing = AppSpacing.of(context);
     final settings = ref.watch(appSettingsProvider);
     final activeId = ref.watch(activeWorkspaceIdProvider);
     final workspaces = ref.watch(workspaceManagerProvider);
@@ -33,7 +35,12 @@ class GitIdentitySection extends ConsumerWidget {
               .firstWhereOrNull((w) => w.location.id == activeId)
               ?.location;
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(28, 24, 28, 32),
+      padding: EdgeInsets.fromLTRB(
+        spacing.xl,
+        spacing.xl,
+        spacing.xl,
+        spacing.xxl,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -45,16 +52,24 @@ class GitIdentitySection extends ConsumerWidget {
           ),
           const SettingsSectionTitle('Current repository'),
           if (activeRepo == null)
-            const _NoRepoHint()
+            const SettingsHint(
+              icon: Icons.folder_off_outlined,
+              text:
+                  'Open a repository to view or change its committer identity.',
+            )
           else
             _CurrentIdentityCard(repo: activeRepo),
           const SettingsGap(),
           const SettingsSectionTitle('Saved profiles'),
           if (settings.gitIdentities.isEmpty)
-            _EmptyProfiles()
+            const SettingsHint(
+              icon: Icons.fingerprint,
+              text:
+                  'No profiles yet: add one below to switch identities '
+                  'quickly.',
+            )
           else
             SettingsCard(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Column(
                 children: [
                   for (var i = 0; i < settings.gitIdentities.length; i++)
@@ -76,47 +91,6 @@ class GitIdentitySection extends ConsumerWidget {
   }
 }
 
-class _EmptyProfiles extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    return SettingsCard(
-      padding: const EdgeInsets.all(20),
-      child: Row(
-        children: [
-          Icon(Icons.fingerprint, size: 18, color: palette.fg3),
-          const SizedBox(width: 10),
-          Text(
-            'No profiles yet — add one below to switch identities quickly.',
-            style: TextStyle(color: palette.fg2, fontSize: 12.5),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _NoRepoHint extends StatelessWidget {
-  const _NoRepoHint();
-  @override
-  Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    return SettingsCard(
-      padding: const EdgeInsets.all(20),
-      child: Row(
-        children: [
-          Icon(Icons.folder_off_outlined, size: 18, color: palette.fg3),
-          const SizedBox(width: 10),
-          Text(
-            'Open a repository to view or change its committer identity.',
-            style: TextStyle(color: palette.fg2, fontSize: 12.5),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class _CurrentIdentityCard extends ConsumerWidget {
   const _CurrentIdentityCard({required this.repo});
   final RepoLocation repo;
@@ -124,52 +98,43 @@ class _CurrentIdentityCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     final async = ref.watch(_activeRepoIdentityProvider(repo));
     return SettingsCard(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(spacing.lg),
       child: async.when(
-        loading: () => const SizedBox(
-          height: 36,
-          child: Center(
-            child: SizedBox(
-              height: 16,
-              width: 16,
-              child: CircularProgressIndicator(strokeWidth: 1.5),
-            ),
-          ),
-        ),
-        error: (e, _) => Text(
-          'Error reading config: $e',
-          style: TextStyle(color: palette.accentErr),
+        loading: () => const AppLoadingState.detail(),
+        error: (e, _) => AppErrorState(
+          message: 'Could not read the identity',
+          detail: '$e',
+          onRetry: () => ref.invalidate(_activeRepoIdentityProvider(repo)),
         ),
         data: (id) {
           final name = id.name ?? '(not set)';
           final email = id.email ?? '(not set)';
           return Row(
             children: [
-              AuthorAvatar(name: name, email: email, size: 36),
-              const SizedBox(width: 14),
+              AuthorAvatar(name: name, email: email, size: spacing.xxl),
+              SizedBox(width: spacing.md),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       name,
-                      style: TextStyle(
-                        color: palette.fg0,
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                      ),
+                      style: typography.bodyStrong.copyWith(color: palette.fg0),
                     ),
-                    const SizedBox(height: 2),
+                    SizedBox(height: spacing.xxs),
                     Text(
                       email,
-                      style: TextStyle(color: palette.fg2, fontSize: 12),
+                      style: typography.meta.copyWith(color: palette.fg2),
                     ),
-                    const SizedBox(height: 4),
+                    SizedBox(height: spacing.xxs),
                     Text(
-                      'Effective values — local config overrides global.',
-                      style: TextStyle(color: palette.fg2, fontSize: 11),
+                      'The values in use here: the local config wins over '
+                      'the global one.',
+                      style: typography.meta.copyWith(color: palette.fg2),
                     ),
                   ],
                 ),
@@ -197,8 +162,10 @@ class _ProfileTile extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 12),
+      padding: EdgeInsets.symmetric(vertical: spacing.md),
       decoration: isLast
           ? null
           : BoxDecoration(
@@ -206,21 +173,21 @@ class _ProfileTile extends ConsumerWidget {
             ),
       child: Row(
         children: [
-          AuthorAvatar(name: identity.name, email: identity.email, size: 30),
-          const SizedBox(width: 12),
+          AuthorAvatar(
+            name: identity.name,
+            email: identity.email,
+            size: spacing.xxl,
+          ),
+          SizedBox(width: spacing.md),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   identity.label,
-                  style: TextStyle(
-                    color: palette.fg0,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                  ),
+                  style: typography.bodyStrong.copyWith(color: palette.fg0),
                 ),
-                const SizedBox(height: 2),
+                SizedBox(height: spacing.xxs),
                 Text(
                   '${identity.name} <${identity.email}>',
                   style: AppTypography.of(
@@ -233,13 +200,15 @@ class _ProfileTile extends ConsumerWidget {
           if (activeRepo != null) ...[
             AppButton.secondary(
               label: 'Apply to repo',
+              compact: true,
               icon: Icons.check,
               onPressed: () => _apply(context, ref, activeRepo!),
             ),
-            const SizedBox(width: 6),
+            SizedBox(width: spacing.xs),
           ],
           AppButton.danger(
             label: 'Remove',
+            compact: true,
             onPressed: () =>
                 ref.read(appSettingsProvider.notifier).removeGitIdentity(index),
           ),
@@ -290,8 +259,9 @@ class _AddProfileFormState extends ConsumerState<_AddProfileForm> {
 
   @override
   Widget build(BuildContext context) {
+    final spacing = AppSpacing.of(context);
     return SettingsCard(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(spacing.lg),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -313,7 +283,7 @@ class _AddProfileFormState extends ConsumerState<_AddProfileForm> {
             hint: 'name@example.com',
             onChanged: () => setState(() {}),
           ),
-          const SizedBox(height: 8),
+          SizedBox(height: spacing.sm),
           Align(
             alignment: Alignment.centerRight,
             child: AppButton.primary(
@@ -363,24 +333,28 @@ class _Field extends StatelessWidget {
   final TextEditingController controller;
   final VoidCallback onChanged;
 
+  static const double _labelWidth = 80;
+
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
+      padding: EdgeInsets.only(bottom: spacing.sm),
       child: Row(
         children: [
           SizedBox(
-            width: 80,
+            width: _labelWidth,
             child: Text(
               label,
-              style: TextStyle(color: palette.fg2, fontSize: 12.5),
+              style: typography.body.copyWith(color: palette.fg2),
             ),
           ),
           Expanded(
             child: TextField(
               controller: controller,
-              style: TextStyle(color: palette.fg0, fontSize: 13),
+              style: typography.body.copyWith(color: palette.fg0),
               decoration: appInputDecoration(context, label: '', hint: hint),
               onChanged: (_) => onChanged(),
             ),

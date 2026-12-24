@@ -11,6 +11,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/diff_parser.dart';
 import 'package:gitopen/infrastructure/git/git_cli_log_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_ref_writer.dart';
+import 'package:gitopen/infrastructure/git/git_cli_status_reader.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 import 'package:gitopen/infrastructure/git/scripted_rebase.dart';
@@ -28,6 +29,21 @@ final class _Refused implements Exception {
 const _rebaseInProgress = GitFailure<Never>(
   GitErrorKind.other,
   'A rebase is already in progress. Continue or abort it first.',
+);
+
+/// The [message] git prepared for a stopped commit, without the block about
+/// the files that were in conflict: git comments it out, but with a character
+/// the message can use too.
+List<int> withoutConflictList(List<int> message) => latin1.encode(
+  latin1
+      .decode(message)
+      .replaceFirst(
+        RegExp(
+          r'(^(\S+) -+ >8 -+\n(\2 .*\n)*)?^(\S+) Conflicts:\n(\4\t.*(\n|$))+\s*$',
+          multiLine: true,
+        ),
+        '',
+      ),
 );
 
 /// Commits to replay on `onto`, oldest first, and the lines to replay them by.
@@ -60,7 +76,7 @@ final class GitCliSequencerWriter {
       case MergeStrategy.noCommit:
         args.addAll(['--no-ff', '--no-commit']);
     }
-    args.addAll(['--', ref]);
+    args.addAll(['--', await _git.nameOf(r, ref)]);
     // Capture stdout+stderr so both can be inspected on failure.
     final result = await _git.capture(r.path, args);
     final out = result.stdout.toString();
@@ -177,7 +193,7 @@ final class GitCliSequencerWriter {
       final gitDir = await _gitDir(r);
       if (rebaseFolder(gitDir) != null) return _rebaseInProgress;
       if (await readHistory(_git.runner, r) != expected) return historyChanged;
-      final args = ['rebase', '--', upstream];
+      final args = ['rebase', '--', await _git.nameOf(r, upstream)];
       final result = await _git.capture(r.path, args);
       final out = result.stdout.toString();
       final err = result.stderr.toString();
@@ -482,11 +498,59 @@ final class GitCliSequencerWriter {
     OnRebaseEnded? onEnded,
   ) => _nextStep(r, 'abort', onEnded);
 
-  Future<GitResult<CommitSha>> rebaseContinue(
+  /// Runs a [step] that goes on with the operation in progress. Git reports
+  /// the conflict of the next commit as a failure of the step: where the
+  /// operation stops now tells the two apart.
+  Future<GitResult<List<String>?>> _goOn<T>(
+    RepoLocation r,
+    Future<GitResult<T>> Function() step,
+  ) => _guard(() async {
+    final gitDir = await _gitDir(r);
+    final before = await _stopAt(r, gitDir);
+    switch (await step()) {
+      case GitSuccess():
+        return const GitSuccess(null);
+      case GitFailure(:final kind, :final message, :final rawOutput):
+        final now = await _stopAt(r, gitDir);
+        if (now != null && now != before) {
+          final unmerged = await _git.listUnmergedPaths(r);
+          // Without a commit that waits, the next one could not even start.
+          if (unmerged.isNotEmpty || commitWaits(gitDir)) {
+            return GitSuccess(unmerged);
+          }
+        }
+        return GitFailure(kind, message, rawOutput);
+    }
+  });
+
+  /// Where the rebase, cherry-pick or revert is, or null without one: HEAD,
+  /// the commit it stopped at, and its place in the list, since a list can
+  /// have the same commit twice.
+  Future<(String, String, String)?> _stopAt(
+    RepoLocation r,
+    String gitDir,
+  ) async {
+    String read(String name) {
+      final file = File(p.join(gitDir, name));
+      return file.existsSync() ? latin1.decode(file.readAsBytesSync()) : '';
+    }
+
+    final head = await _git.head(r);
+    if (rebaseFolder(gitDir) case final rebase?) {
+      final folder = p.basename(rebase.path);
+      final place = folder == 'rebase-merge' ? 'msgnum' : 'next';
+      return (head, read('REBASE_HEAD'), read('$folder/$place'));
+    }
+    final commit = read('CHERRY_PICK_HEAD') + read('REVERT_HEAD');
+    final todo = read('sequencer/todo');
+    return commit.isEmpty && todo.isEmpty ? null : (head, commit, todo);
+  }
+
+  Future<GitResult<List<String>?>> rebaseContinue(
     RepoLocation r,
     OnRebaseEnded? onEnded,
     AuthSpec? auth,
-  ) => _guard(() async {
+  ) => _goOn(r, () async {
     if (await _losesFoldTarget(r)) {
       // Git skips a commit without changes on its own.
       final args = ['diff-index', '--cached', '--quiet', 'HEAD', '--'];
@@ -498,21 +562,14 @@ final class GitCliSequencerWriter {
         );
       }
     }
-    return switch (await _nextStep(r, 'continue', onEnded, auth)) {
-      GitFailure(:final kind, :final message, :final rawOutput) => GitFailure(
-        kind,
-        message,
-        rawOutput,
-      ),
-      GitSuccess() => GitSuccess(CommitSha(await _git.head(r))),
-    };
+    return _nextStep(r, 'continue', onEnded, auth);
   });
 
-  Future<GitResult<void>> rebaseSkip(
+  Future<GitResult<List<String>?>> rebaseSkip(
     RepoLocation r,
     OnRebaseEnded? onEnded,
     AuthSpec? auth,
-  ) => _guard(() async {
+  ) => _goOn(r, () async {
     if (await _losesFoldTarget(r)) {
       throw _Refused.because(
         'Later commits are squashed into this one. Without it, Git would '
@@ -588,6 +645,95 @@ final class GitCliSequencerWriter {
     }
   });
 
+  Future<GitResult<List<String>?>> commitEmpty(
+    RepoLocation r,
+    OnRebaseEnded? onEnded,
+    AuthSpec? auth,
+  ) => _goOn(r, () async {
+    final gitDir = await _gitDir(r);
+    bool has(String name) => File(p.join(gitDir, name)).existsSync();
+    final rebase = rebaseFolder(gitDir);
+    final stopped = [
+      if (rebase != null) 'REBASE_HEAD',
+      'CHERRY_PICK_HEAD',
+      'REVERT_HEAD',
+    ].where(has).firstOrNull;
+    if (stopped == null) {
+      throw _Refused.because('No commit is waiting any more.');
+    }
+    const staged = ['diff-index', '--cached', '--quiet', 'HEAD', '--'];
+    if ((await _git.capture(r.path, staged)).exitCode != 0) {
+      throw _Refused.because('There are staged changes now. Continue instead.');
+    }
+    final [name, email, date, body] = (await _git.runner.run(r.path, [
+      'log',
+      '-1',
+      '--encoding=UTF-8',
+      '--date=raw',
+      '--format=%an%x00%ae%x00%ad%x00%B',
+      stopped,
+      '--',
+    ])).split('\x00');
+    final marks = await Directory.systemTemp.createTemp('gitopen-rebase-');
+    try {
+      final message = File(p.join(marks.path, 'message'))
+        ..writeAsBytesSync(
+          has('MERGE_MSG')
+              ? withoutConflictList(
+                  File(p.join(gitDir, 'MERGE_MSG')).readAsBytesSync(),
+                )
+              : utf8.encode(body),
+        );
+      // Of a rebase the app scripted, this puts the typed message in.
+      final (:config, :environment) =
+          RebaseNotes.of(gitDir)?.step(marks) ??
+          (config: const <String>[], environment: const <String, String>{});
+      final args = [
+        ...config,
+        'commit',
+        '--allow-empty',
+        '--edit',
+        '--no-status',
+        '--cleanup=whitespace',
+        '--file=${message.path}',
+      ];
+      final result = await _git.capture(
+        r.path,
+        args,
+        environment: {
+          ...environment,
+          if (rebase != null) ...{
+            'GIT_AUTHOR_NAME': name,
+            'GIT_AUTHOR_EMAIL': email,
+            'GIT_AUTHOR_DATE': date,
+          },
+        },
+      );
+      if (rebase != null) await _settle(r, gitDir);
+      if (result.exitCode != 0) {
+        throw GitProcessException(
+          args,
+          result.exitCode,
+          result.stderr as String,
+        );
+      }
+    } finally {
+      await _discard(marks);
+    }
+    if (rebase != null) {
+      // The older rebase, over patches, does not see the commit as its own.
+      final patches = p.basename(rebase.path) == 'rebase-apply';
+      return _nextStep(r, patches ? 'skip' : 'continue', onEnded, auth);
+    }
+    if (!Directory(p.join(gitDir, 'sequencer')).existsSync()) {
+      return const GitSuccess(null);
+    }
+    return _git.runVoid(r, [
+      if (stopped == 'REVERT_HEAD') 'revert' else 'cherry-pick',
+      '--continue',
+    ]);
+  });
+
   /// Checks the messages noted as applied after the rebase stopped.
   Future<void> _settle(RepoLocation r, String gitDir) async {
     final notes = RebaseNotes.of(gitDir);
@@ -654,8 +800,11 @@ final class GitCliSequencerWriter {
   Future<GitResult<void>> cherryPickAbort(RepoLocation r) =>
       _git.runVoid(r, ['cherry-pick', '--abort']);
 
-  Future<GitResult<CommitSha>> cherryPickContinue(RepoLocation r) =>
-      _git.runThenHead(r, ['cherry-pick', '--continue']);
+  Future<GitResult<List<String>?>> cherryPickContinue(RepoLocation r) =>
+      _goOn(r, () => _git.runVoid(r, ['cherry-pick', '--continue']));
+
+  Future<GitResult<List<String>?>> cherryPickSkip(RepoLocation r) =>
+      _goOn(r, () => _git.runVoid(r, ['cherry-pick', '--skip']));
 
   Future<GitResult<RevertOutcome>> revert(
     RepoLocation r,
@@ -705,6 +854,9 @@ final class GitCliSequencerWriter {
   Future<GitResult<void>> revertAbort(RepoLocation r) =>
       _git.runVoid(r, ['revert', '--abort']);
 
-  Future<GitResult<CommitSha>> revertContinue(RepoLocation r) =>
-      _git.runThenHead(r, ['revert', '--continue', '--no-edit']);
+  Future<GitResult<List<String>?>> revertContinue(RepoLocation r) =>
+      _goOn(r, () => _git.runVoid(r, ['revert', '--continue', '--no-edit']));
+
+  Future<GitResult<List<String>?>> revertSkip(RepoLocation r) =>
+      _goOn(r, () => _git.runVoid(r, ['revert', '--skip']));
 }

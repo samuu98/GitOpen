@@ -7,7 +7,7 @@ on:
     # Only app code makes a release. Docs/workflow-only merges don't trigger a
     # build (mirrors the path-filtered CD on the NE.* repos). This is the only
     # list of release inputs: scripts/ci/release-inputs.sh reads it here for the
-    # version guard in ci-version-bump.yml.
+    # version guard in ci-gitopen.yml.
     paths:
       - 'lib/**'
       - 'pubspec.yaml'
@@ -16,7 +16,7 @@ on:
       - 'windows/**'
       - 'linux/**'
       - 'installer/**'
-      - 'scripts/**'
+      - 'scripts/build-deb.sh'
       - 'assets/**'
   # Manual trigger to cut a release on demand (e.g. the first one), bypassing
   # the path filter.
@@ -82,6 +82,34 @@ jobs:
       - name: Build Flutter (Windows)
         run: flutter build windows --release
 
+      # Signing by SignPath Foundation. Off, and the release stays unsigned,
+      # until the repository has the variable SIGNPATH_ORGANIZATION_ID and the
+      # secret SIGNPATH_API_TOKEN. The app goes first, because the installer
+      # packs it; the libraries of Flutter are not ours to sign. A person
+      # approves each of the two requests on signpath.io, so the waits are long.
+      - name: Upload the app to sign
+        id: unsigned-app
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-app
+          path: build/windows/x64/runner/Release/gitopen.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign the app
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: gitopen
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: app
+          github-artifact-id: ${{ steps.unsigned-app.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: 9000
+          output-artifact-directory: build/windows/x64/runner/Release
+
       - name: Build Inno Setup installer
         shell: pwsh
         run: |
@@ -93,6 +121,41 @@ jobs:
           & $iscc /DAppVersion=${{ needs.version.outputs.version }} `
                   installer\windows\gitopen.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed: $LASTEXITCODE" }
+
+      - name: Upload the installer to sign
+        id: unsigned-installer
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-installer
+          path: build/installer/GitOpen-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign the installer
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: gitopen
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: 9000
+          output-artifact-directory: build/installer
+
+      - name: Verify the signatures
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        run: |
+          $files = @('build/windows/x64/runner/Release/gitopen.exe') +
+            @(Get-ChildItem build/installer/GitOpen-Setup-*.exe | ForEach-Object FullName)
+          foreach ($file in $files) {
+            $signature = Get-AuthenticodeSignature $file
+            "$file $($signature.Status) $($signature.SignerCertificate.Subject)"
+            if ($signature.Status -ne 'Valid') { throw "Not signed: $file" }
+          }
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

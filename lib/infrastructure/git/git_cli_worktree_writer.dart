@@ -1,4 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:collection/collection.dart';
 
 import 'package:gitopen/application/diff/build_patch_for_selection.dart';
 import 'package:gitopen/application/git/commit_request.dart';
@@ -7,6 +11,8 @@ import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/diff_parser.dart';
+import 'package:gitopen/infrastructure/git/git_cli_file_reader.dart';
+import 'package:gitopen/infrastructure/git/git_cli_status_reader.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 import 'package:gitopen/infrastructure/git/worktree_snapshot.dart';
@@ -155,23 +161,81 @@ final class GitCliWorktreeWriter {
     }
   }
 
-  Future<GitResult<void>> writeWorkingFile(
+  Future<GitResult<bool>> writeWorkingFile(
     RepoLocation r,
     String relativePath,
-    String content,
-  ) async {
-    if (invalidPaths([relativePath])) return invalidPathFailure;
+    Uint8List content, {
+    required Uint8List? expected,
+  }) async {
+    final full = p.join(r.path, relativePath);
     try {
-      final file = File(p.join(r.path, relativePath));
-      // Write the bytes verbatim (UTF-8) so the caller's chosen line endings
-      // survive — the merge editor assembles CRLF/LF exactly as the original
-      // file had them. `flush: true` so a subsequent `git add` sees the data.
-      await file.writeAsString(content, flush: true);
-      return const GitSuccess(null);
+      final now = await readRegularFile(full);
+      if (!const ListEquality<int>().equals(now, expected)) {
+        return const GitSuccess(false);
+      }
+      // `flush: true` so a subsequent `git add` sees the data.
+      await File(full).writeAsBytes(content, flush: true);
+      return const GitSuccess(true);
     } on FileSystemException catch (e) {
       return GitFailure(GitErrorKind.other, e.message, '$e');
     }
   }
+
+  Future<GitResult<void>> writeFileVersion(
+    RepoLocation r,
+    String path, {
+    required String blob,
+    required bool executable,
+  }) => _guardFiles(() async {
+    if (invalidPaths([path])) return invalidPathFailure;
+    final root = await _reader.root(r.path);
+    // Git would remove whatever is in the way of the file.
+    final parts = path.split('/');
+    for (var i = 1; i <= parts.length; i++) {
+      final part = parts.take(i).join('/');
+      final type = FileSystemEntity.typeSync(
+        p.join(root, part),
+        followLinks: false,
+      );
+      if (type == FileSystemEntityType.notFound) break;
+      final isFile = i == parts.length;
+      if (type ==
+          (isFile
+              ? FileSystemEntityType.file
+              : FileSystemEntityType.directory)) {
+        continue;
+      }
+      return GitFailure(
+        GitErrorKind.other,
+        type == FileSystemEntityType.link
+            ? '$part is a link now, and what it leads to is not in this '
+                  'history.'
+            : isFile
+            ? '$part is a folder now.'
+            : '$part is a file now, not a folder.',
+      );
+    }
+    final temp = await Directory.systemTemp.createTemp('gitopen-version-');
+    try {
+      // An index of its own, with this file only.
+      final environment = {'GIT_INDEX_FILE': p.join(temp.path, 'index')};
+      await _git.runner.runWithInput(
+        root,
+        ['update-index', '-z', '--index-info'],
+        utf8.encode('${executable ? '100755' : '100644'} $blob 0\t$path\x00'),
+        environment: environment,
+      );
+      await _git.runner.runWithInput(
+        root,
+        ['checkout-index', '-q', '-a', '-f'],
+        const [],
+        environment: environment,
+      );
+      return const GitSuccess(null);
+    } finally {
+      await temp.delete(recursive: true);
+    }
+  });
 
   Future<GitResult<void>> stageFiles(
     RepoLocation r,
@@ -194,11 +258,84 @@ final class GitCliWorktreeWriter {
     RepoLocation r,
     String path, {
     required bool ours,
-  }) async {
-    final side = ours ? '--ours' : '--theirs';
-    final checkout = await _git.runPaths(r, ['checkout', side], [path]);
-    if (checkout is GitFailure<void>) return checkout;
-    return stageFiles(r, [path]);
+  }) => _resolve(r, path, (stages) => _useStage(r, path, stages, ours ? 2 : 3));
+
+  Future<GitResult<void>> keepConflictedFile(RepoLocation r, String path) =>
+      _resolve(r, path, (stages) {
+        final submodule = stages.values.any((e) => e.mode == submoduleMode);
+        final onDisk =
+            FileSystemEntity.typeSync(
+              p.join(r.path, path),
+              followLinks: false,
+            ) !=
+            FileSystemEntityType.notFound;
+        if (onDisk && !submodule) return stageFiles(r, [path]);
+        final left = [2, 3, 1].firstWhere(stages.containsKey);
+        return _useStage(r, path, stages, left);
+      });
+
+  /// Runs [action] with the stages of [path], while it is still in conflict.
+  Future<GitResult<void>> _resolve(
+    RepoLocation r,
+    String path,
+    Future<GitResult<void>> Function(
+      Map<int, ({String mode, String sha})> stages,
+    )
+    action,
+  ) => _git.guard(() async {
+    if (invalidPaths([path])) return invalidPathFailure;
+    final stages = await unmergedStages(_git.runner, r, path);
+    if (stages.isEmpty) {
+      return GitFailure(GitErrorKind.other, '$path is no longer in conflict.');
+    }
+    final submodule = stages.values.any((e) => e.mode == submoduleMode);
+    if (!submodule &&
+        FileSystemEntity.typeSync(p.join(r.path, path), followLinks: false) ==
+            FileSystemEntityType.directory) {
+      // Git would delete it to make room for the file.
+      return GitFailure(
+        GitErrorKind.other,
+        'There is a folder at $path. Move it away first.',
+      );
+    }
+    return action(stages);
+  });
+
+  /// Resolves [path] to one of its [stages], or removes it when that side does
+  /// not have it. The folder of a submodule is left alone.
+  Future<GitResult<void>> _useStage(
+    RepoLocation r,
+    String path,
+    Map<int, ({String mode, String sha})> stages,
+    int stage,
+  ) async {
+    final entry = stages[stage];
+    if (entry == null) {
+      final submodule = stages.values.any((e) => e.mode == submoduleMode);
+      final args = ['rm', '-q', if (submodule) '--cached' else '-f'];
+      return _git.runPaths(r, args, [path]);
+    }
+    if (entry.mode == submoduleMode) {
+      return _git.runVoid(r, [
+        'update-index',
+        '--cacheinfo',
+        '$submoduleMode,${entry.sha},$path',
+      ]);
+    }
+    final written = stage == 1
+        ? await _git.runVoid(r, [
+            'checkout-index',
+            '--force',
+            '--stage=1',
+            '--',
+            path,
+          ])
+        : await _git.runPaths(
+            r,
+            ['checkout', if (stage == 2) '--ours' else '--theirs'],
+            [path],
+          );
+    return written is GitFailure<void> ? written : stageFiles(r, [path]);
   }
 
   Future<GitResult<void>> discardPatch(

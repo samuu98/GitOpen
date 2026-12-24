@@ -8,6 +8,8 @@ import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/commit_graph/commit_node.dart';
 import 'package:gitopen/application/commit_graph/graph_pages.dart';
 import 'package:gitopen/application/commit_search_provider.dart';
+import 'package:gitopen/application/git/bisect_state.dart';
+import 'package:gitopen/application/git/branch_preview.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
@@ -22,8 +24,11 @@ import 'package:gitopen/ui/checkout/safe_checkout.dart';
 import 'package:gitopen/ui/commit_graph/bisect_banner.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/commit_graph/commit_row.dart';
+import 'package:gitopen/ui/commit_graph/future_graph.dart';
+import 'package:gitopen/ui/commit_graph/graph_layout.dart';
 import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/commit_graph/graph_skeleton.dart';
+import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
@@ -32,10 +37,13 @@ import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/branch_create_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/dialogs/interactive_rebase_dialog.dart';
-import 'package:gitopen/ui/dialogs/merge_dialog.dart';
 import 'package:gitopen/ui/dialogs/tag_create_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/merge_preview/confirm_preview.dart';
+import 'package:gitopen/ui/merge_preview/open_preview.dart';
+import 'package:gitopen/ui/merge_preview/preview_card.dart';
+import 'package:gitopen/ui/merge_preview/sign_drag.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -51,6 +59,7 @@ class CommitGraphPanel extends ConsumerStatefulWidget {
 class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
   final ScrollController _controller = ScrollController();
   final GlobalKey<GraphMapState> _map = GlobalKey();
+  final GlobalKey<SignDragLayerState> _drag = GlobalKey();
 
   /// The rows are one stop of the Tab key: the list has the focus, and shows
   /// it on the current row.
@@ -79,6 +88,26 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
   final ValueNotifier<DateTime> _now = ValueNotifier(DateTime.now());
   late final Timer _minutes;
 
+  /// The rows built last, each with what it was built from.
+  final Map<CommitSha, (Object, Widget)> _rows = {};
+
+  /// What the preview makes of the graph, both in [_drawnFrom].
+  FutureGraph? _future;
+  (GraphData, BranchPreview)? _drawnFrom;
+
+  /// For each commit that comes or goes with a preview, the one whose place it
+  /// takes.
+  Map<CommitSha, CommitSha> _origins = const {};
+
+  /// Where the list was before the preview moved it.
+  double? _offsetBefore;
+
+  /// The commits a confirmed preview became, each with the one drawn for it.
+  Map<CommitSha, CommitSha> _landed = const {};
+  GraphGhosts? _landedGhosts;
+  List<CommitNode>? _landedIn;
+  bool _confirming = false;
+
   /// The reveal request being looked for in older commits.
   CommitSha? _revealing;
 
@@ -87,7 +116,11 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     super.initState();
     _controller.addListener(_maybeLoadMore);
     _rowsFocus.addListener(_onFocus);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _selectOpened());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _selectOpened();
+      _tellHeadLine(ref.read(commitGraphDataProvider(widget.repo)).value);
+    });
     _minutes = Timer.periodic(
       const Duration(minutes: 1),
       (_) => _now.value = DateTime.now(),
@@ -103,7 +136,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     final graph = commitGraphDataProvider(widget.repo);
     final async = ref.read(graph);
     final data = async.value;
-    if (data == null || async.isLoading) return;
+    if (data == null || async.isLoading || _future != null) return;
     final pos = _controller.position;
     final map = _map.currentState;
     if (map == null) return;
@@ -183,6 +216,195 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     feedback.showActionFailure(failure, label: 'Could not show the commit');
   }
 
+  /// The results of a search have colours of their own.
+  void _tellHeadLine(GraphData? graph) {
+    final repo = widget.repo.id;
+    if (graph == null || !ref.read(commitSearchProvider(repo)).isEmpty) return;
+    for (final node in graph.nodes) {
+      if (node.commit.sha != graph.headSha) continue;
+      ref.read(headLineColorProvider(repo).notifier).state = node.color;
+      return;
+    }
+  }
+
+  /// The graph to draw: the one of the repository, or the one a preview makes
+  /// of it.
+  GraphData _follow(GraphData data, BranchPreview? preview) {
+    if (preview == null) {
+      _draw(null);
+      return data;
+    }
+    if (_drawnFrom case (
+      final graph,
+      final last,
+    ) when identical(graph, data) && sameDrawing(last, preview)) {
+      return _future?.data ?? data;
+    }
+    final before = _future;
+    if (_applying && _land(data)) {
+      final landing = ref.read(previewLandingProvider(widget.repo.id).notifier);
+      WidgetsBinding.instance.addPostFrameCallback((_) => landing.start());
+      return data;
+    }
+    final pos = _controller.hasClients ? _controller.position : null;
+    _draw(
+      futureGraph(
+        data,
+        preview,
+        rows: pos == null
+            ? 0
+            : ((pos.pixels + pos.viewportDimension) /
+                      AppSpacing.of(context).graph.rowHeight)
+                  .ceil(),
+      ),
+    );
+    _drawnFrom = (data, preview);
+    final future = _future;
+    if (future == null) return data;
+    _landed = const {};
+    _landedGhosts = null;
+    if (before == null || before.data.headSha != future.data.headSha) {
+      final row = future.data.nodes.indexWhere(
+        (n) => n.commit.sha == future.data.headSha,
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || row < 0 || _future != future) return;
+        _offsetBefore ??= _controller.offset;
+        _map.currentState?.show(row, near: true);
+      });
+    }
+    return future.data;
+  }
+
+  void _draw(FutureGraph? future) {
+    _drawnFrom = null;
+    if (_future == null && future == null) return;
+    _origins = {
+      for (final MapEntry(key: ghost, value: old)
+          in _future?.origins.entries ??
+              const <MapEntry<CommitSha, CommitSha>>[])
+        old: ghost,
+      ...?future?.origins,
+    };
+    _future = future;
+  }
+
+  /// Puts [data] in the place of the preview, when it has what that drew.
+  bool _land(GraphData data) {
+    final future = _future;
+    if (future == null) return false;
+    final ghosts = <CommitSha, CommitInfo>{
+      for (final node in future.data.nodes)
+        if (future.ghosts.commits.contains(node.commit.sha))
+          node.commit.sha: node.commit,
+    };
+    if (ghosts.isEmpty) {
+      if (data.headSha != future.data.headSha) return false;
+      _draw(null);
+      return true;
+    }
+    // They are the newest of their line, so they come among the first rows.
+    final real = <CommitSha, CommitInfo>{
+      for (final node in data.nodes.take(ghosts.length + 1000))
+        node.commit.sha: node.commit,
+    };
+    final landed = <CommitSha, CommitSha>{};
+    var ghost = ghosts[future.data.headSha];
+    var commit = real[data.headSha];
+    while (ghost != null) {
+      if (commit == null ||
+          commit.parentShas.length != ghost.parentShas.length ||
+          commit.summary != ghost.summary && ghost.parentShas.length == 1) {
+        return false;
+      }
+      landed[commit.sha] = ghost.sha;
+      final parent = ghost.parentShas.first;
+      ghost = ghosts[parent];
+      if (ghost == null && commit.parentShas.first != parent) return false;
+      commit = real[commit.parentShas.first];
+    }
+    _draw(null);
+    _landed = landed;
+    _landedIn = null;
+    _origins = landed;
+    return true;
+  }
+
+  /// The commits of the drawing on screen that are, or just were, a preview.
+  GraphGhosts? _ghosts(GraphData shown) {
+    if (_future case final future?) return future.ghosts;
+    if (_landed.isEmpty) return null;
+    if (!identical(_landedIn, shown.nodes)) {
+      _landedIn = shown.nodes;
+      _landedGhosts = GraphGhosts(
+        shown.nodes,
+        _landed.keys.toSet(),
+        landed: true,
+      );
+    }
+    return _landedGhosts;
+  }
+
+  /// What was confirmed is running.
+  bool get _applying =>
+      ref.read(openPreviewProvider(widget.repo.id))?.applying != null;
+
+  void _closePreview() {
+    if (_confirming) return;
+    ref.read(openPreviewProvider(widget.repo.id).notifier).close();
+  }
+
+  Future<void> _confirm(BranchPreview shown) async {
+    if (_confirming) return;
+    _confirming = true;
+    try {
+      await confirmPreview(context, ref, widget.repo, shown);
+    } finally {
+      _confirming = false;
+    }
+  }
+
+  void _onPreview(OpenPreview? before, OpenPreview? now) {
+    if (now == null) {
+      final offset = _offsetBefore;
+      _offsetBefore = null;
+      _byKeys = before?.chooses ?? false;
+      if (_rowsFocus.context != null) _rowsFocus.requestFocus();
+      if (before?.applying != null) {
+        final data = ref.read(commitGraphDataProvider(widget.repo)).value;
+        if (data != null) _land(data);
+        // It happened: the new commit is where the eyes are.
+        final tip = data?.headSha;
+        if (_landed.containsKey(tip) &&
+            ref.read(openedCommitProvider(widget.repo.id)) == null) {
+          ref.read(selectedCommitShaProvider.notifier).state = tip;
+        }
+      } else if (offset != null && _controller.hasClients) {
+        final motion = AppMotion.of(context);
+        if (motion.normal == Duration.zero) {
+          _controller.jumpTo(offset);
+        } else {
+          unawaited(
+            _controller.animateTo(
+              offset,
+              duration: motion.normal,
+              curve: motion.curve,
+            ),
+          );
+        }
+      }
+    } else if (before == null) {
+      // The results of a search have no lines to draw the future on.
+      ref.read(commitSearchTextProvider(widget.repo.id).notifier).state = '';
+    }
+  }
+
+  void _dropped(PreviewAction action, DragPlace dragged, DragPlace on) => ref
+      .read(openPreviewProvider(widget.repo.id).notifier)
+      .open(
+        PreviewRequest(action: action, source: dragged.end, target: on.end),
+      );
+
   /// The row of [sha], or -1.
   int _rowOf(CommitSha? sha) => sha == null
       ? -1
@@ -198,6 +420,11 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     final focused = _rowsFocus.hasPrimaryFocus;
     if (!_rowsFocus.hasFocus) _skimming = false;
     if (focused == _focused || !mounted) return;
+    // A preview shows no focus on the rows, and none is current.
+    if (_future != null) {
+      _focused = focused;
+      return;
+    }
     setState(() {
       _focused = focused;
       if (focused) {
@@ -280,6 +507,13 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     }
     final keyboard = HardwareKeyboard.instance;
     final focus = FocusManager.instance.primaryFocus;
+    if (ref.read(openPreviewProvider(widget.repo.id)) != null) {
+      if (event.logicalKey != LogicalKeyboardKey.escape) {
+        return KeyEventResult.ignored;
+      }
+      _closePreview();
+      return KeyEventResult.handled;
+    }
     if (_nodes.isEmpty ||
         focus?.context == null ||
         keyboard.isControlPressed ||
@@ -389,6 +623,13 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       );
     }
 
+    ref
+      ..listen(commitGraphDataProvider(repo), (_, next) {
+        _tellHeadLine(next.value);
+      })
+      ..listen<OpenPreview?>(openPreviewProvider(repo.id), _onPreview);
+    final drawn = ref.watch(drawnPreviewProvider(repo));
+
     final searchActive = !ref
         .watch(
           commitSearchProvider(repo.id),
@@ -418,126 +659,107 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
               ),
             ),
           Expanded(
-            child: SkeletonHandoff(
-              skeleton: const GraphSkeleton(),
-              child: async.when(
-                skipLoadingOnReload: true,
-                data: (data) {
-                  if (data.nodes.isEmpty) {
-                    return AppEmptyState(
-                      icon: Icons.account_tree_outlined,
-                      title: searchActive
-                          ? 'No commits match the search'
-                          : 'No commits in this repository',
-                    );
-                  }
-                  if (!identical(data.nodes, _nodes)) {
-                    _nodes = data.nodes;
-                    _found.clear();
-                  }
-                  final selected = ref.watch(selectedCommitShaProvider);
-                  final opened = ref.watch(openedCommitProvider(repo.id));
-                  final openRow = _rowOf(opened);
-                  if (opened != null && openRow < 0 && !async.isLoading) {
-                    _closeLost(opened);
-                  }
-                  final height = opened == null ? 0.0 : _openHeight();
-                  final current = _current;
-                  return FocusTraversalGroup(
-                    child: Focus(
-                      focusNode: _rowsFocus,
-                      includeSemantics: false,
-                      onKeyEvent: _onKey,
-                      // The end of the list also comes nearer when a commit
-                      // closes.
-                      child: NotificationListener<ScrollMetricsNotification>(
-                        onNotification: (notification) {
-                          if (notification.depth == 0) {
-                            _maybeLoadMore(scrolled: false);
-                          }
-                          return false;
-                        },
-                        child: GraphMap(
-                          key: _map,
-                          controller: _controller,
-                          nodes: data.nodes,
-                          openIndex: openRow < 0 ? null : openRow,
-                          openHeight: height,
-                          openBuilder: (context) => _opened(opened!),
-                          keepRowStill: _keepRowStill,
-                          instant: _skimming,
-                          maxLane: data.maxLane,
-                          headSha: data.isDetached
-                              ? ref.watch(
-                                  repoStatusProvider(
-                                    repo,
-                                  ).select((s) => s.value?.headSha),
-                                )
-                              : data.headSha,
-                          hasMore: data.hasMore,
-                          rowBuilder: (context, i, layout) {
-                            final node = data.nodes[i];
-                            final refs =
-                                data.refsBySha[node.commit.sha.value] ??
-                                const [];
-                            final bisect = bisectAsync.value;
-                            final sha = node.commit.sha;
-                            return CommitRow(
-                              node: node,
-                              layout: layout,
-                              now: _now,
-                              refs: refs,
-                              bisectMarkers: bisect == null
-                                  ? const []
-                                  : [
-                                      if (bisect.candidate == sha)
-                                        BisectMarker.candidate,
-                                      if (bisect.good.contains(sha))
-                                        BisectMarker.good,
-                                      if (bisect.bad == sha) BisectMarker.bad,
-                                      if (bisect.firstBad == sha)
-                                        BisectMarker.firstBad,
-                                    ],
-                              isSelected: selected == sha,
-                              focused: _focused && i == current,
-                              showFocus: _focused && _byKeys && i == current,
-                              isOpen: opened == sha,
-                              onTap: () =>
-                                  _click(() => _toggle(sha, still: true)),
-                              onSecondaryTap: (globalPos) =>
-                                  _showCommitContextMenu(
-                                    context,
-                                    ref,
-                                    node.commit,
-                                    globalPos,
-                                  ),
-                              onRefTap: (r) =>
-                                  _click(() => _select(sha, still: true)),
-                              onRefDoubleTap: (r) async {
-                                final ok = await checkoutRef(
-                                  context: context,
-                                  ref: ref,
-                                  repo: widget.repo,
-                                  name: r.name,
-                                  isRemote: r.isRemote,
-                                  isTag: r.isTag,
-                                );
-                                if (ok) {
-                                  ref.invalidate(commitGraphDataProvider(repo));
-                                }
-                              },
-                            );
+            child: _withPreview(
+              SkeletonHandoff(
+                skeleton: const GraphSkeleton(),
+                child: async.when(
+                  skipLoadingOnReload: true,
+                  data: (now) {
+                    final data = _follow(now, searchActive ? null : drawn);
+                    final future = _future;
+                    if (data.nodes.isEmpty) {
+                      return AppEmptyState(
+                        icon: Icons.account_tree_outlined,
+                        title: searchActive
+                            ? 'No commits match the search'
+                            : 'No commits in this repository',
+                      );
+                    }
+                    if (!identical(data.nodes, _nodes)) {
+                      _nodes = data.nodes;
+                      _found.clear();
+                    }
+                    final selected = ref.watch(selectedCommitShaProvider);
+                    final opened = ref.watch(openedCommitProvider(repo.id));
+                    final openRow = future == null ? _rowOf(opened) : -1;
+                    if (future == null &&
+                        opened != null &&
+                        openRow < 0 &&
+                        !async.isLoading) {
+                      _closeLost(opened);
+                    }
+                    final height = opened == null ? 0.0 : _openHeight();
+                    final current = _current;
+                    return FocusTraversalGroup(
+                      child: Focus(
+                        focusNode: _rowsFocus,
+                        includeSemantics: false,
+                        onKeyEvent: _onKey,
+                        // The end of the list also comes nearer when a commit
+                        // closes.
+                        child: NotificationListener<ScrollMetricsNotification>(
+                          onNotification: (notification) {
+                            if (notification.depth == 0) {
+                              _maybeLoadMore(scrolled: false);
+                            }
+                            return false;
                           },
+                          child: GraphMap(
+                            key: _map,
+                            controller: _controller,
+                            nodes: data.nodes,
+                            openIndex: openRow < 0 ? null : openRow,
+                            openHeight: height,
+                            openBuilder: (context) => _opened(opened!),
+                            ghosts: _ghosts(data),
+                            origins: _origins,
+                            keepRowStill: _keepRowStill,
+                            instant: _skimming,
+                            maxLane: data.maxLane,
+                            headSha: data.isDetached
+                                ? ref.watch(
+                                    repoStatusProvider(
+                                      repo,
+                                    ).select((s) => s.value?.headSha),
+                                  )
+                                : data.headSha,
+                            hasMore: data.hasMore,
+                            rowBuilder: (context, i, layout) {
+                              final node = data.nodes[i];
+                              final sha = node.commit.sha;
+                              final here = future == null && i == current;
+                              return _row(
+                                node,
+                                layout,
+                                refs: data.refsBySha[sha.value] ?? const [],
+                                bisect: bisectAsync.value,
+                                isPreview:
+                                    future?.ghosts.commits.contains(sha) ??
+                                    false,
+                                // The new tip stays marked while the rest of
+                                // the window follows.
+                                isSelected:
+                                    future != null ||
+                                        _applying &&
+                                            _landed.containsKey(data.headSha)
+                                    ? data.headSha == sha
+                                    : selected == sha,
+                                focused: _focused && here,
+                                isOpen: future == null && opened == sha,
+                              );
+                            },
+                          ),
                         ),
                       ),
-                    ),
-                  );
-                },
-                loading: () => null,
-                error: (e, _) => AppErrorState(
-                  message: 'Failed to load graph',
-                  detail: '$e',
-                  onRetry: () => ref.invalidate(commitGraphDataProvider(repo)),
+                    );
+                  },
+                  loading: () => null,
+                  error: (e, _) => AppErrorState(
+                    message: 'Failed to load graph',
+                    detail: '$e',
+                    onRetry: () =>
+                        ref.invalidate(commitGraphDataProvider(repo)),
+                  ),
                 ),
               ),
             ),
@@ -545,6 +767,190 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
         ],
       ),
     );
+  }
+
+  /// The card over the graph, and the signs that open it.
+  Widget _withPreview(Widget graph) {
+    final repo = widget.repo;
+    return LayoutBuilder(
+      builder: (context, space) => Stack(
+        children: [
+          Positioned.fill(
+            child: SignDragLayer(
+              key: _drag,
+              controller: _controller,
+              enabled: () => ref.read(openPreviewProvider(repo.id)) == null,
+              onDrop: _dropped,
+              onMenu: (place, at) => unawaited(
+                _showCommitContextMenu(
+                  context,
+                  ref,
+                  _nodes.firstWhere((n) => n.commit.sha == place.sha).commit,
+                  at,
+                  sign: place,
+                ),
+              ),
+              child: graph,
+            ),
+          ),
+          Positioned(
+            right: _cardRight,
+            top: _cardTop,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: math.max(0, space.maxWidth - 2 * _cardRight),
+                maxHeight: math.max(0, space.maxHeight - _cardTop - 16),
+              ),
+              child: Consumer(
+                builder: (context, ref, _) {
+                  final open = ref.watch(openPreviewProvider(repo.id));
+                  return PreviewCardPlace(
+                    onTapElsewhere: _closePreview,
+                    card: open == null || open.applying != null
+                        ? null
+                        : PreviewCard(
+                            repo: repo,
+                            open: open,
+                            preview: ref.watch(
+                              branchPreviewProvider((repo, open.request)),
+                            ),
+                            onConfirm: (shown) => unawaited(_confirm(shown)),
+                            onClose: _closePreview,
+                          ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static const double _cardRight = 24;
+  static const double _cardTop = 64;
+
+  /// Lets the stop of a commit be dragged onto the sign of the current branch.
+  Widget _withStop(Widget row, CommitNode node, GraphLayout layout) {
+    final hidden = layout.hiddenFromLane;
+    if (hidden != null && node.lane >= hidden) return row;
+    final palette = AppPalette.of(context);
+    final metrics = AppSpacing.of(context).graph;
+    final color = palette.lanePalette[node.color % palette.lanePalette.length];
+    const reach = 11.0;
+    return Stack(
+      children: [
+        row,
+        Positioned(
+          left: metrics.lanePad + node.lane * metrics.laneGap - reach,
+          top: metrics.rowHeight / 2 - reach,
+          width: 2 * reach,
+          height: 2 * reach,
+          child: DragHandle(
+            place: DragPlace(
+              end: PreviewEnd.commit(node.commit.sha),
+              sha: node.commit.sha,
+            ),
+            color: color,
+            takes: false,
+            picture: _CommitPicture(summary: node.commit.summary, color: color),
+            child: const MouseRegion(
+              cursor: SystemMouseCursors.grab,
+              opaque: false,
+              hitTestBehavior: HitTestBehavior.translucent,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// A row, the same one as before while nothing in it changes: a preview
+  /// moves nearly all of them, and builds only the few it adds.
+  Widget _row(
+    CommitNode node,
+    GraphLayout layout, {
+    required List<RefDecoration> refs,
+    required BisectState? bisect,
+    required bool isPreview,
+    required bool isSelected,
+    required bool focused,
+    required bool isOpen,
+  }) {
+    final sha = node.commit.sha;
+    final showFocus = focused && _byKeys;
+    final look = (
+      node.commit,
+      node.lane,
+      node.color,
+      layout,
+      refs,
+      bisect,
+      isPreview,
+      isSelected,
+      focused,
+      showFocus,
+      isOpen,
+      AppPalette.of(context),
+      AppSpacing.of(context),
+    );
+    if (_rows[sha] case (final before, final row) when before == look) {
+      return row;
+    }
+    final row = CommitRow(
+      node: node,
+      layout: layout,
+      now: _now,
+      refs: refs,
+      bisectMarkers: bisect == null
+          ? const []
+          : [
+              if (bisect.candidate == sha) BisectMarker.candidate,
+              if (bisect.good.contains(sha)) BisectMarker.good,
+              if (bisect.bad == sha) BisectMarker.bad,
+              if (bisect.firstBad == sha) BisectMarker.firstBad,
+            ],
+      isPreview: isPreview,
+      isSelected: isSelected,
+      focused: focused,
+      showFocus: showFocus,
+      isOpen: isOpen,
+      // Over a preview, a click only puts it away.
+      onTap: () {
+        if (_future == null) _click(() => _toggle(sha, still: true));
+      },
+      onSecondaryTap: (globalPos) {
+        if (_future != null) return;
+        unawaited(
+          _showCommitContextMenu(
+            context,
+            ref,
+            node.commit,
+            globalPos,
+            sign: _drag.currentState?.signAt(globalPos),
+          ),
+        );
+      },
+      onRefTap: (r) {
+        if (_future == null) _click(() => _select(sha, still: true));
+      },
+      onRefDoubleTap: (r) async {
+        if (_future != null) return;
+        final ok = await checkoutRef(
+          context: context,
+          ref: ref,
+          repo: widget.repo,
+          name: r.name,
+          isRemote: r.isRemote,
+          isTag: r.isTag,
+        );
+        if (ok) ref.invalidate(commitGraphDataProvider(widget.repo));
+      },
+    );
+    if (_rows.length > 400) _rows.clear();
+    final whole = isPreview ? row : _withStop(row, node, layout);
+    _rows[sha] = (look, whole);
+    return whole;
   }
 
   /// The opened commit is not in the history any more.
@@ -586,8 +992,9 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     BuildContext context,
     WidgetRef ref,
     CommitInfo commit,
-    Offset globalPos,
-  ) async {
+    Offset globalPos, {
+    DragPlace? sign,
+  }) async {
     final repo = widget.repo;
     final sha = commit.sha;
     final reads = ref.read(gitReadOperationsProvider);
@@ -608,6 +1015,14 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       context,
       globalPosition: globalPos,
       entries: [
+        if (sign != null) ...[
+          AppMenuItem(
+            value: 'join',
+            label: 'Merge or move ${sign.end.name}…',
+            icon: Icons.merge_type,
+          ),
+          const AppMenuDivider(),
+        ],
         const AppMenuItem(
           value: 'merge',
           label: 'Merge into current',
@@ -715,33 +1130,24 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       case 'bisect_start':
         await _startBisect(context, sha);
 
+      case 'join':
+        await openBranchPreview(ref, repo, source: sign!.end);
+
       case 'merge':
-        final current = await currentBranchName(ref, repo);
-        if (!context.mounted) return;
-        final strategy = await MergeDialog.show(
-          context,
-          repo: repo,
-          sourceRef: sha.value,
-          sourceLabel: sha.short(),
-          targetRef: current ?? 'HEAD',
+        await openBranchPreview(
+          ref,
+          repo,
+          source: sign?.end ?? PreviewEnd.commit(sha),
+          action: PreviewAction.merge,
         );
-        if (strategy == null || !context.mounted) return;
-        await ref
-            .read(gitActionsControllerProvider)
-            .merge(repo, sha.value, strategy);
 
       case 'rebase':
-        if (!context.mounted) return;
-        final confirmed = await ConfirmDialog.show(
-          context,
-          title: 'Rebase current branch?',
-          body:
-              'This rewrites commits on the current branch onto '
-              '${sha.short()}.',
-          confirmLabel: 'Rebase',
+        await openBranchPreview(
+          ref,
+          repo,
+          target: sign?.end ?? PreviewEnd.commit(sha),
+          action: PreviewAction.rebase,
         );
-        if (!confirmed) return;
-        await actions.rebase(repo, sha.value, history!);
 
       case 'interactive_rebase':
         if (!context.mounted) return;
@@ -1015,7 +1421,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
         title: 'Hard reset branch?',
         body: 'This discards all uncommitted changes and rewrites history.',
         confirmLabel: 'Reset',
-        dangerous: true,
+        hold: true,
       );
       if (!confirmed) return;
     }
@@ -1058,6 +1464,38 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
           ],
         );
       },
+    );
+  }
+}
+
+/// A commit under the pointer.
+class _CommitPicture extends StatelessWidget {
+  const _CommitPicture({required this.summary, required this.color});
+
+  final String summary;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 260),
+      padding: EdgeInsets.symmetric(
+        horizontal: spacing.sm,
+        vertical: spacing.xs,
+      ),
+      decoration: BoxDecoration(
+        color: palette.bg1,
+        borderRadius: AppRadii.of(context).signRadius,
+        border: Border.all(color: color, width: 1.5),
+      ),
+      child: Text(
+        summary,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: AppTypography.of(context).body.copyWith(color: palette.fg0),
+      ),
     );
   }
 }

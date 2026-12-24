@@ -12,6 +12,7 @@ import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/infrastructure/logging/app_logger.dart';
 import 'package:gitopen/ui/common/app_scroll_configuration.dart';
+import 'package:gitopen/ui/common/author_avatar.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/shell/shell.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -203,6 +204,9 @@ class GitOpenApp extends ConsumerWidget {
     final reduceMotion = ref.watch(
       appSettingsProvider.select((s) => s.reduceMotion),
     );
+    final pictures = ref.watch(
+      appSettingsProvider.select((s) => s.gravatarPictures),
+    );
     final palette = theme == AppTheme.dark
         ? AppPalette.dark()
         : AppPalette.light();
@@ -246,13 +250,6 @@ class GitOpenApp extends ConsumerWidget {
         splashFactory: InkSparkle.splashFactory,
         hoverColor: palette.bg3,
         focusColor: palette.accentRemote.withValues(alpha: 0.22),
-        segmentedButtonTheme: SegmentedButtonThemeData(
-          style: ButtonStyle(
-            shape: WidgetStatePropertyAll(
-              RoundedRectangleBorder(borderRadius: radii.controlRadius),
-            ),
-          ),
-        ),
         tooltipTheme: TooltipThemeData(
           waitDuration: motion.normal,
           showDuration: const Duration(seconds: 4),
@@ -283,8 +280,11 @@ class GitOpenApp extends ConsumerWidget {
           data: media.copyWith(
             disableAnimations: media.disableAnimations || reduceMotion,
           ),
-          child: AppScrollConfiguration(
-            child: child ?? const SizedBox.shrink(),
+          child: AuthorPictures(
+            fromGravatar: pictures,
+            child: AppScrollConfiguration(
+              child: child ?? const SizedBox.shrink(),
+            ),
           ),
         );
       },

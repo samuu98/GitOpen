@@ -6,12 +6,13 @@ import 'package:gitopen/application/git/branch_deletion_flow.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/worktree.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
-import 'package:gitopen/ui/common/app_interactive_surface.dart';
+import 'package:gitopen/ui/common/app_check_row.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/git/restore_point_prompt.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 class RemoveWorktreeDialog extends ConsumerStatefulWidget {
@@ -120,6 +121,8 @@ class _RemoveWorktreeState extends ConsumerState<RemoveWorktreeDialog> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     final status = _status;
     return AppDialog(
       title: 'Remove worktree?',
@@ -131,111 +134,68 @@ class _RemoveWorktreeState extends ConsumerState<RemoveWorktreeDialog> {
         children: [
           Text(
             'Path: ${widget.worktree.path}',
-            style: TextStyle(color: palette.fg0),
+            style: typography.body.copyWith(color: palette.fg0),
           ),
-          const SizedBox(height: 6),
+          SizedBox(height: spacing.xs),
           Text(
             'Branch: ${widget.worktree.branch ?? '(detached)'}',
-            style: TextStyle(color: palette.fg2),
+            style: typography.body.copyWith(color: palette.fg2),
           ),
           if (status?.dirty == true) ...[
-            const SizedBox(height: 10),
+            SizedBox(height: spacing.sm),
             Text(
               'Uncommitted or untracked changes will be lost if you '
               'force remove this worktree.',
-              style: TextStyle(color: palette.accentErr),
+              style: typography.body.copyWith(color: palette.accentErr),
             ),
           ],
           if (status?.missing == true) ...[
-            const SizedBox(height: 10),
+            SizedBox(height: spacing.sm),
             Text(
               'Its folder is missing: only the record of it is removed.',
-              style: TextStyle(color: palette.fg2),
+              style: typography.body.copyWith(color: palette.fg2),
             ),
           ],
           if (status != null && status.ignored.isNotEmpty) ...[
-            const SizedBox(height: 10),
+            SizedBox(height: spacing.sm),
             Text(
               'Ignored files deleted with it: ${shortList(status.ignored)}',
-              style: TextStyle(color: palette.accentErr),
+              style: typography.body.copyWith(color: palette.accentErr),
             ),
           ],
           if (_lost > 0) ...[
-            const SizedBox(height: 10),
+            SizedBox(height: spacing.sm),
             Text(
               '${commitCount(_lost)} only here.',
-              style: TextStyle(color: palette.accentErr),
+              style: typography.body.copyWith(color: palette.accentErr),
             ),
             for (final remote in _tips.silentServers)
               Text(
                 '$remote did not answer, so its branches do not count as '
                 'copies.',
-                style: TextStyle(color: palette.accentErr, fontSize: 11.5),
+                style: typography.meta.copyWith(color: palette.accentErr),
               ),
           ],
           if (status != null && _refusal(status) != null) ...[
-            const SizedBox(height: 10),
+            SizedBox(height: spacing.sm),
             Text(
               _refusal(status)!,
-              style: TextStyle(color: palette.accentErr),
+              style: typography.body.copyWith(color: palette.accentErr),
             ),
           ],
           if (status?.branch != null)
-            AppInteractiveSurface(
-              onTap: _busy || _loading ? null : _toggleBranch,
-              selected: _deleteBranch,
-              semanticLabel: 'Also delete the branch',
-              padding: const EdgeInsets.symmetric(vertical: 10),
-              child: (context, visual) => Row(
-                children: [
-                  Icon(
-                    _deleteBranch
-                        ? Icons.check_box
-                        : Icons.check_box_outline_blank,
-                    size: 17,
-                    color: visual.foreground,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Also delete the branch',
-                    style: TextStyle(color: visual.foreground),
-                  ),
-                ],
-              ),
+            AppCheckRow(
+              label: 'Also delete the branch',
+              value: _deleteBranch,
+              onChanged: _busy || _loading ? null : (_) => _toggleBranch(),
             ),
           if (_lost > 0)
-            AppInteractiveSurface(
-              onTap: _busy
-                  ? null
-                  : () => setState(
-                      () => _forceBranch = !_forceBranch,
-                    ),
-              selected: _forceBranch,
-              semanticLabel: 'Delete commits that exist only here',
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: (context, visual) => Row(
-                children: [
-                  Icon(
-                    _forceBranch
-                        ? Icons.check_box
-                        : Icons.check_box_outline_blank,
-                    size: 17,
-                    color: visual.foreground,
-                  ),
-                  const SizedBox(width: 8),
-                  // Expanded, not a bare Text: the label runs to the dialog's
-                  // edge at this width.
-                  Expanded(
-                    child: Text(
-                      'Delete commits that exist only here',
-                      style: TextStyle(color: visual.foreground),
-                    ),
-                  ),
-                ],
-              ),
+            AppCheckRow(
+              label: 'Delete commits that exist only here',
+              value: _forceBranch,
+              onChanged: _busy ? null : (v) => setState(() => _forceBranch = v),
             ),
-          if (_error != null)
-            Text(_error!, style: TextStyle(color: palette.accentErr)),
+          if (_error case final error?) AppDialogError(error),
         ],
       ),
       actions: [
@@ -278,6 +238,7 @@ class _RemoveWorktreeState extends ConsumerState<RemoveWorktreeDialog> {
         body: '${commitCount(_lost)} only here. $restorePointNote',
         confirmLabel: _deleteBranch ? 'Force delete' : 'Remove',
         dangerous: true,
+        hold: _deleteBranch,
       );
       if (!confirmed || !mounted) return;
     }

@@ -63,6 +63,20 @@ final class GitResultRunner {
   Future<String> head(RepoLocation r) async =>
       (await runner.run(r.path, ['rev-parse', 'HEAD'])).trim();
 
+  /// [ref] as a person writes it, `main` for `refs/heads/main`, or a longer
+  /// name when that one could be a tag. Git repeats it in its messages.
+  Future<String> nameOf(RepoLocation r, String ref) async {
+    if (!ref.startsWith('refs/')) return ref;
+    final result = await capture(r.path, shortNameOf(ref));
+    return result.exitCode == 0 ? (result.stdout as String).trim() : ref;
+  }
+
+  static List<String> shortNameOf(String ref) => [
+    'rev-parse',
+    '--abbrev-ref=strict',
+    ref,
+  ];
+
   /// Runs [args], capturing both stdout and stderr. The
   /// sequencing commands (merge/rebase/cherry-pick/revert) need stdout for
   /// conflict detection, which the exception-throwing runner discards. The

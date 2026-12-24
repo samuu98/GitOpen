@@ -15,6 +15,7 @@ class PushBranchDialog {
     WidgetRef ref,
     RepoLocation repo,
   ) async {
+    final spacing = AppSpacing.of(context);
     final read = ref.read(gitReadOperationsProvider);
     final branches = await read.getLocalBranches(repo);
     final remotes = await read.getRemotes(repo);
@@ -33,7 +34,7 @@ class PushBranchDialog {
         return StatefulBuilder(
           builder: (ctx, setState) => AppDialog(
             title: 'Push branch',
-            width: 420,
+            width: AppDialog.narrow,
             content: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -45,7 +46,7 @@ class PushBranchDialog {
                   options: {for (final b in branches) b.name: b.name},
                   onChanged: (v) => setState(() => branch = v),
                 ),
-                const SizedBox(height: 12),
+                SizedBox(height: spacing.md),
                 const _FieldName('Remote'),
                 AppSelect<String>(
                   label: 'Remote',

@@ -3,6 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/reflog_entry.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/common/app_empty_state.dart';
+import 'package:gitopen/ui/common/app_interactive_surface.dart';
+import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -25,90 +28,87 @@ class ReflogDialog extends ConsumerStatefulWidget {
 }
 
 class _ReflogDialogState extends ConsumerState<ReflogDialog> {
+  static const double _height = 380;
+  static const double _selectorWidth = 96;
+  static const double _shaWidth = 72;
+
   // Created once so a rebuild doesn't re-run `git reflog` (the FutureBuilder
   // anti-pattern documented in providers.dart).
-  late final Future<List<ReflogEntry>> _future =
-      ref.read(gitReadOperationsProvider).getReflog(widget.repo);
+  late final Future<List<ReflogEntry>> _future = ref
+      .read(gitReadOperationsProvider)
+      .getReflog(widget.repo);
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     return AppDialog(
       title: 'Reflog',
       subtitle: 'Where HEAD has been — useful to recover lost commits',
-      width: 640,
+      width: AppDialog.wide,
       content: SizedBox(
-        height: 380,
+        height: _height,
         child: FutureBuilder<List<ReflogEntry>>(
           future: _future,
           builder: (context, snap) {
             if (snap.connectionState != ConnectionState.done) {
-              return const Center(child: CircularProgressIndicator());
+              return const AppLoadingState.list(rows: 10);
             }
             if (snap.hasError) {
-              return Center(
-                child: Text(
-                  '${snap.error}',
-                  style: TextStyle(color: palette.accentErr, fontSize: 12),
-                ),
+              return AppErrorState(
+                message: 'Could not read the reflog',
+                detail: '${snap.error}',
               );
             }
             final entries = snap.data ?? const <ReflogEntry>[];
             if (entries.isEmpty) {
-              return Center(
-                child: Text(
-                  'No reflog entries yet.',
-                  style: TextStyle(
-                    color: palette.fg2,
-                    fontSize: 12.5,
-                    fontStyle: FontStyle.italic,
-                  ),
-                ),
+              return const AppEmptyState(
+                icon: Icons.history,
+                title: 'Nothing here yet',
+                message: 'Every place HEAD goes to is listed here.',
               );
             }
             return ListView.builder(
               itemCount: entries.length,
               itemBuilder: (context, i) {
                 final e = entries[i];
-                return InkWell(
+                return AppInteractiveSurface(
+                  semanticLabel: '${e.selector}, ${e.message}',
+                  padding: spacing.compactRow,
                   onTap: () {
                     revealCommit(ref, e.sha);
                     Navigator.pop(context);
                   },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 8, vertical: 5),
-                    child: Row(
-                      children: [
-                        SizedBox(
-                          width: 86,
-                          child: Text(
-                            e.selector,
-                            style: AppTypography.of(context)
-                                .monoSmall
-                                .copyWith(color: palette.fg2),
-                          ),
+                  child: (context, visual) => Row(
+                    children: [
+                      SizedBox(
+                        width: _selectorWidth,
+                        child: Text(
+                          e.selector,
+                          style: AppTypography.of(
+                            context,
+                          ).monoSmall.copyWith(color: palette.fg2),
                         ),
-                        SizedBox(
-                          width: 70,
-                          child: Text(
-                            e.sha.short(),
-                            style: AppTypography.of(context)
-                                .monoSmall
-                                .copyWith(color: palette.accentRemote),
-                          ),
+                      ),
+                      SizedBox(
+                        width: _shaWidth,
+                        child: Text(
+                          e.sha.short(),
+                          style: AppTypography.of(
+                            context,
+                          ).monoSmall.copyWith(color: palette.accentRemote),
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            e.message,
-                            overflow: TextOverflow.ellipsis,
-                            style:
-                                TextStyle(color: palette.fg2, fontSize: 12.5),
-                          ),
+                      ),
+                      SizedBox(width: spacing.sm),
+                      Expanded(
+                        child: Text(
+                          e.message,
+                          overflow: TextOverflow.ellipsis,
+                          style: typography.body.copyWith(color: palette.fg2),
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
                 );
               },

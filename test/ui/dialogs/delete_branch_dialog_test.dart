@@ -16,6 +16,7 @@ import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
+import '../../_helpers/hold_button.dart';
 import '../../_helpers/operations.dart';
 import '../../_helpers/restore_points.dart';
 
@@ -376,7 +377,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Delete'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Force delete').last);
+    await holdToConfirm(tester, 'Force delete');
     await tester.pumpAndSettle();
     expect(write.deletes, ['feature shown']);
     expect(find.text('Deleted 1 of 1 branches'), findsOneWidget);

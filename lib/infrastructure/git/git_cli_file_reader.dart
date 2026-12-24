@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:gitopen/application/diff/build_patch_for_selection.dart';
+import 'package:gitopen/application/git/conflict_text.dart';
 import 'package:gitopen/application/git/git_read_operations.dart'
     show GitReadException, kFilePreviewMaxBytes;
 import 'package:gitopen/application/git/git_result.dart';
@@ -16,8 +18,16 @@ import 'package:gitopen/domain/files/file_tree_entry.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/blame_parser.dart';
 import 'package:gitopen/infrastructure/git/diff_parser.dart';
+import 'package:gitopen/infrastructure/git/git_cli_status_reader.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:path/path.dart' as p;
+
+/// The bytes of the file at [path], or null when there is no regular file.
+Future<Uint8List?> readRegularFile(String path) async =>
+    FileSystemEntity.typeSync(path, followLinks: false) ==
+        FileSystemEntityType.file
+    ? File(path).readAsBytes()
+    : null;
 
 /// Reads file-level data (diffs, trees, blame, working-tree bytes) for the
 /// read-operations facade.
@@ -28,11 +38,13 @@ final class GitCliFileReader {
   Future<DiffResult> getDiff(
     RepoLocation repo,
     DiffSpec spec, {
-    String? path,
+    List<String> paths = const [],
     bool ignoreWhitespace = false,
     Future<void>? cancel,
   }) async {
     const config = [
+      // Without it a diff may write the index, in the way of who stages.
+      '--no-optional-locks',
       '--literal-pathspecs',
       ...gitDiffConfig,
       '-c',
@@ -79,7 +91,7 @@ final class GitCliFileReader {
     final stdout = await _runner.run(repo.path, [
       ...args,
       if (ignoreWhitespace) '-w',
-      if (path != null) ...['--', path],
+      if (paths.isNotEmpty) ...['--', ...paths],
     ], cancel: cancel);
     return DiffParser(stdout).parse();
   }
@@ -104,6 +116,29 @@ final class GitCliFileReader {
     return parseChangedFiles(stdout);
   }
 
+  /// The changes of [paths] in the index, or on disk since then.
+  /// Git is stopped when [cancel] completes, and the read then fails.
+  Future<List<FileDiff>> getFileDiffs(
+    RepoLocation repo, {
+    required bool staged,
+    required List<String> paths,
+    Future<void>? cancel,
+  }) async {
+    try {
+      final result = await getDiff(
+        repo,
+        staged
+            ? const DiffSpecIndexVsHead()
+            : const DiffSpecWorkingTreeVsIndex(),
+        paths: paths,
+        cancel: cancel,
+      );
+      return result.files;
+    } on GitProcessException catch (error) {
+      throw GitReadException(GitErrorKind.other, error.stderr);
+    }
+  }
+
   Future<FileDiff?> getPatchDiff(
     RepoLocation repo,
     String path, {
@@ -111,6 +146,7 @@ final class GitCliFileReader {
   }) async {
     try {
       final stdout = await _runner.runBytes(repo.path, [
+        '--no-optional-locks',
         '--literal-pathspecs',
         ...gitDiffConfig,
         'diff',
@@ -133,9 +169,35 @@ final class GitCliFileReader {
     }
   }
 
-  /// The files in an untracked [folder], which `git status` names as one. A
-  /// repository in it stays one path, with a slash at the end.
-  Future<List<String>> untrackedFiles(RepoLocation repo, String folder) async {
+  /// How many lines changed in each file, in the index or on disk since then.
+  /// Git is stopped when [cancel] completes, and the read then fails.
+  Future<Map<String, int>> countChanges(
+    RepoLocation repo, {
+    required bool staged,
+    Future<void>? cancel,
+  }) async {
+    final stdout = await _runner.run(repo.path, [
+      '--no-optional-locks',
+      ...gitDiffConfig,
+      'diff',
+      if (staged) '--cached',
+      '--raw',
+      '--numstat',
+      '-z',
+      ...gitDiffOptions,
+    ], cancel: cancel);
+    return {
+      for (final file in parseChangedFiles(stdout))
+        file.path: file.linesAdded + file.linesDeleted,
+    };
+  }
+
+  /// The files in the untracked [folders], which `git status` names as one. A
+  /// repository in them stays one path, with a slash at the end.
+  Future<List<String>> untrackedFiles(
+    RepoLocation repo,
+    List<String> folders,
+  ) async {
     final stdout = await _runner.run(repo.path, [
       '--literal-pathspecs',
       'ls-files',
@@ -143,7 +205,7 @@ final class GitCliFileReader {
       '--exclude-standard',
       '-z',
       '--',
-      folder,
+      ...folders,
     ]);
     return stdout.split('\u0000').where((path) => path.isNotEmpty).toList();
   }
@@ -267,28 +329,99 @@ final class GitCliFileReader {
     return FileContent(exists: true, sizeBytes: size, bytes: bytes);
   }
 
-  Future<String> readWorkingFile(
+  Future<Uint8List?> readWorkingFile(
     RepoLocation repo,
     String relativePath,
-  ) async {
-    // Reads straight from disk (not via git) so we get the exact working-tree
-    // bytes including any conflict markers git wrote during a failed merge.
-    final file = File(p.join(repo.path, relativePath));
-    final bytes = await file.readAsBytes();
+  ) => readRegularFile(p.join(repo.path, relativePath));
+
+  Future<Uint8List?> readConflictSide(
+    RepoLocation repo,
+    String path, {
+    required bool ours,
+  }) async {
     try {
-      final text = utf8.decode(bytes);
-      final hasBom =
-          bytes.length >= 3 &&
-          bytes[0] == 0xEF &&
-          bytes[1] == 0xBB &&
-          bytes[2] == 0xBF;
-      return hasBom ? '\uFEFF$text' : text;
-    } on FormatException {
-      throw const GitReadException(
-        GitErrorKind.invalidArgument,
-        'This file is not valid UTF-8.',
-      );
+      return await _runner.runBytes(repo.path, [
+        'cat-file',
+        'blob',
+        ':${ours ? 2 : 3}:$path',
+      ]);
+    } on GitProcessException {
+      return null;
     }
+  }
+
+  Future<int> conflictMarkerSize(RepoLocation repo, String path) async =>
+      (await _markerSizes(repo, [path])).single;
+
+  Future<Map<String, int?>> conflictMarkersLeft(
+    RepoLocation repo,
+    List<String> paths,
+  ) async {
+    if (paths.isEmpty) return const {};
+    final sizes = await _markerSizes(repo, paths);
+    final result = <String, int?>{};
+    for (final (i, path) in paths.indexed) {
+      final full = p.join(repo.path, path);
+      final bytes = await readRegularFile(full);
+      result[path] = bytes != null
+          ? countConflictMarkers(bytes, sizes[i])
+          : FileSystemEntity.typeSync(full, followLinks: false) ==
+                FileSystemEntityType.notFound
+          ? null
+          : 0;
+    }
+    return result;
+  }
+
+  Future<List<int>> _markerSizes(RepoLocation repo, List<String> paths) async {
+    final out = await _runner.runWithStdin(repo.path, [
+      'check-attr',
+      '-z',
+      '--stdin',
+      'conflict-marker-size',
+    ], paths.map((path) => '$path\x00').join());
+    // `<path> NUL <attribute> NUL <value> NUL` for each path, in order.
+    final fields = out.split('\x00');
+    return [
+      for (var i = 0; i < paths.length; i++)
+        switch (int.tryParse(fields[i * 3 + 2])) {
+          final size? when size > 0 => size,
+          _ => 7,
+        },
+    ];
+  }
+
+  Future<bool> isConflictEdited(RepoLocation repo, String path) async {
+    final type = FileSystemEntity.typeSync(
+      p.join(repo.path, path),
+      followLinks: false,
+    );
+    if (type == FileSystemEntityType.notFound) return false;
+    if (type != FileSystemEntityType.file) return true;
+    final written = {
+      for (final stage in (await unmergedStages(
+        _runner,
+        repo,
+        path,
+      )).values)
+        stage.sha,
+    };
+    // The tree git writes with the files as it left them, markers included.
+    final merged = await _runner.capture(repo.path, [
+      'rev-parse',
+      '--verify',
+      '--quiet',
+      'AUTO_MERGE:$path',
+    ]);
+    if (merged.exitCode == 0) written.add((merged.stdout as String).trim());
+    final now = await _runner.capture(repo.path, [
+      'hash-object',
+      '--path=$path',
+      '--',
+      path,
+    ]);
+    return now.exitCode != 0 ||
+        !written.contains((now.stdout as String).trim());
   }
 
   FileTreeKind _mapTreeKind(String type, String mode) {

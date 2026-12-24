@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 enum CheckoutAction { discard, stash, keep }
@@ -36,16 +37,16 @@ class CheckoutChangesDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final typography = AppTypography.of(context);
     return AppDialog(
       title: 'Switch to "$targetRef"',
-      // Room for the four buttons when text is larger.
-      width: 540,
+      width: AppDialog.wide,
       content: Text(
         'You have uncommitted changes. What would you like to do with them?'
         '${undiscardable.isEmpty ? '' : '\n\nThey cannot be discarded, '
                   'because this could not be undone for a submodule or a '
                   'nested repository:\n${undiscardable.join('\n')}'}',
-        style: TextStyle(color: palette.fg2, fontSize: 12.5, height: 1.4),
+        style: typography.body.copyWith(color: palette.fg0),
       ),
       actions: [
         AppButton.secondary(

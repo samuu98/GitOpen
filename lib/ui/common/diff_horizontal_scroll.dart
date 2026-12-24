@@ -37,11 +37,58 @@ class _DiffHorizontalScrollState extends State<DiffHorizontalScroll> {
             scrollDirection: Axis.horizontal,
             child: ConstrainedBox(
               constraints: BoxConstraints(minWidth: constraints.maxWidth),
-              child: widget.child,
+              child: _View(
+                controller: _controller,
+                width: constraints.maxWidth,
+                child: widget.child,
+              ),
             ),
           ),
         );
       },
+    );
+  }
+}
+
+/// The part of a [DiffHorizontalScroll] in sight.
+class _View extends InheritedWidget {
+  const _View({
+    required this.controller,
+    required this.width,
+    required super.child,
+  });
+  final ScrollController controller;
+  final double width;
+
+  @override
+  bool updateShouldNotify(_View oldWidget) =>
+      width != oldWidget.width || controller != oldWidget.controller;
+}
+
+/// Inside a [DiffHorizontalScroll], as wide as what is in sight and still
+/// while the lines around it scroll sideways.
+class PinnedToView extends StatelessWidget {
+  const PinnedToView({required this.child, super.key});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final view = context.dependOnInheritedWidgetOfExactType<_View>()!;
+    return Align(
+      alignment: Alignment.topLeft,
+      heightFactor: 1,
+      child: AnimatedBuilder(
+        animation: view.controller,
+        builder: (context, child) => Transform.translate(
+          offset: Offset(
+            view.controller.hasClients ? view.controller.offset : 0,
+            0,
+          ),
+          child: child,
+        ),
+        child: SizedBox(width: view.width, child: child),
+      ),
     );
   }
 }

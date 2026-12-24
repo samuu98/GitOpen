@@ -1,15 +1,25 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/github/github_api.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
 
 typedef GitHubApiKey = ({RepoSlug slug, String token});
 typedef GitHubPrKey = ({RepoSlug slug, String token, int number});
+
+/// A lost connection is worth another try by itself; a refusal is not, and
+/// least of all when GitHub limits the requests.
+Duration? _retry(int count, Object error) =>
+    error is GitHubApiException && error.kind == GitHubApiErrorKind.network
+    ? ProviderContainer.defaultRetry(count, error)
+    : null;
 
 final githubPullRequestsProvider = FutureProvider.family
     .autoDispose<List<PullRequestInfo>, GitHubApiKey>(
       (ref, key) => ref
           .watch(gitHubApiProvider)
           .listPullRequests(key.slug, token: key.token),
+      retry: _retry,
     );
 
 final githubPullRequestDetailProvider = FutureProvider.family
@@ -17,6 +27,7 @@ final githubPullRequestDetailProvider = FutureProvider.family
       (ref, key) => ref
           .watch(gitHubApiProvider)
           .getPullRequest(key.slug, key.number, token: key.token),
+      retry: _retry,
     );
 
 final githubPullRequestFilesProvider = FutureProvider.family
@@ -24,6 +35,7 @@ final githubPullRequestFilesProvider = FutureProvider.family
       (ref, key) => ref
           .watch(gitHubApiProvider)
           .listPullRequestFiles(key.slug, key.number, token: key.token),
+      retry: _retry,
     );
 
 final githubPullRequestReviewsProvider = FutureProvider.family
@@ -31,6 +43,7 @@ final githubPullRequestReviewsProvider = FutureProvider.family
       (ref, key) => ref
           .watch(gitHubApiProvider)
           .listPullRequestReviews(key.slug, key.number, token: key.token),
+      retry: _retry,
     );
 
 final githubPullRequestCommentsProvider = FutureProvider.family
@@ -42,6 +55,7 @@ final githubPullRequestCommentsProvider = FutureProvider.family
             key.number,
             token: key.token,
           ),
+      retry: _retry,
     );
 
 final githubIssueCommentsProvider = FutureProvider.family
@@ -49,6 +63,7 @@ final githubIssueCommentsProvider = FutureProvider.family
       (ref, key) => ref
           .watch(gitHubApiProvider)
           .listPullRequestIssueComments(key.slug, key.number, token: key.token),
+      retry: _retry,
     );
 
 final githubWorkflowRunsProvider = FutureProvider.family
@@ -59,6 +74,7 @@ final githubWorkflowRunsProvider = FutureProvider.family
       (ref, key) => ref
           .watch(gitHubApiProvider)
           .listWorkflowRuns(key.slug, token: key.token, branch: key.branch),
+      retry: _retry,
     );
 
 final githubWorkflowJobsProvider = FutureProvider.family
@@ -66,6 +82,7 @@ final githubWorkflowJobsProvider = FutureProvider.family
       (ref, key) => ref
           .watch(gitHubApiProvider)
           .listWorkflowJobs(key.slug, key.runId, token: key.token),
+      retry: _retry,
     );
 
 final githubChecksProvider = FutureProvider.family
@@ -73,4 +90,38 @@ final githubChecksProvider = FutureProvider.family
       (ref, key) => ref
           .watch(gitHubApiProvider)
           .prChecks(key.slug, key.sha, token: key.token),
+      retry: _retry,
     );
+
+/// Not tried again by itself: whoever sends a comment waits for it.
+final githubReviewThreadsProvider = FutureProvider.family
+    .autoDispose<ReviewThreads, GitHubPrKey>(
+      (ref, key) => ref
+          .watch(gitHubApiProvider)
+          .listReviewThreads(key.slug, key.number, token: key.token),
+      retry: (_, _) => null,
+    );
+
+/// How many pull requests are open, or null without a GitHub repository or an
+/// account. Read once, and again after a fetch.
+final githubOpenPullsProvider = FutureProvider.family<int?, RepoLocation>(
+  (ref, repo) async {
+    final slug = await ref.watch(githubSlugProvider(repo).future);
+    if (slug == null) return null;
+    final profile = await ref.watch(repoActiveProfileProvider(repo).future);
+    final token = githubTokenOf(profile?.spec);
+    if (token == null) return null;
+    try {
+      await ref.watch(lastFetchProvider(repo).selectAsync((at) => at));
+    } on Object {
+      // Without the date of the last fetch, the number is still of now.
+    }
+    return ref
+        .watch(gitHubApiProvider)
+        .countOpenPullRequests(
+          slug,
+          token: token,
+        );
+  },
+  retry: (_, _) => null,
+);

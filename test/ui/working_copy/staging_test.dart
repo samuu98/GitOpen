@@ -10,8 +10,8 @@ import 'package:gitopen/application/working_copy/change_sheet.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_cli_file_reader.dart';
+import 'package:gitopen/ui/working_copy/changes_reader.dart';
 import 'package:gitopen/ui/working_copy/staging.dart';
-import 'package:gitopen/ui/working_copy/working_copy_providers.dart';
 
 import '../../_helpers/git_sandbox.dart' as sandbox;
 import '../../_helpers/in_memory_db.dart';
@@ -57,11 +57,17 @@ class _Changes {
   Future<SheetFile> file(String path) async =>
       (await files()).singleWhere((file) => file.path == path);
 
-  Future<List<SheetFile>> files() {
+  /// Every file with its lines.
+  Future<List<SheetFile>> files() async {
     container
       ..invalidate(repoStatusProvider(repo))
       ..listen(changesProvider(repo), (_, _) {});
-    return container.read(changesProvider(repo).future);
+    final listed = await container.read(changesProvider(repo).future);
+    final reader = container.read(changesProvider(repo).notifier);
+    return [
+      for (final file in await listed.map((f) => reader.read(f.path)).wait)
+        file!,
+    ];
   }
 
   Staging get staging => container.read(stagingProvider(repo).notifier);
@@ -304,4 +310,120 @@ void main() {
     expect(changes.failures, isEmpty);
     expect(await changes.index('a.txt'), 'a\nb\n');
   });
+
+  test(
+    'a mode change and a submodule are taken as one, with no diff',
+    () async {
+      final changes = await _Changes.open({'run.sh': 'one\n'});
+      final inner = '${changes.repo.path}/inner';
+      await sandbox.git(changes.repo.path, ['init', '-q', 'inner']);
+      await sandbox.identify(inner);
+      await sandbox.commit(inner, {'i.txt': 'i\n'}, 'Inner one');
+      await changes.git(['add', 'inner']);
+      await changes.git(['commit', '-q', '-m', 'With a submodule']);
+      await sandbox.commit(inner, {'i.txt': 'ii\n'}, 'Inner two');
+      await changes.git(['update-index', '--chmod=+x', 'run.sh']);
+
+      var files = await changes.files();
+      expect([for (final f in files) f.path], ['inner', 'run.sh']);
+      expect([for (final f in files) f.byLine], [false, false]);
+      expect(
+        _drawn(files.first),
+        matches(RegExp(' dSubproject .*\n aSubproj')),
+      );
+      expect(files.last.note, 'Only the file mode changed');
+      expect([for (final f in files) changes.state.takes(f)], [false, true]);
+
+      // One line of it is all of it.
+      changes.staging.takeFiles([files.first], take: true);
+      await changes.staging.settled;
+      final two = (await sandbox.git(inner, ['rev-parse', 'HEAD'])).trim();
+      expect(await changes.git(['ls-files', '-s', 'inner']), contains(two));
+
+      files = await changes.files();
+      changes.staging.takeFiles(files, take: false);
+      await changes.staging.settled;
+      expect(changes.failures, isEmpty);
+      expect(await changes.git(['diff', '--cached', '--name-only']), isEmpty);
+      expect(
+        await changes.git(['ls-files', '-s', 'run.sh']),
+        startsWith('100644'),
+      );
+    },
+  );
+
+  test('a mode change in the index with lines on disk goes as one', () async {
+    final changes = await _Changes.open({'run.sh': 'one\n'});
+    await changes.git(['update-index', '--chmod=+x', 'run.sh']);
+    changes.write('run.sh', 'one\ntwo\nthree\n');
+    final file = await changes.file('run.sh');
+    expect(file.byLine, isFalse);
+    expect(changes.state.takes(file), isNull);
+    await changes.move('run.sh', 'two');
+    await changes.staging.settled;
+    expect(changes.failures, isEmpty);
+    expect(await changes.index('run.sh'), 'one\ntwo\nthree\n');
+    expect(
+      await changes.git(['ls-files', '-s', 'run.sh']),
+      startsWith('100755'),
+    );
+  });
+
+  test('a file that is not text in UTF-8 is taken as one', () async {
+    final changes = await _Changes.open({'latin.txt': 'one\n'});
+    File('${changes.repo.path}/latin.txt').writeAsBytesSync([
+      ...'one\nperch'.codeUnits,
+      0xE9,
+      ...'\ntwo\n'.codeUnits,
+    ]);
+    final file = await changes.file('latin.txt');
+    expect(file.changes, hasLength(2));
+    expect(file.byLine, isFalse);
+    expect(file.canPatch, isFalse);
+    // What was misread is not written.
+    await changes.move('latin.txt', 'two');
+    await changes.staging.settled;
+    expect(changes.failures, isEmpty);
+    expect(await changes.git(['diff', '--name-only']), isEmpty);
+  });
+
+  test(
+    'a line changed after a rename is taken, and the rename stays',
+    () async {
+      final changes = await _Changes.open({
+        'old.txt': 'moved\nwith\nits\nlines\n',
+      });
+      await changes.git(['mv', 'old.txt', 'new.txt']);
+      changes.write('new.txt', 'moved\nwith\nits\nlines\nmore\nand\n');
+      await changes.move('new.txt', 'more');
+      await changes.staging.settled;
+      expect(changes.failures, isEmpty);
+      expect(
+        await changes.index('new.txt'),
+        'moved\nwith\nits\nlines\nmore\n',
+      );
+      expect(
+        await changes.git(['status', '--porcelain']),
+        'RM old.txt -> new.txt\n',
+      );
+    },
+  );
+
+  test(
+    'new content on both sides is shown though the status is the same',
+    () async {
+      final changes = await _Changes.open({'a.txt': 'one\n'});
+      changes.write('a.txt', 'one\ntwo\n');
+      await changes.git(['add', '.']);
+      changes.write('a.txt', 'one\ntwo\nthree\n');
+      final before = await changes.git(['status', '--porcelain']);
+      expect(_drawn(await changes.file('a.txt')), '*atwo\n athree');
+
+      changes.write('a.txt', 'one\n2\n');
+      await changes.git(['add', '.']);
+      changes.write('a.txt', 'one\n2\n3\n');
+      expect(await changes.git(['status', '--porcelain']), before);
+      expect(_drawn(await changes.file('a.txt')), '*a2\n a3');
+    },
+  );
 }

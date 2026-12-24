@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/github/github_models.dart';
@@ -7,17 +9,19 @@ import 'package:gitopen/ui/checkout/safe_checkout.dart';
 import 'package:gitopen/ui/common/app_animated_row.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
-import 'package:gitopen/ui/common/app_panel_state.dart';
+import 'package:gitopen/ui/common/skeleton.dart';
+import 'package:gitopen/ui/common/skeleton_handoff.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/github/comment_body.dart';
 import 'package:gitopen/ui/github/github_api_state.dart';
 import 'package:gitopen/ui/github/github_mutation.dart';
 import 'package:gitopen/ui/github/github_providers.dart';
+import 'package:gitopen/ui/github/github_state.dart';
 import 'package:gitopen/ui/github/pull_request_detail_view.dart';
 import 'package:gitopen/ui/github/pull_request_forms.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 class PullRequestsTab extends ConsumerStatefulWidget {
   const PullRequestsTab({
@@ -36,81 +40,105 @@ class PullRequestsTab extends ConsumerStatefulWidget {
 }
 
 class _PullRequestsTabState extends ConsumerState<PullRequestsTab> {
+  static const double _listWidth = 340;
+
+  /// Keeps the open pull request as it is while the window is resized.
+  GlobalKey _detail = GlobalKey();
   int? _selectedNumber;
   bool _creating = false;
 
   @override
   Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
     final key = (slug: widget.slug, token: widget.token);
     final async = ref.watch(githubPullRequestsProvider(key));
-    return async.when(
-      loading: () => const AppLoadingState.list(),
-      error: (e, _) => GitHubApiErrorView(
-        error: e,
-        onRetry: () => ref.invalidate(githubPullRequestsProvider(key)),
-      ),
-      data: (prs) {
-        if (prs.isEmpty) {
-          return AppEmptyState(
-            icon: Icons.merge_type_outlined,
-            title: 'No open pull requests',
-            message: 'This repository has no open pull requests right now.',
-            actionIcon: Icons.refresh,
-            actionLabel: 'Refresh',
-            onAction: () => ref.invalidate(githubPullRequestsProvider(key)),
-          );
-        }
+    void reload() => ref.invalidate(githubPullRequestsProvider(key));
+    return LayoutBuilder(
+      builder: (context, constraints) {
         final selected = _selectedNumber;
-        return Column(
+        // With nothing to open, the list has the whole width.
+        final isWide =
+            constraints.maxWidth >= 1240 &&
+            (selected != null || (async.value?.isNotEmpty ?? false));
+        final list = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _PullRequestsToolbar(
+              count: async.hasError ? null : async.value?.length,
               onCreate: _creating ? null : _createPullRequest,
+              onReload: reload,
               pending: _creating,
             ),
             Expanded(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final list = _PullRequestList(
-                    repo: widget.repo,
-                    slug: widget.slug,
-                    token: widget.token,
-                    prs: prs,
-                    selectedNumber: selected,
-                    onSelect: (number) =>
-                        setState(() => _selectedNumber = number),
-                  );
-                  final detail = selected == null
-                      ? const _NoPullRequestSelected()
-                      : PullRequestDetailView(
-                          repo: widget.repo,
-                          slug: widget.slug,
-                          token: widget.token,
-                          number: selected,
-                        );
-                  if (constraints.maxWidth < 720) {
-                    return Column(
-                      children: [
-                        SizedBox(height: 210, child: list),
-                        Container(height: 1, color: palette.border),
-                        Expanded(child: detail),
-                      ],
-                    );
-                  }
-                  return Row(
-                    children: [
-                      SizedBox(width: 360, child: list),
-                      Container(width: 1, color: palette.border),
-                      Expanded(child: detail),
-                    ],
-                  );
-                },
+              child: SkeletonHandoff(
+                skeleton: const SkeletonList(rowHeight: 14, gap: 44),
+                child: async.when(
+                  skipLoadingOnReload: true,
+                  loading: () => null,
+                  error: (e, _) =>
+                      GitHubApiErrorView(error: e, onRetry: reload),
+                  data: (prs) => prs.isEmpty
+                      ? AppEmptyState(
+                          icon: Icons.merge_type_outlined,
+                          title: 'No open pull requests',
+                          message:
+                              'This repository has no open pull requests '
+                              'right now.',
+                          actionIcon: Icons.refresh,
+                          actionLabel: 'Refresh',
+                          onAction: reload,
+                        )
+                      : ListView.builder(
+                          itemCount: prs.length,
+                          itemBuilder: (_, i) => _PullRequestRow(
+                            repo: widget.repo,
+                            slug: widget.slug,
+                            token: widget.token,
+                            pr: prs[i],
+                            selected: prs[i].number == selected,
+                            onSelect: () => setState(
+                              () => _select(prs[i].number),
+                            ),
+                          ),
+                        ),
+                ),
               ),
             ),
           ],
         );
+        if (selected == null && !isWide) return list;
+        final detail = selected == null
+            ? const AppEmptyState(
+                icon: Icons.merge_type_outlined,
+                title: 'Select a pull request',
+              )
+            : PullRequestDetailView(
+                key: _detail,
+                repo: widget.repo,
+                slug: widget.slug,
+                token: widget.token,
+                number: selected,
+                onBack: isWide ? null : () => setState(() => _select(null)),
+              );
+        if (!isWide) return detail;
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(width: _listWidth, child: list),
+            ColoredBox(
+              color: AppPalette.of(context).border,
+              child: const SizedBox(width: 1),
+            ),
+            Expanded(child: detail),
+          ],
+        );
       },
     );
+  }
+
+  void _select(int? number) {
+    if (number == _selectedNumber) return;
+    _selectedNumber = number;
+    _detail = GlobalKey();
   }
 
   Future<void> _createPullRequest() async {
@@ -136,7 +164,7 @@ class _PullRequestsTabState extends ConsumerState<PullRequestsTab> {
             ),
       );
       if (mounted && outcome.value != null) {
-        setState(() => _selectedNumber = outcome.value!.number);
+        setState(() => _select(outcome.value!.number));
       }
     } on Object catch (e) {
       ref.read(actionFeedbackProvider).showActionFailure('$e');
@@ -147,84 +175,58 @@ class _PullRequestsTabState extends ConsumerState<PullRequestsTab> {
 }
 
 class _PullRequestsToolbar extends StatelessWidget {
-  const _PullRequestsToolbar({required this.onCreate, required this.pending});
+  const _PullRequestsToolbar({
+    required this.count,
+    required this.onCreate,
+    required this.onReload,
+    required this.pending,
+  });
 
+  /// Null until the list is read.
+  final int? count;
   final VoidCallback? onCreate;
+  final VoidCallback onReload;
   final bool pending;
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
     return Container(
-      height: AppSpacing.of(context).regularControlHeight,
       decoration: BoxDecoration(
-        color: palette.bg2,
+        color: palette.bg1,
         border: Border(bottom: BorderSide(color: palette.border)),
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      padding: EdgeInsets.fromLTRB(
+        spacing.md,
+        spacing.xs,
+        spacing.sm,
+        spacing.xs,
+      ),
       child: Row(
         children: [
-          AppButton.primary(
+          Expanded(
+            child: Text(
+              count == null ? 'Open' : '$count open',
+              overflow: TextOverflow.ellipsis,
+              style: AppTypography.of(
+                context,
+              ).bodyStrong.copyWith(color: palette.fg0),
+            ),
+          ),
+          AppIconButton(
+            icon: Icons.refresh,
+            tooltip: 'Read the pull requests again',
+            onPressed: onReload,
+          ),
+          SizedBox(width: spacing.xs),
+          AppButton.secondary(
             onPressed: onCreate,
             icon: Icons.add,
             label: pending ? 'Creating…' : 'Create PR',
             compact: true,
           ),
-          const Spacer(),
         ],
-      ),
-    );
-  }
-}
-
-class _PullRequestList extends StatelessWidget {
-  const _PullRequestList({
-    required this.repo,
-    required this.slug,
-    required this.token,
-    required this.prs,
-    required this.selectedNumber,
-    required this.onSelect,
-  });
-
-  final RepoLocation repo;
-  final RepoSlug slug;
-  final String token;
-  final List<PullRequestInfo> prs;
-  final int? selectedNumber;
-  final ValueChanged<int> onSelect;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListView.builder(
-      padding: const EdgeInsets.all(8),
-      itemCount: prs.length,
-      itemBuilder: (_, i) => _PullRequestRow(
-        repo: repo,
-        slug: slug,
-        token: token,
-        pr: prs[i],
-        selected: prs[i].number == selectedNumber,
-        onSelect: () => onSelect(prs[i].number),
-      ),
-    );
-  }
-}
-
-class _NoPullRequestSelected extends StatelessWidget {
-  const _NoPullRequestSelected();
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    return Center(
-      child: Text(
-        'Select a pull request',
-        style: TextStyle(
-          color: palette.fg2,
-          fontSize: 12.5,
-          fontStyle: FontStyle.italic,
-        ),
       ),
     );
   }
@@ -250,64 +252,58 @@ class _PullRequestRow extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = AppPalette.of(context);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
+    final checks = ref
+        .watch(
+          githubChecksProvider((slug: slug, token: token, sha: pr.headSha)),
+        )
+        .value;
+    final checked = checks == null ? null : checksState(checks, palette);
+    return HairlineRow(
       child: AppAnimatedRow(
         selected: selected,
         onTap: onSelect,
-        height: AppSpacing.of(context).regularControlHeight,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
+        borderRadius: BorderRadius.zero,
+        padding: EdgeInsets.fromLTRB(
+          spacing.md,
+          spacing.sm,
+          spacing.sm,
+          spacing.sm,
+        ),
         child: Row(
           children: [
-            Text(
-              '#${pr.number}',
-              style: AppTypography.of(
-                context,
-              ).body.copyWith(color: palette.accentRemote),
-            ),
-            const SizedBox(width: 10),
-            if (pr.isDraft) ...[
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 5,
-                  vertical: 1,
-                ),
-                decoration: BoxDecoration(
-                  color: palette.fg3.withValues(alpha: 0.18),
-                  borderRadius: BorderRadius.circular(3),
-                ),
-                child: Text(
-                  'DRAFT',
-                  style: TextStyle(
-                    color: palette.fg2,
-                    fontSize: 9,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-            ],
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
                     pr.title,
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: palette.fg0, fontSize: 12.5),
+                    style: typography.bodyStrong.copyWith(color: palette.fg0),
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    pr.author,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: palette.fg2, fontSize: 11),
+                  SizedBox(height: spacing.xxs),
+                  Wrap(
+                    spacing: spacing.sm,
+                    runSpacing: spacing.xxs,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        '#${pr.number} ${pr.author}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: typography.meta.copyWith(color: palette.fg2),
+                      ),
+                      if (pr.isDraft)
+                        GitHubStateLabel(openPullRequestState(palette, true)),
+                      if (checked != null) GitHubStateLabel(checked),
+                    ],
                   ),
                 ],
               ),
             ),
-            const SizedBox(width: 8),
-            _CheckChip(slug: slug, token: token, sha: pr.headSha),
-            const SizedBox(width: 4),
+            SizedBox(width: spacing.xs),
             AppIconButton(
               icon: Icons.call_split,
               tooltip: 'Checkout PR as pr/${pr.number}',
@@ -321,55 +317,11 @@ class _PullRequestRow extends ConsumerWidget {
             AppIconButton(
               icon: Icons.open_in_new,
               tooltip: 'Open on GitHub',
-              onPressed: () => launchUrl(
-                Uri.parse(pr.htmlUrl),
-                mode: LaunchMode.externalApplication,
-              ),
+              onPressed: () => unawaited(openOnTheWeb(Uri.parse(pr.htmlUrl))),
             ),
           ],
         ),
       ),
-    );
-  }
-}
-
-class _CheckChip extends ConsumerWidget {
-  const _CheckChip({
-    required this.slug,
-    required this.token,
-    required this.sha,
-  });
-
-  final RepoSlug slug;
-  final String token;
-  final String sha;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final palette = AppPalette.of(context);
-    final async = ref.watch(
-      githubChecksProvider((slug: slug, token: token, sha: sha)),
-    );
-    final summary = async.value;
-    if (summary == null || summary.state == CheckState.none) {
-      return const SizedBox.shrink();
-    }
-    final (icon, color) = switch (summary.state) {
-      CheckState.success => (Icons.check_circle_outline, palette.accentCurrent),
-      CheckState.failure => (Icons.cancel_outlined, palette.accentErr),
-      CheckState.pending => (Icons.schedule, palette.accentWarn),
-      CheckState.none => (Icons.remove, palette.fg2),
-    };
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, size: 13, color: color),
-        const SizedBox(width: 3),
-        Text(
-          '${summary.succeeded}/${summary.total}',
-          style: TextStyle(color: color, fontSize: 11),
-        ),
-      ],
     );
   }
 }

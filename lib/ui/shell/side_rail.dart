@@ -12,6 +12,7 @@ import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/gliding_marker.dart';
 import 'package:gitopen/ui/common/line_icon.dart';
 import 'package:gitopen/ui/common/shortcut_label.dart';
+import 'package:gitopen/ui/file_history/file_history_navigation.dart';
 import 'package:gitopen/ui/github/github_providers.dart';
 import 'package:gitopen/ui/shell/branch_drawer.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
@@ -66,7 +67,8 @@ class _SideRailState extends ConsumerState<SideRail> {
       icon: FocusNode(debugLabel: 'rail ${icon.name}'),
   };
 
-  /// Open pull requests by repository, as their list last showed them.
+  /// Open pull requests by repository, where their list showed them after
+  /// they were last counted.
   final Map<RepoId, int> _openPulls = {};
 
   @override
@@ -77,8 +79,20 @@ class _SideRailState extends ConsumerState<SideRail> {
     super.dispose();
   }
 
-  /// Follows the list of pull requests without ever starting it.
-  void _followPulls(RepoLocation repo) {
+  /// How many pull requests are open, 0 when that is not known. Follows their
+  /// list too, without ever starting it.
+  int _countPulls(RepoLocation repo) {
+    ref.listen(githubOpenPullsProvider(repo), (_, next) {
+      if (!next.isLoading) setState(() => _openPulls.remove(repo.id));
+    });
+    _followList(repo);
+    final counted = ref.watch(githubOpenPullsProvider(repo));
+    return _openPulls[repo.id] ??
+        (counted.hasError ? null : counted.value) ??
+        0;
+  }
+
+  void _followList(RepoLocation repo) {
     final slug = ref.watch(githubSlugProvider(repo)).value;
     if (slug == null) return;
     final profile = ref.watch(repoActiveProfileProvider(repo)).value;
@@ -96,7 +110,7 @@ class _SideRailState extends ConsumerState<SideRail> {
   List<_Item> _items() {
     final repo = widget.repo;
     final settingsOpen = ref.watch(settingsOpenProvider);
-    final view = ref.watch(mainViewProvider);
+    final view = ref.watch(mainSectionProvider);
     final running = ref.watch(
       operationsProvider.select(
         (ops) => ops.where((o) => o.status == OperationStatus.running).length,
@@ -156,13 +170,12 @@ class _SideRailState extends ConsumerState<SideRail> {
       ];
     }
 
-    _followPulls(repo);
     // This provider, not the status behind it: the stash actions read it
     // whatever the view, and the file selected in Changes with it.
     ref.listen(selectedFileProvider, (_, _) {});
     final changed =
         ref.watch(workingCopyStatusProvider(repo)).value?.length ?? 0;
-    final pulls = _openPulls[repo.id] ?? 0;
+    final pulls = _countPulls(repo);
     final stashes =
         ref.watch(sidebarDataProvider(repo)).value?.stashes.length ?? 0;
     return [
@@ -175,7 +188,8 @@ class _SideRailState extends ConsumerState<SideRail> {
         count: changed,
         inWords: changed == 1 ? '1 file changed' : '$changed files changed',
       ),
-      if (isOnGitHub(ref, repo))
+      // The view on show keeps its place whatever the repository.
+      if (isOnGitHub(ref, repo) || view == MainView.github)
         viewItem(
           LineIcons.pullRequests,
           'Pull requests',
@@ -203,7 +217,7 @@ class _SideRailState extends ConsumerState<SideRail> {
         onTap: () => toggleBranchDrawer(ref),
       ),
       activity,
-      if (usesLfs(ref, repo))
+      if (usesLfs(ref, repo) || view == MainView.lfs)
         viewItem(LineIcons.lfs, 'Git LFS', MainView.lfs, 'viewLfs'),
       settings,
     ];

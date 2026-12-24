@@ -1,16 +1,24 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/github/github_api.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
-import 'package:gitopen/ui/common/app_panel_state.dart';
+import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/relative_time.dart';
+import 'package:gitopen/ui/common/skeleton.dart';
+import 'package:gitopen/ui/common/skeleton_handoff.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
+import 'package:gitopen/ui/github/comment_body.dart';
+import 'package:gitopen/ui/github/comment_composer.dart';
 import 'package:gitopen/ui/github/github_api_state.dart';
 import 'package:gitopen/ui/github/github_mutation.dart';
 import 'package:gitopen/ui/github/github_providers.dart';
+import 'package:gitopen/ui/github/github_state.dart';
 import 'package:gitopen/ui/github/pull_request_files_view.dart';
 import 'package:gitopen/ui/github/pull_request_forms.dart';
 import 'package:gitopen/ui/github/pull_request_review_drawer.dart';
@@ -24,6 +32,7 @@ class PullRequestDetailView extends ConsumerStatefulWidget {
     required this.token,
     required this.number,
     super.key,
+    this.onBack,
   });
 
   final RepoLocation repo;
@@ -31,15 +40,24 @@ class PullRequestDetailView extends ConsumerStatefulWidget {
   final String token;
   final int number;
 
+  /// Goes back to the list, when this took its place.
+  final VoidCallback? onBack;
+
   @override
   ConsumerState<PullRequestDetailView> createState() =>
       _PullRequestDetailViewState();
 }
 
 class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
+  static const double _drawerWidth = 280;
+
+  /// Under the files, where there is no room beside them.
+  static const double _drawerHeight = 180;
+
   String? _error;
-  bool _pending = false;
-  final List<QueuedReviewComment> _queuedComments = [];
+
+  /// Null until asked: then it is open where there is room for it.
+  bool? _isReviewOpen;
 
   GitHubPrKey get _key =>
       (slug: widget.slug, token: widget.token, number: widget.number);
@@ -53,74 +71,127 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
       final before = previous?.value?.headSha;
       final after = next.value?.headSha;
       if (before != null && after != null && before != after) {
-        ref.invalidate(githubPullRequestFilesProvider(key));
+        ref
+          ..invalidate(githubPullRequestFilesProvider(key))
+          ..invalidate(githubReviewThreadsProvider(key));
       }
     });
+    final pending = githubMutationPending(
+      ref,
+      widget.repo,
+      'pr/${widget.number}',
+    );
     final detailAsync = ref.watch(githubPullRequestDetailProvider(key));
-    return detailAsync.when(
-      skipLoadingOnReload: true,
-      loading: () => const AppLoadingState.detail(),
-      error: (e, _) => GitHubApiErrorView(
-        error: e,
-        onRetry: () => ref.invalidate(githubPullRequestDetailProvider(key)),
-      ),
-      data: (detail) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _PullRequestHeader(
-            detail: detail,
-            error: _error,
-            pending: _pending,
-            onEdit: () => _edit(detail),
-            onClose: _close,
-            onReopen: () => _update(
-              const UpdatePullRequestRequest(state: 'open'),
-              successMessage: 'Pull request reopened.',
+    return SkeletonHandoff(
+      skeleton: const _DetailSkeleton(),
+      child: detailAsync.when(
+        skipLoadingOnReload: true,
+        loading: () => null,
+        error: (e, _) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (widget.onBack case final onBack?) _BackButton(onBack),
+            Expanded(
+              child: Center(
+                child: GitHubApiErrorView(
+                  error: e,
+                  onRetry: () =>
+                      ref.invalidate(githubPullRequestDetailProvider(key)),
+                ),
+              ),
             ),
-            onReady: detail.isDraft ? () => _ready(detail) : null,
-            onMerge: () => _merge(detail),
-          ),
-          Expanded(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final files = PullRequestFilesView(
-                  slug: widget.slug,
-                  token: widget.token,
-                  number: widget.number,
-                  onLineCommentRequested: _queueLineComment,
-                );
-                final drawer = PullRequestReviewDrawer(
-                  repo: widget.repo,
-                  slug: widget.slug,
-                  token: widget.token,
-                  number: widget.number,
-                  queuedComments: _queuedComments,
-                  onClearQueuedComments: () => setState(_queuedComments.clear),
-                );
-                if (constraints.maxWidth < 420) {
-                  return Column(
-                    children: [
-                      Expanded(child: files),
-                      SizedBox(height: 160, child: drawer),
-                    ],
-                  );
-                }
-                return Row(
-                  children: [
-                    Expanded(child: files),
-                    drawer,
-                  ],
-                );
-              },
-            ),
-          ),
-        ],
+          ],
+        ),
+        data: (detail) => LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            final isReviewOpen = _isReviewOpen ?? width >= 1200;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _PullRequestHeader(
+                  detail: detail,
+                  error: _error,
+                  pending: pending,
+                  onBack: widget.onBack,
+                  onReload: _reload,
+                  isReviewOpen: isReviewOpen,
+                  onReview: () => setState(() => _isReviewOpen = !isReviewOpen),
+                  onEdit: () => _edit(detail),
+                  onClose: _close,
+                  onReopen: () => _update(
+                    const UpdatePullRequestRequest(state: 'open'),
+                    successMessage: 'Pull request reopened.',
+                  ),
+                  onReady: detail.isDraft ? () => _ready(detail) : null,
+                  onMerge: () => _merge(detail),
+                ),
+                Expanded(
+                  child: _body(
+                    context,
+                    detail,
+                    width,
+                    isReviewOpen: isReviewOpen,
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
       ),
     );
   }
 
+  Widget _body(
+    BuildContext context,
+    PullRequestDetail detail,
+    double width, {
+    required bool isReviewOpen,
+  }) {
+    final files = PullRequestFilesView(
+      slug: widget.slug,
+      token: widget.token,
+      number: widget.number,
+      headSha: detail.headSha,
+    );
+    if (!isReviewOpen) return files;
+    final drawer = PullRequestReviewDrawer(
+      repo: widget.repo,
+      slug: widget.slug,
+      token: widget.token,
+      number: widget.number,
+      headSha: detail.headSha,
+    );
+    final line = ColoredBox(
+      color: AppPalette.of(context).border,
+      child: const SizedBox(width: 1, height: 1),
+    );
+    if (width < 620) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: files),
+          line,
+          SizedBox(height: _drawerHeight, child: drawer),
+        ],
+      );
+    }
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(child: files),
+        line,
+        SizedBox(width: _drawerWidth, child: drawer),
+      ],
+    );
+  }
+
+  void _reload() => ref
+    ..invalidate(githubPullRequestDetailProvider(_key))
+    ..invalidate(githubPullRequestFilesProvider(_key))
+    ..invalidate(githubReviewThreadsProvider(_key));
+
   Future<void> _close() async {
-    if (_pending) return;
     final confirmed = await ConfirmDialog.show(
       context,
       title: 'Close pull request?',
@@ -197,11 +268,7 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
     required String successMessage,
     bool merge = false,
   }) async {
-    if (_pending) return;
-    setState(() {
-      _pending = true;
-      _error = null;
-    });
+    setState(() => _error = null);
     try {
       await runGitHubMutation<void>(
         ref,
@@ -222,20 +289,7 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
           e.kind == GitHubApiErrorKind.conflict) {
         ref.invalidate(githubPullRequestDetailProvider(_key));
       }
-    } finally {
-      if (mounted) setState(() => _pending = false);
     }
-  }
-
-  Future<void> _queueLineComment(String path, int line, String side) async {
-    final comment = await showLineCommentDialog(
-      context,
-      path: path,
-      line: line,
-      side: side,
-    );
-    if (comment == null || !mounted) return;
-    setState(() => _queuedComments.add(comment));
   }
 }
 
@@ -244,6 +298,10 @@ class _PullRequestHeader extends StatelessWidget {
     required this.detail,
     required this.error,
     required this.pending,
+    required this.onBack,
+    required this.onReload,
+    required this.isReviewOpen,
+    required this.onReview,
     required this.onEdit,
     required this.onClose,
     required this.onReopen,
@@ -254,6 +312,10 @@ class _PullRequestHeader extends StatelessWidget {
   final PullRequestDetail detail;
   final String? error;
   final bool pending;
+  final VoidCallback? onBack;
+  final VoidCallback onReload;
+  final bool isReviewOpen;
+  final VoidCallback onReview;
   final VoidCallback onEdit;
   final VoidCallback onClose;
   final VoidCallback onReopen;
@@ -274,146 +336,211 @@ class _PullRequestHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
+    final merge = AppButton(
+      // One filled action: a draft is made ready before it is merged.
+      kind: onReady == null ? AppButtonKind.primary : AppButtonKind.secondary,
+      icon: Icons.merge_type,
+      label: 'Merge',
+      compact: true,
+      tooltip: _mergeTooltip(detail.mergeBlock),
+      onPressed: detail.canMerge && !pending ? onMerge : null,
+    );
     return Container(
       decoration: BoxDecoration(
         color: palette.bg1,
         border: Border(bottom: BorderSide(color: palette.border)),
       ),
-      padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+      padding: EdgeInsets.fromLTRB(
+        onBack == null ? spacing.md : spacing.xs,
+        spacing.sm,
+        spacing.sm,
+        spacing.sm,
+      ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             children: [
-              Text(
-                'PR #${detail.number}',
-                style: AppTypography.of(
-                  context,
-                ).body.copyWith(color: palette.accentRemote),
-              ),
-              const SizedBox(width: 8),
-              _StateChip(detail: detail),
-              const SizedBox(width: 8),
+              if (onBack case final onBack?) ...[
+                _BackButton(onBack),
+                SizedBox(width: spacing.xs),
+              ],
               Expanded(
-                child: Text(
-                  detail.title,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: palette.fg0,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
+                child: Tooltip(
+                  message: detail.title,
+                  child: Text.rich(
+                    TextSpan(
+                      children: [
+                        TextSpan(
+                          text: '#${detail.number}  ',
+                          style: TextStyle(color: palette.fg2),
+                        ),
+                        TextSpan(text: detail.title),
+                      ],
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: typography.title.copyWith(color: palette.fg0),
                   ),
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            '${detail.baseRef} <- ${detail.headRef}',
-            style: TextStyle(color: palette.fg2, fontSize: 12),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            detail.body.isEmpty ? 'No description' : detail.body,
-            maxLines: 5,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: palette.fg2, fontSize: 12.5, height: 1.35),
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              AppButton.secondary(
-                icon: Icons.edit_outlined,
-                label: 'Edit',
-                onPressed: pending ? null : onEdit,
+              SizedBox(width: spacing.sm),
+              AppIconButton(
+                icon: Icons.refresh,
+                tooltip: 'Read this pull request again',
+                onPressed: pending ? null : onReload,
               ),
-              if (detail.isOpen)
-                AppButton.secondary(
-                  icon: Icons.block,
-                  label: 'Close',
-                  onPressed: pending ? null : onClose,
-                )
-              else
-                AppButton.secondary(
-                  icon: Icons.refresh,
-                  label: 'Reopen',
-                  onPressed: pending ? null : onReopen,
-                ),
-              if (onReady != null)
-                AppButton.secondary(
-                  icon: Icons.publish_outlined,
-                  label: pending ? 'Working…' : 'Ready',
-                  onPressed: pending ? null : onReady,
-                ),
-              Tooltip(
-                message: _mergeTooltip(detail.mergeBlock),
-                child: AppButton.primary(
-                  icon: Icons.merge_type,
-                  label: 'Merge',
-                  onPressed: detail.canMerge && !pending ? onMerge : null,
+              AppIconButton(
+                icon: Icons.open_in_new,
+                tooltip: 'Open on GitHub',
+                onPressed: () => unawaited(
+                  openOnTheWeb(Uri.parse(detail.htmlUrl)),
                 ),
               ),
             ],
           ),
-          if (pending) ...[
-            const SizedBox(height: 8),
-            Row(
-              mainAxisSize: MainAxisSize.min,
+          Padding(
+            padding: EdgeInsets.only(
+              left: onBack == null ? 0 : spacing.xs,
+              top: spacing.xxs,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    valueColor: AlwaysStoppedAnimation(palette.accentCurrent),
+                Wrap(
+                  spacing: spacing.md,
+                  runSpacing: spacing.xxs,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    GitHubStateLabel(pullRequestState(detail, palette)),
+                    Text(
+                      '${detail.headRef} into ${detail.baseRef}',
+                      style: typography.body.copyWith(color: palette.fg0),
+                    ),
+                    Text(
+                      '${detail.author}, updated '
+                      '${relativeTime(detail.updatedAt, DateTime.now())}',
+                      style: typography.meta.copyWith(color: palette.fg2),
+                    ),
+                  ],
+                ),
+                SizedBox(height: spacing.xs),
+                Text(
+                  detail.body.isEmpty ? 'No description' : detail.body,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: typography.body.copyWith(
+                    color: palette.fg2,
+                    height: 1.35,
                   ),
                 ),
-                const SizedBox(width: 8),
-                Text(
-                  'Updating pull request…',
-                  style: TextStyle(color: palette.fg2, fontSize: 12),
+                SizedBox(height: spacing.sm),
+                Wrap(
+                  spacing: spacing.sm,
+                  runSpacing: spacing.xs,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (onReady != null)
+                      AppButton.primary(
+                        icon: Icons.publish_outlined,
+                        label: pending ? 'Working…' : 'Ready',
+                        compact: true,
+                        tooltip: 'Ready for review',
+                        onPressed: pending ? null : onReady,
+                      ),
+                    merge,
+                    AppButton.secondary(
+                      icon: Icons.rate_review_outlined,
+                      label: 'Review',
+                      compact: true,
+                      selected: isReviewOpen,
+                      onPressed: onReview,
+                    ),
+                    AppButton.secondary(
+                      icon: Icons.edit_outlined,
+                      label: 'Edit',
+                      compact: true,
+                      onPressed: pending ? null : onEdit,
+                    ),
+                    if (detail.isOpen)
+                      AppButton.secondary(
+                        icon: Icons.block,
+                        label: 'Close',
+                        compact: true,
+                        onPressed: pending ? null : onClose,
+                      )
+                    else
+                      AppButton.secondary(
+                        icon: Icons.refresh,
+                        label: 'Reopen',
+                        compact: true,
+                        onPressed: pending ? null : onReopen,
+                      ),
+                    if (pending)
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const PendingMark(),
+                          SizedBox(width: spacing.xs),
+                          Text(
+                            'Updating…',
+                            style: typography.meta.copyWith(
+                              color: palette.fg2,
+                            ),
+                          ),
+                        ],
+                      )
+                    else if (detail.isOpen &&
+                        detail.mergeBlock != MergeBlock.none)
+                      Text(
+                        _mergeTooltip(detail.mergeBlock),
+                        style: typography.meta.copyWith(color: palette.fg2),
+                      ),
+                  ],
                 ),
+                if (error case final error?) ...[
+                  SizedBox(height: spacing.sm),
+                  ErrorLine(error),
+                ],
               ],
             ),
-          ],
-          if (error != null) ...[
-            const SizedBox(height: 8),
-            Text(
-              error!,
-              style: TextStyle(color: palette.accentErr, fontSize: 12),
-            ),
-          ],
+          ),
         ],
       ),
     );
   }
 }
 
-class _StateChip extends StatelessWidget {
-  const _StateChip({required this.detail});
+class _BackButton extends StatelessWidget {
+  const _BackButton(this.onBack);
 
-  final PullRequestDetail detail;
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) => AppIconButton(
+    icon: Icons.arrow_back,
+    tooltip: 'All pull requests',
+    onPressed: onBack,
+  );
+}
+
+/// The title, what it is about and its actions, before they come.
+class _DetailSkeleton extends StatelessWidget {
+  const _DetailSkeleton();
 
   @override
   Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    final label = detail.isDraft ? 'DRAFT' : detail.state.toUpperCase();
-    final open = detail.isOpen && !detail.isDraft;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: open ? palette.addedBg : palette.bg3,
-        borderRadius: BorderRadius.circular(3),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          color: open ? palette.onAdded : palette.fg2,
-          fontSize: 9.5,
-          fontWeight: FontWeight.w700,
-        ),
+    final spacing = AppSpacing.of(context);
+    return SkeletonList(
+      rows: 4,
+      gap: spacing.lg,
+      padding: EdgeInsets.fromLTRB(
+        spacing.md,
+        spacing.lg,
+        spacing.xxl,
+        spacing.lg,
       ),
     );
   }

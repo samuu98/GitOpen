@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:gitopen/application/working_copy/change_sheet.dart';
-import 'package:gitopen/domain/diff/diff_line.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -50,18 +49,12 @@ class _Row extends StatefulWidget {
     required this.onTap,
     required this.onMenu,
     required this.builder,
-    this.marked = false,
-    this.fades = false,
-    this.height,
+    required this.height,
   });
   final String label;
   final bool? taken;
   final bool current;
-  final bool marked;
-
-  /// Whether the row goes pale once it is taken.
-  final bool fades;
-  final double? height;
+  final double height;
   final VoidCallback onTap;
   final GestureTapDownCallback onMenu;
   final Widget Function(BuildContext context, {required bool active}) builder;
@@ -72,9 +65,6 @@ class _Row extends StatefulWidget {
 
 class _RowState extends State<_Row> {
   bool _hover = false;
-
-  /// What is left of a line that is taken.
-  static const _pale = 0.28;
 
   @override
   Widget build(BuildContext context) {
@@ -95,27 +85,22 @@ class _RowState extends State<_Row> {
           excludeFromSemantics: true,
           onTap: widget.onTap,
           onSecondaryTapDown: widget.onMenu,
-          // The paper laid over a taken line costs less than an opacity.
-          child: AnimatedContainer(
-            duration: AppMotion.of(context).fast,
+          child: SizedBox(
             height: widget.height,
-            color: Colors.transparent,
-            foregroundDecoration: BoxDecoration(
-              color: widget.fades && (widget.taken ?? false)
-                  ? palette.bg1.withValues(alpha: 1 - _pale)
-                  : palette.bg1.withValues(alpha: 0),
-              border: Border.all(
-                color: outlined
-                    ? widget.current
-                          ? palette.interactionFocusRing
-                          : palette.borderStrong
-                    : widget.marked
-                    ? palette.accentRemote
-                    : Colors.transparent,
-                width: 1.5,
+            child: DecoratedBox(
+              position: DecorationPosition.foreground,
+              decoration: BoxDecoration(
+                border: outlined
+                    ? Border.all(
+                        color: widget.current
+                            ? palette.interactionFocusRing
+                            : palette.borderStrong,
+                        width: 1.5,
+                      )
+                    : null,
               ),
+              child: widget.builder(context, active: outlined),
             ),
-            child: widget.builder(context, active: outlined),
           ),
         ),
       ),
@@ -158,7 +143,7 @@ class SheetFileHeader extends StatelessWidget {
   final VoidCallback? onDiscard;
 
   String get _summary {
-    final all = file.changes.length;
+    final all = file.lineCount;
     if (file.isConflicted) return 'in conflict';
     if (all == 0) return takes ?? false ? 'taken' : '';
     if (takes ?? false) return '${countLines(all)} changed, all taken';
@@ -186,12 +171,10 @@ class SheetFileHeader extends StatelessWidget {
           padding: EdgeInsets.only(left: 6 + indent, right: 10),
           child: Row(
             children: [
-              AppIconButton(
-                icon: closed ? Icons.chevron_right : Icons.expand_more,
+              _Chevron(
+                closed: closed,
                 tooltip: '${closed ? 'Open' : 'Close'} ${file.path}',
-                onPressed: onToggleOpen,
-                size: 24,
-                iconSize: 16,
+                onTap: onToggleOpen,
               ),
               const SizedBox(width: 4),
               ExcludeSemantics(child: ChangeLetter(state: file.state)),
@@ -245,6 +228,62 @@ class SheetFileHeader extends StatelessWidget {
                 ),
               ],
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Opens or closes a file. The keys have the arrows for it, so this takes no
+/// focus, and costs a file that scrolls into sight much less than a button.
+class _Chevron extends StatefulWidget {
+  const _Chevron({
+    required this.closed,
+    required this.tooltip,
+    required this.onTap,
+  });
+  final bool closed;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  State<_Chevron> createState() => _ChevronState();
+}
+
+class _ChevronState extends State<_Chevron> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return Tooltip(
+      message: widget.tooltip,
+      waitDuration: const Duration(milliseconds: 500),
+      child: Semantics(
+        button: true,
+        onTap: widget.onTap,
+        child: MouseRegion(
+          onEnter: (_) => setState(() => _hover = true),
+          onExit: (_) => setState(() => _hover = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            excludeFromSemantics: true,
+            onTap: widget.onTap,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: _hover ? palette.interactionHover : null,
+                borderRadius: AppRadii.of(context).controlRadius,
+              ),
+              child: SizedBox.square(
+                dimension: 24,
+                child: Icon(
+                  widget.closed ? Icons.chevron_right : Icons.expand_more,
+                  size: 16,
+                  color: _hover ? palette.fg0 : palette.fg2,
+                ),
+              ),
+            ),
           ),
         ),
       ),
@@ -334,41 +373,6 @@ class SheetBlockHeader extends StatelessWidget {
       ),
     );
   }
-}
-
-/// What is around the drawn row of a changed line. A click takes the line.
-class SheetLineRow extends StatelessWidget {
-  const SheetLineRow({
-    required this.line,
-    required this.taken,
-    required this.current,
-    required this.marked,
-    required this.onTap,
-    required this.onMenu,
-    required this.child,
-    super.key,
-  });
-  final DiffLine line;
-  final bool taken;
-  final bool current;
-  final bool marked;
-  final VoidCallback onTap;
-  final GestureTapDownCallback onMenu;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => _Row(
-    label:
-        '${line.kind == DiffLineKind.addition ? 'Added' : 'Removed'} line '
-        '${line.content}${taken ? ', taken' : ''}',
-    taken: taken,
-    current: current,
-    marked: marked,
-    fades: true,
-    onTap: onTap,
-    onMenu: onMenu,
-    builder: (context, {required active}) => child,
-  );
 }
 
 /// A folder in the tree of changed files.

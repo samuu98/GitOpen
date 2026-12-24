@@ -16,6 +16,7 @@ import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/common/diff_prefs.dart';
 import 'package:gitopen/ui/common/file_list_mode_toggle.dart';
 import 'package:gitopen/ui/common/line_icon.dart';
+import 'package:gitopen/ui/file_history/version_ruler.dart';
 import 'package:gitopen/ui/sidebar/sidebar.dart';
 
 import '../_helpers/app_window.dart';
@@ -76,10 +77,8 @@ Future<void> _changes(AppWindow app, DemoRepo? repo) async {
   await app.waitFor(find.textContaining('STALE_AFTER_MINUTES'));
 }
 
-Future<void> _conflict(AppWindow app, DemoRepo? repo) async {
-  await app.tap(find.textContaining('thresholds.ts'));
-  await app.waitFor(find.textContaining('windGust'));
-}
+Future<void> _conflict(AppWindow app, DemoRepo? repo) =>
+    app.waitFor(find.textContaining('windGust'));
 
 /// Loads the graph first: the drawer covers its left side.
 Future<void> _drawer(AppWindow app, DemoRepo? repo) async {
@@ -140,11 +139,6 @@ Future<void> _branchMenu(AppWindow app, String branch, String item) async {
   await app.tap(find.text(item));
 }
 
-Future<void> _mergeDialog(AppWindow app, DemoRepo? repo) async {
-  await _branchMenu(app, 'wind-rose', 'Merge into current');
-  await app.waitFor(find.textContaining('Merge will'));
-}
-
 Future<void> _interactiveRebase(AppWindow app, DemoRepo? repo) async {
   final commit = find.text('Add a high-contrast theme');
   await app.waitFor(find.text(_commit));
@@ -186,7 +180,7 @@ Future<void> _fileHistory(AppWindow app, DemoRepo? repo) async {
   await _graphFiles(app, repo);
   await app.rightClick(find.text('CHANGELOG.md'));
   await app.tap(find.text('File history'));
-  await app.waitFor(find.text('Start the 2.3 changelog'));
+  await app.waitFor(find.byType(VersionRuler));
 }
 
 Future<void> _githubSignedOut(AppWindow app, DemoRepo? repo) async {
@@ -242,7 +236,6 @@ void main() {
         ('graph_split', _graphSplit, _Fixture.working),
         ('changes', _changes, _Fixture.working),
         ('conflict', _conflict, _Fixture.conflicted),
-        ('merge_dialog', _mergeDialog, _Fixture.working),
         ('interactive_rebase', _interactiveRebase, _Fixture.working),
         ('command_palette', _commandPalette, _Fixture.working),
         ('delete_branch', _deleteBranch, _Fixture.working),

@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
+import 'package:gitopen/ui/working_copy/commit_action.dart';
 
 import '../../_helpers/changes_window.dart';
 import '../../_helpers/git_sandbox.dart' show write;
@@ -210,4 +213,80 @@ void main() {
     );
     await window.close();
   });
+
+  for (final fails in [false, true]) {
+    testWidgets(
+      fails
+          ? 'a commit whose refresh fails is made, says so and is over'
+          : 'a commit is busy until the graph and the status are read again',
+      (tester) async {
+        await tester.binding.setSurfaceSize(surface);
+        final repo = await _withStagedLine(tester);
+        Completer<void>? graph;
+        Completer<void>? status;
+        final window = ChangesWindow.open(
+          tester,
+          overrides: [
+            commitGraphDataProvider(repo).overrideWith((ref) async {
+              await graph?.future;
+              return GraphData(const [], const {}, 0, hasMore: false);
+            }),
+            repoStatusProvider(repo).overrideWith((ref) async {
+              final gate = status;
+              await gate?.future;
+              if (fails && gate != null) throw StateError('git status failed');
+              return ref.read(gitReadOperationsProvider).getStatus(repo);
+            }),
+          ],
+        );
+        window.container.listen(commitGraphDataProvider(repo), (_, _) {});
+        await window.show(repo);
+        await window.untilShown(taken);
+        await tester.enterText(window.messageField, 'Count to two');
+        await tester.pump();
+        graph = Completer();
+        status = Completer();
+        await tester.tap(commit);
+        await tester.pump();
+        bool busy() =>
+            window.container.read(commitActionProvider).contains(repo.id);
+        for (var i = 0; i < 80; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+          final log = await window.git(repo, ['log', '-1', '--format=%s']);
+          if (log == 'Count to two\n') break;
+        }
+        expect(
+          await window.git(repo, ['log', '-1', '--format=%s']),
+          'Count to two\n',
+        );
+        // A second click makes no second commit.
+        expect(busy(), isTrue);
+        window.container.read(triggerCommitProvider.notifier).state++;
+        await tester.pump(const Duration(milliseconds: 100));
+
+        graph.complete();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(busy(), isTrue);
+        status.complete();
+        await window.until(() => !busy(), 'the end of the commit');
+        expect(
+          await window.git(repo, ['log', '--format=%s']),
+          'Count to two\nStart\n',
+        );
+        if (fails) {
+          expect(
+            window.failures.single,
+            'The command completed, but the view could not refresh.',
+          );
+        } else {
+          expect(window.failures, isEmpty);
+          expect(window.message, isEmpty);
+        }
+        await window.close();
+      },
+    );
+  }
 }

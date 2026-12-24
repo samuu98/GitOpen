@@ -15,6 +15,7 @@ import 'package:gitopen/ui/checkout/safe_checkout.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
+import '../../_helpers/hold_button.dart';
 import '../../_helpers/operations.dart';
 import '../../_helpers/restore_points.dart';
 import '../../_helpers/screenshot.dart';
@@ -218,7 +219,8 @@ void main() {
     );
     await tap(tester, 'Open');
     await tap(tester, 'Discard');
-    await tap(tester, 'Discard and switch');
+    await holdToConfirm(tester, 'Discard and switch');
+    await tester.pumpAndSettle();
     expect(actions.calls, [('docs', _selection)]);
     await tap(tester, 'Restore');
     expect(actions.calls.last, 'point');

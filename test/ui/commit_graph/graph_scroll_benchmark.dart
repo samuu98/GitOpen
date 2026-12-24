@@ -4,25 +4,33 @@
 //   flutter test test/ui/commit_graph/graph_scroll_benchmark.dart
 import 'dart:math';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/commit_graph/commit_graph_layout.dart';
+import 'package:gitopen/application/commit_graph/commit_node.dart';
+import 'package:gitopen/application/git/branch_preview.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/settings/app_settings_notifier.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/commits/commit_signature.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_panel.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
+import 'package:gitopen/ui/commit_graph/ref_sign.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
+import '../../_helpers/fake_settings_store.dart';
 import '../../_helpers/in_memory_db.dart';
 import '../../_helpers/screenshot.dart';
 
@@ -167,4 +175,154 @@ void main() {
     }
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('drag a branch and preview it over 50,000 commits', (
+    tester,
+  ) async {
+    await loadAppFonts();
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const repo = RepoLocation(RepoId('r'), '/r', 'r');
+    final (:nodes, :end) = const DefaultCommitGraphLayout().computeFrom(
+      const CommitGraphState(),
+      _history(),
+    );
+    RefDecoration sign(String name, {bool current = false}) => RefDecoration(
+      name: name,
+      isRemote: false,
+      isTag: false,
+      isCurrent: current,
+    );
+    final data = GraphData(
+      nodes,
+      {
+        nodes[0].commit.sha.value: [sign('main', current: true)],
+        for (var i = 11; i < _count; i += 11)
+          nodes[i].commit.sha.value: [sign('feature/number-$i')],
+      },
+      end.maxLane,
+      hasMore: false,
+      headSha: nodes[0].commit.sha,
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appSettingsProvider.overrideWith(
+            (ref) => AppSettingsNotifier(FakeSettingsStore()),
+          ),
+          commitGraphDataProvider(repo).overrideWith((ref) async => data),
+          bisectStateProvider(repo).overrideWith((ref) async => null),
+          branchesProvider(repo).overrideWith((ref) async => []),
+          repoStateProvider(
+            repo,
+          ).overrideWith((ref) async => InProgressOp.none),
+          repoStatusProvider(repo).overrideWith(
+            (ref) async => const RepoStatus(
+              isDetached: false,
+              isBare: false,
+              entries: [],
+            ),
+          ),
+          branchPreviewReaderProvider.overrideWithValue(_Foreseen(nodes)),
+        ],
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: ThemeData(
+            extensions: [
+              AppPalette.light(),
+              const AppSpacing.desktop(),
+              const AppRadii.desktop(),
+              const AppTypography.desktop(),
+              const AppMotion.standard(),
+            ],
+          ),
+          home: const Scaffold(body: CommitGraphPanel(repo: repo)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Finder signOf(String name) => find.byWidgetPredicate(
+      (w) => w is RefSign && w.decoration.name == name,
+    );
+    final dragging = <int>[];
+    final opening = <int>[];
+    Future<void> frames(int count, List<int> into) async {
+      for (var i = 0; i < count; i++) {
+        final watch = Stopwatch()..start();
+        await tester.pump(const Duration(milliseconds: 16));
+        into.add(watch.elapsedMicroseconds);
+      }
+    }
+
+    // The first round warms the code up.
+    for (var round = 0; round < 11; round++) {
+      if (round == 1) {
+        dragging.clear();
+        opening.clear();
+      }
+      final from = tester.getCenter(signOf('feature/number-11'));
+      final to = tester.getCenter(signOf('main'));
+      final mouse = await tester.startGesture(
+        from,
+        kind: PointerDeviceKind.mouse,
+      );
+      await mouse.moveBy(const Offset(5, 5));
+      for (var i = 0; i <= 60; i++) {
+        await mouse.moveTo(Offset.lerp(from, to, i / 60)!);
+        await frames(1, dragging);
+      }
+      await mouse.up();
+      await frames(40, opening);
+      expect(find.text('preview'), findsOneWidget);
+      await tester.tap(find.text('Rebase').first);
+      await frames(40, opening);
+      expect(find.text('preview'), findsWidgets);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await frames(40, opening);
+      expect(find.text('preview'), findsNothing);
+    }
+    debugPrint(
+      'BENCH drag ${_stats(dragging)}; card, switch and cancel '
+      '${_stats(opening)}, worst ${opening.reduce(max) / 1000} ms',
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+}
+
+/// What git would answer, at once.
+class _Foreseen implements BranchPreviewReader {
+  _Foreseen(this.nodes);
+
+  final List<CommitNode> nodes;
+
+  @override
+  Stream<BranchPreview> foresee(
+    RepoLocation repo,
+    PreviewRequest request,
+  ) async* {
+    final rebases = request.action == PreviewAction.rebase;
+    final facts = BranchPreview(
+      request: request,
+      tips: PreviewTips(
+        source: nodes[11].commit.sha,
+        target: nodes[0].commit.sha,
+        head: nodes[0].commit.sha,
+        branch: 'refs/heads/main',
+      ),
+      result: rebases ? PreviewResult.rewritten : PreviewResult.mergeCommit,
+      replayed: rebases
+          ? [for (var i = 30; i >= 11; i--) nodes[i].commit]
+          : const [],
+      commits: 20,
+      author: nodes[0].commit.author,
+    );
+    yield facts;
+    yield facts.copyWith(conflicts: const NoConflicts());
+  }
+
+  @override
+  Future<PreviewTips?> tips(RepoLocation repo, PreviewRequest request) async =>
+      null;
 }

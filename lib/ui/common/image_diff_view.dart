@@ -9,6 +9,8 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/files/file_content.dart';
 import 'package:gitopen/domain/files/file_revision.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/common/app_panel_state.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 final _fileBytesProvider = FutureProvider.family
@@ -41,8 +43,9 @@ class ImageDiffView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final spacing = AppSpacing.of(context);
     return Padding(
-      padding: const EdgeInsets.all(12),
+      padding: EdgeInsets.all(spacing.md),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -54,7 +57,7 @@ class ImageDiffView extends StatelessWidget {
               revision: oldRevision,
             ),
           ),
-          const SizedBox(width: 12),
+          SizedBox(width: spacing.md),
           Expanded(
             child: _ImageSide(
               label: 'New',
@@ -84,6 +87,8 @@ class _ImageSide extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     final async = ref.watch(
       _fileBytesProvider((repo: repo, revision: revision, path: path)),
     );
@@ -92,27 +97,17 @@ class _ImageSide extends ConsumerWidget {
       children: [
         Text(
           label,
-          style: TextStyle(
-            color: palette.fg2,
-            fontSize: 11,
-            fontWeight: FontWeight.w600,
-          ),
+          style: typography.bodyStrong.copyWith(color: palette.fg2),
         ),
-        const SizedBox(height: 6),
+        SizedBox(height: spacing.xs),
         async.when(
-          loading: () => const Padding(
-            padding: EdgeInsets.all(24),
-            child: Center(
-              child: SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-            ),
+          loading: () => Padding(
+            padding: EdgeInsets.all(spacing.xl),
+            child: const AppLoadingState.detail(),
           ),
           error: (e, _) => Text(
             'Error: $e',
-            style: TextStyle(color: palette.accentErr, fontSize: 11.5),
+            style: typography.meta.copyWith(color: palette.accentErr),
           ),
           data: (content) => _body(context, content),
         ),
@@ -122,24 +117,18 @@ class _ImageSide extends ConsumerWidget {
 
   Widget _body(BuildContext context, FileContent content) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     if (!content.exists) {
       return Text(
         'Not present',
-        style: TextStyle(
-          color: palette.fg2,
-          fontSize: 12,
-          fontStyle: FontStyle.italic,
-        ),
+        style: typography.meta.copyWith(color: palette.fg2),
       );
     }
     if (content.tooLarge) {
       return Text(
         'Too large to preview (${formatBytes(content.sizeBytes)})',
-        style: TextStyle(
-          color: palette.fg2,
-          fontSize: 12,
-          fontStyle: FontStyle.italic,
-        ),
+        style: typography.meta.copyWith(color: palette.fg2),
       );
     }
     final bytes = content.bytes!;
@@ -149,7 +138,7 @@ class _ImageSide extends ConsumerWidget {
         Container(
           decoration: BoxDecoration(
             border: Border.all(color: palette.border),
-            borderRadius: BorderRadius.circular(4),
+            borderRadius: AppRadii.of(context).controlRadius,
           ),
           clipBehavior: Clip.antiAlias,
           child: CustomPaint(
@@ -163,14 +152,14 @@ class _ImageSide extends ConsumerWidget {
             ),
           ),
         ),
-        const SizedBox(height: 4),
+        SizedBox(height: spacing.xxs),
         Row(
           children: [
             Text(
               formatBytes(content.sizeBytes),
-              style: TextStyle(color: palette.fg2, fontSize: 11),
+              style: typography.meta.copyWith(color: palette.fg2),
             ),
-            const SizedBox(width: 8),
+            SizedBox(width: spacing.sm),
             _DimensionsLabel(bytes: bytes),
           ],
         ),
@@ -197,6 +186,7 @@ class _DimensionsLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final typography = AppTypography.of(context);
     return FutureBuilder(
       future: _decode(),
       builder: (context, snapshot) {
@@ -204,7 +194,7 @@ class _DimensionsLabel extends StatelessWidget {
         if (size == null) return const SizedBox.shrink();
         return Text(
           '${size.width} × ${size.height} px',
-          style: TextStyle(color: palette.fg2, fontSize: 11),
+          style: typography.meta.copyWith(color: palette.fg2),
         );
       },
     );

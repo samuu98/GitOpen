@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:equatable/equatable.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/git/commit_request.dart';
@@ -296,15 +298,25 @@ abstract interface class GitWriteOperations {
     bool force = false,
   });
 
-  /// Overwrites the working-tree file at [relativePath] (relative to `r.path`)
-  /// with [content], creating it if absent.  Used by the in-app merge editor
-  /// to write a resolved file back before staging it.  Writes the string's
-  /// bytes verbatim (UTF-8) so the caller controls line endings.
-  Future<GitResult<void>> writeWorkingFile(
+  /// Writes [content] to the working-tree file at [relativePath] (relative to
+  /// `r.path`) while it still holds [expected], null meaning that there is no
+  /// file. Returns false, and writes nothing, when it holds something else.
+  Future<GitResult<bool>> writeWorkingFile(
     RepoLocation r,
     String relativePath,
-    String content,
-  );
+    Uint8List content, {
+    required Uint8List? expected,
+  });
+
+  /// Writes [blob] to the file at [path] as a checkout would: with the filters,
+  /// line endings and permissions it has now. The index stays as it is, and
+  /// nothing else on disk gives way to the file.
+  Future<GitResult<void>> writeFileVersion(
+    RepoLocation r,
+    String path, {
+    required String blob,
+    required bool executable,
+  });
 
   Future<GitResult<void>> stageFiles(RepoLocation r, List<String> paths);
   Future<GitResult<void>> unstageFiles(RepoLocation r, List<String> paths);
@@ -337,13 +349,18 @@ abstract interface class GitWriteOperations {
     required void Function() onStart,
   });
 
-  /// Resolves a conflicted [path] wholesale with
-  /// `git checkout --ours|--theirs -- <path>`, followed by staging it.
+  /// Resolves a conflicted [path] to what one side has there: its version, or
+  /// no file at all. A submodule changes in the index only. Refuses when the
+  /// path is not in conflict any more.
   Future<GitResult<void>> takeConflictSide(
     RepoLocation r,
     String path, {
     required bool ours,
   });
+
+  /// Resolves a conflicted [path] to the file as it is on disk, or to the
+  /// version a side has when there is none.
+  Future<GitResult<void>> keepConflictedFile(RepoLocation r, String path);
 
   /// Reverses [unifiedDiff], carrying its complete worktree preimage, in the
   /// working tree.
@@ -588,11 +605,26 @@ abstract interface class GitWriteOperations {
     CommitSha sha,
   );
   Future<GitResult<void>> cherryPickAbort(RepoLocation r);
-  Future<GitResult<CommitSha>> cherryPickContinue(RepoLocation r);
+
+  /// The steps that go on with an operation return null when that ended or
+  /// paused as planned, or the files in conflict, possibly none, when it
+  /// stopped at another commit. A step that leaves it where it was fails.
+  Future<GitResult<List<String>?>> cherryPickContinue(RepoLocation r);
+  Future<GitResult<List<String>?>> cherryPickSkip(RepoLocation r);
 
   Future<GitResult<RevertOutcome>> revert(RepoLocation r, CommitSha sha);
   Future<GitResult<void>> revertAbort(RepoLocation r);
-  Future<GitResult<CommitSha>> revertContinue(RepoLocation r);
+  Future<GitResult<List<String>?>> revertContinue(RepoLocation r);
+  Future<GitResult<List<String>?>> revertSkip(RepoLocation r);
+
+  /// Commits the rebased, picked or reverted commit git stopped at although it
+  /// changes nothing, with the message typed for it or its own, then goes on
+  /// with what is left.
+  Future<GitResult<List<String>?>> commitEmpty(
+    RepoLocation r, {
+    OnRebaseEnded? onEnded,
+    AuthSpec? auth,
+  });
 
   /// Refuses when the worktree is not where [expected] says any more.
   Future<GitResult<void>> checkHistory(RepoLocation r, HistoryState expected);
@@ -637,7 +669,7 @@ abstract interface class GitWriteOperations {
   });
 
   Future<GitResult<void>> rebaseAbort(RepoLocation r, {OnRebaseEnded? onEnded});
-  Future<GitResult<CommitSha>> rebaseContinue(
+  Future<GitResult<List<String>?>> rebaseContinue(
     RepoLocation r, {
     OnRebaseEnded? onEnded,
     AuthSpec? auth,
@@ -645,7 +677,7 @@ abstract interface class GitWriteOperations {
 
   /// Refuses to skip a commit that later ones fold into: git would fold them
   /// into the commit before it.
-  Future<GitResult<void>> rebaseSkip(
+  Future<GitResult<List<String>?>> rebaseSkip(
     RepoLocation r, {
     OnRebaseEnded? onEnded,
     AuthSpec? auth,

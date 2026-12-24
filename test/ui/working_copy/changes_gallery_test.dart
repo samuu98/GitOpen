@@ -2,21 +2,31 @@
 // build/pipeline/changes/. Windows fonts are required, so it skips on CI.
 //
 //   flutter test test/ui/working_copy/changes_gallery_test.dart --concurrency=1
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/main_view_provider.dart';
+import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
+import 'package:gitopen/domain/diff/file_diff.dart';
+import 'package:gitopen/domain/repositories/repo_id.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/main.dart';
 import 'package:gitopen/ui/common/diff_prefs.dart';
 import 'package:gitopen/ui/common/file_list_mode_toggle.dart';
+import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/working_copy/commit_box.dart';
 import 'package:gitopen/ui/working_copy/sheet_file.dart';
+import 'package:gitopen/ui/working_copy/sheet_lines.dart';
+import 'package:gitopen/ui/working_copy/working_copy_panel.dart';
 
 import '../../_helpers/app_window.dart';
+import '../../_helpers/changes_window.dart';
 import '../../_helpers/git_sandbox.dart' as sandbox;
 import '../../_helpers/screenshot.dart';
 
@@ -141,11 +151,59 @@ Future<void> _shoot(AppWindow app, String name) async {
   await expectLater(find.byType(GitOpenApp), matchesGoldenFile('$name.png'));
 }
 
-Finder get _lines => find.byType(SheetLineRow);
+Finder get _lines => find.byType(SheetLines);
+
+/// Clicks the start of [line]: its middle may be past the edge of the sheet.
+Future<void> _take(AppWindow app, String line) => app.tester.tapAt(
+  app.tester.getTopLeft(find.textContaining(line)) + const Offset(10, 8),
+);
+
+/// Stops [dir] in a merge, with one conflict to solve and one file deleted by
+/// the other side.
+Future<void> _conflict(String dir) async {
+  Future<void> git(List<String> args) => sandbox.git(dir, args);
+  await git(['checkout', '-q', '--', '.']);
+  await git(['checkout', '-q', '-b', 'calm']);
+  await git(['rm', '-q', 'src/wind/old-rose.ts']);
+  await sandbox.commit(dir, {
+    'src/units.ts': 'export const CALM = 0.3;\n',
+  }, 'Lower the calm');
+  await git(['checkout', '-q', 'feature/wind-rose']);
+  await sandbox.commit(dir, {
+    'src/units.ts': 'export const CALM = 0.8;\n',
+    'src/wind/old-rose.ts': "export const drawRose = () => 'rose';\n",
+  }, 'Raise the calm');
+  try {
+    await git(['merge', '-q', 'calm']);
+  } on Object {
+    // It stops in the conflicts.
+  }
+  sandbox.write(
+    dir,
+    'src/station/panel.vue',
+    _after['src/station/panel.vue']!,
+  );
+}
+
+Future<void> _manyFiles(String dir) async {
+  String path(int i) => 'src/sector${'${i ~/ 100}'.padLeft(2, '0')}/s$i.ts';
+  for (var i = 0; i < 5000; i++) {
+    sandbox.write(dir, path(i), 'export const speed = $i;\n');
+  }
+  await sandbox.git(dir, ['add', 'src']);
+  await sandbox.git(dir, ['commit', '-q', '-m', 'Every sector']);
+  for (var i = 0; i < 5000; i++) {
+    sandbox.write(
+      dir,
+      path(i),
+      'export const speed = ${i * 2};\nexport const calm = ${i.isEven};\n',
+    );
+  }
+}
 
 Future<void> _open(AppWindow app) async {
   app.container.read(mainViewProvider.notifier).state = MainView.changes;
-  await app.waitFor(_lines);
+  await app.waitFor(find.byType(SheetFileHeader));
 }
 
 void main() {
@@ -161,10 +219,13 @@ void main() {
     AppTheme theme,
     Future<void> Function(AppWindow app) act, {
     double textScale = 1,
+    Future<void> Function(String dir)? change,
+    List<Override> overrides = const [],
   }) => testWidgets(
     name,
     (tester) async {
       final repo = await _meridian(tester);
+      if (change != null) await tester.runAsync(() => change(repo));
       final previousComparator = goldenFileComparator;
       goldenFileComparator = PipelineScreenshotComparator('changes');
       debugDefaultTargetPlatformOverride = TargetPlatform.windows;
@@ -177,6 +238,7 @@ void main() {
           size: size,
           theme: theme,
           repoPath: repo,
+          overrides: overrides,
         );
         await _open(app);
         await act(app);
@@ -192,6 +254,7 @@ void main() {
   );
 
   Future<void> build(AppWindow app) async {
+    await app.waitFor(_lines);
     for (final line in [
       'const buckets = new Array(8)',
       'const buckets = new Array(16)',
@@ -199,16 +262,9 @@ void main() {
       '/ 22.5) % 16;',
       'if (s.speed < CALM)',
     ]) {
-      final row = find.ancestor(
-        of: find.textContaining(line),
-        matching: _lines,
-      );
-      await app.tester.ensureVisible(row);
+      await app.tester.ensureVisible(find.textContaining(line));
       await app.tester.pump();
-      // Not its middle: a long row goes on past the edge of the sheet.
-      await app.tester.tapAt(
-        app.tester.getTopLeft(row) + const Offset(60, 8),
-      );
+      await _take(app, line);
       await app.settle();
     }
     // Away from the keys, which mark where they are.
@@ -238,6 +294,66 @@ void main() {
     }
   }
 
+  for (final theme in [AppTheme.light, AppTheme.dark]) {
+    for (final size in const [Size(1000, 700), Size(1440, 900)]) {
+      final on = '${size.width.toInt()}_${theme.name}';
+      scene('split_$on', size, theme, (app) async {
+        await app.waitFor(_lines);
+        app.container.read(diffViewModeProvider.notifier).state =
+            DiffViewMode.sideBySide;
+        await app.settle();
+        await _take(app, '/ 22.5) % 16;');
+        await app.settle();
+        await _shoot(app, 'split_$on');
+      });
+      // The app has a page of its own for conflicts, which takes the place of
+      // this one: the sheet is alone here.
+      testWidgets('conflict_$on', (tester) async {
+        final dir = await _meridian(tester);
+        await tester.runAsync(() => _conflict(dir));
+        await tester.binding.setSurfaceSize(size);
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final previousComparator = goldenFileComparator;
+        goldenFileComparator = PipelineScreenshotComparator('changes');
+        addTearDown(() => goldenFileComparator = previousComparator);
+        final window = ChangesWindow.open(tester);
+        await window.show(
+          RepoLocation(RepoId.newId(), dir, 'meridian'),
+          palette: theme == AppTheme.dark
+              ? AppPalette.dark()
+              : AppPalette.light(),
+        );
+        await window.untilShown(_lines);
+        await expectLater(
+          find.byType(WorkingCopyPanel),
+          matchesGoldenFile('conflict_$on.png'),
+        );
+        await window.close();
+      }, skip: skip);
+      scene(
+        'loading_$on',
+        size,
+        theme,
+        (app) => _shoot(app, 'loading_$on'),
+        overrides: [
+          fileDiffsReaderProvider.overrideWithValue(
+            (_, {required paths, required staged, cancel}) =>
+                Completer<List<FileDiff>>().future,
+          ),
+        ],
+      );
+      scene('many_$on', size, theme, (app) async {
+        await app.waitFor(_lines);
+        final list = Scrollable.of(app.tester.element(_lines.first)).position;
+        list.jumpTo(list.maxScrollExtent / 2);
+        await app.tester.pump();
+        await app.waitFor(find.textContaining('calm = '));
+        await app.settle();
+        await _shoot(app, 'many_$on');
+      }, change: _manyFiles);
+    }
+  }
+
   scene(
     'changes_1000_large_text',
     const Size(1000, 700),
@@ -262,15 +378,7 @@ void main() {
   });
 
   scene('changes_flight', const Size(1440, 900), AppTheme.light, (app) async {
-    await app.tester.tapAt(
-      app.tester.getTopLeft(
-            find.ancestor(
-              of: find.textContaining('toKnots = (ms'),
-              matching: _lines,
-            ),
-          ) +
-          const Offset(60, 8),
-    );
+    await _take(app, 'toKnots = (ms');
     var at = 0;
     for (final step in [0, 60, 70, 70, 90, 80, 90, 240, 600]) {
       // The first frame starts the flight.

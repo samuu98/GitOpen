@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:gitopen/application/diff/build_patch_for_selection.dart';
+import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/domain/diff/diff_hunk.dart';
 import 'package:gitopen/domain/diff/diff_line.dart';
 import 'package:gitopen/domain/diff/file_diff.dart';
@@ -48,9 +49,26 @@ final class SheetFile {
     this.isBinary = false,
     this.truncated = false,
     this.note,
-  });
+  }) : isRead = true,
+       counted = null;
+
+  /// A file known by its status only. It is taken as one until its lines are
+  /// read; [counted] says how many it has, when that is known.
+  SheetFile.listed({required this.path, required this.entries, this.counted})
+    : isRead = false,
+      blocks = const [],
+      staged = null,
+      unstaged = null,
+      byLine = false,
+      isBinary = false,
+      truncated = false,
+      note = null;
 
   final String path;
+
+  /// Whether what is in the file is here too.
+  final bool isRead;
+  final ChangeCount? counted;
 
   /// One entry, or two when a deleted file is there again, untracked.
   final List<WorkingFileEntry> entries;
@@ -94,17 +112,34 @@ final class SheetFile {
     return work == WorkingFileState.unmodified ? index : work;
   }
 
-  bool get inIndex => entries.any(
-    (e) =>
-        e.indexState != WorkingFileState.unmodified &&
-        e.indexState != WorkingFileState.untracked,
-  );
+  /// A file in conflict is in no commit until it is taken.
+  bool get inIndex =>
+      !isConflicted &&
+      entries.any(
+        (e) =>
+            e.indexState != WorkingFileState.unmodified &&
+            e.indexState != WorkingFileState.untracked,
+      );
   bool get onDisk =>
       entries.any((e) => e.workingTreeState != WorkingFileState.unmodified);
 
+  /// Whether some of its lines can be discarded or stashed.
+  late final bool canPatch =
+      byLine && unstaged != null && canSelectPatch(unstaged!);
+
   late final List<SheetLine> changes = [for (final b in blocks) ...b.changes];
-  late final int takenLines = changes.where((l) => l.taken).length;
+  late final int takenLines = isRead
+      ? changes.where((l) => l.taken).length
+      : counted?.staged ?? 0;
+
+  /// How many lines changed, 0 when there are none or that is not known.
+  late final int lineCount = isRead
+      ? changes.length
+      : (counted?.staged ?? 0) + (counted?.unstaged ?? 0);
 }
+
+/// The changed lines of a file in the index, and those on disk only.
+typedef ChangeCount = ({int staged, int unstaged});
 
 /// Puts the two diffs of a file together. That takes [areWhole] ones; otherwise
 /// what is taken comes first, then the rest.
@@ -136,7 +171,7 @@ SheetFile composeFile({
             ]),
         ];
   final lines = [for (final b in blocks) ...b.lines];
-  final file = SheetFile(
+  return SheetFile(
     path: path,
     entries: entries,
     blocks: blocks,
@@ -165,15 +200,22 @@ SheetFile composeFile({
         ? 'Only the file mode changed'
         : 'Empty file',
   );
-  return file.isConflicted
-      ? SheetFile(
-          path: path,
-          entries: entries,
-          blocks: blocks,
-          note: lines.isEmpty ? 'Both sides changed this file' : null,
-        )
-      : file;
 }
+
+/// A file in conflict, with what the two sides did to it.
+SheetFile conflictedFile(String path, List<WorkingFileEntry> entries) =>
+    SheetFile(
+      path: path,
+      entries: entries,
+      note: describeConflict(
+        entries.map((e) => e.unmerged).nonNulls.firstOrNull ??
+            UnmergedKind.bothModified,
+        const (
+          ours: ConflictSide('Your side', phrase: 'your side'),
+          theirs: ConflictSide('The other side', phrase: 'the other side'),
+        ),
+      ),
+    );
 
 /// An untracked folder taken as one.
 SheetFile untrackedFolder(WorkingFileEntry entry, int files) => SheetFile(

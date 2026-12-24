@@ -14,6 +14,10 @@ runs:
         channel: stable
         flutter-version: 3.44.x
         cache: true
+        # Unpacking the SDK and the packages on C: of the Windows runners takes
+        # a minute longer than on D:. An empty value is the default folder.
+        cache-path: ${{ runner.os == 'Windows' && 'D:/flutter/:version:' || '' }}
+        pub-cache-path: ${{ runner.os == 'Windows' && 'D:/pub-cache' || 'default' }}
 
     - name: Pub get
       shell: bash
@@ -21,18 +25,21 @@ runs:
 
     # Only the drift schema and builder configuration affect generated output.
     # Cache the published files too: .dart_tool/build alone does not transfer
-    # generated Dart files between jobs. build_runner validates restored inputs.
+    # generated Dart files between jobs. An exact hit skips build_runner, so the
+    # key has to cover every input: a new generator outside this folder goes in.
     - name: Cache codegen output
+      id: codegen
       uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
       with:
         path: |
           .dart_tool/build
           lib/**/*.g.dart
-        key: codegen-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}-${{ hashFiles('build.yaml', 'lib/infrastructure/persistence/database.dart', 'lib/infrastructure/persistence/tables/**/*.dart') }}
+        key: codegen-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}-${{ hashFiles('build.yaml', 'lib/infrastructure/persistence/**/*.dart', '!**/*.g.dart') }}
         restore-keys: |
           codegen-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}-
           codegen-${{ runner.os }}-
 
     - name: Codegen
+      if: steps.codegen.outputs.cache-hit != 'true'
       shell: bash
       run: dart run build_runner build --delete-conflicting-outputs

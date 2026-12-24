@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/providers.dart';
-import 'package:gitopen/application/working_copy/change_sheet.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
@@ -12,12 +11,12 @@ import 'package:gitopen/ui/common/skeleton.dart';
 import 'package:gitopen/ui/common/skeleton_handoff.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/ui/working_copy/changes_reader.dart';
 import 'package:gitopen/ui/working_copy/changes_sheet.dart';
 import 'package:gitopen/ui/working_copy/commit_box.dart';
 import 'package:gitopen/ui/working_copy/commit_chain.dart';
 import 'package:gitopen/ui/working_copy/flight.dart';
 import 'package:gitopen/ui/working_copy/staging.dart';
-import 'package:gitopen/ui/working_copy/working_copy_providers.dart';
 
 /// Changes: every changed file on the left, the commit being built on the
 /// right with the ones that wait to be pushed under it.
@@ -39,9 +38,6 @@ class _WorkingCopyPanelState extends ConsumerState<WorkingCopyPanel> {
   @override
   Widget build(BuildContext context) {
     final repo = widget.repo;
-    final changes = ref.watch(changesProvider(repo));
-    final staging = ref.watch(stagingProvider(repo));
-    final files = staging.held ?? changes.value ?? const <SheetFile>[];
     return ColoredBox(
       color: AppPalette.of(context).bg2,
       child: Column(
@@ -63,7 +59,7 @@ class _WorkingCopyPanelState extends ConsumerState<WorkingCopyPanel> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Expanded(
-                          child: _Paper(child: _sheet(changes, files, onTaken)),
+                          child: _Paper(child: _sheet(onTaken)),
                         ),
                         SizedBox(width: gap),
                         SizedBox(
@@ -75,7 +71,6 @@ class _WorkingCopyPanelState extends ConsumerState<WorkingCopyPanel> {
                                 child: _Paper(
                                   child: CommitBox(
                                     repo: repo,
-                                    files: files,
                                     inFlight: inFlight,
                                     landing: _landing,
                                   ),
@@ -83,9 +78,11 @@ class _WorkingCopyPanelState extends ConsumerState<WorkingCopyPanel> {
                               ),
                               SizedBox(height: gap),
                               _Paper(
-                                child: CommitChain(
-                                  repo: repo,
-                                  level: _level(files, staging, inFlight),
+                                child: Consumer(
+                                  builder: (context, ref, _) => CommitChain(
+                                    repo: repo,
+                                    level: _level(ref, inFlight),
+                                  ),
                                 ),
                               ),
                             ],
@@ -104,14 +101,16 @@ class _WorkingCopyPanelState extends ConsumerState<WorkingCopyPanel> {
     );
   }
 
-  Widget _sheet(
-    AsyncValue<List<SheetFile>> changes,
-    List<SheetFile> files,
-    ValueChanged<TakenRows> onTaken,
-  ) {
+  Widget _sheet(ValueChanged<TakenRows> onTaken) {
+    final repo = widget.repo;
+    final (:hasValue, :failure) = ref.watch(
+      changesProvider(
+        repo,
+      ).select((c) => (hasValue: c.hasValue, failure: c.error)),
+    );
     // What waits for the status does not fail while the status is tried again.
     final error =
-        changes.error ??
+        failure ??
         ref.watch(repoStatusProvider(widget.repo).select((s) => s.error));
     if (error != null) {
       return AppErrorState(
@@ -122,35 +121,40 @@ class _WorkingCopyPanelState extends ConsumerState<WorkingCopyPanel> {
     }
     return SkeletonHandoff(
       skeleton: const SkeletonList(rowHeight: 10),
-      child: !changes.hasValue
+      child: !hasValue
           ? null
-          : files.isEmpty
+          : ref.watch(shownFilesProvider(repo).select((f) => f.isEmpty))
           ? const AppEmptyState(
               icon: Icons.check_circle_outline,
               title: 'Working tree clean',
               message: 'There are no changes to commit.',
             )
-          : ChangesSheet(repo: widget.repo, files: files, onTaken: onTaken),
+          : ChangesSheet(repo: repo, onTaken: onTaken),
     );
   }
 
-  /// The share of the changed lines taken; a file without lines counts as one.
-  static double _level(
-    List<SheetFile> files,
-    StagingState staging,
-    Set<InFlight> inFlight,
-  ) {
-    var all = 0;
-    var taken = 0;
-    for (final file in files) {
-      all += math.max(1, file.changes.length);
-      if (inFlight.contains((file.path, null))) continue;
-      taken += file.changes.isEmpty
-          ? (staging.takes(file) ?? true ? 1 : 0)
-          : staging.takenLines(file);
+  /// The share of the changed lines that is taken and has landed.
+  double _level(WidgetRef ref, Set<InFlight> inFlight) {
+    final repo = widget.repo;
+    double share(int taken, int all) => all == 0 ? 0 : math.max(0, taken) / all;
+    if (inFlight.isEmpty) {
+      return ref.watch(
+        takenShareProvider(repo).select((s) => share(s.taken, s.all)),
+      );
     }
-    final flying = inFlight.where((line) => line.$2 != null).length;
-    return all == 0 ? 0 : math.max(0, taken - flying) / all;
+    var (:all, :taken) = ref.watch(takenShareProvider(repo));
+    for (final (path, line) in inFlight) {
+      final file = line != null
+          ? null
+          : ref
+                .read(shownFilesProvider(repo))
+                .where((file) => file.path == path)
+                .firstOrNull;
+      taken -= file == null
+          ? 1
+          : ref.read(stagingProvider(repo)).shareOf(file).taken;
+    }
+    return share(taken, all);
   }
 }
 

@@ -1,8 +1,5 @@
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gitopen/ui/common/magnetic.dart';
-import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/working_copy/flight.dart';
 import 'package:gitopen/ui/working_copy/staging.dart';
 
@@ -71,45 +68,4 @@ void main() {
       await window.close();
     },
   );
-
-  testWidgets('a magnetic control leans four pixels at most', (tester) async {
-    Future<Offset> pulled({required bool disableAnimations}) async {
-      var label = Offset.zero;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: MediaQuery(
-            data: MediaQueryData(disableAnimations: disableAnimations),
-            child: Theme(
-              data: ThemeData(extensions: const [AppMotion.standard()]),
-              child: Center(
-                child: Magnetic(
-                  builder: (context, shift) {
-                    label = shift;
-                    return const SizedBox(width: 100, height: 40);
-                  },
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-      final still = tester.getTopLeft(find.byType(SizedBox).last);
-      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-      await mouse.addPointer(location: Offset.zero);
-      final box = tester.getRect(find.byType(Magnetic));
-      await mouse.moveTo(box.bottomRight - const Offset(1, 1));
-      await tester.pumpAndSettle();
-      final moved = tester.getTopLeft(find.byType(SizedBox).last) - still;
-      expect(label.distance, closeTo(moved.distance / 2, .01));
-      await mouse.removePointer();
-      await tester.pumpAndSettle();
-      return moved;
-    }
-
-    expect(
-      (await pulled(disableAnimations: false)).distance,
-      closeTo(Magnetic.reach, .01),
-    );
-    expect(await pulled(disableAnimations: true), Offset.zero);
-  });
 }

@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/animation.dart';
 import 'package:flutter/foundation.dart';
 import 'package:gitopen/application/commit_graph/commit_node.dart';
+import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/ui/commit_graph/graph_rows.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 
@@ -93,6 +94,9 @@ class GraphPositions extends ChangeNotifier {
 
   /// How far each row in view started from its place.
   Map<int, Offset> _start = const {};
+
+  /// Rows that come in for the first time, one row down from above.
+  Set<int> _arriving = const {};
   final Map<(int, int), Offset> _between = {};
 
   bool get isMoving => _start.isNotEmpty && _controller.value < 1;
@@ -115,6 +119,11 @@ class GraphPositions extends ChangeNotifier {
     if (start == null || !isMoving) return 0;
     return start.dy * (1 - _curve.transform(_controller.value));
   }
+
+  /// How much of [row] shows, while it comes in.
+  double presenceOf(int row) => isMoving && _arriving.contains(row)
+      ? _curve.transform(_controller.value)
+      : 1;
 
   /// A line passing through a row moves with the two stops it joins.
   Offset _startOf(int row, int lane) {
@@ -149,7 +158,9 @@ class GraphPositions extends ChangeNotifier {
   );
 
   /// Switches to [nodes]. The commits in both windows of rows slide to their
-  /// new place; any other commit is there at once.
+  /// new place; any other commit is there at once. A commit of a preview comes
+  /// from the one it is made from in [origins], and goes back there; one made
+  /// from none, in [arriving], comes in from above.
   void moveTo(
     List<CommitNode> nodes, {
     required GraphMetrics metrics,
@@ -158,6 +169,8 @@ class GraphPositions extends ChangeNotifier {
     required (int, int) newRows,
     required Duration duration,
     required Curve curve,
+    Map<CommitSha, CommitSha> origins = const {},
+    Set<CommitSha> arriving = const {},
   }) {
     if (identical(nodes, _nodes) && metrics == _metrics) {
       this.rows = rows;
@@ -175,13 +188,20 @@ class GraphPositions extends ChangeNotifier {
     _metrics = metrics;
     this.rows = rows;
     _between.clear();
-    _start = {
-      for (var r = newRows.$1; r <= math.min(newRows.$2, nodes.length - 1); r++)
-        r: switch (before[nodes[r].commit.sha]) {
-          final from? => from - _rest(r, nodes[r].lane),
-          null => Offset.zero,
-        },
-    };
+    _start = {};
+    _arriving = {};
+    for (var r = newRows.$1; r <= math.min(newRows.$2, nodes.length - 1); r++) {
+      final sha = nodes[r].commit.sha;
+      final from = before[sha] ?? before[origins[sha]];
+      if (from != null) {
+        _start[r] = from - _rest(r, nodes[r].lane);
+      } else if (arriving.contains(sha)) {
+        _start[r] = Offset(0, -rows.rowHeight);
+        _arriving.add(r);
+      } else {
+        _start[r] = Offset.zero;
+      }
+    }
     _curve = curve;
     if (duration == Duration.zero ||
         _start.values.every((offset) => offset == Offset.zero)) {

@@ -6,6 +6,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// Creates a linked worktree: a destination folder plus either a new branch
@@ -45,6 +46,8 @@ class _State extends ConsumerState<AddWorktreeDialog> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     return PopScope(
       canPop: !_busy,
       child: AppDialog(
@@ -61,14 +64,14 @@ class _State extends ConsumerState<AddWorktreeDialog> {
                   child: TextField(
                     controller: _pathCtl,
                     autofocus: true,
-                    style: TextStyle(color: palette.fg0, fontSize: 13),
+                    style: typography.body.copyWith(color: palette.fg0),
                     decoration: appInputDecoration(
                       context,
                       label: 'Destination folder',
                     ),
                   ),
                 ),
-                const SizedBox(width: 6),
+                SizedBox(width: spacing.xs),
                 AppIconButton(
                   icon: Icons.folder_open,
                   tooltip: 'Browse…',
@@ -76,31 +79,25 @@ class _State extends ConsumerState<AddWorktreeDialog> {
                 ),
               ],
             ),
-            const SizedBox(height: 12),
+            SizedBox(height: spacing.md),
             TextField(
               controller: _branchCtl,
-              style: TextStyle(color: palette.fg0, fontSize: 13),
+              style: typography.body.copyWith(color: palette.fg0),
               decoration: appInputDecoration(
                 context,
                 label: 'New branch (created in the worktree)',
               ),
             ),
-            const SizedBox(height: 12),
+            SizedBox(height: spacing.md),
             TextField(
               controller: _refCtl,
-              style: TextStyle(color: palette.fg0, fontSize: 13),
+              style: typography.body.copyWith(color: palette.fg0),
               decoration: appInputDecoration(
                 context,
                 label: 'Or existing ref to check out (used when no new branch)',
               ),
             ),
-            if (_error != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                _error!,
-                style: TextStyle(color: palette.accentErr, fontSize: 11.5),
-              ),
-            ],
+            if (_error case final error?) AppDialogError(error),
           ],
         ),
         actions: [

@@ -1,15 +1,25 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show SemanticsAction, SemanticsActionEvent;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart' show SemanticsNode;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/common/diff_horizontal_scroll.dart';
+import 'package:gitopen/ui/common/diff_prefs.dart';
+import 'package:gitopen/ui/common/diff_strips.dart';
+import 'package:gitopen/ui/common/hold_button.dart';
+import 'package:gitopen/ui/working_copy/sheet_lines.dart';
 import 'package:gitopen/ui/working_copy/staging.dart';
 
 import '../../_helpers/changes_window.dart';
 import '../../_helpers/git_sandbox.dart' show exists, read, write;
+import '../../_helpers/hold_button.dart';
 import '../../_helpers/screenshot.dart' show loadAppFonts;
 
 const _surface = Size(1280, 800);
@@ -172,9 +182,9 @@ void main() {
     await window.tester.tap(find.text(item));
     await window.tester.pump(const Duration(milliseconds: 400));
     if (confirm == null) return;
-    await window.untilShown(find.text(confirm));
+    await window.untilShown(find.text(HoldButton.heldLabel(confirm)));
     await window.tester.pump(const Duration(milliseconds: 400));
-    await window.tester.tap(find.text(confirm).last);
+    await holdToConfirm(window.tester, confirm);
   }
 
   testWidgets('a line is discarded, another stashed', (
@@ -302,6 +312,220 @@ void main() {
     window.container.read(triggerCommitProvider.notifier).state++;
     await window.until(() => window.message.isEmpty, 'the commit');
     expect(await window.git(repo, ['log', '--format=%s']), 'Begin\n');
+    await window.close();
+  });
+
+  testWidgets('lines chosen in two blocks go together, and are chosen no more '
+      'after a discard', (tester) async {
+    final repo = await twoFiles(tester);
+    final window = await _open(tester, repo, surface: const Size(700, 800));
+    Future<void> choose(String line) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.tap(_line(line));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+    }
+
+    await choose('plus');
+    await choose('TEN');
+    expect(window.container.read(stagingProvider(repo)).held, isNull);
+    await tester.tap(_line('plus'));
+    await _settle(window, repo);
+    expect(
+      await window.git(repo, ['show', ':a.txt']),
+      'one\ntwo\nplus\nthree\n4\n5\n6\n7\n8\n9\nten\nTEN\n',
+    );
+
+    // Chosen, but another line is discarded: a click takes only its own.
+    await choose('two');
+    await choose('ten');
+    await tester.tap(_line('B'), buttons: kSecondaryButton);
+    await window.untilShown(find.text('Discard line'));
+    await tester.tap(find.text('Discard line'));
+    await window.untilShown(find.text(HoldButton.heldLabel('Discard')));
+    await holdToConfirm(tester, 'Discard');
+    await window.until(() => find.text('B').evaluate().isEmpty, 'discard');
+    await tester.tap(_line('two'));
+    await tester.pump();
+    await _settle(window, repo);
+    expect(
+      await window.git(repo, ['show', ':a.txt']),
+      'one\nplus\nthree\n4\n5\n6\n7\n8\n9\nten\nTEN\n',
+    );
+    expect(window.failures, isEmpty);
+    await window.close();
+  });
+
+  for (final action in ['Discard', 'Stash']) {
+    testWidgets(
+      '$action refuses lines that changed meanwhile, and shows them',
+      (
+        tester,
+      ) async {
+        final repo = await twoFiles(tester);
+        final window = await _open(tester, repo);
+        await tester.tap(_line('plus'), buttons: kSecondaryButton);
+        await window.untilShown(find.text('$action line'));
+        write(repo.path, 'a.txt', 'one\nmine\nthree\n');
+        await tester.tap(find.text('$action line'));
+        await tester.pump();
+        if (action == 'Discard') {
+          final hold = find.text(HoldButton.heldLabel(action));
+          await window.until(
+            () => hold.evaluate().isNotEmpty || window.failures.isNotEmpty,
+            'the question',
+          );
+          if (hold.evaluate().isNotEmpty) await holdToConfirm(tester, action);
+        }
+        await window.untilShown(find.text('mine'));
+        expect(window.failures, hasLength(1));
+        expect(read(repo.path, 'a.txt'), 'one\nmine\nthree\n');
+        expect(await window.git(repo, ['stash', 'list']), isEmpty);
+        await window.close();
+      },
+    );
+  }
+
+  testWidgets('a file clicked again while git catches up ends as asked last', (
+    tester,
+  ) async {
+    final repo = await twoFiles(tester);
+    Completer<void>? refresh;
+    var loads = 0;
+    final window = ChangesWindow.open(
+      tester,
+      overrides: [
+        repoStatusProvider(repo).overrideWith((ref) async {
+          loads++;
+          await refresh?.future;
+          return ref.read(gitReadOperationsProvider).getStatus(repo);
+        }),
+      ],
+    );
+    await tester.binding.setSurfaceSize(_surface);
+    await window.show(repo);
+    await window.untilShown(find.text('TWO'));
+    refresh = Completer();
+    final header = find.textContaining('b.txt').first;
+    final before = loads;
+    await tester.tap(header);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('2 lines taken'), findsOneWidget);
+    await window.until(() => loads > before, 'the refresh');
+    // Already so on screen, although git was not read again.
+    expect(window.container.read(stagingProvider(repo)).held, isNotNull);
+    expect(await window.git(repo, ['show', ':b.txt']), 'B\n');
+    await tester.tap(header);
+    await tester.tap(header);
+    await tester.tap(header);
+    await tester.pump();
+    expect(find.text('2 lines taken'), findsNothing);
+    refresh.complete();
+    refresh = null;
+    await _settle(window, repo);
+    expect(await window.git(repo, ['show', ':b.txt']), 'b\n');
+    expect(window.failures, isEmpty);
+    await window.close();
+  });
+
+  testWidgets('as a tree, folders with one child are one, and close', (
+    tester,
+  ) async {
+    final repo = await throwawayRepo(tester, {'a.txt': 'a\n'});
+    write(repo.path, 'lib/ui/deep/one.txt', 'first\n');
+    write(repo.path, 'lib/ui/deep/two.txt', 'second\n');
+    final window = ChangesWindow.open(tester);
+    await tester.runAsync(() async {
+      final settings = window.container.read(appSettingsProvider.notifier);
+      await settings.loaded;
+      await settings.setFileListsAsTree(true);
+    });
+    await tester.binding.setSurfaceSize(_surface);
+    await window.show(repo);
+    await window.untilShown(find.text('second'));
+    expect(find.text('lib/ui/deep'), findsOneWidget);
+    await tester.tap(find.text('lib/ui/deep'));
+    await tester.pump();
+    expect(find.text('second'), findsNothing);
+    expect(find.text('two.txt'), findsNothing);
+    await tester.tap(find.text('lib/ui/deep'));
+    await tester.pump();
+    expect(find.text('second'), findsOneWidget);
+    await window.close();
+  });
+
+  testWidgets('a reader hears what a file and a line are, and takes them', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final repo = await twoFiles(tester);
+    final window = await _open(tester, repo);
+    SemanticsNode node(String label) =>
+        tester.getSemantics(find.bySemanticsLabel(RegExp(label)).first);
+    final file = node(r'^b\.txt, modified');
+    expect(file.flagsCollection.isButton, isTrue);
+    expect(file.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+    tester.binding.performSemanticsAction(
+      SemanticsActionEvent(
+        type: SemanticsAction.tap,
+        viewId: tester.view.viewId,
+        nodeId: file.id,
+      ),
+    );
+    await tester.pump();
+    await _settle(window, repo);
+    expect(await window.git(repo, ['show', ':b.txt']), 'B\n');
+    final line = find.semantics.byLabel(RegExp('plus'));
+    tester.semantics.tap(line);
+    await tester.pump();
+    await _settle(window, repo);
+    expect(await window.git(repo, ['show', ':a.txt']), contains('plus'));
+    await window.close();
+    semantics.dispose();
+  });
+
+  testWidgets('side by side, the halves are the same everywhere and a long '
+      'line scrolls in its own', (tester) async {
+    final repo = await throwawayRepo(tester, {
+      'a.txt': 'short\n',
+      'b.txt': '${'long ' * 80}\n',
+      'c.txt': 'gone\n',
+    });
+    write(repo.path, 'a.txt', 'brief\n');
+    write(repo.path, 'b.txt', 'cut\n');
+    write(repo.path, 'c.txt', 'gone\n${'wide ' * 80}\n');
+    final window = ChangesWindow.open(tester);
+    window.container.read(diffViewModeProvider.notifier).state =
+        DiffViewMode.sideBySide;
+    await tester.binding.setSurfaceSize(_surface);
+    await window.show(repo);
+    await window.untilShown(find.text('cut'));
+
+    final halves = find.byType(SheetLines).evaluate().length;
+    expect(halves, 6);
+    final lefts = [
+      for (var i = 0; i < halves; i++)
+        tester.getTopLeft(find.byType(SheetLines).at(i)).dx,
+    ];
+    expect(lefts.toSet(), hasLength(2), reason: '$lefts');
+    final sheet = tester.getRect(find.byType(DiffStrips).first);
+    expect(lefts.toSet().first, sheet.left);
+    final middle = lefts.toSet().last;
+    expect(middle - sheet.left, (sheet.width - 1) / 2 + 1);
+
+    final right = tester.getTopLeft(find.text('cut'));
+    final long = find.textContaining('long long');
+    final left = tester.getTopLeft(long);
+    await tester.drag(
+      find.ancestor(of: long, matching: find.byType(DiffHorizontalScroll)),
+      const Offset(-300, 0),
+      kind: PointerDeviceKind.trackpad,
+      warnIfMissed: false,
+    );
+    await tester.pump();
+    expect(tester.getTopLeft(long).dx, lessThan(left.dx));
+    expect(tester.getTopLeft(find.text('cut')), right);
     await window.close();
   });
 }

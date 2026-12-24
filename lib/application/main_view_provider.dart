@@ -3,7 +3,17 @@ import 'package:flutter_riverpod/legacy.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/settings_open_provider.dart';
 
-enum MainView { graph, changes, github, activity, lfs, repositories }
+enum MainView {
+  graph,
+  changes,
+  github,
+  activity,
+  lfs,
+  repositories,
+
+  /// The history of one file, over the section it was opened from.
+  fileHistory,
+}
 
 final mainViewProvider = StateProvider<MainView>((_) => MainView.graph);
 

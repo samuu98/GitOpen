@@ -7,6 +7,7 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/ui/common/segmented_choice.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/github_oauth_tab.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// Dialog that lets the user sign in with one of three methods:
@@ -18,7 +19,6 @@ import 'package:gitopen/ui/theme/app_palette.dart';
 /// [authProfileStoreProvider] and returned to the caller, so the caller
 /// can bind the current repository to that profile if desired.
 class AuthDialog extends ConsumerStatefulWidget {
-
   const AuthDialog({required this.host, super.key, this.editing});
   final String host;
 
@@ -43,6 +43,11 @@ class AuthDialog extends ConsumerStatefulWidget {
 
 class _AuthDialogState extends ConsumerState<AuthDialog>
     with SingleTickerProviderStateMixin {
+  /// The tallest of the tabs, so the dialog does not change size with them:
+  /// the sign-in of GitHub, or two fields.
+  static const double _signInHeight = 240;
+  static const double _fieldsHeight = 160;
+
   late final TabController _tabs;
   final _userCtl = TextEditingController();
   final _tokenCtl = TextEditingController();
@@ -79,11 +84,11 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
   Widget build(BuildContext context) {
     final isGitHub = widget.host == 'github.com';
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
     return AppDialog(
       title: widget.editing != null
           ? 'Edit credential for ${widget.host}'
           : 'Add credential for ${widget.host}',
-      width: 480,
       contentPadding: EdgeInsets.zero,
       busy: _busy,
       content: Column(
@@ -107,7 +112,7 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
           ),
           Divider(height: 1, thickness: 1, color: palette.border),
           SizedBox(
-            height: 240,
+            height: isGitHub ? _signInHeight : _fieldsHeight,
             child: TabBarView(
               controller: _tabs,
               children: [
@@ -124,11 +129,8 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
           ),
           if (_error != null)
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-              child: Text(
-                _error!,
-                style: TextStyle(color: palette.accentErr, fontSize: 11),
-              ),
+              padding: EdgeInsets.all(spacing.lg),
+              child: AppDialogError(_error!),
             ),
         ],
       ),
@@ -147,22 +149,26 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
 
   Widget _httpsTab(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     return Padding(
-      padding: const EdgeInsets.all(20),
+      padding: EdgeInsets.all(spacing.lg),
       child: Column(
         children: [
           TextField(
             controller: _userCtl,
-            style: TextStyle(color: palette.fg0, fontSize: 13),
+            style: typography.body.copyWith(color: palette.fg0),
             decoration: appInputDecoration(context, label: 'Username'),
           ),
-          const SizedBox(height: 12),
+          SizedBox(height: spacing.md),
           TextField(
             controller: _tokenCtl,
             obscureText: true,
-            style: TextStyle(color: palette.fg0, fontSize: 13),
-            decoration: appInputDecoration(context,
-                label: 'Personal Access Token'),
+            style: typography.body.copyWith(color: palette.fg0),
+            decoration: appInputDecoration(
+              context,
+              label: 'Personal Access Token',
+            ),
           ),
         ],
       ),
@@ -171,20 +177,24 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
 
   Widget _sshTab(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     return Padding(
-      padding: const EdgeInsets.all(20),
+      padding: EdgeInsets.all(spacing.lg),
       child: Column(
         children: [
           TextField(
             controller: _sshLabelCtl,
-            style: TextStyle(color: palette.fg0, fontSize: 13),
-            decoration: appInputDecoration(context,
-                label: 'Account label (e.g. github username)'),
+            style: typography.body.copyWith(color: palette.fg0),
+            decoration: appInputDecoration(
+              context,
+              label: 'Account label (e.g. github username)',
+            ),
           ),
-          const SizedBox(height: 12),
+          SizedBox(height: spacing.md),
           TextField(
             controller: _sshPathCtl,
-            style: TextStyle(color: palette.fg0, fontSize: 13),
+            style: typography.body.copyWith(color: palette.fg0),
             decoration: appInputDecoration(
               context,
               label: 'Path to private key',

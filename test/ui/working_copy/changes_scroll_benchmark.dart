@@ -15,6 +15,7 @@ import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/ui/working_copy/sheet_lines.dart';
 import 'package:gitopen/ui/working_copy/working_copy_panel.dart';
 import 'package:gitopen/ui/working_copy/working_copy_providers.dart';
 
@@ -131,15 +132,23 @@ void main() {
           return found;
         }
 
-        while (longest() == null) {
-          if (opening.elapsed > const Duration(minutes: 2)) fail('not shown');
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        Future<void> until(String what, bool Function() ready) async {
+          while (!ready()) {
+            if (opening.elapsed > const Duration(minutes: 2)) fail('no $what');
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 10)),
+            );
+            await tester.pump(const Duration(milliseconds: 16));
+          }
+          debugPrint(
+            'BENCH $name: $what in ${opening.elapsedMilliseconds} ms',
           );
-          await tester.pump(const Duration(milliseconds: 16));
         }
-        debugPrint(
-          'BENCH $name: on screen in ${opening.elapsedMilliseconds} ms',
+
+        await until('files', () => longest() != null);
+        await until(
+          'first lines',
+          () => find.byType(SheetLines).evaluate().isNotEmpty,
         );
         await tester.pump(const Duration(seconds: 1));
 
