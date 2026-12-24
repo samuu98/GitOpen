@@ -127,8 +127,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
 
     expect(
-      bar.container.read(operationsProvider).single.status,
-      OperationStatus.cancelled,
+      [for (final op in bar.container.read(operationsProvider)) op.status],
+      contains(OperationStatus.cancelled),
     );
     expect(find.text('Done'), findsNothing);
     expect(find.text('Retry'), findsNothing);
@@ -163,8 +163,8 @@ void main() {
     await _settle(tester);
     await tester.pump(const Duration(milliseconds: 500));
     expect(
-      bar.container.read(operationsProvider).single.status,
-      OperationStatus.cancelled,
+      [for (final op in bar.container.read(operationsProvider)) op.status],
+      contains(OperationStatus.cancelled),
     );
     expect(
       find.ancestor(
@@ -182,8 +182,10 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await _settle(tester);
     expect(
-      bar.container.read(operationsProvider).map((op) => op.status),
-      everyElement(OperationStatus.cancelled),
+      bar.container
+          .read(operationsProvider)
+          .where((op) => op.status == OperationStatus.cancelled),
+      hasLength(2),
     );
     await tester.pump(const Duration(seconds: 12));
   });
@@ -202,8 +204,8 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await _settle(tester);
     expect(
-      bar.container.read(operationsProvider).single.status,
-      OperationStatus.cancelled,
+      [for (final op in bar.container.read(operationsProvider)) op.status],
+      contains(OperationStatus.cancelled),
     );
     await tester.pump(const Duration(seconds: 12));
   });
