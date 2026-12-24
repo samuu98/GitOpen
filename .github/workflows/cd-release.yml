@@ -7,7 +7,7 @@ on:
     # Only app code makes a release. Docs/workflow-only merges don't trigger a
     # build (mirrors the path-filtered CD on the NE.* repos). This is the only
     # list of release inputs: scripts/ci/release-inputs.sh reads it here for the
-    # version guard in ci-version-bump.yml.
+    # version guard in ci-gitopen.yml.
     paths:
       - 'lib/**'
       - 'pubspec.yaml'
@@ -16,7 +16,7 @@ on:
       - 'windows/**'
       - 'linux/**'
       - 'installer/**'
-      - 'scripts/**'
+      - 'scripts/build-deb.sh'
       - 'assets/**'
   # Manual trigger to cut a release on demand (e.g. the first one), bypassing
   # the path filter.
