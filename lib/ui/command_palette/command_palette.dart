@@ -13,6 +13,7 @@ import 'package:gitopen/ui/commit_graph/commit_graph_search_field.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/shortcut_label.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/merge_preview/open_preview.dart';
 import 'package:gitopen/ui/shell/branch_drawer.dart';
 import 'package:gitopen/ui/shell/repo_selector.dart';
 import 'package:gitopen/ui/shell/repo_tree_popover.dart';
@@ -210,6 +211,12 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
       run: (ctx, ref) => ref.read(gitActionsControllerProvider).push(ctx, repo),
     ),
     ..._menu('Git', pushActions(repo)),
+    PaletteCommand(
+      label: 'Merge or move the current branch…',
+      category: 'Git',
+      icon: Icons.merge_type,
+      run: (ctx, ref) => openBranchPreview(ref, repo),
+    ),
     PaletteCommand(
       label: 'Commit',
       category: 'Git',

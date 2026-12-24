@@ -114,4 +114,46 @@ void main() {
     await tester.pump();
     expect(marked(), sha);
   });
+
+  testWidgets('the colour of the line HEAD is on goes to who asks', (
+    tester,
+  ) async {
+    const repo = RepoLocation(RepoId('r'), '/r', 'r');
+    final sha = CommitSha('a' * 40);
+    final author = CommitSignature('Ada', 'ada@x.io', DateTime(2026));
+    final node = CommitNode(
+      commit: CommitInfo(
+        sha: sha,
+        parentShas: const [],
+        author: author,
+        committer: author,
+        summary: 'Commit',
+        message: 'Commit',
+      ),
+      lane: 0,
+      color: 3,
+      topSegments: const [],
+      bottomSegments: const [],
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          commitGraphDataProvider(repo).overrideWith(
+            (ref) async =>
+                GraphData([node], {}, 0, hasMore: false, headSha: sha),
+          ),
+          bisectStateProvider(repo).overrideWith((ref) async => null),
+        ],
+        child: MaterialApp(
+          theme: ThemeData(extensions: [AppPalette.dark()]),
+          home: const Scaffold(body: CommitGraphPanel(repo: repo)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(CommitGraphPanel)),
+    );
+    expect(container.read(headLineColorProvider(repo.id)), 3);
+  });
 }

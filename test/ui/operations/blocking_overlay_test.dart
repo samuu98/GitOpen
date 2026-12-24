@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/operations/activity_log_store.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/domain/repositories/repo_id.dart';
+import 'package:gitopen/ui/merge_preview/open_preview.dart';
 import 'package:gitopen/ui/operations/blocking_overlay.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -74,5 +77,47 @@ void main() {
     expect(find.text('Fetching'), findsOneWidget);
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Fetching'), findsNothing);
+  });
+
+  testWidgets('keeps the window shut, but uncovered, while a preview lands', (
+    tester,
+  ) async {
+    final repo = RepoId.newId();
+    final container = ProviderContainer(
+      overrides: [
+        operationsProvider.overrideWith(
+          (ref) => OperationsNotifier(_FakeLogStore()),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    container.read(activeWorkspaceIdProvider.notifier).state = repo;
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: ThemeData(extensions: [AppPalette.dark()]),
+          home: const Scaffold(body: Stack(children: [BlockingOverlay()])),
+        ),
+      ),
+    );
+    final barrier = find.descendant(
+      of: find.byType(BlockingOverlay),
+      matching: find.byType(ModalBarrier),
+    );
+    container.read(busyProvider.notifier).begin('merge', 'Merging');
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Merging'), findsOneWidget);
+
+    container.read(previewLandingProvider(repo).notifier).start();
+    await tester.pump();
+    expect(find.text('Merging'), findsNothing);
+    expect(tester.widget<ModalBarrier>(barrier).color, isNull);
+
+    container.read(busyProvider.notifier).end('merge');
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    expect(barrier, findsNothing);
+    expect(container.read(previewLandingProvider(repo)), isFalse);
   });
 }

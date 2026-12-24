@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:gitopen/application/commit_graph/commit_node.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/ui/commit_graph/future_graph.dart';
 import 'package:gitopen/ui/commit_graph/graph_gaps.dart';
 import 'package:gitopen/ui/commit_graph/graph_layout.dart';
 import 'package:gitopen/ui/commit_graph/graph_lines_painter.dart';
@@ -30,6 +31,8 @@ class GraphMap extends StatefulWidget {
     this.openBuilder,
     this.keepRowStill = false,
     this.instant = false,
+    this.ghosts,
+    this.origins = const {},
   });
 
   final ScrollController controller;
@@ -58,6 +61,12 @@ class GraphMap extends StatefulWidget {
   /// Opens and closes with no movement, for keys held down.
   final bool instant;
 
+  /// The commits among [nodes] that are a preview, or were one until now.
+  final GraphGhosts? ghosts;
+
+  /// The commit each commit of a preview is made from, in both directions.
+  final Map<CommitSha, CommitSha> origins;
+
   @override
   State<GraphMap> createState() => GraphMapState();
 }
@@ -70,6 +79,10 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
     scroll: widget.controller,
     rows: const GraphRows(rowHeight: 1),
     onSettled: () => setState(() {}),
+  );
+  late final AnimationController _landing = AnimationController(
+    vsync: this,
+    value: 1,
   );
   GraphPositions? _positions;
   late GraphMetrics _metrics;
@@ -102,6 +115,18 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
   void didUpdateWidget(GraphMap oldWidget) {
     super.didUpdateWidget(oldWidget);
     _follow();
+    if ((widget.ghosts?.landed ?? false) &&
+        !(oldWidget.ghosts?.landed ?? false)) {
+      final motion = AppMotion.of(context);
+      _landing.value = motion.rearrange == Duration.zero ? 1 : 0;
+      unawaited(
+        _landing.animateTo(
+          1,
+          duration: motion.rearrange,
+          curve: motion.rearrangeCurve,
+        ),
+      );
+    }
   }
 
   /// Moves the map to the current commits, density, window and open row.
@@ -147,6 +172,8 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
           newRows: _rowsInView(),
           duration: motion.rearrange,
           curve: motion.rearrangeCurve,
+          origins: widget.origins,
+          arriving: widget.ghosts?.commits ?? const {},
         );
     }
     _metrics = metrics;
@@ -214,6 +241,7 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
   void dispose() {
     _gaps.dispose();
     _positions?.dispose();
+    _landing.dispose();
     super.dispose();
   }
 
@@ -255,6 +283,8 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
                       headSha: widget.headSha,
                       hasMore: widget.hasMore,
                       gaps: _gaps,
+                      ghosts: widget.ghosts,
+                      landing: _landing,
                     ),
                   ),
                 ),
@@ -317,6 +347,17 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
     );
   }
 
+  /// The place of the row with [key] among those from [first], so that it
+  /// moves there as it is. A row that went far away is built again.
+  int? _indexOf(Key key, int first, int end) {
+    final (top, bottom) = _rowsInView();
+    final last = math.min(math.min(end, widget.nodes.length), bottom + 40);
+    for (var i = math.max(first, top - 40); i < last; i++) {
+      if (key == ValueKey(widget.nodes[i].commit.sha)) return i - first;
+    }
+    return null;
+  }
+
   Widget _rows(int first, int end, GraphLayout layout) {
     final positions = _positions!;
     // The rows are one stop of the Tab key, which passes over what is in them.
@@ -328,29 +369,34 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
       includeSemantics: false,
       child: _RowList(
         itemExtent: _metrics.rowHeight,
-        delegate: SliverChildBuilderDelegate(childCount: end - first, (
-          context,
-          index,
-        ) {
-          final i = first + index;
-          if (i >= widget.nodes.length) {
-            return const Center(
-              child: SizedBox(
-                height: 14,
-                width: 14,
-                child: CircularProgressIndicator(strokeWidth: 1.5),
+        delegate: SliverChildBuilderDelegate(
+          childCount: end - first,
+          findChildIndexCallback: (key) => _indexOf(key, first, end),
+          (
+            context,
+            index,
+          ) {
+            final i = first + index;
+            if (i >= widget.nodes.length) {
+              return const Center(
+                child: SizedBox(
+                  height: 14,
+                  width: 14,
+                  child: CircularProgressIndicator(strokeWidth: 1.5),
+                ),
+              );
+            }
+            return AnimatedBuilder(
+              key: ValueKey(widget.nodes[i].commit.sha),
+              animation: positions,
+              builder: (context, row) => Transform.translate(
+                offset: Offset(0, positions.shiftOf(i)),
+                child: Opacity(opacity: positions.presenceOf(i), child: row),
               ),
+              child: widget.rowBuilder(context, i, layout),
             );
-          }
-          return AnimatedBuilder(
-            animation: positions,
-            builder: (context, row) => Transform.translate(
-              offset: Offset(0, positions.shiftOf(i)),
-              child: row,
-            ),
-            child: widget.rowBuilder(context, i, layout),
-          );
-        }),
+          },
+        ),
       ),
     );
   }

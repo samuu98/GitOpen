@@ -6,7 +6,6 @@
 /// uses that to render the local name + a sync indicator + the remote
 /// host(s) rather than two stacked pills.
 class RefDecoration {
-
   const RefDecoration({
     required this.name,
     required this.isRemote,
@@ -21,4 +20,21 @@ class RefDecoration {
   final List<String> syncedRemotes;
 
   bool get isSynced => syncedRemotes.isNotEmpty;
+
+  /// Whether this is the local branch [name].
+  bool isLocal(String name) => !isRemote && !isTag && this.name == name;
+}
+
+/// The order of the signs of a commit: the current branch, then the other
+/// local ones, then tags, then the ones on the server.
+int compareDecorations(RefDecoration a, RefDecoration b) {
+  int rank(RefDecoration r) {
+    if (r.isCurrent) return 0;
+    if (!r.isRemote && !r.isTag) return 1;
+    if (r.isTag) return 2;
+    return 3;
+  }
+
+  final cmp = rank(a).compareTo(rank(b));
+  return cmp != 0 ? cmp : a.name.compareTo(b.name);
 }

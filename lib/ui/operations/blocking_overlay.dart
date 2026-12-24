@@ -5,6 +5,7 @@ import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/merge_preview/open_preview.dart';
 import 'package:gitopen/ui/operations/sync_operations.dart';
 import 'package:gitopen/ui/shell/top_bar.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -27,8 +28,8 @@ class BlockingOverlay extends ConsumerWidget {
     final shown = busy.actions.where((a) => a.visible);
     final blocking = shown.where((a) => !isSyncAction(a.key));
     final palette = AppPalette.of(context);
+    final repo = ref.watch(activeWorkspaceIdProvider);
     if (blocking.isEmpty) {
-      final repo = ref.watch(activeWorkspaceIdProvider);
       if (!shown.any((a) => a.key == '${repo?.value}/pull')) {
         return const SizedBox.shrink();
       }
@@ -36,6 +37,11 @@ class BlockingOverlay extends ConsumerWidget {
         top: TopBar.height,
         child: ModalBarrier(dismissible: false, color: palette.scrim),
       );
+    }
+
+    // The graph is showing what was done: keep the window shut, not covered.
+    if (repo != null && ref.watch(previewLandingProvider(repo))) {
+      return const Positioned.fill(child: ModalBarrier(dismissible: false));
     }
 
     // Cancel comes from a running network op that registered an onCancel.

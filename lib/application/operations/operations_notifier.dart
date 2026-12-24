@@ -59,6 +59,7 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
     RepoLocation? repo,
     void Function()? onCancel,
     void Function()? onRetry,
+    void Function()? onUndo,
   }) {
     final id = _id();
     final op = RunningOperation(
@@ -70,6 +71,7 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
       startedAt: DateTime.now(),
       onCancel: onCancel,
       onRetry: onRetry,
+      onUndo: onUndo,
     );
     state = [op, ...state];
     unawaited(_log.upsert(op));

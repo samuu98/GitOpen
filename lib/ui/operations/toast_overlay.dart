@@ -6,6 +6,7 @@ import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/operations/sync_operations.dart';
 import 'package:gitopen/ui/status_bar/status_bar.dart';
@@ -154,6 +155,28 @@ class _ToastItem extends ConsumerWidget {
                             onPressed: () => ref
                                 .read(operationsProvider.notifier)
                                 .cancel(op.id),
+                          ),
+                        if (op.onUndo case final undo?
+                            when op.status == OperationStatus.success)
+                          AppInteractiveSurface(
+                            onTap: () {
+                              onDismiss();
+                              undo();
+                            },
+                            semanticLabel: 'Undo: ${op.label}',
+                            alignment: null,
+                            padding: EdgeInsets.symmetric(
+                              horizontal: spacing.sm,
+                              vertical: spacing.xs,
+                            ),
+                            child: (context, visual) => Text(
+                              'Undo',
+                              style: typography.bodyStrong.copyWith(
+                                color: palette.fg0,
+                                decoration: TextDecoration.underline,
+                                decorationColor: palette.fg0,
+                              ),
+                            ),
                           ),
                         AppIconButton(
                           icon: Icons.close,

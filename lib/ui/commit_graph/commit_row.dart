@@ -30,6 +30,7 @@ class CommitRow extends StatelessWidget {
     this.focused,
     this.showFocus = false,
     this.isOpen,
+    this.isPreview = false,
   });
   final CommitNode node;
   final GraphLayout layout;
@@ -49,6 +50,9 @@ class CommitRow extends StatelessWidget {
 
   /// Whether the commit is open under its row, where rows open.
   final bool? isOpen;
+
+  /// The commit does not exist yet.
+  final bool isPreview;
 
   /// Called when the user right-clicks / secondary-taps on this row.
   /// Receives the global position of the tap for context-menu placement.
@@ -101,9 +105,10 @@ class CommitRow extends StatelessWidget {
       focused: focused,
       visualStates: {if (showFocus) WidgetState.focused},
       expanded: isOpen,
-      semanticLabel:
-          'Commit ${node.commit.sha.short()}, ${node.commit.summary}, '
-          'by ${author.name}, ${_dateFmt.format(when)}$refLabel',
+      semanticLabel: isPreview
+          ? 'Preview, ${node.commit.summary}, by ${author.name}$refLabel'
+          : 'Commit ${node.commit.sha.short()}, ${node.commit.summary}, '
+                'by ${author.name}, ${_dateFmt.format(when)}$refLabel',
       onTap: onTap,
       onSecondaryTapDown: onSecondaryTap == null
           ? null
@@ -178,7 +183,7 @@ class CommitRow extends StatelessWidget {
             SizedBox(
               width: shaWidth,
               child: Text(
-                node.commit.sha.short(),
+                isPreview ? '' : node.commit.sha.short(),
                 maxLines: 1,
                 style: typography.monoSmall.copyWith(color: palette.fg2),
               ),
@@ -190,12 +195,12 @@ class CommitRow extends StatelessWidget {
             child: Align(
               alignment: Alignment.centerLeft,
               child: Tooltip(
-                message: _fullDateFmt.format(when),
+                message: isPreview ? '' : _fullDateFmt.format(when),
                 excludeFromSemantics: true,
                 child: ValueListenableBuilder<DateTime>(
                   valueListenable: now,
                   builder: (context, now, _) => Text(
-                    relativeTime(when, now),
+                    isPreview ? 'preview' : relativeTime(when, now),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: typography.body.copyWith(
@@ -230,8 +235,11 @@ class CommitRow extends StatelessWidget {
     return [
       for (final (ref, server) in names.take(_maxSigns))
         RefSign(
+          // One that takes the place of another does not fade into it.
+          key: ValueKey((ref.name, ref.isRemote, ref.isTag, server)),
           decoration: ref,
           color: color,
+          commit: isPreview ? null : node.commit.sha,
           server: server,
           markCurrent: ref.isCurrent && server == null && locals > 1,
           onTap: onRefTap == null ? null : () => onRefTap!(ref),
