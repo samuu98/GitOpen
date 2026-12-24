@@ -4,6 +4,14 @@ on:
   push:
     branches:
       - main
+    # Pull requests can only restore the caches of main. These files change the
+    # keys; a release fills the caches too. When they expired, or Flutter has a
+    # new patch, the next pull request is about a minute slower.
+    paths:
+      - 'pubspec.lock'
+      - 'build.yaml'
+      - 'lib/infrastructure/persistence/**'
+      - '.github/actions/flutter-setup/**'
   workflow_dispatch:
 
 permissions:
