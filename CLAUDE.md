@@ -72,9 +72,9 @@ See `.claude/memory/project-map.md` for the module map and
 - Linux `.deb`: `bash scripts/build-deb.sh`.
 - CD (`cd-release.yml`) runs when a merge to `main` touches the app paths, or by
   manual dispatch: it tags `v<version>` and builds the release artifacts. PR CI
-  runs `analyze`, 3 test shards (split by file) and a `report` job, aggregated
-  into the required `build-and-test (ubuntu-latest)` check together with the
-  Windows installer and Linux `.deb` builds. The release inputs are listed only
+  runs `version-check`, `analyze`, 3 test shards (split by file) and a `report`
+  job, aggregated into the required `build-and-test (ubuntu-latest)` check
+  together with the Windows installer and Linux `.deb` builds. The release inputs are listed only
   in `cd-release.yml`; the version guard reads them from there.
 
 ## Git workflow
