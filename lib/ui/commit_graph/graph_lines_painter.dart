@@ -41,7 +41,8 @@ class GraphLinesPainter extends CustomPainter {
   /// Commits that are only a preview: hollow stops and dashed lines.
   final GraphGhosts? ghosts;
 
-  /// Closes the dashes of [ghosts] that have become real.
+  /// Closes the dashes of [ghosts] that have become real, and fades the ones
+  /// that leave.
   final Animation<double> landing;
 
   /// How open the dashes are: 1 for a preview, 0 for what is there.
@@ -50,6 +51,9 @@ class GraphLinesPainter extends CustomPainter {
     GraphGhosts(landed: true) => 1 - landing.value,
     _ => 1,
   };
+
+  /// How much shows of the [ghosts] and their lines.
+  double get _presence => ghosts?.leaving ?? false ? 1 - landing.value : 1;
 
   Color _color(int index) => lineColors[index % lineColors.length];
 
@@ -146,7 +150,10 @@ class GraphLinesPainter extends CustomPainter {
       if (line.dashed && opening > 0) {
         canvas.drawPath(
           _dashes(line.path, _dash, _gap * opening, from: -line.phase),
-          paint..color = color.withValues(alpha: 1 - 0.2 * opening),
+          paint
+            ..color = color.withValues(
+              alpha: (1 - 0.2 * opening) * _presence,
+            ),
         );
       } else {
         canvas.drawPath(line.path, paint..color = color);
@@ -224,7 +231,7 @@ class GraphLinesPainter extends CustomPainter {
           Paint()
             ..style = PaintingStyle.stroke
             ..strokeWidth = stroke
-            ..color = _color(node.color),
+            ..color = _color(node.color).withValues(alpha: _presence),
         );
       return;
     }

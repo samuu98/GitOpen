@@ -36,15 +36,35 @@ class DemoRepo {
   static DemoRepo asInTheMockup() => _create((repo) => repo._buildMockup());
 
   /// Stopped in the conflicts of the approved mockup: `main` merged into
-  /// `feature/wind-rose`, or with [rebase] the other way round.
-  static DemoRepo inConflict({bool rebase = false}) => _create((repo) {
+  /// `feature/wind-rose`, or the same two changes put together [by] a rebase,
+  /// a cherry-pick, a revert, a stash or a merge of two branches at once (an
+  /// octopus). By `nothing`, they are still apart.
+  static DemoRepo inConflict({String by = 'merge'}) => _create((repo) {
     repo
       .._startUnits()
       .._changeUnits();
-    rebase
-        ? repo._git(['rebase', 'main'], allowFailure: true)
-        : repo._git(['merge', 'main'], allowFailure: true);
+    if (by == 'nothing') return;
+    if (by == 'octopus') {
+      repo
+        .._switch('docs/units', from: 'v2.4.0')
+        .._write('docs/units.md', 'Knots and km/h.\n')
+        .._commitAll('Kofi Mensah', 4, 'Explain the units')
+        .._switch('feature/wind-rose')
+        ..git(['merge', 'docs/units', 'main']);
+    } else if (by == 'stash') {
+      repo
+        .._edit('src/units.ts', 'GUST = 21', 'GUST = 25')
+        ..git(['stash', '-q'])
+        .._edit('src/units.ts', 'GUST = 21', 'GUST = 19')
+        .._commitAll(_nora, 1, 'Lower the gusts')
+        ..git(['stash', 'pop']);
+    } else {
+      repo.git([by, if (by == 'revert') '--no-edit', 'main']);
+    }
   });
+
+  /// Runs git in the repository, whether it succeeds or not.
+  String git(List<String> args) => _git(args, allowFailure: true);
 
   /// Stopped in a merge of files without two texts to put together: an image
   /// both sides changed, a link, and a file one side deleted.
@@ -559,7 +579,8 @@ export function scheduleRefresh(refresh: Refresh): number {
   static const _nora = 'Nora Lindqvist';
   static const _tomas = 'Tomas Reyes';
 
-  /// The commit both branches of the conflicts start from.
+  /// The commit both branches of the conflicts start from, after some older
+  /// ones.
   void _startUnits() {
     Directory(path).createSync();
     _git(['init', '-q', '-b', 'main']);
@@ -572,6 +593,34 @@ export function scheduleRefresh(refresh: Refresh): number {
     }.entries) {
       _git(['config', entry.key, entry.value]);
     }
+    void older(String name, int hoursAgo, String message) {
+      _write('src/${message.toLowerCase().replaceAll(' ', '-')}.ts', '');
+      _commitAll(name, hoursAgo, message);
+    }
+
+    older('Kofi Mensah', 170, 'Round pressure to one decimal');
+    _switch('feature/offline-cache', from: 'main');
+    older('Yuki Arai', 120, 'Keep the readings in the browser');
+    older('Yuki Arai', 98, 'Show readings when the network drops');
+    _switch('main');
+    older(_tomas, 96, 'Speed up the map when zoomed out');
+    final date = DateTime.now().toUtc().subtract(const Duration(hours: 74));
+    _git(
+      [
+        'merge',
+        '-q',
+        '--no-ff',
+        '-m',
+        'Merge feature/offline-cache',
+        'feature/offline-cache',
+      ],
+      env: {
+        'GIT_AUTHOR_DATE': date.toIso8601String(),
+        'GIT_COMMITTER_DATE': date.toIso8601String(),
+      },
+    );
+    older('Kofi Mensah', 50, 'Release 2.4.0');
+    _git(['tag', 'v2.4.0']);
     _write('src/units.ts', _units);
     _write('src/wind.ts', 'export const SECTORS = 8;\n');
     _commitAll(_tomas, 30, 'Convert the wind speed');

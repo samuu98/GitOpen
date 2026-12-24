@@ -70,6 +70,7 @@ class GraphGaps extends ChangeNotifier {
   int _anchorRow = 0;
   double _fromY = 0;
   double _toY = 0;
+  bool _still = false;
 
   /// The offset set last: a difference is the user scrolling meanwhile.
   double _offset = 0;
@@ -83,8 +84,13 @@ class GraphGaps extends ChangeNotifier {
   double _endOf(GraphRows rows) =>
       math.max(0, rows.extentOf(_count) - _viewport);
 
+  /// Room the list needs below its last row to stay at [offset].
+  double _tailAt(double offset) => offset <= 0
+      ? 0
+      : math.max(0, offset + _viewport - _rows.extentOf(_count));
+
   /// Brings the gaps to the current commits, density and window, and opens the
-  /// one of [openRow] while the one before it closes.
+  /// ones of [open] while the others close.
   ///
   /// With [still] the row stays exactly where it is, unless what opens would
   /// not fit under it. Otherwise it takes the place of the row open before.
@@ -94,43 +100,62 @@ class GraphGaps extends ChangeNotifier {
     required double rowHeight,
     required double inset,
     required double viewport,
-    required int? openRow,
-    required double height,
+    required List<({int row, double height})> open,
     required bool still,
     required Duration duration,
     required Curve curve,
   }) {
-    if (!identical(nodes, _nodes)) _find(nodes);
+    final changed = !identical(nodes, _nodes);
+    if (changed) _find(nodes);
     _nodes = nodes;
     _count = count;
     _viewport = viewport;
     _rows = GraphRows(rowHeight: rowHeight, inset: inset);
-    final sha = openRow == null ? null : nodes[openRow].commit.sha;
-    final before = _all.where((gap) => gap.isOpen).firstOrNull;
-    if (before?.sha == sha) {
-      if (before != null && before.full != height) {
-        before.full = height;
-        if (!_controller.isAnimating) before.height = height;
+    final wanted = {for (final gap in open) nodes[gap.row].commit.sha: gap};
+    final closing = [
+      for (final gap in _all)
+        if (gap.isOpen && !wanted.containsKey(gap.sha)) gap,
+    ];
+    final opening = [
+      for (final sha in wanted.keys)
+        if (!_all.any((gap) => gap.isOpen && gap.sha == sha)) sha,
+    ];
+    if (closing.isEmpty && opening.isEmpty) {
+      for (final gap in _all) {
+        final height = wanted[gap.sha]?.height;
+        if (height == null || height == gap.full) continue;
+        gap.full = height;
+        if (!_controller.isAnimating) gap.height = height;
       }
       _rows = _rowsWith((gap) => gap.height);
-      if (!_controller.isAnimating) _trim();
+      if (!_controller.isAnimating) {
+        _trim();
+      } else if (changed && scroll.hasClients) {
+        // The row it goes by can be gone, and the list shorter than where it
+        // is: without room the list would jump, as if the user scrolled.
+        _anchorRow = math.min(_anchorRow, count - 1);
+        _stayInside();
+        tail = math.max(tail, _tailAt(scroll.offset));
+      }
       notifyListeners();
       return;
     }
 
     _rows = _rowsWith((gap) => gap.height);
-    before?.isOpen = false;
-    var opened = _all.where((gap) => gap.sha == sha).firstOrNull;
-    if (sha != null) {
-      opened ??= GraphGap(sha, openRow!);
-      opened
+    for (final gap in closing) {
+      gap.isOpen = false;
+    }
+    final gaps = {for (final gap in _all) gap.sha: gap};
+    for (final MapEntry(key: sha, value: (:row, :height)) in wanted.entries) {
+      (gaps[sha] ??= GraphGap(sha, row))
         ..isOpen = true
         ..full = height;
     }
+    final before = closing.firstOrNull;
+    final opened = gaps[opening.firstOrNull];
     _all = [
-      for (final gap in _all)
-        if (gap != opened && gap.height > 0) gap,
-      ?opened,
+      for (final gap in gaps.values)
+        if (gap.isOpen || gap.height > 0) gap,
     ]..sort((a, b) => a.row.compareTo(b.row));
     for (final gap in _all) {
       gap._from = gap.height;
@@ -143,7 +168,9 @@ class GraphGaps extends ChangeNotifier {
     }
     _controller.value = 0;
     unawaited(
-      _controller.animateTo(1, duration: duration).then((_) => onSettled()),
+      _controller.animateTo(1, duration: duration).then((_) {
+        if (_all.any((gap) => !gap.isOpen)) onSettled();
+      }),
     );
   }
 
@@ -162,7 +189,7 @@ class GraphGaps extends ChangeNotifier {
 
   void _aim(GraphGap? opened, GraphGap? before, {required bool still}) {
     _offset = scroll.offset;
-    final end = _rowsWith((gap) => gap._to);
+    _still = still;
     double yOf(int row) => _rows.offsetOf(row) - _offset;
 
     _anchor = opened ?? before;
@@ -188,10 +215,17 @@ class GraphGaps extends ChangeNotifier {
       }
       _toY = math.max(0, math.min(_toY, _viewport - block));
     }
-    if (!still) {
-      final top = end.offsetOf(row);
-      _toY = top - (top - _toY).clamp(0, _endOf(end));
-    }
+    _stayInside();
+  }
+
+  /// Ends where the list does, unless a row is held where it was clicked.
+  void _stayInside() {
+    if (_still) return;
+    final end = _rowsWith((gap) => gap._to);
+    final top = end.offsetOf(_anchor?.row ?? _anchorRow);
+    final offset = (top - _toY).clamp(0, _endOf(end));
+    // The margin above the first row is not worth cutting.
+    _toY = top - (offset < end.inset ? 0 : offset);
   }
 
   void _step() {
@@ -208,7 +242,7 @@ class GraphGaps extends ChangeNotifier {
           _rows.offsetOf(_anchor?.row ?? _anchorRow) -
           lerpDouble(_fromY, _toY, t)!;
       lead = math.max(0, -_offset);
-      tail = math.max(0, _offset - _endOf(_rows));
+      tail = _tailAt(_offset);
       // The gaps lay the list out again in this frame, with this offset.
       scroll.position.correctPixels(_offset);
     }
@@ -229,7 +263,7 @@ class GraphGaps extends ChangeNotifier {
     if (lead == 0 && tail == 0 || !scroll.hasClients) return false;
     final before = lead + tail;
     lead = math.min(lead, math.max(0, -scroll.offset));
-    tail = math.min(tail, math.max(0, scroll.offset - _endOf(_rows)));
+    tail = math.min(tail, _tailAt(scroll.offset));
     return lead + tail < before;
   }
 

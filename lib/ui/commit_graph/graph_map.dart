@@ -5,18 +5,21 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:gitopen/application/commit_graph/commit_node.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/ui/commit_graph/conflict_in_line.dart';
 import 'package:gitopen/ui/commit_graph/future_graph.dart';
 import 'package:gitopen/ui/commit_graph/graph_gaps.dart';
 import 'package:gitopen/ui/commit_graph/graph_layout.dart';
 import 'package:gitopen/ui/commit_graph/graph_lines_painter.dart';
 import 'package:gitopen/ui/commit_graph/graph_rows.dart';
 import 'package:gitopen/ui/commit_graph/sliver_gap.dart';
+import 'package:gitopen/ui/commit_graph/stopped_graph.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// The scrolling list of commits with the metro map drawn over it. When the
 /// commits change place, rows, stops and lines slide there together. One row
-/// can have something open under it, and the lines stretch through that gap.
+/// can have something open under it, and the lines stretch through that gap; so
+/// they do through the conflict open under the commit being prepared.
 class GraphMap extends StatefulWidget {
   const GraphMap({
     required this.controller,
@@ -33,6 +36,8 @@ class GraphMap extends StatefulWidget {
     this.instant = false,
     this.ghosts,
     this.origins = const {},
+    this.conflict,
+    this.onGhostsGone,
   });
 
   final ScrollController controller;
@@ -67,6 +72,12 @@ class GraphMap extends StatefulWidget {
   /// The commit each commit of a preview is made from, in both directions.
   final Map<CommitSha, CommitSha> origins;
 
+  /// The conflict open under the first row, which is [stopSha].
+  final Widget? conflict;
+
+  /// Called when the [ghosts] that leave have faded.
+  final VoidCallback? onGhostsGone;
+
   @override
   State<GraphMap> createState() => GraphMapState();
 }
@@ -97,7 +108,8 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
   void initState() {
     super.initState();
     _gaps.addListener(() => _positions?.rows = _gaps.rows);
-    if (widget.openIndex != null) {
+    // The conflict comes first.
+    if (widget.openIndex != null && widget.conflict == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || widget.openIndex == null) return;
         show(widget.openIndex!, instant: true);
@@ -115,9 +127,18 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
   void didUpdateWidget(GraphMap oldWidget) {
     super.didUpdateWidget(oldWidget);
     _follow();
+    final motion = AppMotion.of(context);
+    if ((widget.ghosts?.leaving ?? false) &&
+        !(oldWidget.ghosts?.leaving ?? false)) {
+      _landing.value = motion.normal == Duration.zero ? 1 : 0;
+      unawaited(
+        _landing
+            .animateTo(1, duration: motion.normal, curve: motion.curve)
+            .then((_) => widget.onGhostsGone?.call()),
+      );
+    }
     if ((widget.ghosts?.landed ?? false) &&
         !(oldWidget.ghosts?.landed ?? false)) {
-      final motion = AppMotion.of(context);
       _landing.value = motion.rearrange == Duration.zero ? 1 : 0;
       unawaited(
         _landing.animateTo(
@@ -143,13 +164,20 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
       rowHeight: metrics.rowHeight,
       inset: spacing.sm,
       viewport: _height,
-      openRow: widget.openIndex,
-      height: math.min(
-        widget.openHeight,
-        _height == 0
-            ? double.infinity
-            : math.max(0, _height - metrics.rowHeight),
-      ),
+      open: [
+        if (widget.conflict != null)
+          (row: 0, height: ConflictInLine.heightIn(context, _height)),
+        if (widget.openIndex case final row?)
+          (
+            row: row,
+            height: math.min(
+              widget.openHeight,
+              _height == 0
+                  ? double.infinity
+                  : math.max(0, _height - metrics.rowHeight),
+            ),
+          ),
+      ],
       still: widget.keepRowStill,
       duration: widget.instant ? Duration.zero : motion.normal,
       curve: motion.curve,
@@ -316,9 +344,16 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
       if (gap.row >= first) slivers.add(_rows(first, gap.row + 1, layout));
       first = gap.row + 1;
       if (gap.isOpen) {
+        final isConflict = gap.sha == stopSha;
         _contents[gap.sha] = Padding(
-          padding: EdgeInsets.only(left: layout.graphWidth),
-          child: Builder(builder: widget.openBuilder!),
+          padding: EdgeInsets.only(
+            left: isConflict
+                ? ConflictInLine.leftIn(context, layout)
+                : layout.graphWidth,
+          ),
+          child: isConflict
+              ? widget.conflict
+              : Builder(builder: widget.openBuilder!),
         );
       }
       slivers.add(
@@ -386,12 +421,21 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
                 ),
               );
             }
+            final sha = widget.nodes[i].commit.sha;
+            final leaves =
+                (widget.ghosts?.leaving ?? false) &&
+                widget.ghosts!.commits.contains(sha);
             return AnimatedBuilder(
-              key: ValueKey(widget.nodes[i].commit.sha),
-              animation: positions,
+              key: ValueKey(sha),
+              animation: leaves ? _landing : positions,
               builder: (context, row) => Transform.translate(
                 offset: Offset(0, positions.shiftOf(i)),
-                child: Opacity(opacity: positions.presenceOf(i), child: row),
+                child: Opacity(
+                  opacity: leaves
+                      ? 1 - _landing.value
+                      : positions.presenceOf(i),
+                  child: row,
+                ),
               ),
               child: widget.rowBuilder(context, i, layout),
             );

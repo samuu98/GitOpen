@@ -31,6 +31,7 @@ class CommitRow extends StatelessWidget {
     this.showFocus = false,
     this.isOpen,
     this.isPreview = false,
+    this.isStop = false,
   });
   final CommitNode node;
   final GraphLayout layout;
@@ -53,6 +54,9 @@ class CommitRow extends StatelessWidget {
 
   /// The commit does not exist yet.
   final bool isPreview;
+
+  /// It is the one git waits to make, and not only a preview.
+  final bool isStop;
 
   /// Called when the user right-clicks / secondary-taps on this row.
   /// Receives the global position of the tap for context-menu placement.
@@ -106,7 +110,8 @@ class CommitRow extends StatelessWidget {
       visualStates: {if (showFocus) WidgetState.focused},
       expanded: isOpen,
       semanticLabel: isPreview
-          ? 'Preview, ${node.commit.summary}, by ${author.name}$refLabel'
+          ? '${isStop ? 'Not committed yet' : 'Preview'}, '
+                '${node.commit.summary}, by ${author.name}$refLabel'
           : 'Commit ${node.commit.sha.short()}, ${node.commit.summary}, '
                 'by ${author.name}, ${_dateFmt.format(when)}$refLabel',
       onTap: onTap,
@@ -200,7 +205,11 @@ class CommitRow extends StatelessWidget {
                 child: ValueListenableBuilder<DateTime>(
                   valueListenable: now,
                   builder: (context, now, _) => Text(
-                    isPreview ? 'preview' : relativeTime(when, now),
+                    isStop
+                        ? 'now'
+                        : isPreview
+                        ? 'preview'
+                        : relativeTime(when, now),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: typography.body.copyWith(
