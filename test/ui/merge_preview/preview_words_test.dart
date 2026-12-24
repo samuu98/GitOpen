@@ -161,6 +161,7 @@ void main() {
     expect(line("it's", windows: false), r"git switch 'it'\''s'");
     expect(line(r'a$b', windows: false), r"git switch 'a$b'");
     expect(line('@x', windows: true), "git switch '@x'");
+    expect(line('a,b', windows: true), "git switch 'a,b'");
   });
 
   test('only what can take a sign takes it', () {

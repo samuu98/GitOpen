@@ -115,7 +115,10 @@ void main() {
     final wind = repo.sha(PreviewRepo.wind);
     await join(tester);
     await app.tap(confirm('Merge'));
-    await app.waitFor(find.text('Merged feature/wind-rose into main'));
+    await app.waitFor(
+      find.text('Merged feature/wind-rose into main'),
+      brief: true,
+    );
     expect(repo.git(['log', '-1', '--format=%P', 'main']), '$main $wind');
     expect(card, findsNothing);
     expect(find.text('preview'), findsNothing);
@@ -131,11 +134,14 @@ void main() {
     await app.tap(find.descendant(of: card, matching: find.text('Rebase')));
     await app.waitFor(inCard('No conflicts expected'));
     await app.tap(confirm('Rebase'));
-    await app.waitFor(find.text('Moved 3 commits on top of main'));
+    await app.waitFor(
+      find.text('Moved 3 commits on top of main'),
+      brief: true,
+    );
     expect(repo.sha('${PreviewRepo.wind}~3'), repo.sha('main'));
     expect(repo.git(['branch', '--show-current']), PreviewRepo.wind);
 
-    await app.tap(find.text('Undo'));
+    await tester.tap(find.text('Undo'));
     for (var i = 0; i < 400 && repo.sha(PreviewRepo.wind) != wind; i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 25)),
@@ -251,7 +257,10 @@ void main() {
     await app.waitFor(inCard('No conflicts expected'));
     expect(inCard('Copy onto main'), findsOneWidget);
     await app.tap(confirm('Cherry-pick'));
-    await app.waitFor(find.text('Copied “${PreviewRepo.last}” onto main'));
+    await app.waitFor(
+      find.text('Copied “${PreviewRepo.last}” onto main'),
+      brief: true,
+    );
     expect(repo.git(['log', '-1', '--format=%s', 'main']), PreviewRepo.last);
     await app.close();
   });
@@ -281,7 +290,10 @@ void main() {
       await app.press(LogicalKeyboardKey.tab);
     }
     await app.press(LogicalKeyboardKey.enter);
-    await app.waitFor(find.text('Merged feature/wind-rose into main'));
+    await app.waitFor(
+      find.text('Merged feature/wind-rose into main'),
+      brief: true,
+    );
     await app.close();
   });
 }

@@ -144,7 +144,7 @@ String doneWords(BranchPreview preview) {
   };
 }
 
-final _plain = RegExp(r'^[\w@%+=:,./-]+$');
+final _plain = RegExp(r'^[\w@%+=:./-]+$');
 
 /// A git command to paste in the person's shell: PowerShell on Windows, a
 /// POSIX shell elsewhere.

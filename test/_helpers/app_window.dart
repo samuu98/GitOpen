@@ -91,8 +91,10 @@ class AppWindow {
   }
 
   /// Lets real git processes finish until [finder] is on screen and no
-  /// loading indicator is left, then lets animations complete.
-  Future<void> waitFor(Finder finder) async {
+  /// loading indicator is left, then lets animations complete. A [brief]
+  /// thing, such as a toast, can go before the loading ends: seeing it is
+  /// enough.
+  Future<void> waitFor(Finder finder, {bool brief = false}) async {
     final watch = Stopwatch()..start();
     var quiet = 0;
     while (quiet < 20) {
@@ -107,7 +109,9 @@ class AppWindow {
         () => Future<void>.delayed(const Duration(milliseconds: 25)),
       );
       await tester.pump(const Duration(milliseconds: 20));
-      final ready = finder.evaluate().isNotEmpty && _loading.evaluate().isEmpty;
+      final seen = finder.evaluate().isNotEmpty;
+      if (brief && seen) break;
+      final ready = seen && _loading.evaluate().isEmpty;
       quiet = ready ? quiet + 1 : 0;
     }
     await tester.pump(const Duration(milliseconds: 600));
