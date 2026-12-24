@@ -11,6 +11,11 @@ Future<String> git(String dir, List<String> args) async {
     'git',
     args,
     workingDirectory: dir,
+    // A credential helper of the computer would open a window and wait.
+    environment: const {
+      'GIT_TERMINAL_PROMPT': '0',
+      'GCM_INTERACTIVE': 'never',
+    },
     stdoutEncoding: utf8,
     stderrEncoding: utf8,
   );

@@ -285,6 +285,8 @@ exit 0
           await conflicting();
           expect((await pull(strategy)).outcome, ActionOutcome.conflict);
           await end();
+          // Windows tells the two apart by a time in whole seconds.
+          await Future<void>.delayed(const Duration(milliseconds: 1100));
           // The same commits again, but not by a pull.
           await expectLater(
             git(box.dir, [
