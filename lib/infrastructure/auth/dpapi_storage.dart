@@ -15,7 +15,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
-import 'package:path_provider/path_provider.dart';
+import 'package:gitopen/infrastructure/auth/auth_storage.dart';
 import 'package:win32/win32.dart';
 
 /// A simple key-value credential store backed by Windows DPAPI.
@@ -24,7 +24,7 @@ import 'package:win32/win32.dart';
 ///   `<roamingAppData>/gitopen/credentials/<key>.bin`
 ///
 /// The blob is DPAPI-protected at rest (per-user, optionally per-machine).
-class DpapiStorage {
+class DpapiStorage implements AuthStorage {
   DpapiStorage._();
 
   /// Shared lazily-created singleton instance.
@@ -33,28 +33,17 @@ class DpapiStorage {
   /// Resolved once and cached.
   Directory? _credDir;
 
-  Future<Directory> _getCredDir() async {
-    if (_credDir != null) return _credDir!;
-    final appData = await getApplicationSupportDirectory();
-    final dir = Directory(
-      '${appData.path}${Platform.pathSeparator}credentials',
-    );
-    if (!dir.existsSync()) dir.createSync(recursive: true);
-    _credDir = dir;
-    return dir;
-  }
+  Future<Directory> _getCredDir() async =>
+      _credDir ??= await credentialsDirectory();
 
-  File _fileFor(Directory dir, String key) {
-    // Sanitise key so it is safe as a filename.
-    final safe = key.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
-    return File('${dir.path}${Platform.pathSeparator}$safe.bin');
-  }
+  File _fileFor(Directory dir, String key) => credentialFile(dir, key, 'bin');
 
   // ---------------------------------------------------------------------------
   // Public API
   // ---------------------------------------------------------------------------
 
   /// Returns the stored value for [key], or `null` if absent / unreadable.
+  @override
   Future<String?> read(String key) async {
     final dir = await _getCredDir();
     final file = _fileFor(dir, key);
@@ -70,15 +59,17 @@ class DpapiStorage {
   }
 
   /// Encrypts [value] and stores it under [key].
+  @override
   Future<void> write(String key, String value) async {
     final dir = await _getCredDir();
     final file = _fileFor(dir, key);
     final plain = utf8.encode(value);
     final encrypted = _dpApiEncrypt(Uint8List.fromList(plain));
-    file.writeAsBytesSync(encrypted, flush: true);
+    replaceFile(file, encrypted);
   }
 
   /// Deletes the entry for [key]. No-op if absent.
+  @override
   Future<void> delete(String key) async {
     final dir = await _getCredDir();
     final file = _fileFor(dir, key);

@@ -18,8 +18,9 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Verify app version is publishable
@@ -27,13 +28,15 @@ jobs:
           set -euo pipefail
           base="origin/${{ github.base_ref }}"
 
-          # Only app code makes a release "shippable". Changes confined to tests,
-          # docs, workflows, etc. never need a version bump, so this always-on
+          # Only the inputs that trigger cd-release.yml make a release. Changes
+          # confined to tests, docs, etc. never need a version bump, so this always-on
           # check reports success for them instead of being skipped by a path
           # filter (a path-skipped required check stays pending forever and would
           # block branch protection).
-          if git diff --quiet "$base"...HEAD -- 'lib/' 'pubspec.yaml'; then
-            echo "No changes under lib/ or pubspec.yaml — version bump not required."
+          inputs=$(bash scripts/ci/release-inputs.sh)
+          mapfile -t inputs <<< "$inputs"
+          if git diff --quiet "$base"...HEAD -- "${inputs[@]}"; then
+            echo "No release input changed — version bump not required."
             exit 0
           fi
 
@@ -55,11 +58,11 @@ jobs:
           echo "Base version: $base_version"
           echo "Head version: $head_version"
 
-          # Release guard: app code changed, so the head version must not already
+          # Release guard: a release input changed, so the head version must not already
           # be released (cd-release.yml tags v<version> on publish).
           tag="v$head_version"
-          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
-            echo "::error file=pubspec.yaml::App code changed but version ($head_version) is already released (tag $tag exists on origin). Bump version in pubspec.yaml before merging."
+          if git rev-parse --quiet --verify "refs/tags/$tag" >/dev/null; then
+            echo "::error file=pubspec.yaml::A release input changed but version ($head_version) is already released (tag $tag exists on origin). Bump version in pubspec.yaml before merging."
             exit 1
           fi
 

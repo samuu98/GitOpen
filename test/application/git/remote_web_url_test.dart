@@ -11,6 +11,8 @@ void main() {
         'https://github.com/owner/repo');
     expect(remoteWebUrl('https://github.com/owner/repo'),
         'https://github.com/owner/repo');
+    expect(remoteWebUrl('https://user:token@github.com/owner/repo.git'),
+        'https://github.com/owner/repo');
     expect(remoteWebUrl('/local/path/repo.git'), isNull);
     expect(remoteWebUrl(''), isNull);
   });

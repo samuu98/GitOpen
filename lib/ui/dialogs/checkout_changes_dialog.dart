@@ -8,14 +8,28 @@ enum CheckoutAction { discard, stash, keep }
 /// what to do with the pending changes: discard, stash, or keep (attempt
 /// checkout as-is; git will refuse if files would be overwritten).
 class CheckoutChangesDialog extends StatelessWidget {
-  const CheckoutChangesDialog({required this.targetRef, super.key});
+  const CheckoutChangesDialog({
+    required this.targetRef,
+    this.undiscardable = const [],
+    super.key,
+  });
   final String targetRef;
 
+  /// Submodules with changes and nested repositories. Discard is not offered
+  /// while there are any.
+  final List<String> undiscardable;
+
   static Future<CheckoutAction?> show(
-      BuildContext context, String targetRef) async {
+    BuildContext context,
+    String targetRef, {
+    List<String> undiscardable = const [],
+  }) async {
     return showDialog<CheckoutAction>(
       context: context,
-      builder: (_) => CheckoutChangesDialog(targetRef: targetRef),
+      builder: (_) => CheckoutChangesDialog(
+        targetRef: targetRef,
+        undiscardable: undiscardable,
+      ),
     );
   }
 
@@ -24,8 +38,13 @@ class CheckoutChangesDialog extends StatelessWidget {
     final palette = AppPalette.of(context);
     return AppDialog(
       title: 'Switch to "$targetRef"',
+      // Room for the four buttons when text is larger.
+      width: 540,
       content: Text(
-        'You have uncommitted changes. What would you like to do with them?',
+        'You have uncommitted changes. What would you like to do with them?'
+        '${undiscardable.isEmpty ? '' : '\n\nThey cannot be discarded, '
+                  'because this could not be undone for a submodule or a '
+                  'nested repository:\n${undiscardable.join('\n')}'}',
         style: TextStyle(color: palette.fg2, fontSize: 12.5, height: 1.4),
       ),
       actions: [
@@ -33,10 +52,11 @@ class CheckoutChangesDialog extends StatelessWidget {
           label: 'Cancel',
           onPressed: () => Navigator.pop(context),
         ),
-        AppButton.danger(
-          label: 'Discard',
-          onPressed: () => Navigator.pop(context, CheckoutAction.discard),
-        ),
+        if (undiscardable.isEmpty)
+          AppButton.danger(
+            label: 'Discard',
+            onPressed: () => Navigator.pop(context, CheckoutAction.discard),
+          ),
         AppButton.secondary(
           label: 'Stash',
           onPressed: () => Navigator.pop(context, CheckoutAction.stash),

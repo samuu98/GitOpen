@@ -1,14 +1,18 @@
 import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_profile_store.dart';
+import 'package:gitopen/application/auth/git_url.dart';
+import 'package:gitopen/application/auth/remote_auth.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 
 /// Reads the configured URL of a repo's remote, or null when the remote does
 /// not exist. Implemented over the git CLI in infrastructure; injected so the
 /// resolver itself never spawns processes.
-// ignore: one_member_abstracts
 abstract interface class RemoteUrlReader {
   Future<String?> remoteUrl(RepoLocation repo, String remote);
+
+  /// Every URL git will contact for [request]; empty when it cannot be known.
+  Future<List<String>> destinations(RemoteRequest request);
 }
 
 /// Reads the effective git `user.email` for a repo (local overrides global),
@@ -19,11 +23,11 @@ abstract interface class RepoIdentityReader {
   Future<String?> effectiveEmail(RepoLocation repo);
 }
 
-/// Resolves which credential a git operation should use for a given repo.
+/// Resolves which credential a git operation should use for a given host.
 ///
 /// Priority:
 ///   1. Explicit per-repo binding (`repoId → profileId`) — what the user
-///      picked in the account-switcher.
+///      picked in the account-switcher — when it belongs to that host.
 ///   2. Single saved profile for the remote host — implicit default.
 ///   3. None (caller falls back to system credential helper or prompts).
 class AuthResolver {
@@ -43,21 +47,46 @@ class AuthResolver {
   final RepoIdentityReader? _identity;
   final LoggerPort? _log;
 
-  // Cache the two slow git reads (each spawns a subprocess) keyed by repo so
-  // repeated network ops skip them. These are stable git *facts* — not the
-  // resolved credential — so account/profile changes need no invalidation; only
-  // a remote-url or repo-email change does (see [clearCache]).
+  // Used by the account chip and the account dialogs. Network commands read
+  // their destinations fresh through [resolve].
   final Map<String, String?> _remoteUrlCache = {};
-  final Map<String, String?> _emailCache = {};
+
+  /// The saved account for every URL git contacts to serve [request].
+  Future<RemoteAuth> resolve(RemoteRequest request) async => RemoteAuth({
+    for (final url in await _remoteUrl.destinations(request))
+      url: await _accountFor(request.repo, remoteHost(url), request.accounts),
+  });
 
   /// Returns the resolved profile (with its `AuthSpec`) for a repo, or null
   /// if no candidate can be picked unambiguously.
   Future<AuthProfile?> resolveForRepo(
     RepoLocation repo, {
     String remote = 'origin',
-  }) async {
+  }) async => _accountFor(repo, await hostFromRepo(repo, remote));
+
+  /// A store that cannot be read counts as having no account, so the command
+  /// still runs with the system authentication.
+  Future<AuthProfile?> _accountFor(
+    RepoLocation repo,
+    String? host, [
+    Set<String> first = const {},
+  ]) async {
+    if (host == null) return null;
+    try {
+      for (final id in first) {
+        final account = await _store.get(id);
+        if (account != null && sameHost(account.host, host)) return account;
+      }
+      return await _savedAccount(repo, host);
+    } on Object catch (error) {
+      _log?.w('authResolver: saved accounts unavailable: $error');
+      return null;
+    }
+  }
+
+  Future<AuthProfile?> _savedAccount(RepoLocation repo, String host) async {
     final sw = Stopwatch()..start();
-    // 1. Per-repo binding wins.
+    // 1. The per-repo binding wins on its own host.
     final boundId = _bindingLookup(repo.id.value);
     _log?.d(
       'authResolver: bindingLookup=$boundId '
@@ -69,13 +98,10 @@ class AuthResolver {
         'authResolver: store.get done in ${sw.elapsedMilliseconds}ms '
         '(found=${bound != null})',
       );
-      if (bound != null) return bound;
+      if (bound != null && sameHost(bound.host, host)) return bound;
     }
 
-    // 2. Resolve the host; everything below is scoped to it.
-    final host = await hostFromRepo(repo, remote);
-    _log?.d('authResolver: host="$host" (${sw.elapsedMilliseconds}ms)');
-    if (host == null) return null;
+    // 2. Everything below is scoped to the host.
     final candidates = await _store.forHost(host);
     _log?.d(
       'authResolver: store.forHost done in '
@@ -88,7 +114,7 @@ class AuthResolver {
     // (a git subprocess) can't change the result, so skip it.
     final identity = _identity;
     if (identity != null && candidates.length > 1) {
-      final email = (await _cachedEmail(repo, identity))?.trim().toLowerCase();
+      final email = (await identity.effectiveEmail(repo))?.trim().toLowerCase();
       _log?.d(
         'authResolver: effectiveEmail="$email" '
         '(${sw.elapsedMilliseconds}ms)',
@@ -113,12 +139,7 @@ class AuthResolver {
     String remote,
   ) async {
     final url = await _cachedRemoteUrl(repo, remote);
-    if (url == null) return null;
-    final https = RegExp('^https?://([^/]+)').firstMatch(url);
-    if (https != null) return https.group(1);
-    final ssh = RegExp('^git@([^:]+):').firstMatch(url);
-    if (ssh != null) return ssh.group(1);
-    return null;
+    return url == null ? null : remoteHost(url);
   }
 
   Future<String?> _cachedRemoteUrl(RepoLocation repo, String remote) async {
@@ -129,26 +150,13 @@ class AuthResolver {
     return url;
   }
 
-  Future<String?> _cachedEmail(
-    RepoLocation repo,
-    RepoIdentityReader identity,
-  ) async {
-    final key = repo.id.value;
-    if (_emailCache.containsKey(key)) return _emailCache[key];
-    final email = await identity.effectiveEmail(repo);
-    _emailCache[key] = email;
-    return email;
-  }
-
-  /// Drops the cached git facts (remote url + email) for [repoId], or for all
-  /// repos when null. Call after a remote-url or repo-identity change.
+  /// Drops the cached remote URLs for [repoId], or for all repos when null.
+  /// Call after a remote-url change.
   void clearCache([String? repoId]) {
     if (repoId == null) {
       _remoteUrlCache.clear();
-      _emailCache.clear();
       return;
     }
     _remoteUrlCache.removeWhere((k, _) => k.startsWith('$repoId|'));
-    _emailCache.remove(repoId);
   }
 }

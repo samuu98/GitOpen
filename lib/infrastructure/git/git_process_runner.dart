@@ -3,11 +3,19 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:gitopen/infrastructure/git/credential_helper.dart';
+import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/infrastructure/logging/app_logger.dart';
+import 'package:path/path.dart' as p;
 
 // The error classifier matches English diagnostics.
 const _gitLocale = {'LC_ALL': 'C', 'LANG': 'C'};
+
+// Nobody sees the terminal the app was started from, and on Windows it is a
+// hidden one: git fails instead of waiting there, and ssh only opens a window.
+const _noTerminalPrompt = {
+  'GIT_TERMINAL_PROMPT': '0',
+  'SSH_ASKPASS_REQUIRE': 'force',
+};
 
 // From git rev-parse --local-env-vars, plus editor and pathspec overrides
 // that must not leak from the shell that launched the app.
@@ -47,6 +55,7 @@ Map<String, String> buildGitEnvironment([
       if (!_unsetGitEnvironment.contains(key(entry.key)))
         key(entry.key): entry.value,
     ..._gitLocale,
+    ..._noTerminalPrompt,
     'GIT_EDITOR': 'true',
     for (final entry in extra.entries) key(entry.key): entry.value,
   };
@@ -64,24 +73,183 @@ typedef GitProcessStarter =
     );
 
 final class GitProcessException implements Exception {
-  GitProcessException(this.args, this.exitCode, this.stderr);
+  /// The error text and the message are shown and logged, so neither keeps a
+  /// credential that git or the user put in a URL.
+  GitProcessException(this.args, this.exitCode, String stderr)
+    : stderr = redactSecrets(_explainHostKey(_explainLock(stderr)));
   final List<String> args;
   final int exitCode;
   final String stderr;
 
-  /// Args with any `http.[<url>.]extraheader=Authorization: Basic …` value
-  /// redacted, so the exception message (and any logs derived from it) never
-  /// leaks the in-app credential.
-  List<String> get _safeArgs =>
-      args.map(redactExtraheaderArg).toList(growable: false);
-
   @override
-  String toString() => 'git ${_safeArgs.join(' ')} failed ($exitCode): $stderr';
+  String toString() =>
+      'git ${redactSecrets(args.join(' '))} failed ($exitCode): $stderr';
 }
+
+final _lockRefusal = RegExp(
+  r"Unable to create '(.*[/\\]index\.lock)': File exists",
+);
+final _lockExplained = RegExp(r"the lock file '(.*[/\\]index\.lock)'");
+
+/// Says which lock stopped a command and what to do, when that was the cause.
+String _explainLock(String stderr) {
+  final path = _lockRefusal.firstMatch(stderr)?[1];
+  return path == null
+      ? stderr
+      : 'Another Git command is using this repository, or one that stopped '
+            "left the lock file '$path' behind. Wait for the other command to "
+            'finish. If no Git program is working here, delete that file and '
+            'try again.';
+}
+
+/// Says how to accept an SSH server that ssh does not know yet. A key that
+/// changed can be an attack, so there the warning of ssh stays.
+String _explainHostKey(String stderr) =>
+    stderr.contains('Host key verification failed') &&
+        !stderr.contains('IDENTIFICATION HAS CHANGED')
+    ? 'This computer has not accepted the key of the SSH server yet. Connect '
+          'to it once in a terminal with ssh, check and accept its key, then '
+          'try again.'
+    : stderr;
+
+/// A lock file as a stopped process left it.
+typedef _LeftLock = ({DateTime modified, int size, String owner});
 
 class GitProcessRunner {
   GitProcessRunner({this.executable = 'git'});
   final String executable;
+
+  /// The environment the app itself runs in.
+  Map<String, String> get hostEnvironment => Platform.environment;
+
+  /// Locks left by the processes [stop] ended, by path.
+  final Map<String, _LeftLock> _leftLocks = {};
+
+  /// Ends [process] and everything it started, and waits for it. When the
+  /// command ran with `core.lockfilePid`, remembers an index lock it held in
+  /// the repository at [repoDir].
+  Future<void> stop(Process process, {required String repoDir}) async {
+    final pids = await _killTree(process);
+    if (!Directory(repoDir).existsSync()) return;
+    final result = await capture(repoDir, [
+      'rev-parse',
+      '--path-format=absolute',
+      '--git-path',
+      'index.lock',
+    ]);
+    if (result.exitCode != 0) return;
+    final path = p.normalize((result.stdout as String).trim());
+    final left = _lockAt(path);
+    if (left != null && pids.contains(int.tryParse(left.owner))) {
+      _leftLocks[path] = left;
+    }
+  }
+
+  /// The lock that made a command fail with [message], when it is still the
+  /// one a process ended by [stop] left.
+  String? leftLock(String message) {
+    final path = _lockExplained.firstMatch(message)?[1];
+    if (path == null) return null;
+    for (final MapEntry(key: known, value: left) in _leftLocks.entries) {
+      if (p.equals(known, path) && _lockAt(known) == left) return known;
+    }
+    return null;
+  }
+
+  /// Deletes the lock at [path], unless it is not the one [leftLock] found.
+  bool removeLeftLock(String path) {
+    final left = _leftLocks.remove(path);
+    if (left == null || _lockAt(path) != left) return false;
+    File(path).deleteSync();
+    File(_ownerFile(path)).deleteSync();
+    return true;
+  }
+
+  String _ownerFile(String lock) => p.join(p.dirname(lock), 'index~pid.lock');
+
+  _LeftLock? _lockAt(String path) {
+    try {
+      final stat = File(path).statSync();
+      if (stat.type != FileSystemEntityType.file) return null;
+      final owner = File(_ownerFile(path)).readAsStringSync();
+      return (
+        modified: stat.modified,
+        size: stat.size,
+        owner: owner.replaceFirst('pid ', '').trim(),
+      );
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  /// Returns the processes it ended. Killing only [process] would leave the
+  /// ones that do the work: on Windows `git` itself is a launcher.
+  Future<Set<int>> _killTree(Process process) async {
+    if (Platform.isWindows) {
+      var ended = '';
+      try {
+        final result = await Process.run(
+          p.join(
+            Platform.environment['SystemRoot'] ?? r'C:\Windows',
+            'System32',
+            'taskkill.exe',
+          ),
+          ['/PID', '${process.pid}', '/T', '/F'],
+        );
+        ended = '${result.stdout}';
+      } on ProcessException catch (error) {
+        appLog.w('git: could not end the process tree: ${error.message}');
+      }
+      process.kill();
+      await process.exitCode;
+      // It names each process it ended, in the language of the system.
+      return {
+        for (final match in RegExp(r'\d+').allMatches(ended))
+          int.parse(match[0]!),
+      };
+    }
+    final pids = _descendants(process.pid)..forEach(Process.killPid);
+    process.kill();
+    await process.exitCode.timeout(
+      const Duration(seconds: 5),
+      onTimeout: () {
+        for (final pid in pids) {
+          Process.killPid(pid, ProcessSignal.sigkill);
+        }
+        return process.exitCode;
+      },
+    );
+    return pids;
+  }
+
+  /// [root] and the processes below it, from the parent in `/proc/<pid>/stat`.
+  Set<int> _descendants(int root) {
+    final parents = <int, int>{};
+    final proc = Directory('/proc');
+    if (proc.existsSync()) {
+      for (final entry in proc.listSync(followLinks: false)) {
+        final pid = int.tryParse(p.basename(entry.path));
+        if (pid == null) continue;
+        try {
+          final stat = File(p.join(entry.path, 'stat')).readAsStringSync();
+          // The name in parentheses can hold anything; the state and the
+          // parent follow it.
+          final fields = stat.substring(stat.lastIndexOf(')') + 2).split(' ');
+          parents[pid] = int.parse(fields[1]);
+        } on FileSystemException {
+          continue; // It ended in the meantime.
+        }
+      }
+    }
+    final found = {root};
+    for (var before = 0; before != found.length;) {
+      before = found.length;
+      for (final MapEntry(key: pid, value: parent) in parents.entries) {
+        if (found.contains(parent)) found.add(pid);
+      }
+    }
+    return found;
+  }
 
   Future<Process> start(
     String workingDir,

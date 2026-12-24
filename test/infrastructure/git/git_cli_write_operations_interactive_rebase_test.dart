@@ -9,6 +9,7 @@ import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
 
+import '../../_helpers/history_state.dart';
 import '../../_helpers/repo_fixture.dart';
 
 void main() {
@@ -61,9 +62,10 @@ void main() {
     try {
       final sut = GitCliWriteOperations();
       // base = c0; plan over c1..c3, dropping c2.
+      final repo = loc(f);
       final res = await sut.interactiveRebase(
-        loc(f),
-        CommitSha(f.rebaseShas[0]),
+        repo,
+        await startFrom(repo, f.rebaseShas[0]),
         [
           RebaseTodoEntry(CommitSha(f.rebaseShas[1]), RebaseTodoAction.pick),
           RebaseTodoEntry(CommitSha(f.rebaseShas[2]), RebaseTodoAction.drop),
@@ -89,9 +91,10 @@ void main() {
       final sut = GitCliWriteOperations();
       // base = c0; reorder c1..c3 so c3 comes before c2 (final order
       // oldest-first: c1, c3, c2).
+      final repo = loc(f);
       final res = await sut.interactiveRebase(
-        loc(f),
-        CommitSha(f.rebaseShas[0]),
+        repo,
+        await startFrom(repo, f.rebaseShas[0]),
         [
           RebaseTodoEntry(CommitSha(f.rebaseShas[1]), RebaseTodoAction.pick),
           RebaseTodoEntry(CommitSha(f.rebaseShas[3]), RebaseTodoAction.pick),
@@ -116,9 +119,10 @@ void main() {
       final before = await commitCount(f.path);
       final sut = GitCliWriteOperations();
       // base = c0; fixup c2 into c1, keep c3.
+      final repo = loc(f);
       final res = await sut.interactiveRebase(
-        loc(f),
-        CommitSha(f.rebaseShas[0]),
+        repo,
+        await startFrom(repo, f.rebaseShas[0]),
         [
           RebaseTodoEntry(CommitSha(f.rebaseShas[1]), RebaseTodoAction.pick),
           RebaseTodoEntry(CommitSha(f.rebaseShas[2]), RebaseTodoAction.fixup),
@@ -145,9 +149,10 @@ void main() {
       final before = await commitCount(f.path);
       final sut = GitCliWriteOperations();
       // base = c0; squash c2 into c1.
+      final repo = loc(f);
       final res = await sut.interactiveRebase(
-        loc(f),
-        CommitSha(f.rebaseShas[0]),
+        repo,
+        await startFrom(repo, f.rebaseShas[0]),
         [
           RebaseTodoEntry(CommitSha(f.rebaseShas[1]), RebaseTodoAction.pick),
           RebaseTodoEntry(CommitSha(f.rebaseShas[2]), RebaseTodoAction.squash),
@@ -184,9 +189,10 @@ void main() {
     final f = await template.copy();
     try {
       final sut = GitCliWriteOperations();
+      final repo = loc(f);
       final res = await sut.interactiveRebase(
-        loc(f),
-        CommitSha(f.rebaseShas[0]),
+        repo,
+        await startFrom(repo, f.rebaseShas[0]),
         [
           RebaseTodoEntry(
             CommitSha(f.rebaseShas[1]),
@@ -214,9 +220,10 @@ void main() {
     final f = await template.copy();
     try {
       final sut = GitCliWriteOperations();
+      final repo = loc(f);
       final res = await sut.interactiveRebase(
-        loc(f),
-        CommitSha(f.rebaseShas[0]),
+        repo,
+        await startFrom(repo, f.rebaseShas[0]),
         [
           RebaseTodoEntry(CommitSha(f.rebaseShas[1]), RebaseTodoAction.pick),
           RebaseTodoEntry(
@@ -243,9 +250,10 @@ void main() {
     final f = await template.copy();
     try {
       final sut = GitCliWriteOperations();
+      final repo = loc(f);
       final res = await sut.interactiveRebase(
-        loc(f),
-        CommitSha(f.rebaseShas[0]),
+        repo,
+        await startFrom(repo, f.rebaseShas[0]),
         [
           RebaseTodoEntry(
             CommitSha(f.rebaseShas[1]),
@@ -277,9 +285,10 @@ void main() {
       final beforeHead = await headSha(f.path);
 
       final sut = GitCliWriteOperations();
+      final repo = loc(f);
       final res = await sut.interactiveRebase(
-        loc(f),
-        CommitSha(f.rebaseShas[0]),
+        repo,
+        await startFrom(repo, f.rebaseShas[0]),
         [
           RebaseTodoEntry(CommitSha(f.rebaseShas[1]), RebaseTodoAction.pick),
           RebaseTodoEntry(CommitSha(f.rebaseShas[2]), RebaseTodoAction.pick),

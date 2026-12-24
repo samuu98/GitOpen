@@ -18,6 +18,8 @@ import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:path/path.dart' as p;
 
+import '../../_helpers/git_sandbox.dart' show stashAt;
+import '../../_helpers/history_state.dart';
 import '../../_helpers/repo_fixture.dart';
 
 Future<String> git(RepoLocation repo, List<String> args) async {
@@ -78,7 +80,11 @@ void main() {
 
     await file(literalPath).writeAsString('stashed\n');
     success(await write.stashSave(repo, 'literal', paths: [literalPath]));
-    expect((await read.getStashDiff(repo, 0)).files.single.path, literalPath);
+    final literalStash = await stashAt(repo.path);
+    expect(
+      (await read.getStashDiff(repo, literalStash.sha)).files.single.path,
+      literalPath,
+    );
     for (final sibling in paths.skip(1)) {
       expect(await file(sibling).readAsString(), 'modified\n');
     }
@@ -175,7 +181,7 @@ void main() {
         saved.addAll(
           (await read.getStashDiff(
             repo,
-            stash.index,
+            stash.sha,
           )).files.map((file) => file.path),
         );
       }
@@ -245,8 +251,8 @@ void main() {
       ));
       await git(repo, ['branch', '--unset-upstream', 'release']);
       expect(
-        (await GitCliBranchDeletionInspector().inspect(repo, 'release')).merged,
-        isTrue,
+        (await GitCliBranchDeletionInspector().inspect(repo, 'release')).sha,
+        (await git(repo, ['rev-parse', 'refs/heads/release'])).trim(),
       );
       expect((await read.getTags(repo)).single.name, 'release');
     },
@@ -283,7 +289,13 @@ void main() {
       await File(p.join(f.path, 'topic.txt')).writeAsString('topic\n');
       await git(repo, ['add', 'topic.txt']);
       await git(repo, ['commit', '-qm', 'topic']);
-      success(await write.rebase(repo, 'refs/heads/release'));
+      success(
+        await write.rebase(
+          repo,
+          'refs/heads/release',
+          await historyOf(repo),
+        ),
+      );
       expect((await git(repo, ['rev-parse', 'HEAD^'])).trim(), f.headSha);
     },
   );
@@ -322,7 +334,14 @@ void main() {
         await git(remote, ['for-each-ref', '--format=%(refname)']),
         'refs/tags/release\n',
       );
-      await write.deleteRemoteBranch(repo, 'origin/team/release').drain<void>();
+      final head = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+      await expectLater(
+        write
+            .deleteRemoteBranch(repo, 'origin/team/release', sha: head)
+            .drain<void>(),
+        throwsA(isA<GitProcessException>()),
+        reason: 'the server has only a tag with that name',
+      );
       expect(
         (await git(remote, ['rev-parse', 'refs/tags/release'])).trim(),
         base,
@@ -346,7 +365,9 @@ void main() {
         (await git(repo, ['rev-parse', '--symbolic-full-name', '@{u}'])).trim(),
         'refs/remotes/origin/team/release',
       );
-      await write.deleteRemoteBranch(repo, 'origin/team/release').drain<void>();
+      await write
+          .deleteRemoteBranch(repo, 'origin/team/release', sha: head)
+          .drain<void>();
       expect(
         await git(remote, ['for-each-ref', '--format=%(refname)']),
         'refs/tags/release\n',
@@ -389,7 +410,14 @@ void main() {
         );
         expect(await writer.stageFiles(repo, ['file_0.txt']), message);
         expect(await writer.merge(repo, 'master'), message);
-        expect(await writer.rebase(repo, 'master'), message);
+        expect(
+          await writer.rebase(
+            repo,
+            'master',
+            HistoryState(worktree: f.path, head: CommitSha(f.headSha)),
+          ),
+          message,
+        );
         expect(await writer.cherryPick(repo, CommitSha(f.headSha)), message);
         await expectLater(
           reader.getStatus(repo),
@@ -482,12 +510,17 @@ void main() {
       final sha = CommitSha(id);
       expect(await read.getCommitFullMessage(repo, sha), isNull);
       expect(
-        await write.rewordCommit(repo, sha, 'edited'),
+        await write.rewordCommit(
+          repo,
+          sha,
+          'edited',
+          await historyOf(repo),
+        ),
         isA<GitFailure<Object?>>(),
       );
       expect((await git(repo, ['rev-parse', 'HEAD'])).trim(), id);
       expect(
-        await write.interactiveRebase(repo, CommitSha(f.headSha), [
+        await write.interactiveRebase(repo, await startFrom(repo, f.headSha), [
           RebaseTodoEntry(sha, RebaseTodoAction.reword, message: 'edited'),
         ]),
         isA<GitFailure<Object?>>(),
@@ -513,7 +546,7 @@ void main() {
       await read.getDiff(repo, head),
       await read.getDiff(repo, staged),
       await read.getDiff(repo, worktree),
-      await read.getStashDiff(repo, 0),
+      await read.getStashDiff(repo, (await stashAt(repo.path)).sha),
     ];
     for (final (key, value) in [
       ('diff.mnemonicPrefix', 'true'),
@@ -528,7 +561,7 @@ void main() {
       await read.getDiff(repo, head),
       await read.getDiff(repo, staged),
       await read.getDiff(repo, worktree),
-      await read.getStashDiff(repo, 0),
+      await read.getStashDiff(repo, (await stashAt(repo.path)).sha),
     ], expected);
     await latin.writeAsBytes(latin1.encode('café\n\n'));
     await git(repo, ['add', 'file_1.txt']);
@@ -537,7 +570,7 @@ void main() {
     success(
       await GitCliStashSafetyOperations().applyPreservingLocal(
         repo,
-        0,
+        await stashAt(repo.path),
         pop: false,
       ),
     );

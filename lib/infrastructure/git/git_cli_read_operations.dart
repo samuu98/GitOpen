@@ -4,6 +4,7 @@ import 'package:gitopen/application/diff/diff_cap.dart';
 import 'package:gitopen/application/git/bisect_state.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
+import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/domain/blame/blame_line.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -26,6 +27,7 @@ import 'package:gitopen/infrastructure/git/git_cli_bisect.dart';
 import 'package:gitopen/infrastructure/git/git_cli_file_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_log_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_ref_reader.dart';
+import 'package:gitopen/infrastructure/git/git_cli_ref_writer.dart';
 import 'package:gitopen/infrastructure/git/git_cli_status_reader.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
@@ -94,6 +96,65 @@ final class GitCliReadOperations implements GitReadOperations {
   }
 
   @override
+  Future<HistoryState> getHistory(RepoLocation repo) =>
+      _guard(() => readHistory(_classifier.runner, repo));
+
+  @override
+  Future<bool> canReplay(
+    RepoLocation repo,
+    CommitSha sha,
+    HistoryState history,
+  ) => _guard(() async {
+    final head = history.head.value;
+    final parents = await _classifier.runner.run(repo.path, [
+      'rev-list',
+      '--parents',
+      '--max-count=1',
+      sha.value,
+    ]);
+    if (parents.trim().split(' ').length != 2) return false;
+    final merge = await _classifier.runner.run(repo.path, [
+      'rev-list',
+      '--merges',
+      '--max-count=1',
+      '${sha.value}^..$head',
+      '--',
+    ]);
+    return merge.isEmpty &&
+        await isAncestor(_classifier, repo, sha.value, head);
+  });
+
+  @override
+  Future<({String upstream, int commits})?> countPublished(
+    RepoLocation repo,
+    CommitSha onto,
+    HistoryState history,
+  ) => _guard(() async {
+    final branch = history.branch;
+    if (branch == null) return null;
+    final refs = await _classifier.runner.run(repo.path, [
+      'for-each-ref',
+      '--format=%(upstream)%00%(upstream:short)',
+      branch,
+    ]);
+    final [upstream, name] = refs.trim().split('\x00');
+    if (upstream.isEmpty || !await commitExists(repo, upstream)) return null;
+    Future<int> count(List<String> without) async => int.parse(
+      await _classifier.runner.run(repo.path, [
+        'rev-list',
+        '--count',
+        '${onto.value}..${history.head.value}',
+        ...without,
+        '--',
+      ]),
+    );
+    return (
+      upstream: name,
+      commits: await count(const []) - await count(['^$upstream']),
+    );
+  });
+
+  @override
   Future<bool> commitExists(RepoLocation repo, String ref) => _guard(() async {
     if (invalidPaths([ref])) return false;
     final args = [
@@ -157,8 +218,8 @@ final class GitCliReadOperations implements GitReadOperations {
       _guard(() => _refs.getStashes(repo));
 
   @override
-  Future<DiffResult> getStashDiff(RepoLocation repo, int index) =>
-      _guard(() async => capDiffResult(await _files.getStashDiff(repo, index)));
+  Future<DiffResult> getStashDiff(RepoLocation repo, CommitSha stash) =>
+      _guard(() async => capDiffResult(await _files.getStashDiff(repo, stash)));
 
   @override
   Future<List<ReflogEntry>> getReflog(RepoLocation repo, {int limit = 100}) =>

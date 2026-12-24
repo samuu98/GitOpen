@@ -18,7 +18,7 @@ void main() {
         repoInfoProvider(repo).overrideWith(
           (ref) async => (
             path: r'C:\repos\demo',
-            originUrl: 'https://github.com/o/r.git',
+            originUrl: 'https://user:token@github.com/o/r.git',
             userName: 'Tester',
             userEmail: 't@e.com',
           ),
@@ -74,5 +74,12 @@ void main() {
     await tester.tap(find.byIcon(Icons.copy_outlined).first);
     await tester.pump();
     expect((copied.single.arguments as Map)['text'], r'C:\repos\demo');
+
+    await tester.tap(find.byIcon(Icons.copy_outlined).at(1));
+    await tester.pump();
+    expect(
+      (copied.last.arguments as Map)['text'],
+      'https://github.com/o/r.git',
+    );
   });
 }

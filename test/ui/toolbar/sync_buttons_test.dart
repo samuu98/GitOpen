@@ -284,6 +284,28 @@ void main() {
     await tester.pump(const Duration(seconds: 12));
   });
 
+  testWidgets('Retry of a force push asks again', (tester) async {
+    final bar = await SyncBar.pump(tester);
+    await tester.tap(find.byTooltip('More push options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Force push (--force-with-lease)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Force push'));
+    await _settle(tester);
+    bar.git.fail('no route to host');
+    await _settle(tester);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.text('Retry'));
+    await _settle(tester);
+    expect(bar.git.runs, ['force push main']);
+    await tester.tap(find.text('Force push'));
+    await _settle(tester);
+    expect(bar.git.runs, ['force push main', 'force push main']);
+    bar.git.finish();
+    await _settle(tester);
+    await tester.pump(const Duration(seconds: 12));
+  });
+
   testWidgets('what runs in the repository just left moves to the toast', (
     tester,
   ) async {

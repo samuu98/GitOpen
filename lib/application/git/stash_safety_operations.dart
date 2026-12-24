@@ -1,13 +1,14 @@
 import 'package:gitopen/application/git/git_result.dart';
+import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 
 /// Preflight and guarded stash application shared by every stash entry point.
 abstract interface class StashSafetyOperations {
-  Future<GitResult<List<String>>> overlap(RepoLocation repo, int index);
+  Future<GitResult<List<String>>> overlap(RepoLocation repo, Stash stash);
 
   Future<GitResult<StashRestoreResult>> applyPreservingLocal(
     RepoLocation repo,
-    int index, {
+    Stash stash, {
     required bool pop,
   });
 }

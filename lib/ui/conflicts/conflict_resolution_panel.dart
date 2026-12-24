@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
+import 'package:gitopen/application/launcher/repo_launcher.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/conflicts/inline_merge_resolver.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -279,9 +281,13 @@ class _ConflictCardState extends ConsumerState<_ConflictCard> {
     final settingsPath = ref.read(appSettingsProvider).externalEditorPath;
     final fullPath = '${widget.repo.path}/${widget.path}';
     if (settingsPath != null && settingsPath.isNotEmpty) {
-      await ref
-          .read(repoLauncherProvider)
-          .openFileInEditor(settingsPath, fullPath);
+      final launcher = ref.read(repoLauncherProvider);
+      try {
+        await launcher.openFileInEditor(settingsPath, fullPath);
+      } on LauncherException catch (e) {
+        if (!mounted) return;
+        ref.read(actionFeedbackProvider).showActionFailure(e.message);
+      }
     } else {
       await launchUrl(Uri.file(fullPath));
     }

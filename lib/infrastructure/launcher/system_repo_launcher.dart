@@ -24,12 +24,14 @@ class SystemRepoLauncher implements RepoLauncher {
 
   @override
   Future<void> revealInFiles(RepoLocation repo) async {
-    final (exe, args) = switch (_platform) {
-      'windows' => ('explorer.exe', [repo.path]),
-      'macos' => ('open', [repo.path]),
-      _ => ('xdg-open', [repo.path]),
+    // As its working directory, explorer cannot misread the folder: it splits
+    // an argument on commas and opens Documents for a folder that is gone.
+    final (exe, args, cwd) = switch (_platform) {
+      'windows' => ('explorer.exe', ['.'], repo.path),
+      'macos' => ('open', [repo.path], null),
+      _ => ('xdg-open', [repo.path], null),
     };
-    final ok = await _runner.startDetached(exe, args);
+    final ok = await _runner.startDetached(exe, args, workingDirectory: cwd);
     if (!ok) {
       throw LauncherException('Could not open file manager ($exe).');
     }
@@ -38,23 +40,22 @@ class SystemRepoLauncher implements RepoLauncher {
   @override
   Future<void> openInTerminal(RepoLocation repo) async {
     if (_platform == 'windows') {
-      // Detached Process.start gives the child no console window — console
-      // apps (cmd/powershell) silently die. Route launches through
-      // `cmd /c start "" /D <path> <exe>` so Explorer's shell opens a real
-      // console for them. Also skips PowerShell 5.1's `-WorkingDirectory`
-      // (not supported on Windows PowerShell).
-      final candidates = <(String, List<String>)>[
-        ('wt.exe', ['-d', repo.path]),
-        ('pwsh.exe', ['-NoExit', '-WorkingDirectory', repo.path]),
-        ('powershell.exe', ['-NoExit']),
-        ('cmd.exe', ['/K']),
+      // The folder is always the working directory, never an argument: wt
+      // splits its arguments on `;` and would run what follows.
+      const candidates = <(String, List<String>, {bool console})>[
+        ('wt.exe', ['-d', '.'], console: false),
+        ('pwsh.exe', ['-NoExit'], console: true),
+        ('powershell.exe', ['-NoExit'], console: true),
+        ('cmd.exe', ['/K'], console: true),
       ];
-      for (final (exe, exeArgs) in candidates) {
+      for (final (exe, args, :console) in candidates) {
         final probed = await _runner.probe(exe);
         if (!probed.found) continue;
         final ok = await _runner.startDetached(
-          'cmd.exe',
-          ['/c', 'start', '', '/D', repo.path, exe, ...exeArgs],
+          probed.resolvedPath ?? exe,
+          args,
+          workingDirectory: repo.path,
+          console: console,
         );
         if (ok) return;
       }
@@ -65,7 +66,11 @@ class SystemRepoLauncher implements RepoLauncher {
     }
     final chain = _terminalChain(repo.path);
     for (final (exe, args) in chain) {
-      final ok = await _runner.startDetached(exe, args);
+      final ok = await _runner.startDetached(
+        exe,
+        args,
+        workingDirectory: repo.path,
+      );
       if (ok) return;
     }
     throw const LauncherException(
@@ -84,7 +89,8 @@ class SystemRepoLauncher implements RepoLauncher {
         return [
           ('gnome-terminal', ['--working-directory=$path']),
           ('konsole', ['--workdir', path]),
-          ('xterm', ['-e', 'cd "$path" && \$SHELL']),
+          // xterm starts in its working directory, which is the folder.
+          ('xterm', const []),
         ];
     }
   }

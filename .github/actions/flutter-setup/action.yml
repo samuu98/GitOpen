@@ -23,7 +23,7 @@ runs:
     # Cache the published files too: .dart_tool/build alone does not transfer
     # generated Dart files between jobs. build_runner validates restored inputs.
     - name: Cache codegen output
-      uses: actions/cache@v5
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
       with:
         path: |
           .dart_tool/build

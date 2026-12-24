@@ -3,12 +3,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/checkout/safe_checkout.dart';
 import 'package:gitopen/ui/common/app_animated_row.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
-import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/github/github_api_state.dart';
 import 'package:gitopen/ui/github/github_mutation.dart';
 import 'package:gitopen/ui/github/github_providers.dart';
@@ -311,9 +311,12 @@ class _PullRequestRow extends ConsumerWidget {
             AppIconButton(
               icon: Icons.call_split,
               tooltip: 'Checkout PR as pr/${pr.number}',
-              onPressed: () => ref
-                  .read(gitActionsControllerProvider)
-                  .checkoutPullRequest(context, repo, pr.number),
+              onPressed: () => checkoutPullRequest(
+                context: context,
+                ref: ref,
+                repo: repo,
+                number: pr.number,
+              ),
             ),
             AppIconButton(
               icon: Icons.open_in_new,

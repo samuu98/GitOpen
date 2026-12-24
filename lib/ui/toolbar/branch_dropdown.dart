@@ -10,6 +10,7 @@ import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/dialogs/branch_create_dialog.dart';
 import 'package:gitopen/ui/dialogs/delete_branch_dialog.dart';
 import 'package:gitopen/ui/dialogs/reflog_dialog.dart';
+import 'package:gitopen/ui/dialogs/restore_points_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/toolbar/branch_picker_dialog.dart';
 import 'package:gitopen/ui/toolbar/repo_action.dart';
@@ -40,6 +41,11 @@ List<RepoActionEntry> branchActions(
     icon: Icons.history,
     label: 'View reflog',
     value: (context, ref) => ReflogDialog.show(context, repo),
+  ),
+  AppMenuItem(
+    icon: Icons.settings_backup_restore,
+    label: 'Restore points…',
+    value: (context, ref) => RestorePointsDialog.show(context, repo),
   ),
   const AppMenuDivider(),
   AppMenuItem(

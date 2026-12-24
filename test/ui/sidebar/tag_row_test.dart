@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
+import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/operations/busy_notifier.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -45,6 +46,8 @@ class _Controller implements GitActionsController {
     RepoLocation repo,
     String ref, {
     bool detach = false,
+    DiscardSelection? discard,
+    Future<bool> Function(List<String> files)? confirmUncovered,
   }) async {
     expect(detach, isTrue);
     checkouts.add(ref);

@@ -392,7 +392,10 @@ void main() {
           find.bySemanticsLabel(RegExp('^one, main, $words, Last fetch'));
       // What moves while a fetch reloads the views counts as part of it.
       final runner = app.container.read(actionRunnerProvider);
-      for (var i = 0; runner.activeRefresh != null; i++) {
+      final repos = app.container
+          .read(workspaceManagerProvider)
+          .map((workspace) => workspace.location);
+      for (var i = 0; repos.any((r) => runner.activeRefresh(r) != null); i++) {
         expect(i, lessThan(60), reason: 'the refresh never ends');
         await app.waitFor(row('one'));
       }

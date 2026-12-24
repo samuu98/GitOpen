@@ -1,33 +1,21 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/providers.dart';
-import 'package:gitopen/application/updates/app_release.dart';
+import 'package:gitopen/application/updates/update_controller.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
-import 'package:gitopen/ui/services/app_quitter.dart';
 import 'package:gitopen/ui/settings/settings_widgets.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
-class UpdatesSection extends ConsumerStatefulWidget {
+class UpdatesSection extends ConsumerWidget {
   const UpdatesSection({super.key});
 
   @override
-  ConsumerState<UpdatesSection> createState() => _UpdatesSectionState();
-}
-
-class _UpdatesSectionState extends ConsumerState<UpdatesSection> {
-  bool _checking = false;
-  bool _downloading = false;
-  bool _launched = false;
-  double _progress = 0;
-  String? _status;
-  AppRelease? _update;
-  ReleaseAsset? _installer;
-
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final palette = AppPalette.of(context);
     final s = ref.watch(appSettingsProvider);
     final version = ref.watch(appVersionProvider).value;
+    final flow = ref.watch(updateControllerProvider);
+    final checking = flow.phase == UpdatePhase.checking;
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(28, 24, 28, 32),
       child: Column(
@@ -68,16 +56,19 @@ class _UpdatesSectionState extends ConsumerState<UpdatesSection> {
                   children: [
                     AppButton.primary(
                       icon: Icons.refresh,
-                      label: _checking ? 'Checking…' : 'Check now',
-                      onPressed: _checking || _downloading ? null : _check,
+                      label: checking ? 'Checking…' : 'Check now',
+                      onPressed: checking || flow.installing
+                          ? null
+                          : ref.read(updateControllerProvider.notifier).check,
                     ),
                     const SizedBox(width: 14),
-                    if (_status != null)
+                    if (flow.message != null)
                       Expanded(
-                        child: Text(
-                          _status!,
+                        // Selectable: it may hold a command to run by hand.
+                        child: SelectableText(
+                          flow.message!,
                           style: TextStyle(
-                            color: _update != null
+                            color: flow.update != null
                                 ? palette.onAdded
                                 : palette.fg2,
                             fontSize: 12.5,
@@ -86,34 +77,43 @@ class _UpdatesSectionState extends ConsumerState<UpdatesSection> {
                       ),
                   ],
                 ),
-                if (_update != null && !_launched) ...[
+                if (flow.update != null &&
+                    flow.phase != UpdatePhase.restarting) ...[
                   const SizedBox(height: 14),
                   Row(
                     children: [
-                      if (_installer != null) ...[
+                      if (flow.installer != null) ...[
                         AppButton.primary(
                           icon: Icons.download,
-                          label: _downloading
-                              ? 'Downloading…'
-                              : 'Download & install',
-                          onPressed: _downloading ? null : _downloadAndInstall,
+                          label: switch (flow.phase) {
+                            UpdatePhase.downloading => 'Downloading…',
+                            UpdatePhase.verifying => 'Verifying…',
+                            UpdatePhase.installing => 'Installing…',
+                            _ => 'Download & install',
+                          },
+                          onPressed: flow.installing
+                              ? null
+                              : () => _confirmAndInstall(context, ref),
                         ),
                         const SizedBox(width: 10),
                       ],
                       AppButton.secondary(
                         icon: Icons.open_in_new,
                         label: 'Release page',
-                        onPressed: _downloading ? null : _openReleasePage,
+                        onPressed: flow.installing
+                            ? null
+                            : ref.read(updaterProvider).openReleasesPage,
                       ),
                     ],
                   ),
                 ],
-                if (_downloading) ...[
+                if (flow.installing &&
+                    flow.phase != UpdatePhase.restarting) ...[
                   const SizedBox(height: 14),
                   ClipRRect(
                     borderRadius: BorderRadius.circular(4),
                     child: LinearProgressIndicator(
-                      value: _progress == 0 ? null : _progress,
+                      value: flow.progress == 0 ? null : flow.progress,
                       minHeight: 4,
                       backgroundColor: palette.bg3,
                     ),
@@ -127,38 +127,8 @@ class _UpdatesSectionState extends ConsumerState<UpdatesSection> {
     );
   }
 
-  Future<void> _check() async {
-    setState(() {
-      _checking = true;
-      _status = null;
-      _update = null;
-      _installer = null;
-      _launched = false;
-    });
-    final updater = ref.read(updaterProvider);
-    try {
-      final version = await ref.read(appVersionProvider.future);
-      final release = await updater.checkForUpdate(version);
-      if (!mounted) return;
-      setState(() {
-        _update = release;
-        _installer = release == null
-            ? null
-            : updater.installerAssetFor(release);
-        _status = release != null
-            ? 'Update available: v${release.version}'
-            : 'You are up to date.';
-      });
-    } on Object catch (e) {
-      if (mounted) setState(() => _status = 'Check failed: $e');
-    } finally {
-      if (mounted) setState(() => _checking = false);
-    }
-  }
-
-  Future<void> _downloadAndInstall() async {
-    final asset = _installer;
-    if (asset == null) return;
+  Future<void> _confirmAndInstall(BuildContext context, WidgetRef ref) async {
+    final controller = ref.read(updateControllerProvider.notifier);
     final palette = AppPalette.of(context);
     final confirmed = await showDialog<bool>(
       context: context,
@@ -181,36 +151,6 @@ class _UpdatesSectionState extends ConsumerState<UpdatesSection> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
-    setState(() {
-      _downloading = true;
-      _progress = 0;
-      _status = 'Downloading ${asset.name}…';
-    });
-    try {
-      await ref
-          .read(updaterProvider)
-          .downloadAndInstall(
-            asset,
-            onProgress: (p) {
-              if (mounted) setState(() => _progress = p);
-            },
-          );
-      if (!mounted) return;
-      setState(() {
-        _launched = true;
-        _status = 'Update installed — restarting GitOpen…';
-      });
-      await ref.read(appQuitterProvider)();
-    } on Object catch (e) {
-      if (!mounted) return;
-      setState(() => _status = 'Update failed: $e');
-    } finally {
-      if (mounted) setState(() => _downloading = false);
-    }
-  }
-
-  Future<void> _openReleasePage() async {
-    await ref.read(updaterProvider).openReleasesPage();
+    if (confirmed ?? false) await controller.install();
   }
 }

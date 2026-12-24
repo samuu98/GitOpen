@@ -322,7 +322,7 @@ void main() {
       action: () => second.future,
     );
     await tester.pump();
-    expect(runner.activeRefresh!.covered, {
+    expect(runner.activeRefresh(repo)!.covered, {
       RepoRefreshScope.refs,
       RepoRefreshScope.worktree,
     });
@@ -330,10 +330,12 @@ void main() {
     // The older run finishes first; the newer one must not resurrect it.
     first.complete();
     await a;
-    expect(runner.activeRefresh!.covered, {RepoRefreshScope.worktree});
+    expect(runner.activeRefresh(repo)!.covered, {RepoRefreshScope.worktree});
+    final other = RepoLocation(RepoId.newId(), 'other', 'other');
+    expect(runner.activeRefresh(other), isNull);
     second.complete();
     await b;
-    expect(runner.activeRefresh, isNull);
+    expect(runner.activeRefresh(repo), isNull);
     await settleIndicator(tester);
   });
 

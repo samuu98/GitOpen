@@ -5,6 +5,59 @@ All notable changes to GitOpen are documented here. The format is based on
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each release maps to a
 `v*` Git tag — the same tags the in-app updater checks.
 
+## [1.15.0] — 2026-12-23
+
+### Added
+- **Restore points.** Before discarding changes, a hard reset, a rebase,
+  applying, popping or dropping a stash, or deleting branches and worktrees,
+  GitOpen saves what the action can lose and keeps it for 30 days. Open them
+  from the branch menu, **Restore points…**. The contents of submodules are not
+  covered, nor are ignored files, except those a restored file or folder would
+  replace; files too large to save are named first.
+- **Force push shows what it replaces**: the branch, the server and the commit.
+  Before it removes commits your branch does not know, it lists them and asks
+  again.
+- **A lock left by a stopped command** is named and can be removed.
+
+### Changed
+- **Saved accounts reach only their own server.** Git asks for them through a
+  credential helper tied to the address, Git LFS and push URLs included.
+  Accounts are not sent over plain HTTP, except to this computer.
+- **Accounts on Linux are kept in the desktop keyring.**
+- **Pull fetches first, then integrates exactly the commits it fetched**, so
+  cancelling never leaves a half-done merge. It signs in to Git LFS and to the
+  server of each submodule. When `submodule.recurse` is on it also updates the
+  submodules, and cloning new ones can be stopped.
+- **Continue and Skip after a pull** use the account of that pull.
+- **SSH keys with a passphrase** ask for it in a window when an askpass program
+  is installed. When none is, GitOpen says what to do instead of waiting.
+- **Commits, branches, tags and staging done in a terminal** or in another Git
+  program show up without returning to the window.
+- **Updates install only when their size and SHA-256 match** what GitHub
+  publishes, and the download goes on when Settings is closed.
+
+### Fixed
+- **Staging, unstaging or discarding part of a file** lands exactly on the
+  lines you ticked, or is refused when the file has changed since.
+- **A file such as `[id].tsx`** no longer affects `i.tsx`, and long selections
+  no longer fail on Windows.
+- **Rebase, reword, edit, undo and reset** refuse to run when the history is no
+  longer the one on screen, and none of your git settings can add, drop or
+  move a commit. Messages typed for a rebase survive conflicts and restarts.
+- **Discarding before a branch switch** covers staged and new files, and brings
+  them back when the switch fails.
+- **Checking out a pull request** never overwrites commits on its local branch.
+- **Passwords and tokens** no longer appear in logs, activity or messages.
+- **SHA-256 repositories open**, and text that is not UTF-8 no longer breaks
+  the graph, diffs and blame.
+- **A branch being rebased, bisected or used by another worktree** cannot be
+  deleted, and deleting an alias of a branch never deletes the branch.
+- **Branches of a remote whose name has a slash**, such as `team/origin`, are
+  paired with yours again.
+- **Git settings such as `status.showStash`** no longer break GitOpen, and it
+  works with git older than 2.38 too.
+- Folders with special characters in their name open safely in the terminal.
+
 ## [1.14.1] — 2026-09-25
 
 ### Fixed

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -77,7 +78,10 @@ class _RemoteDialogState extends State<RemoteDialog> {
         RemoteDialogMode.rename => 'Rename',
       };
 
+  bool get _hasCredential => splitUrlCredential(_urlCtl.text).auth != null;
+
   bool get _valid {
+    if (_hasCredential) return false;
     final name = _nameCtl.text.trim();
     final url = _urlCtl.text.trim();
     switch (widget.mode) {
@@ -141,6 +145,13 @@ class _RemoteDialogState extends State<RemoteDialog> {
               onChanged: (_) => setState(() {}),
               onSubmitted: (_) => _submit(),
             ),
+          if (_hasCredential) ...[
+            const SizedBox(height: 8),
+            Text(
+              urlCredentialMessage,
+              style: TextStyle(color: palette.accentErr, fontSize: 11.5),
+            ),
+          ],
         ],
       ),
       actions: [

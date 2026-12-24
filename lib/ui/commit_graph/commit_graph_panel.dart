@@ -590,7 +590,17 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
   ) async {
     final repo = widget.repo;
     final sha = commit.sha;
-    final canUndoLastCommit = await _canUndoLastCommit(ref, repo, commit);
+    final reads = ref.read(gitReadOperationsProvider);
+    HistoryState? history;
+    var canReplay = false;
+    try {
+      history = await reads.getHistory(repo);
+      canReplay = await reads.canReplay(repo, sha, history);
+    } on GitReadException {
+      // Without a readable history the actions that rewrite it stay off.
+    }
+    final canUndoLastCommit =
+        history?.head == sha && await _canUndoLastCommit(ref, repo, commit);
     final bisectRunning =
         await ref.read(repoStateProvider(repo).future) == InProgressOp.bisect;
     if (!context.mounted) return;
@@ -603,26 +613,29 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
           label: 'Merge into current',
           icon: Icons.call_merge,
         ),
-        const AppMenuItem(
+        AppMenuItem(
           value: 'rebase',
           label: 'Rebase current onto this',
           icon: Icons.compare_arrows,
+          enabled: history != null,
         ),
         const AppMenuItem(
           value: 'interactive_rebase',
           label: 'Interactive rebase from here…',
           icon: Icons.format_list_numbered,
         ),
-        const AppMenuItem(
-          value: 'reword',
-          label: 'Reword message…',
-          icon: Icons.edit_note,
-        ),
-        const AppMenuItem(
-          value: 'edit_commit',
-          label: 'Edit (amend) here',
-          icon: Icons.build_outlined,
-        ),
+        if (canReplay) ...const [
+          AppMenuItem(
+            value: 'reword',
+            label: 'Reword message…',
+            icon: Icons.edit_note,
+          ),
+          AppMenuItem(
+            value: 'edit_commit',
+            label: 'Edit (amend) here',
+            icon: Icons.build_outlined,
+          ),
+        ],
         AppMenuItem(
           value: 'bisect_start',
           label: 'Start bisect here…',
@@ -671,26 +684,32 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
           ),
           AppMenuDivider(),
         ],
-        const AppMenuItem(
+        AppMenuItem(
           value: 'reset_soft',
           label: 'Reset (soft)',
           icon: Icons.restore,
+          enabled: history != null,
         ),
-        const AppMenuItem(
+        AppMenuItem(
           value: 'reset_mixed',
           label: 'Reset (mixed)',
           icon: Icons.restore,
+          enabled: history != null,
         ),
-        const AppMenuItem(
+        AppMenuItem(
           value: 'reset_hard',
           label: 'Reset (hard)',
           icon: Icons.restore,
           danger: true,
+          enabled: history != null,
         ),
       ],
     );
 
     if (selected == null || !context.mounted) return;
+    // Opening another repository unmounts this panel under an open dialog;
+    // the actions that rewrite history still have to say they did not run.
+    final actions = ref.read(gitActionsControllerProvider);
 
     switch (selected) {
       case 'bisect_start':
@@ -721,8 +740,8 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
               '${sha.short()}.',
           confirmLabel: 'Rebase',
         );
-        if (!confirmed || !context.mounted) return;
-        await ref.read(gitActionsControllerProvider).rebase(repo, sha.value);
+        if (!confirmed) return;
+        await actions.rebase(repo, sha.value, history!);
 
       case 'interactive_rebase':
         if (!context.mounted) return;
@@ -731,12 +750,10 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
           repo: repo,
           onto: sha,
         );
-        if (plan == null || !context.mounted) return;
+        if (plan == null) return;
         // On conflict the controller surfaces the snackbar and the
         // ConflictResolutionPanel / repoStateProvider flow takes over.
-        await ref
-            .read(gitActionsControllerProvider)
-            .interactiveRebase(repo, sha, plan);
+        await actions.interactiveRebase(repo, plan.start, plan.entries);
 
       case 'reword':
         final String? current;
@@ -766,10 +783,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
           initial: current,
         );
         if (message == null || message.trim().isEmpty) return;
-        if (!context.mounted) return;
-        await ref
-            .read(gitActionsControllerProvider)
-            .rewordCommit(repo, sha, message.trim());
+        await actions.rewordCommit(repo, sha, message.trim(), history!);
 
       case 'edit_commit':
         if (!context.mounted) return;
@@ -782,8 +796,8 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
               'This rewrites history.',
           confirmLabel: 'Pause here',
         );
-        if (!confirmed || !context.mounted) return;
-        await ref.read(gitActionsControllerProvider).editAtCommit(repo, sha);
+        if (!confirmed) return;
+        await actions.editAtCommit(repo, sha, history!);
 
       case 'cherry_pick':
         await ref.read(gitActionsControllerProvider).cherryPick(repo, sha);
@@ -810,16 +824,16 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
         await Clipboard.setData(ClipboardData(text: sha.short()));
 
       case 'undo_last_commit':
-        await _undoLastCommit(context, ref, commit);
+        await _undoLastCommit(context, actions, commit, history!);
 
       case 'reset_soft':
-        await _doReset(context, ref, sha, ResetMode.soft);
+        await _doReset(context, actions, sha, ResetMode.soft, history!);
 
       case 'reset_mixed':
-        await _doReset(context, ref, sha, ResetMode.mixed);
+        await _doReset(context, actions, sha, ResetMode.mixed, history!);
 
       case 'reset_hard':
-        await _doReset(context, ref, sha, ResetMode.hard);
+        await _doReset(context, actions, sha, ResetMode.hard, history!);
     }
   }
 
@@ -966,10 +980,12 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
 
   Future<void> _undoLastCommit(
     BuildContext context,
-    WidgetRef ref,
+    GitActionsController actions,
     CommitInfo commit,
+    HistoryState history,
   ) async {
     if (commit.parentShas.isEmpty) return;
+    final repo = widget.repo;
     final parent = commit.parentShas.first;
     final confirmed = await ConfirmDialog.show(
       context,
@@ -980,18 +996,18 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
           'branch, with its changes kept staged.',
       confirmLabel: 'Undo commit',
     );
-    if (!confirmed || !context.mounted) return;
-    await ref
-        .read(gitActionsControllerProvider)
-        .reset(widget.repo, parent, ResetMode.soft);
+    if (!confirmed) return;
+    await actions.reset(repo, parent, ResetMode.soft, history);
   }
 
   Future<void> _doReset(
     BuildContext context,
-    WidgetRef ref,
+    GitActionsController actions,
     CommitSha sha,
     ResetMode mode,
+    HistoryState history,
   ) async {
+    final repo = widget.repo;
     if (mode == ResetMode.hard) {
       if (!context.mounted) return;
       final confirmed = await ConfirmDialog.show(
@@ -1003,8 +1019,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       );
       if (!confirmed) return;
     }
-    if (!context.mounted) return;
-    await ref.read(gitActionsControllerProvider).reset(widget.repo, sha, mode);
+    await actions.reset(repo, sha, mode, history);
   }
 
   /// Single-field multiline prompt — used for commit messages.
@@ -1014,16 +1029,17 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     required String label,
     String? initial,
   }) async {
-    final ctl = TextEditingController(text: initial);
-    final result = await showDialog<String>(
+    var text = initial ?? '';
+    return showDialog<String>(
       context: context,
       builder: (ctx) {
         final palette = AppPalette.of(ctx);
         return AppDialog(
           title: title,
           width: 520,
-          content: TextField(
-            controller: ctl,
+          content: TextFormField(
+            initialValue: text,
+            onChanged: (value) => text = value,
             autofocus: true,
             minLines: 4,
             maxLines: 10,
@@ -1037,13 +1053,11 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
             ),
             AppButton.primary(
               label: 'OK',
-              onPressed: () => Navigator.pop(ctx, ctl.text),
+              onPressed: () => Navigator.pop(ctx, text),
             ),
           ],
         );
       },
     );
-    ctl.dispose();
-    return result;
   }
 }

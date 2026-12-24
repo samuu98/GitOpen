@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/git/remote_web_url.dart';
 import 'package:gitopen/application/git_lfs/git_lfs_models.dart';
 import 'package:gitopen/application/main_view_provider.dart';
@@ -51,9 +52,11 @@ class RepoInfoDialog extends ConsumerWidget {
           final identity = (i.userName == null && i.userEmail == null)
               ? null
               : '${i.userName ?? '?'} <${i.userEmail ?? '?'}>';
-          final webUrl = i.originUrl == null
-              ? null
-              : remoteWebUrl(i.originUrl!);
+          final originUrl = switch (i.originUrl) {
+            final url? => redactSecrets(url),
+            null => null,
+          };
+          final webUrl = originUrl == null ? null : remoteWebUrl(originUrl);
           return Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -86,10 +89,10 @@ class RepoInfoDialog extends ConsumerWidget {
               ),
               _InfoRow(
                 label: 'Remote (origin)',
-                value: i.originUrl ?? 'No remote',
-                muted: i.originUrl == null,
+                value: originUrl ?? 'No remote',
+                muted: originUrl == null,
                 actions: [
-                  if (i.originUrl != null) _CopyButton(value: i.originUrl!),
+                  if (originUrl != null) _CopyButton(value: originUrl),
                   if (webUrl != null)
                     _ActionButton(
                       icon: Icons.open_in_new,

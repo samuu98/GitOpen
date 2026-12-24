@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/diff/diff_result.dart';
 import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -15,6 +17,7 @@ import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -80,14 +83,18 @@ List<RepoActionEntry> stashActions(RepoLocation repo, {String? selectedFile}) =>
       AppMenuItem(
         icon: Icons.arrow_downward,
         label: 'Apply latest stash',
-        value: (context, ref) =>
-            ref.read(gitActionsControllerProvider).stashApply(context, repo, 0),
+        value: (context, ref) => StashActions(
+          context,
+          ref,
+        )._onLatest(repo, ref.read(gitActionsControllerProvider).stashApply),
       ),
       AppMenuItem(
         icon: Icons.eject_outlined,
         label: 'Pop latest stash',
-        value: (context, ref) =>
-            ref.read(gitActionsControllerProvider).stashPop(context, repo, 0),
+        value: (context, ref) => StashActions(
+          context,
+          ref,
+        )._onLatest(repo, ref.read(gitActionsControllerProvider).stashPop),
       ),
       const AppMenuDivider(),
       AppMenuItem(
@@ -120,6 +127,29 @@ class StashActions {
   const StashActions(this.context, this.ref);
   final BuildContext context;
   final WidgetRef ref;
+
+  Future<void> _onLatest(
+    RepoLocation repo,
+    Future<void> Function(BuildContext, RepoLocation, Stash) action,
+  ) async {
+    final latest = await _latestStash(repo);
+    if (latest == null || !context.mounted) return;
+    await action(context, repo, latest);
+  }
+
+  Future<Stash?> _latestStash(RepoLocation repo) async {
+    final feedback = ref.read(actionFeedbackProvider);
+    try {
+      final stashes = await ref
+          .read(gitReadOperationsProvider)
+          .getStashes(repo);
+      if (stashes.isEmpty) feedback.showActionFailure('No stashes.');
+      return stashes.firstOrNull;
+    } on GitReadException catch (error) {
+      feedback.showActionFailure('Stash check failed: ${error.message}');
+      return null;
+    }
+  }
 
   Future<void> stashSave(RepoLocation repo) async {
     final status = ref.read(workingCopyStatusProvider(repo)).value;
@@ -250,10 +280,9 @@ class StashActions {
 }
 
 final _stashDiffProvider = FutureProvider.family
-    .autoDispose<DiffResult, ({RepoLocation repo, int index})>(
-      (ref, key) => ref
-          .watch(gitReadOperationsProvider)
-          .getStashDiff(key.repo, key.index),
+    .autoDispose<DiffResult, ({RepoLocation repo, CommitSha sha})>(
+      (ref, key) =>
+          ref.watch(gitReadOperationsProvider).getStashDiff(key.repo, key.sha),
     );
 
 class _StashListDialog extends ConsumerStatefulWidget {
@@ -299,7 +328,7 @@ class _StashListDialogState extends ConsumerState<_StashListDialog> {
     if (stash == null) return;
     await ref
         .read(gitActionsControllerProvider)
-        .stashApply(context, widget.repo, stash.index);
+        .stashApply(context, widget.repo, stash);
   }
 
   Future<void> _pop() async {
@@ -307,7 +336,7 @@ class _StashListDialogState extends ConsumerState<_StashListDialog> {
     if (stash == null) return;
     await ref
         .read(gitActionsControllerProvider)
-        .stashPop(context, widget.repo, stash.index);
+        .stashPop(context, widget.repo, stash);
     await _refreshStashes();
   }
 
@@ -318,15 +347,13 @@ class _StashListDialogState extends ConsumerState<_StashListDialog> {
       context,
       title: 'Drop stash?',
       body:
-          '"stash@{${stash.index}}" will be dropped. This cannot be '
-          'undone.',
+          '"stash@{${stash.index}}: ${stash.message}" will be dropped. '
+          '$restorePointNote',
       confirmLabel: 'Drop',
       dangerous: true,
     );
     if (!confirmed || !mounted) return;
-    await ref
-        .read(gitActionsControllerProvider)
-        .stashDrop(widget.repo, stash.index);
+    await ref.read(gitActionsControllerProvider).stashDrop(widget.repo, stash);
     await _refreshStashes();
   }
 
@@ -473,7 +500,7 @@ class _StashDiffPreview extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = AppPalette.of(context);
     final async = ref.watch(
-      _stashDiffProvider((repo: repo, index: stash.index)),
+      _stashDiffProvider((repo: repo, sha: stash.sha)),
     );
     return ColoredBox(
       color: palette.bg1,

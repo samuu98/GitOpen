@@ -490,16 +490,20 @@ final class SubmitReviewRequest extends Equatable {
 
 final class MergePullRequestRequest extends Equatable {
   const MergePullRequestRequest({
+    required this.sha,
     required this.method,
     this.commitTitle,
     this.commitMessage,
   });
 
+  /// Head commit the user reviewed; GitHub answers 409 when the head moved.
+  final String sha;
   final PullRequestMergeMethod method;
   final String? commitTitle;
   final String? commitMessage;
 
   Map<String, Object?> toJson() => {
+    'sha': sha,
     'merge_method': method.name,
     if (commitTitle != null && commitTitle!.isNotEmpty)
       'commit_title': commitTitle,
@@ -508,7 +512,7 @@ final class MergePullRequestRequest extends Equatable {
   };
 
   @override
-  List<Object?> get props => [method, commitTitle, commitMessage];
+  List<Object?> get props => [sha, method, commitTitle, commitMessage];
 }
 
 /// The lines of a pull request's diff a comment is about: one, or a range that

@@ -16,13 +16,15 @@ import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/sidebar/worktree_row.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
-class _Inspector implements BranchDeletionInspector {
+import '../../_helpers/restore_points.dart';
+
+class _Inspector with NoServers {
   _Inspector({this.dirty = true});
   final bool dirty;
 
   @override
   Future<BranchDeleteStatus> inspect(RepoLocation repo, String branch) async =>
-      const BranchDeleteStatus(exists: true, merged: true);
+      const BranchDeleteStatus(exists: true, sha: 'tip');
 
   @override
   Future<WorktreeDeleteStatus?> inspectWorktree(
@@ -60,7 +62,11 @@ void main() {
       ProviderScope(
         overrides: [
           branchDeletionFlowProvider.overrideWithValue(
-            BranchDeletionFlow(inspector: _Inspector(), write: _Write()),
+            BranchDeletionFlow(
+              inspector: _Inspector(),
+              write: _Write(),
+              restorePoints: FakeRestorePoints(),
+            ),
           ),
         ],
         child: MaterialApp(
@@ -118,7 +124,11 @@ void main() {
       ProviderScope(
         overrides: [
           branchDeletionFlowProvider.overrideWithValue(
-            BranchDeletionFlow(inspector: _Inspector(), write: _Write()),
+            BranchDeletionFlow(
+              inspector: _Inspector(),
+              write: _Write(),
+              restorePoints: FakeRestorePoints(),
+            ),
           ),
         ],
         child: MaterialApp(
@@ -161,6 +171,7 @@ void main() {
             BranchDeletionFlow(
               inspector: _Inspector(dirty: false),
               write: write,
+              restorePoints: FakeRestorePoints(),
             ),
           ),
         ],

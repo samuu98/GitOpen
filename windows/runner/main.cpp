@@ -21,10 +21,17 @@ constexpr const wchar_t kSingleInstanceMutexName[] =
 constexpr const wchar_t kRunnerWindowClass[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 constexpr const wchar_t kRunnerWindowTitle[] = L"gitopen";
 
+void ShowStartupError(const wchar_t* message) {
+  ::MessageBoxW(nullptr, message, L"GitOpen", MB_OK | MB_ICONERROR);
+}
+
+enum class SecondLaunch { kSurfacedFirst, kBecameFirst, kNoWindow };
+
 // Brings an already-running instance's window to the foreground. Retries briefly
 // to cover the race where the first instance holds the mutex but has not created
-// its window yet.
-void SurfaceExistingWindow() {
+// its window yet. Each pause waits on the mutex, so if the first instance was
+// closing, this process takes the ownership over and can start normally.
+SecondLaunch SurfaceExistingWindow(HANDLE mutex) {
   for (int attempt = 0; attempt < 10; ++attempt) {
     HWND existing = ::FindWindowW(kRunnerWindowClass, kRunnerWindowTitle);
     if (existing != nullptr) {
@@ -32,10 +39,14 @@ void SurfaceExistingWindow() {
         ::ShowWindow(existing, SW_RESTORE);
       }
       ::SetForegroundWindow(existing);
-      return;
+      return SecondLaunch::kSurfacedFirst;
     }
-    ::Sleep(100);
+    const DWORD wait = ::WaitForSingleObject(mutex, 100);
+    if (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED) {
+      return SecondLaunch::kBecameFirst;
+    }
   }
+  return SecondLaunch::kNoWindow;
 }
 
 }  // namespace
@@ -45,11 +56,26 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // If another instance is already running, surface its window and exit.
   HANDLE single_instance_mutex =
       ::CreateMutexW(nullptr, TRUE, kSingleInstanceMutexName);
-  if (single_instance_mutex != nullptr &&
-      ::GetLastError() == ERROR_ALREADY_EXISTS) {
-    SurfaceExistingWindow();
-    ::CloseHandle(single_instance_mutex);
-    return EXIT_SUCCESS;
+  const DWORD mutex_error = ::GetLastError();
+  if (single_instance_mutex == nullptr) {
+    // Without the mutex another instance may be writing the same state.
+    ShowStartupError(
+        L"GitOpen could not check whether it is already running. Close any "
+        L"other GitOpen window and try again.");
+    return EXIT_FAILURE;
+  }
+  if (mutex_error == ERROR_ALREADY_EXISTS) {
+    const SecondLaunch outcome = SurfaceExistingWindow(single_instance_mutex);
+    if (outcome != SecondLaunch::kBecameFirst) {
+      ::CloseHandle(single_instance_mutex);
+      if (outcome == SecondLaunch::kSurfacedFirst) {
+        return EXIT_SUCCESS;
+      }
+      ShowStartupError(
+          L"GitOpen is already running, but its window did not appear. Wait a "
+          L"moment and try again, or end GitOpen from Task Manager.");
+      return EXIT_FAILURE;
+    }
   }
 
   // Attach to console when present (e.g., 'flutter run') or create a

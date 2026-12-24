@@ -13,6 +13,7 @@ import 'package:gitopen/infrastructure/git/git_cli_read_operations.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:path/path.dart' as p;
+import '../../_helpers/git_sandbox.dart';
 import '../../_helpers/repo_fixture.dart';
 
 void main() {
@@ -31,7 +32,7 @@ void main() {
         workingDirectory: f.path,
       );
       expect(list.stdout.toString(), contains('my stash'));
-      final popped = await sut.stashPop(loc(f), 0);
+      final popped = await sut.stashPop(loc(f), await stashAt(f.path));
       expect(popped, isA<GitSuccess<void>>());
     } finally {
       await f.dispose();

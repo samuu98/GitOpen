@@ -9,6 +9,12 @@ void main() {
       expect(env['LANG'], 'C');
     });
 
+    test('lets neither git nor ssh ask on a terminal', () {
+      final env = buildGitEnvironment();
+      expect(env['GIT_TERMINAL_PROMPT'], '0');
+      expect(env['SSH_ASKPASS_REQUIRE'], 'force');
+    });
+
     test('merges extra env without dropping the locale', () {
       final env = buildGitEnvironment({'GIT_TERMINAL_PROMPT': '0'});
       expect(env['GIT_TERMINAL_PROMPT'], '0');

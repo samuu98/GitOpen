@@ -101,8 +101,9 @@ final class GitCliLogReader {
     } else {
       // Without explicit refs, include all commits reachable from any ref so
       // that commits only referenced by tags (not by a branch HEAD) still
-      // appear in the graph and their tag decorations show correctly.
-      args.add('--all');
+      // appear in the graph and their tag decorations show correctly. The refs
+      // that hold the restore points are the app's own.
+      args.addAll(['--exclude=refs/gitopen/*', '--all']);
     }
 
     // Stream the output instead of buffering the whole stdout via

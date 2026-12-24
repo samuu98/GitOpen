@@ -12,10 +12,7 @@ class FakeProcessRunner implements ProcessRunner {
   });
   final Map<String, ProcessProbeResult> probes;
   final List<(String exe, List<String> args)> calls = [];
-  /// Spawn fails when the executable matches OR when any token in `executable`
-  /// + `args` matches. The arg-level check lets tests express "the Windows
-  /// terminal chain wraps wt.exe in `cmd /c start ... wt.exe ...`, so fail
-  /// the launch when wt.exe appears in args."
+  final List<({String? workingDirectory, bool console})> options = [];
   final Set<String> failingExecutables;
 
   @override
@@ -23,13 +20,15 @@ class FakeProcessRunner implements ProcessRunner {
       probes[command] ?? const ProcessProbeResult(false, null);
 
   @override
-  Future<bool> startDetached(String executable, List<String> args) async {
+  Future<bool> startDetached(
+    String executable,
+    List<String> args, {
+    String? workingDirectory,
+    bool console = false,
+  }) async {
     calls.add((executable, args));
-    if (failingExecutables.contains(executable)) return false;
-    for (final a in args) {
-      if (failingExecutables.contains(a)) return false;
-    }
-    return true;
+    options.add((workingDirectory: workingDirectory, console: console));
+    return !failingExecutables.contains(executable);
   }
 }
 
@@ -42,8 +41,12 @@ class CountingRunner implements ProcessRunner {
   }
 
   @override
-  Future<bool> startDetached(String executable, List<String> args) async =>
-      true;
+  Future<bool> startDetached(
+    String executable,
+    List<String> args, {
+    String? workingDirectory,
+    bool console = false,
+  }) async => true;
 }
 
 RepoLocation _repo(String path) =>
@@ -75,7 +78,10 @@ void main() {
           SystemRepoLauncher(runner: fake, platformOverride: 'windows');
       await launcher.revealInFiles(_repo(r'C:\repo'));
       expect(fake.calls.single.$1, 'explorer.exe');
-      expect(fake.calls.single.$2, [r'C:\repo']);
+      // The folder is the working directory: explorer splits an argument on
+      // commas, and opens Documents when the folder is gone.
+      expect(fake.calls.single.$2, ['.']);
+      expect(fake.options.single.workingDirectory, r'C:\repo');
     });
 
     test('throws LauncherException when spawn fails', () async {
@@ -106,20 +112,20 @@ void main() {
   });
 
   group('SystemRepoLauncher.openInTerminal', () {
-    // The Windows launcher wraps every candidate in `cmd /c start "" /D <path>
-    // <exe> <args>` so console apps get a real console window. Tests check
-    // both that the probe gate is honoured and that the wrapped command
-    // carries the right inner executable.
+    // The folder never appears among the arguments: wt splits them on `;`.
     test('windows prefers wt.exe', () async {
       final fake = FakeProcessRunner(probes: {
-        'wt.exe': const ProcessProbeResult(true, null),
+        'wt.exe': const ProcessProbeResult(true, r'C:\apps\wt.exe'),
       });
       final launcher =
           SystemRepoLauncher(runner: fake, platformOverride: 'windows');
       await launcher.openInTerminal(_repo(r'C:\repo'));
-      expect(fake.calls.single.$1, 'cmd.exe');
-      expect(fake.calls.single.$2,
-          ['/c', 'start', '', '/D', r'C:\repo', 'wt.exe', '-d', r'C:\repo']);
+      expect(fake.calls.single.$1, r'C:\apps\wt.exe');
+      expect(fake.calls.single.$2, ['-d', '.']);
+      expect(
+        fake.options.single,
+        (workingDirectory: r'C:\repo', console: false),
+      );
     });
 
     test('windows falls back to powershell when wt.exe fails', () async {
@@ -134,7 +140,8 @@ void main() {
           SystemRepoLauncher(runner: fake, platformOverride: 'windows');
       await launcher.openInTerminal(_repo(r'C:\repo'));
       expect(fake.calls.length, 2);
-      expect(fake.calls.last.$2, contains('powershell.exe'));
+      expect(fake.calls.last.$1, 'powershell.exe');
+      expect(fake.options.last, (workingDirectory: r'C:\repo', console: true));
     });
 
     test('windows falls back to cmd when wt and powershell fail', () async {
@@ -149,8 +156,8 @@ void main() {
       final launcher =
           SystemRepoLauncher(runner: fake, platformOverride: 'windows');
       await launcher.openInTerminal(_repo(r'C:\repo'));
-      // The final, successful attempt wraps cmd.exe via the cmd shim too.
-      expect(fake.calls.last.$2, contains('cmd.exe'));
+      expect(fake.calls.last.$1, 'cmd.exe');
+      expect(fake.options.last, (workingDirectory: r'C:\repo', console: true));
     });
 
     test('throws when all fallbacks fail', () async {
@@ -191,6 +198,18 @@ void main() {
           SystemRepoLauncher(runner: fake, platformOverride: 'linux');
       await launcher.openInTerminal(_repo('/repo'));
       expect(fake.calls.single.$1, 'gnome-terminal');
+    });
+
+    test('linux xterm gets the folder without a shell line', () async {
+      final fake = FakeProcessRunner(
+        failingExecutables: {'gnome-terminal', 'konsole'},
+      );
+      final launcher =
+          SystemRepoLauncher(runner: fake, platformOverride: 'linux');
+      await launcher.openInTerminal(_repo(r'/tmp/$(calc)'));
+      expect(fake.calls.last.$1, 'xterm');
+      expect(fake.calls.last.$2, isEmpty);
+      expect(fake.options.last.workingDirectory, r'/tmp/$(calc)');
     });
   });
 
