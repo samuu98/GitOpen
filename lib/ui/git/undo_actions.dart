@@ -6,12 +6,12 @@ import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/working_copy/commit_draft.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
-import 'package:gitopen/ui/shell/returned_message.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:intl/intl.dart';
@@ -100,10 +100,7 @@ class UndoActions {
     }
     _ref.read(operationsProvider.notifier).markUndone(op.id);
     if (plan.message case final message?) {
-      _ref.read(returnedMessageProvider(repo.id).notifier).state = (
-        text: message,
-        back: !op.isUndo,
-      );
+      await _returnMessage(repo, message, back: !op.isUndo);
     }
     if (!putBack) return;
     for (final MapEntry(key: branch, value: sha)
@@ -113,6 +110,36 @@ class UndoActions {
           .read(gitActionsControllerProvider)
           .restoreRemoteBranch(context, repo, branch, sha);
     }
+  }
+
+  /// Puts the [message] of an undone commit in the draft of the next one,
+  /// before what was typed there since; with [back] false takes it out again.
+  Future<void> _returnMessage(
+    RepoLocation repo,
+    String message, {
+    required bool back,
+  }) async {
+    final template = await _ref
+        .read(gitCommitTemplateReaderProvider)
+        .read(repo);
+    _ref.read(commitDraftsProvider.notifier).change(repo.id, (draft) {
+      final typed = draft.message?.trim() ?? '';
+      if (!back) {
+        return typed != message
+            ? draft
+            : CommitDraft(
+                amend: draft.amend,
+                signOff: draft.signOff,
+                sign: draft.sign,
+              );
+      }
+      if (typed.startsWith(message)) return draft;
+      return draft.copyWith(
+        message: typed.isEmpty || typed == template?.trim()
+            ? message
+            : '$message\n\n${draft.message}',
+      );
+    });
   }
 
   /// The next step for an action a server already has: a commit that takes it

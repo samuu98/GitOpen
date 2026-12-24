@@ -38,11 +38,13 @@ final class GitCliFileReader {
   Future<DiffResult> getDiff(
     RepoLocation repo,
     DiffSpec spec, {
-    String? path,
+    List<String> paths = const [],
     bool ignoreWhitespace = false,
     Future<void>? cancel,
   }) async {
     const config = [
+      // Without it a diff may write the index, in the way of who stages.
+      '--no-optional-locks',
       '--literal-pathspecs',
       ...gitDiffConfig,
       '-c',
@@ -89,7 +91,7 @@ final class GitCliFileReader {
     final stdout = await _runner.run(repo.path, [
       ...args,
       if (ignoreWhitespace) '-w',
-      if (path != null) ...['--', path],
+      if (paths.isNotEmpty) ...['--', ...paths],
     ], cancel: cancel);
     return DiffParser(stdout).parse();
   }
@@ -114,6 +116,29 @@ final class GitCliFileReader {
     return parseChangedFiles(stdout);
   }
 
+  /// The changes of [paths] in the index, or on disk since then.
+  /// Git is stopped when [cancel] completes, and the read then fails.
+  Future<List<FileDiff>> getFileDiffs(
+    RepoLocation repo, {
+    required bool staged,
+    required List<String> paths,
+    Future<void>? cancel,
+  }) async {
+    try {
+      final result = await getDiff(
+        repo,
+        staged
+            ? const DiffSpecIndexVsHead()
+            : const DiffSpecWorkingTreeVsIndex(),
+        paths: paths,
+        cancel: cancel,
+      );
+      return result.files;
+    } on GitProcessException catch (error) {
+      throw GitReadException(GitErrorKind.other, error.stderr);
+    }
+  }
+
   Future<FileDiff?> getPatchDiff(
     RepoLocation repo,
     String path, {
@@ -121,6 +146,7 @@ final class GitCliFileReader {
   }) async {
     try {
       final stdout = await _runner.runBytes(repo.path, [
+        '--no-optional-locks',
         '--literal-pathspecs',
         ...gitDiffConfig,
         'diff',
@@ -141,6 +167,47 @@ final class GitCliFileReader {
     } on FormatException {
       return null;
     }
+  }
+
+  /// How many lines changed in each file, in the index or on disk since then.
+  /// Git is stopped when [cancel] completes, and the read then fails.
+  Future<Map<String, int>> countChanges(
+    RepoLocation repo, {
+    required bool staged,
+    Future<void>? cancel,
+  }) async {
+    final stdout = await _runner.run(repo.path, [
+      '--no-optional-locks',
+      ...gitDiffConfig,
+      'diff',
+      if (staged) '--cached',
+      '--raw',
+      '--numstat',
+      '-z',
+      ...gitDiffOptions,
+    ], cancel: cancel);
+    return {
+      for (final file in parseChangedFiles(stdout))
+        file.path: file.linesAdded + file.linesDeleted,
+    };
+  }
+
+  /// The files in the untracked [folders], which `git status` names as one. A
+  /// repository in them stays one path, with a slash at the end.
+  Future<List<String>> untrackedFiles(
+    RepoLocation repo,
+    List<String> folders,
+  ) async {
+    final stdout = await _runner.run(repo.path, [
+      '--literal-pathspecs',
+      'ls-files',
+      '--others',
+      '--exclude-standard',
+      '-z',
+      '--',
+      ...folders,
+    ]);
+    return stdout.split('\u0000').where((path) => path.isNotEmpty).toList();
   }
 
   Future<DiffResult> getStashDiff(RepoLocation repo, CommitSha stash) async {

@@ -15,7 +15,6 @@ import 'package:gitopen/ui/lfs/lfs_panel.dart';
 import 'package:gitopen/ui/operations/activity_panel.dart';
 import 'package:gitopen/ui/recover/recover_view.dart';
 import 'package:gitopen/ui/repositories/repositories_page.dart';
-import 'package:gitopen/ui/shell/returned_message.dart';
 import 'package:gitopen/ui/working_copy/working_copy_panel.dart';
 
 /// The main repo content area shown once a workspace is active and the
@@ -75,10 +74,7 @@ class _RepoBodyState extends ConsumerState<RepoBody> {
                       ConflictResolutionPanel(
                         repo: repo,
                       ),
-                    MainView.changes => ReturnedMessageScope(
-                      repo: repo,
-                      child: WorkingCopyPanel(repo: repo),
-                    ),
+                    MainView.changes => WorkingCopyPanel(repo: repo),
                     MainView.github => GitHubPanel(repo: repo),
                     MainView.lfs => LfsPanel(repo: repo),
                     MainView.activity => const ActivityPanel(),

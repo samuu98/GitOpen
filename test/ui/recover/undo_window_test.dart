@@ -13,7 +13,7 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/recover/recover_view.dart';
-import 'package:gitopen/ui/working_copy/commit_compose.dart';
+import 'package:gitopen/ui/working_copy/commit_box.dart';
 import 'package:path/path.dart' as p;
 
 import '../../_helpers/app_window.dart';
@@ -81,7 +81,7 @@ void main() {
   }
 
   final box = find.descendant(
-    of: find.byType(CommitCompose),
+    of: find.byType(CommitBox),
     matching: find.byType(EditableText),
   );
   String typed(WidgetTester tester) =>

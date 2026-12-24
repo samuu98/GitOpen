@@ -102,31 +102,36 @@ class DiffLineRow extends StatelessWidget {
               ],
             ),
           ),
-          _CodeText(spans: _contentSpans(palette)),
+          DiffCode(spans: diffPieceSpans(piece, language, palette)),
         ],
       ),
     );
   }
+}
 
-  List<InlineSpan> _contentSpans(AppPalette palette) {
-    final text = piece.text;
-    final range = piece.changed;
-    final start = ((range?.$1 ?? 0) - piece.start).clamp(0, text.length);
-    final end = ((range?.$2 ?? 0) - piece.start).clamp(0, text.length);
-    if (start >= end) return _codeSpans(piece, language, palette);
-    final tint = piece.line.kind == DiffLineKind.addition
-        ? palette.accentCurrent.withValues(alpha: 0.35)
-        : palette.accentErr.withValues(alpha: 0.35);
-    final base = TextStyle(color: palette.fg0);
-    return [
-      TextSpan(text: text.substring(0, start), style: base),
-      TextSpan(
-        text: text.substring(start, end),
-        style: base.copyWith(backgroundColor: tint),
-      ),
-      TextSpan(text: text.substring(end), style: base),
-    ];
-  }
+/// The text of [piece], with its changed range marked.
+List<InlineSpan> diffPieceSpans(
+  DiffPiece piece,
+  String? language,
+  AppPalette palette,
+) {
+  final text = piece.text;
+  final range = piece.changed;
+  final start = ((range?.$1 ?? 0) - piece.start).clamp(0, text.length);
+  final end = ((range?.$2 ?? 0) - piece.start).clamp(0, text.length);
+  if (start >= end) return _codeSpans(piece, language, palette);
+  final tint = piece.line.kind == DiffLineKind.addition
+      ? palette.accentCurrent.withValues(alpha: 0.35)
+      : palette.accentErr.withValues(alpha: 0.35);
+  final base = TextStyle(color: palette.fg0);
+  return [
+    TextSpan(text: text.substring(0, start), style: base),
+    TextSpan(
+      text: text.substring(start, end),
+      style: base.copyWith(backgroundColor: tint),
+    ),
+    TextSpan(text: text.substring(end), style: base),
+  ];
 }
 
 List<TextSpan> _codeSpans(
@@ -141,8 +146,8 @@ List<TextSpan> _codeSpans(
 );
 
 /// The code of a row, always one line high.
-class _CodeText extends StatelessWidget {
-  const _CodeText({required this.spans});
+class DiffCode extends StatelessWidget {
+  const DiffCode({required this.spans, super.key});
   final List<InlineSpan> spans;
 
   @override
@@ -363,7 +368,7 @@ class _HunkLinesState extends ConsumerState<HunkLines> {
 
   Widget _row(BuildContext context, DiffRow row, DiffMetrics metrics) {
     if (row.clipped.isNotEmpty) {
-      return _ClippedNote(
+      return ClippedNote(
         lines: row.clipped,
         height: metrics.lineHeight,
         onTap: () => _showInFull(row.clipped),
@@ -437,11 +442,12 @@ Iterable<(DiffRowsKey, List<DiffPiece>)> diffRowGroups(
 }
 
 /// Under a long line that is cut: how much is missing, and the way to see it.
-class _ClippedNote extends StatelessWidget {
-  const _ClippedNote({
+class ClippedNote extends StatelessWidget {
+  const ClippedNote({
     required this.lines,
     required this.height,
     required this.onTap,
+    super.key,
   });
   final List<DiffLine> lines;
   final double height;
@@ -525,7 +531,7 @@ class _SplitCell extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          _CodeText(spans: _codeSpans(piece, language, palette)),
+          DiffCode(spans: _codeSpans(piece, language, palette)),
         ],
       ),
     );

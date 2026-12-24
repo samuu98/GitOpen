@@ -1,0 +1,305 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
+import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/domain/commits/commit_info.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/common/app_context_menu.dart';
+import 'package:gitopen/ui/common/app_interactive_surface.dart';
+import 'package:gitopen/ui/common/relative_time.dart';
+import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
+import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/ui/working_copy/level_stop.dart';
+
+/// The commits of the current branch that are not on its remote, the newest
+/// first, as far as they are read; the count has them all. The words say why
+/// there are none, or what is special about them.
+typedef Unpushed = ({List<CommitInfo> commits, int count, String? words});
+
+final unpushedProvider = FutureProvider.autoDispose
+    .family<Unpushed, RepoLocation>((ref, repo) async {
+      const read = 30;
+      final git = ref.watch(gitReadOperationsProvider);
+      final status = await ref.watch(repoStatusProvider(repo).future);
+      Unpushed none(String words) =>
+          (commits: const [], count: 0, words: words);
+      if (status.headSha == null) return none('This will be the first commit');
+      if (status.isDetached) {
+        return none('No branch is checked out: a commit here is on none');
+      }
+      final hasUpstream = status.upstream != null && !status.isUpstreamGone;
+      if (hasUpstream) {
+        if (status.ahead == 0) return none('Everything is pushed');
+        final commits = await git
+            .getCommits(
+              repo,
+              const CommitQuery(refSpec: '@{upstream}..HEAD', take: read),
+            )
+            .toList();
+        return (commits: commits, count: status.ahead, words: null);
+      }
+      // A branch that was never pushed has what its remote's main one has not.
+      final remote = await ref.watch(remoteBranchesProvider(repo).future);
+      if (remote.isEmpty) return none('No remote to push to yet');
+      final main = remote
+          .where((b) => b.name.endsWith('/main') || b.name.endsWith('/master'))
+          .firstOrNull;
+      const words = 'This branch was never pushed';
+      final from = main?.tipSha;
+      if (from == null) return none(words);
+      final commits = await git
+          .getCommits(
+            repo,
+            CommitQuery(refSpec: '${from.value}..HEAD', take: read),
+          )
+          .toList();
+      final count = commits.length < read
+          ? commits.length
+          : (await git.countDivergence(repo, from, status.headSha!)).right;
+      return (commits: commits, count: count, words: words);
+    });
+
+/// What waits under the next commit: the last commits not pushed yet.
+class CommitChain extends ConsumerStatefulWidget {
+  const CommitChain({required this.repo, required this.level, super.key});
+  final RepoLocation repo;
+
+  /// The share of the changed lines taken, from 0 to 1.
+  final double level;
+
+  @override
+  ConsumerState<CommitChain> createState() => _CommitChainState();
+}
+
+class _CommitChainState extends ConsumerState<CommitChain>
+    with SingleTickerProviderStateMixin {
+  /// Stops on show besides the next commit, and the room one takes.
+  static const _stops = 2;
+  static const _stopWidth = 125.0;
+
+  /// The newest stop coming in after a commit.
+  late final AnimationController _enter;
+
+  @override
+  void initState() {
+    super.initState();
+    _enter = AnimationController(vsync: this, value: 1);
+  }
+
+  @override
+  void dispose() {
+    _enter.dispose();
+    super.dispose();
+  }
+
+  void _onChange(AsyncValue<Unpushed>? before, AsyncValue<Unpushed> now) {
+    final was = before?.value;
+    final first = now.value?.commits.firstOrNull;
+    if (was == null || first == null) return;
+    // Pushed, reset or switched: only a commit on top of the last one enters.
+    if (first.sha == was.commits.firstOrNull?.sha ||
+        now.value!.count != was.count + 1) {
+      return;
+    }
+    final motion = AppMotion.of(context);
+    _enter.duration = motion.rearrange;
+    if (motion.rearrange == Duration.zero) return;
+    _enter.forward(from: 0).ignore();
+  }
+
+  void _open(CommitInfo commit) {
+    ref.read(openedCommitProvider(widget.repo.id).notifier).state = commit.sha;
+    revealCommit(ref, commit.sha);
+  }
+
+  Future<void> _showMore(
+    BuildContext anchor,
+    List<CommitInfo> commits,
+  ) async {
+    final chosen = await AppContextMenu.showFor<CommitInfo>(
+      anchor,
+      entries: [
+        for (final commit in commits)
+          AppMenuItem(
+            value: commit,
+            label: '${commit.sha.short()}  ${commit.summary}',
+          ),
+      ],
+    );
+    if (chosen != null && mounted) _open(chosen);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen(unpushedProvider(widget.repo), _onChange);
+    return LayoutBuilder(
+      builder: (context, constraints) => _strip(context, constraints.maxWidth),
+    );
+  }
+
+  Widget _strip(BuildContext context, double width) {
+    final unpushed = ref.watch(unpushedProvider(widget.repo));
+    final palette = AppPalette.of(context);
+    final style = AppTypography.of(context).body.copyWith(color: palette.fg2);
+    final chain = unpushed.value;
+    final room = width / MediaQuery.textScalerOf(context).scale(_stopWidth);
+    final stops = room < _stops + .5 ? 1 : _stops;
+    final shown = chain?.commits.take(stops).toList() ?? const <CommitInfo>[];
+    final more = chain == null ? 0 : chain.count - shown.length;
+    final words = unpushed.hasError
+        ? 'The commits to push could not be read'
+        : chain?.words;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 70),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                LevelStop(level: widget.level),
+                for (final (i, commit) in shown.indexed)
+                  Flexible(
+                    child: i == 0
+                        ? _Entering(
+                            animation: _enter,
+                            child: ChainStop(
+                              commit: commit,
+                              onOpen: () => _open(commit),
+                            ),
+                          )
+                        : ChainStop(
+                            commit: commit,
+                            onOpen: () => _open(commit),
+                          ),
+                  ),
+                if (shown.isEmpty && words != null) ...[
+                  const SizedBox(width: 12),
+                  Expanded(child: Text(words, style: style)),
+                ],
+                if (more > 0)
+                  Builder(
+                    builder: (anchor) => AppInteractiveSurface(
+                      onTap: () => unawaited(
+                        _showMore(anchor, chain!.commits.skip(stops).toList()),
+                      ),
+                      semanticLabel: '$more more commits to push',
+                      alignment: null,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 4,
+                      ),
+                      child: (context, visual) => Text(
+                        '+$more more',
+                        style: style,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            if (shown.isNotEmpty && words != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  words,
+                  style: AppTypography.of(
+                    context,
+                  ).meta.copyWith(color: palette.fg2),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Makes room for a stop from the side of the next commit.
+class _Entering extends StatelessWidget {
+  const _Entering({required this.animation, required this.child});
+  final Animation<double> animation;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => FadeTransition(
+    opacity: animation,
+    child: SizeTransition(
+      axis: Axis.horizontal,
+      alignment: Alignment.centerRight,
+      sizeFactor: CurvedAnimation(
+        parent: animation,
+        curve: AppMotion.of(context).rearrangeCurve,
+      ),
+      child: child,
+    ),
+  );
+}
+
+class _Dash extends StatelessWidget {
+  const _Dash();
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 4),
+    child: SizedBox(
+      width: 10,
+      height: 2,
+      child: ColoredBox(color: AppPalette.of(context).fg3),
+    ),
+  );
+}
+
+/// One commit waiting to be pushed. A click opens it in History.
+class ChainStop extends StatelessWidget {
+  const ChainStop({required this.commit, required this.onOpen, super.key});
+  final CommitInfo commit;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final typography = AppTypography.of(context);
+    final when = relativeTime(commit.committer.when, DateTime.now());
+    final summary = commit.summary.isEmpty ? 'No message' : commit.summary;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const _Dash(),
+        Flexible(
+          child: AppInteractiveSurface(
+            onTap: onOpen,
+            semanticLabel: '$summary, ${commit.sha.short()}, $when',
+            tooltip: '$summary\n${commit.sha.short()}, $when',
+            alignment: null,
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+            child: (context, visual) => Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  summary,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: typography.bodyStrong.copyWith(color: palette.fg0),
+                ),
+                Text(
+                  commit.sha.short(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: typography.body.copyWith(color: palette.fg2),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}

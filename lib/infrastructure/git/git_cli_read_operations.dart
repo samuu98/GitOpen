@@ -269,7 +269,7 @@ final class GitCliReadOperations implements GitReadOperations {
     () => _files.getDiff(
       repo,
       spec,
-      path: path,
+      paths: [path],
       ignoreWhitespace: ignoreWhitespace,
     ),
   );

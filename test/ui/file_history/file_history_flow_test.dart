@@ -11,7 +11,7 @@ import 'package:gitopen/ui/bottom_panel/opened_commit.dart';
 import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/file_history/file_history_view.dart';
 import 'package:gitopen/ui/file_history/version_ruler.dart';
-import 'package:gitopen/ui/working_copy/file_row.dart';
+import 'package:gitopen/ui/working_copy/sheet_file.dart';
 
 import '../../_helpers/app_window.dart';
 import '../../_helpers/git_sandbox.dart';
@@ -105,8 +105,7 @@ void main() {
     write(repo.path, 'src/notes.txt', 'top\nmine\n');
     await refresh(app);
     await app.press(LogicalKeyboardKey.digit2, control: true);
-    await app.tap(within(FileRow, 'notes.txt'));
-    await app.rightClick(within(FileRow, 'notes.txt'));
+    await app.rightClick(within(SheetFileHeader, 'notes.txt'));
     await app.tap(find.text('File history'));
     await expectVersion(3);
     await app.press(LogicalKeyboardKey.escape);
@@ -125,7 +124,7 @@ void main() {
     write(repo.path, 'src/notes.txt', 'top\nmine\n');
     await refresh(app);
     await app.press(LogicalKeyboardKey.digit2, control: true);
-    await app.rightClick(within(FileRow, 'notes.txt'));
+    await app.rightClick(within(SheetFileHeader, 'notes.txt'));
     await app.tap(find.text('File history'));
     await app.waitFor(find.text('Version 3 of 3'));
     await app.press(LogicalKeyboardKey.home);
