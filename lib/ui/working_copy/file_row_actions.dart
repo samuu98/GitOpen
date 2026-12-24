@@ -9,6 +9,7 @@ import 'package:gitopen/domain/diff/diff_line.dart';
 import 'package:gitopen/domain/diff/file_diff.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
+import 'package:gitopen/ui/conflicts/conflict_questions.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
@@ -40,10 +41,23 @@ final class FileRowActions {
   final WidgetRef _ref;
 
   Future<void> toggleStage(
+    BuildContext context,
     RepoLocation repo,
     WorkingFileEntry entry, {
     required bool isStaged,
-  }) {
+  }) async {
+    final git = _ref.read(gitReadOperationsProvider);
+    if (!isStaged &&
+        !await confirmMarkersLeft(
+          context,
+          git,
+          repo,
+          [entry],
+          confirmLabel: 'Stage anyway',
+        )) {
+      return;
+    }
+    if (!context.mounted) return;
     final write = _ref.read(gitWriteOperationsProvider);
     return _runWrite(
       repo,

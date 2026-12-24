@@ -1,6 +1,9 @@
+import 'dart:typed_data';
+
 import 'package:gitopen/application/git/bisect_state.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
+import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/domain/blame/blame_line.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -225,10 +228,35 @@ abstract interface class GitReadOperations {
     int maxBytes = kFilePreviewMaxBytes,
   });
 
-  /// Reads the raw working-tree contents of [relativePath] (relative to
-  /// `repo.path`).  Unlike [getFileTree]/[getDiff] this returns the bytes
-  /// currently on disk — for a conflicted file that is the text WITH git's
-  /// conflict markers, which the in-app merge editor parses.  Decoded as UTF-8
-  /// with malformed bytes replaced so a binary/odd-encoding file never throws.
-  Future<String> readWorkingFile(RepoLocation repo, String relativePath);
+  /// The bytes on disk at [relativePath] (relative to `repo.path`), conflict
+  /// markers included, or null when there is no regular file there.
+  Future<Uint8List?> readWorkingFile(RepoLocation repo, String relativePath);
+
+  /// Details of [op], which is in progress.
+  Future<StoppedOperation> getStoppedOperation(
+    RepoLocation repo,
+    InProgressOp op,
+  );
+
+  /// What our or their side has at the conflicted [path], as committed, or
+  /// null when it cannot be read.
+  Future<Uint8List?> readConflictSide(
+    RepoLocation repo,
+    String path, {
+    required bool ours,
+  });
+
+  /// Characters git puts in the conflict markers of [path].
+  Future<int> conflictMarkerSize(RepoLocation repo, String path);
+
+  /// How many lines of each of the conflicted [paths] are conflict markers;
+  /// null for a path that is not on disk.
+  Future<Map<String, int?>> conflictMarkersLeft(
+    RepoLocation repo,
+    List<String> paths,
+  );
+
+  /// Whether the file at the conflicted [path] holds something git did not
+  /// write there. True as well when that cannot be told.
+  Future<bool> isConflictEdited(RepoLocation repo, String path);
 }

@@ -475,12 +475,10 @@ void main() {
         ),
         isNull,
       );
-      await expectLater(
-        read.readWorkingFile(repo, 'file_0.txt'),
-        throwsA(isA<GitReadException>()),
+      expect(
+        await read.readWorkingFile(repo, 'file_0.txt'),
+        latin1.encode('naïve\n'),
       );
-      await file.writeAsString('\uFEFFvalid\n');
-      expect(await read.readWorkingFile(repo, 'file_0.txt'), '\uFEFFvalid\n');
     },
   );
 

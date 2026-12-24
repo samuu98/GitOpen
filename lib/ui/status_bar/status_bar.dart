@@ -5,11 +5,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/commit_search_provider.dart';
 import 'package:gitopen/application/git/repo_overview_reader.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
+import 'package:gitopen/application/git/stopped_operation.dart'
+    show StoppedOperation;
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
+import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/common/relative_time.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -107,6 +110,10 @@ class _StatusBarState extends ConsumerState<StatusBar> {
       ref.watch(repoStateProvider(repo)).value,
       ref.watch(_operationStepProvider(repo)).value,
     );
+    final stopped = operation == null
+        ? null
+        : ref.watch(stoppedOperationProvider(repo)).value;
+    final merged = stopped?.op == InProgressOp.merge ? stopped?.name : null;
     final lastFetch = ref.watch(lastFetchProvider(repo)).value;
     final changed = status.entries.length;
     final line = _line[repo.id];
@@ -118,20 +125,27 @@ class _StatusBarState extends ConsumerState<StatusBar> {
             spacing: 18,
             children: [
               if (operation != null)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: palette.warnBg,
-                    borderRadius: AppRadii.of(context).signRadius,
-                  ),
-                  child: Text(
-                    operation,
-                    style: words.copyWith(
-                      color: palette.accentWarn,
-                      fontWeight: FontWeight.w600,
+                Flexible(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: palette.warnBg,
+                      borderRadius: AppRadii.of(context).signRadius,
+                    ),
+                    child: Text(
+                      [
+                        [operation, ?merged].join(' '),
+                        ?_solvedInWords(status, stopped),
+                      ].join(', '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: words.copyWith(
+                        color: palette.accentWarn,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ),
@@ -213,6 +227,16 @@ String? operationInWords(InProgressOp? operation, OperationStep? step) {
   return name == null || step == null
       ? name
       : '$name, step ${step.current} of ${step.total}';
+}
+
+/// "1 of 2 files solved", while one is still in conflict.
+String? _solvedInWords(RepoStatus status, StoppedOperation? stopped) {
+  final left = status.entries
+      .where((entry) => entry.workingTreeState == WorkingFileState.conflicted)
+      .length;
+  if (stopped == null || left == 0) return null;
+  final solved = stopped.resolved.length;
+  return '$solved of ${solved + left} files solved';
 }
 
 /// [line], moved towards the ink of the text until it reads on the foot: the
