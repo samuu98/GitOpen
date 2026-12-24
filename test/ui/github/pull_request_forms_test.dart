@@ -3,7 +3,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/github/pull_request_forms.dart';
-import 'package:gitopen/ui/github/pull_request_review_drawer.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 void main() {
@@ -30,15 +29,6 @@ void main() {
                   ),
                   child: const Text('Merge PR'),
                 ),
-                TextButton(
-                  onPressed: () => showLineCommentDialog(
-                    context,
-                    path: 'lib/main.dart',
-                    line: 5,
-                    side: 'RIGHT',
-                  ),
-                  child: const Text('Comment'),
-                ),
               ],
             ),
           ),
@@ -53,10 +43,6 @@ void main() {
       Navigator.of(tester.element(find.byType(AppDialog))).pop();
       await tester.pumpAndSettle();
     }
-    await tester.tap(find.text('Comment'));
-    await tester.pumpAndSettle();
-    expect(find.byType(AppDialog), findsOneWidget);
-    expect(find.text('Comment on line 5'), findsOneWidget);
   });
 }
 

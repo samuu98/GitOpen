@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/git_lfs/git_lfs_models.dart';
+import 'package:gitopen/application/github/github_api.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
@@ -31,7 +32,8 @@ const _repo = RepoLocation(RepoId('repo'), 'unused', 'repo');
 const _slug = (owner: 'meridian', repo: 'station');
 
 /// Hosts the rail with what it reads stubbed, so it stays off the `git` CLI.
-/// [onPulls] tells when the list of pull requests is asked for.
+/// [onPulls] tells when the list of pull requests is asked for, and [api]
+/// counts the open ones.
 Future<ProviderContainer> _pump(
   WidgetTester tester, {
   RepoLocation? repo = _repo,
@@ -40,6 +42,8 @@ Future<ProviderContainer> _pump(
   bool github = false,
   bool lfs = false,
   VoidCallback? onPulls,
+  GitHubApi? api,
+  Future<DateTime?> Function()? lastFetch,
 }) async {
   final container = ProviderContainer(
     overrides: [
@@ -93,6 +97,10 @@ Future<ProviderContainer> _pump(
           spec: AuthHttpsPat(username: 'ada', token: 'secret'),
         ),
       ),
+      gitHubApiProvider.overrideWithValue(api ?? _Counter(() => 0)),
+      lastFetchProvider(
+        _repo,
+      ).overrideWith((_) => lastFetch?.call() ?? Future.value()),
       githubPullRequestsProvider.overrideWith((_, _) async {
         onPulls?.call();
         return [
@@ -136,6 +144,27 @@ Future<ProviderContainer> _pump(
   );
   await tester.pumpAndSettle();
   return container;
+}
+
+/// Counts the open pull requests, and answers nothing else.
+class _Counter implements GitHubApi {
+  _Counter(this.count);
+
+  final int Function() count;
+  int asked = 0;
+
+  @override
+  Future<int> countOpenPullRequests(
+    RepoSlug slug, {
+    required String token,
+  }) async {
+    asked++;
+    return count();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw StateError('${invocation.memberName} is not faked');
 }
 
 List<String> _labels(WidgetTester tester) => [
@@ -194,25 +223,60 @@ void main() {
     expect(find.bySemanticsLabel('Changes'), findsOneWidget);
   });
 
-  testWidgets('counts pull requests only once their list was asked for', (
-    tester,
-  ) async {
+  testWidgets('counts pull requests before their list opens, and after a '
+      'fetch', (tester) async {
     var asked = 0;
-    final container = await _pump(tester, github: true, onPulls: () => asked++);
-    expect(asked, 0);
-    expect(find.bySemanticsLabel('Pull requests'), findsOneWidget);
+    var open = 3;
+    var fetched = DateTime.utc(2026);
+    final api = _Counter(() => open);
+    final container = await _pump(
+      tester,
+      github: true,
+      onPulls: () => asked++,
+      api: api,
+      lastFetch: () async => fetched,
+    );
+    expect(find.bySemanticsLabel('Pull requests, 3 open'), findsOneWidget);
+    expect((api.asked, asked), (1, 0));
 
+    // The list knows better than an earlier count, also once it is gone.
     final list = container.listen(
       githubPullRequestsProvider((slug: _slug, token: 'secret')),
       (_, _) {},
     );
     await tester.pumpAndSettle();
     expect(find.bySemanticsLabel('Pull requests, 2 open'), findsOneWidget);
-    // The count stays when the list goes, and does not ask for it again.
     list.close();
     await tester.pumpAndSettle();
     expect(find.bySemanticsLabel('Pull requests, 2 open'), findsOneWidget);
-    expect(asked, 1);
+    expect((api.asked, asked), (1, 1));
+
+    // Reading the date again is no fetch; a later date is.
+    container.invalidate(lastFetchProvider(_repo));
+    await tester.pumpAndSettle();
+    expect(api.asked, 1);
+    open = 5;
+    fetched = DateTime.utc(2027);
+    container.invalidate(lastFetchProvider(_repo));
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Pull requests, 5 open'), findsOneWidget);
+    expect(api.asked, 2);
+  });
+
+  testWidgets('a count that fails leaves no number', (tester) async {
+    final failing = _Counter(
+      () => throw const GitHubApiException(GitHubApiErrorKind.network, 'Down'),
+    );
+    await _pump(tester, github: true, api: failing);
+    await tester.pump(const Duration(minutes: 1));
+    expect(find.bySemanticsLabel('Pull requests'), findsOneWidget);
+    expect(failing.asked, 1);
+  });
+
+  testWidgets('elsewhere than on GitHub nothing is counted', (tester) async {
+    final other = _Counter(() => 4);
+    await _pump(tester, api: other);
+    expect(other.asked, 0);
   });
 
   testWidgets('a click shows the view, and leaves the settings', (

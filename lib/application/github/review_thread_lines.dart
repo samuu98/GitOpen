@@ -19,7 +19,9 @@ DiffAnchor anchorOf(List<DiffLine> lines, int from, int to) {
   final first = lines[math.min(from, to)];
   final last = lines[math.max(from, to)];
   final side = commentSideOf(last);
-  if (from == to) return DiffAnchor(line: lineNumberOn(side, last)!, side: side);
+  if (from == to) {
+    return DiffAnchor(line: lineNumberOn(side, last)!, side: side);
+  }
   final startSide = commentSideOf(first);
   return DiffAnchor(
     line: lineNumberOn(side, last)!,
@@ -125,9 +127,10 @@ List<DiffLine> suggestedChange(ReviewThread thread, String code) {
   final anchor = thread.originalAnchor;
   final replaced = anchor == null || anchor.side == 'LEFT'
       ? const <DiffLine>[]
-      : linesOf(parseGitHubPatch(thread.comments.first.diffHunk), anchor)
-            .where((line) => line.kind != DiffLineKind.deletion)
-            .toList();
+      : linesOf(
+          parseGitHubPatch(thread.comments.first.diffHunk),
+          anchor,
+        ).where((line) => line.kind != DiffLineKind.deletion).toList();
   final start = replaced.firstOrNull?.newLine;
   return [
     for (final line in replaced)
@@ -181,4 +184,16 @@ DiffAnchor? followAnchor(
     }
   }
   return found;
+}
+
+/// "line 12", "lines 9 to 12", or "old line 4" for a line that is taken away.
+String describeAnchor(DiffAnchor? anchor) {
+  if (anchor == null) return 'the whole file';
+  final DiffAnchor(:line, :side, :startLine, :startSide) = anchor;
+  final old = side == 'LEFT' ? 'old ' : '';
+  if (startLine == null) return '${old}line $line';
+  return startSide == side
+      ? '${old}lines $startLine to $line'
+      : '${startSide == 'LEFT' ? 'old ' : ''}line $startLine to '
+            '${old}line $line';
 }

@@ -66,7 +66,8 @@ class _SideRailState extends ConsumerState<SideRail> {
       icon: FocusNode(debugLabel: 'rail ${icon.name}'),
   };
 
-  /// Open pull requests by repository, as their list last showed them.
+  /// Open pull requests by repository, where their list showed them after
+  /// they were last counted.
   final Map<RepoId, int> _openPulls = {};
 
   @override
@@ -77,8 +78,20 @@ class _SideRailState extends ConsumerState<SideRail> {
     super.dispose();
   }
 
-  /// Follows the list of pull requests without ever starting it.
-  void _followPulls(RepoLocation repo) {
+  /// How many pull requests are open, 0 when that is not known. Follows their
+  /// list too, without ever starting it.
+  int _countPulls(RepoLocation repo) {
+    ref.listen(githubOpenPullsProvider(repo), (_, next) {
+      if (!next.isLoading) setState(() => _openPulls.remove(repo.id));
+    });
+    _followList(repo);
+    final counted = ref.watch(githubOpenPullsProvider(repo));
+    return _openPulls[repo.id] ??
+        (counted.hasError ? null : counted.value) ??
+        0;
+  }
+
+  void _followList(RepoLocation repo) {
     final slug = ref.watch(githubSlugProvider(repo)).value;
     if (slug == null) return;
     final profile = ref.watch(repoActiveProfileProvider(repo)).value;
@@ -156,13 +169,12 @@ class _SideRailState extends ConsumerState<SideRail> {
       ];
     }
 
-    _followPulls(repo);
     // This provider, not the status behind it: the stash actions read it
     // whatever the view, and the file selected in Changes with it.
     ref.listen(selectedFileProvider, (_, _) {});
     final changed =
         ref.watch(workingCopyStatusProvider(repo)).value?.length ?? 0;
-    final pulls = _openPulls[repo.id] ?? 0;
+    final pulls = _countPulls(repo);
     final stashes =
         ref.watch(sidebarDataProvider(repo)).value?.stashes.length ?? 0;
     return [

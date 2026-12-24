@@ -90,12 +90,11 @@ Map<String, dynamic> _page(
 Map<String, dynamic> _sent(http.Request request) =>
     jsonDecode(request.body) as Map<String, dynamic>;
 
-Matcher _fails(GitHubApiErrorKind kind, [Object message = anything]) =>
-    throwsA(
-      isA<GitHubApiException>()
-          .having((e) => e.kind, 'kind', kind)
-          .having((e) => e.message, 'message', message),
-    );
+Matcher _fails(GitHubApiErrorKind kind, [Object message = anything]) => throwsA(
+  isA<GitHubApiException>()
+      .having((e) => e.kind, 'kind', kind)
+      .having((e) => e.message, 'message', message),
+);
 
 void main() {
   Future<ReviewThreads> read(GitHubRestApi api) =>
@@ -127,7 +126,12 @@ void main() {
 
     expect(
       range.anchor,
-      const DiffAnchor(line: 12, side: 'RIGHT', startLine: 9, startSide: 'LEFT'),
+      const DiffAnchor(
+        line: 12,
+        side: 'RIGHT',
+        startLine: 9,
+        startSide: 'LEFT',
+      ),
     );
     expect(range.isResolved, isTrue);
     expect(range.resolvedBy, 'grace');
@@ -222,6 +226,70 @@ void main() {
     expect(asked, 20);
   });
 
+  test('says so also when one thread holds more than its bound', () async {
+    final api = GitHubRestApi(
+      client: MockClient((request) async {
+        final variables = _sent(request)['variables'] as Map<String, dynamic>;
+        final comments = _connection([_comment('c')], 'more');
+        return http.Response(
+          jsonEncode(
+            variables.containsKey('id')
+                ? {
+                    'data': {
+                      'node': {'comments': comments},
+                    },
+                  }
+                : _page([_thread('t1', comments: comments)]),
+          ),
+          200,
+        );
+      }),
+    );
+
+    final result = await read(api);
+
+    expect(result.gap, ReviewThreadsGap.tooMany);
+    expect(result.threads.single.comments.length, greaterThan(1));
+  });
+
+  test('a review goes on the commit that was read', () async {
+    final (api, asked) = _recorded([
+      {'id': 1, 'user': null, 'state': 'COMMENTED', 'body': 'Hm'},
+    ]);
+    await api.createReview(
+      _slug,
+      7,
+      const SubmitReviewRequest(
+        event: 'COMMENT',
+        body: 'Hm',
+        commitSha: 'head',
+        comments: [
+          DraftReviewComment(
+            path: 'lib/tide.dart',
+            body: 'Why?',
+            anchor: DiffAnchor(line: 14, side: 'RIGHT', startLine: 13),
+          ),
+        ],
+      ),
+      token: 'secret-token',
+    );
+    expect(_sent(asked.single), {
+      'event': 'COMMENT',
+      'body': 'Hm',
+      'commit_id': 'head',
+      'comments': [
+        {
+          'path': 'lib/tide.dart',
+          'body': 'Why?',
+          'line': 14,
+          'side': 'RIGHT',
+          'start_line': 13,
+          'start_side': 'RIGHT',
+        },
+      ],
+    });
+  });
+
   test('a limit half way keeps what was read, at the start it fails', () async {
     final limited = {
       'errors': [
@@ -298,13 +366,18 @@ void main() {
   });
 
   test('replies, resolves and reopens by thread', () async {
-    final (api, asked) = _recorded(List.filled(3, {'data': <String, Object>{}}));
+    final (api, asked) = _recorded(
+      List.filled(3, {'data': <String, Object>{}}),
+    );
 
     await api.replyToReviewThread('T1', 'Però sì', token: 't');
     await api.setReviewThreadResolved('T1', resolved: true, token: 't');
     await api.setReviewThreadResolved('T1', resolved: false, token: 't');
 
-    expect(_sent(asked[0])['query'], contains('addPullRequestReviewThreadReply'));
+    expect(
+      _sent(asked[0])['query'],
+      contains('addPullRequestReviewThreadReply'),
+    );
     expect(_sent(asked[0])['variables'], {'id': 'T1', 'body': 'Però sì'});
     expect(_sent(asked[1])['query'], contains(' resolveReviewThread('));
     expect(_sent(asked[2])['query'], contains(' unresolveReviewThread('));
@@ -330,7 +403,11 @@ void main() {
     );
     await comment(null);
 
-    const common = {'body': 'Body', 'commit_id': 'abc', 'path': 'lib/tide.dart'};
+    const common = {
+      'body': 'Body',
+      'commit_id': 'abc',
+      'path': 'lib/tide.dart',
+    };
     expect(asked[0].url.path, '/repos/meridian/station/pulls/7/comments');
     expect(_sent(asked[0]), {...common, 'line': 3, 'side': 'LEFT'});
     expect(_sent(asked[1]), {

@@ -465,6 +465,7 @@ nodes {
     required String token,
   }) async {
     final threads = <ReviewThread>[];
+    var isCut = false;
     CommentsClosed? closed;
     String? after;
     try {
@@ -506,11 +507,18 @@ query ReviewThreads(\$owner: String!, \$repo: String!, \$number: Int!, \$after: 
         closed = _closedOf(repository, pull);
         final connection = _mapOf(pull['reviewThreads']);
         for (final node in _nodesOf(connection)) {
-          final thread = await _readThread(node, token);
-          if (thread != null) threads.add(thread);
+          final (thread, :isWhole) = await _readThread(node, token);
+          if (thread.comments.isNotEmpty) threads.add(thread);
+          if (!isWhole) isCut = true;
         }
         after = _nextOf(connection);
-        if (after == null) return ReviewThreads(threads, closed: closed);
+        if (after == null) {
+          return ReviewThreads(
+            threads,
+            gap: isCut ? ReviewThreadsGap.tooMany : null,
+            closed: closed,
+          );
+        }
       }
     } on GitHubApiException catch (e) {
       if (e.kind != GitHubApiErrorKind.rateLimit || threads.isEmpty) rethrow;
@@ -527,8 +535,8 @@ query ReviewThreads(\$owner: String!, \$repo: String!, \$number: Int!, \$after: 
     );
   }
 
-  /// A thread with all its comments, or null when it has none to show.
-  Future<ReviewThread?> _readThread(
+  /// A thread with its comments, and whether they are all there.
+  Future<(ReviewThread, {bool isWhole})> _readThread(
     Map<String, dynamic> node,
     String token,
   ) async {
@@ -557,23 +565,22 @@ query ThreadComments(\$id: ID!, \$after: String) {
       connection = _mapOf(_mapOf(data['node'])['comments']);
       comments.addAll(_nodesOf(connection).map(_parseThreadComment));
     }
-    if (comments.isEmpty) return null;
     final side = node['diffSide'] as String? ?? 'RIGHT';
     final startSide = node['startDiffSide'] as String?;
-    DiffAnchor? anchor(String line, String startLine) =>
-        switch ((node[line], node[startLine])) {
-          (final int line, final int? start) => DiffAnchor(
-            line: line,
-            side: side,
-            startLine: start == line && (startSide ?? side) == side
-                ? null
-                : start,
-            startSide: startSide,
-          ),
-          _ => null,
-        };
+    DiffAnchor? anchor(String line, String startLine) => switch ((
+      node[line],
+      node[startLine],
+    )) {
+      (final int line, final int? start) => DiffAnchor(
+        line: line,
+        side: side,
+        startLine: start == line && (startSide ?? side) == side ? null : start,
+        startSide: startSide,
+      ),
+      _ => null,
+    };
     final isResolved = node['isResolved'] as bool? ?? false;
-    return ReviewThread(
+    final thread = ReviewThread(
       id: id,
       path: node['path'] as String? ?? '',
       comments: comments,
@@ -589,6 +596,7 @@ query ThreadComments(\$id: ID!, \$after: String) {
               as bool? ??
           false,
     );
+    return (thread, isWhole: _nextOf(connection) == null);
   }
 
   ReviewThreadComment _parseThreadComment(Map<String, dynamic> comment) =>
@@ -1087,7 +1095,8 @@ query OpenPullRequests($owner: String!, $repo: String!) {
       // "Validation Failed" alone does not say what to change.
       final reasons = [
         for (final error in decoded['errors'] as List<dynamic>? ?? const [])
-          if (error case final String reason || {'message': final String reason})
+          if (error
+              case final String reason || {'message': final String reason})
             reason,
       ];
       return reasons.isEmpty ? message : '$message: ${reasons.join(', ')}';

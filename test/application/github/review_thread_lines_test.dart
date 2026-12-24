@@ -47,8 +47,9 @@ ReviewThread _thread(
   ],
 );
 
-List<String> _read(Iterable<DiffLine> lines) =>
-    [for (final line in lines) line.content];
+List<String> _read(Iterable<DiffLine> lines) => [
+  for (final line in lines) line.content,
+];
 
 void main() {
   test('a thread is under its line, on its own side', () {
@@ -228,5 +229,21 @@ void main() {
         isNull,
       );
     });
+  });
+
+  test('names where something is', () {
+    expect(describeAnchor(null), 'the whole file');
+    expect(
+      describeAnchor(const DiffAnchor(line: 12, side: 'RIGHT')),
+      'line 12',
+    );
+    expect(
+      describeAnchor(const DiffAnchor(line: 12, side: 'RIGHT', startLine: 9)),
+      'lines 9 to 12',
+    );
+    expect(
+      describeAnchor(const DiffAnchor(line: 4, side: 'LEFT')),
+      'old line 4',
+    );
   });
 }

@@ -447,24 +447,21 @@ final class DraftReviewComment extends Equatable {
   const DraftReviewComment({
     required this.path,
     required this.body,
-    required this.line,
-    required this.side,
+    required this.anchor,
   });
 
   final String path;
   final String body;
-  final int line;
-  final String side;
+  final DiffAnchor anchor;
 
   Map<String, Object?> toJson() => {
     'path': path,
     'body': body,
-    'line': line,
-    'side': side,
+    ...anchor.toJson(),
   };
 
   @override
-  List<Object?> get props => [path, body, line, side];
+  List<Object?> get props => [path, body, anchor];
 }
 
 final class SubmitReviewRequest extends Equatable {
@@ -472,20 +469,25 @@ final class SubmitReviewRequest extends Equatable {
     required this.event,
     required this.body,
     required this.comments,
+    required this.commitSha,
   });
 
   final String event;
   final String body;
   final List<DraftReviewComment> comments;
 
+  /// The head the reviewer was looking at; the lines of [comments] are in it.
+  final String commitSha;
+
   Map<String, Object?> toJson() => {
+    'commit_id': commitSha,
     'event': event,
     'body': body,
     if (comments.isNotEmpty) 'comments': [for (final c in comments) c.toJson()],
   };
 
   @override
-  List<Object?> get props => [event, body, comments];
+  List<Object?> get props => [event, body, comments, commitSha];
 }
 
 final class MergePullRequestRequest extends Equatable {
