@@ -18,8 +18,6 @@ import 'package:gitopen/ui/toolbar/stash_dropdown.dart';
 import 'package:gitopen/ui/working_copy/discard_changes.dart';
 
 enum PatchAction {
-  stage('Stage'),
-  unstage('Unstage'),
   discard('Discard'),
   stash('Stash');
 
@@ -27,33 +25,10 @@ enum PatchAction {
   final String label;
 }
 
-Iterable<String> unstagePaths(WorkingFileEntry entry) sync* {
-  if (entry.indexState == WorkingFileState.renamed && entry.oldPath != null) {
-    yield entry.oldPath!;
-  }
-  yield entry.path;
-}
-
 /// File and selection actions behind a working-copy row.
 final class FileRowActions {
   FileRowActions(this._ref);
   final WidgetRef _ref;
-
-  Future<void> toggleStage(
-    RepoLocation repo,
-    WorkingFileEntry entry, {
-    required bool isStaged,
-  }) {
-    final write = _ref.read(gitWriteOperationsProvider);
-    return _runWrite(
-      repo,
-      entry.path,
-      isStaged ? 'Unstage' : 'Stage',
-      () => isStaged
-          ? write.unstageFiles(repo, unstagePaths(entry).toList())
-          : write.stageFiles(repo, [entry.path]),
-    );
-  }
 
   Future<void> stash(
     BuildContext context,
@@ -100,22 +75,18 @@ final class FileRowActions {
     FileDiff shown,
     Set<DiffLine> selected,
     PatchAction action, {
-    bool byLines = false,
-    bool inline = false,
+    required String what,
   }) async {
     if (selected.isEmpty) return;
     final path = shown.path;
     if (action == PatchAction.discard) {
-      final selection = inline
-          ? 'hunk'
-          : 'selected ${byLines ? 'lines' : 'hunks'}';
       final confirmed = await ConfirmDialog.show(
         context,
-        title: 'Discard $selection?',
+        title: 'Discard the $what?',
         body:
-            'Local edits in the $selection from "$path" will be lost. '
+            'Local edits in the $what from "$path" will be lost. '
             '$restorePointNote',
-        confirmLabel: inline ? 'Discard hunk' : 'Discard',
+        confirmLabel: 'Discard',
         dangerous: true,
       );
       if (!confirmed || !context.mounted) return;
@@ -126,11 +97,7 @@ final class FileRowActions {
     final points = _ref.read(restorePointsProvider);
     await _runWrite(repo, path, action.label, () async {
       try {
-        final fresh = await read(
-          repo,
-          path,
-          staged: action == PatchAction.unstage,
-        );
+        final fresh = await read(repo, path, staged: false);
         if (fresh == null || !matchesPatchDiff(shown, fresh)) {
           return const GitFailure(
             GitErrorKind.invalidArgument,
@@ -140,21 +107,9 @@ final class FileRowActions {
         final patch = buildSelectionPatch(
           fresh,
           selected,
-          reverse:
-              action == PatchAction.unstage || action == PatchAction.discard,
+          reverse: action == PatchAction.discard,
         );
-        // Applying to the index checks its preimage. Check the source
-        // worktree again just before handing the patch to the index writer.
-        if (action == PatchAction.stage &&
-            fresh != await read(repo, path, staged: false)) {
-          return const GitFailure(
-            GitErrorKind.invalidArgument,
-            patchReviewMessage,
-          );
-        }
         return switch (action) {
-          PatchAction.stage => write.stagePatch(repo, patch),
-          PatchAction.unstage => write.unstagePatch(repo, patch),
           PatchAction.discard => points.protect(
             repo,
             'Discard changes in $path',

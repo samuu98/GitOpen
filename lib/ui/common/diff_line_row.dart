@@ -29,11 +29,15 @@ class DiffLineRow extends StatelessWidget {
     this.language,
     this.gutterWidth = 40,
     this.prefixWidth = 14,
+    this.singleGutter = false,
   });
   final DiffPiece piece;
   final String? language;
   final double gutterWidth;
   final double prefixWidth;
+
+  /// Numbers the lines of the new side only.
+  final bool singleGutter;
 
   @override
   Widget build(BuildContext context) {
@@ -66,18 +70,20 @@ class DiffLineRow extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                SizedBox(
-                  width: gutterWidth,
-                  child: Text(
-                    starts ? line.oldLine?.toString() ?? '' : '',
-                    softWrap: false,
-                    textAlign: TextAlign.right,
-                    style: AppTypography.of(
-                      context,
-                    ).monoSmall.copyWith(color: palette.fg2),
+                if (!singleGutter) ...[
+                  SizedBox(
+                    width: gutterWidth,
+                    child: Text(
+                      starts ? line.oldLine?.toString() ?? '' : '',
+                      softWrap: false,
+                      textAlign: TextAlign.right,
+                      style: AppTypography.of(
+                        context,
+                      ).monoSmall.copyWith(color: palette.fg2),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 6),
+                  const SizedBox(width: 6),
+                ],
                 SizedBox(
                   width: gutterWidth,
                   child: Text(
@@ -182,6 +188,9 @@ class HunkLines extends ConsumerStatefulWidget {
     this.place,
     this.rows,
     this.onShowInFull,
+    this.singleGutter = false,
+    this.roomUnder = 0,
+    this.wrapPiece,
   });
   final List<DiffLine> lines;
   final String? language;
@@ -193,6 +202,15 @@ class HunkLines extends ConsumerStatefulWidget {
   /// keeps the lines to show in full, asked for with [onShowInFull].
   final DiffRows? rows;
   final ValueChanged<List<DiffLine>>? onShowInFull;
+
+  /// See [DiffLineRow.singleGutter].
+  final bool singleGutter;
+
+  /// Left free under the last line, for the bar that scrolls sideways.
+  final double roomUnder;
+
+  /// Puts something around the row, or the side of a row, of each line.
+  final Widget Function(DiffPiece piece, Widget row)? wrapPiece;
 
   @override
   ConsumerState<HunkLines> createState() => _HunkLinesState();
@@ -248,13 +266,15 @@ class _HunkLinesState extends ConsumerState<HunkLines> {
     final (file, hunk) = place?.key ?? (0, 0);
     final count = rows.rows.length;
     return DiffHorizontalScroll(
-      child: SizedBox(
+      child: Container(
+        padding: EdgeInsets.only(bottom: widget.roomUnder),
         width: rows.split
             ? _sideWidth(rows.leftCells, metrics) +
                   _sideWidth(rows.rightCells, metrics) +
                   1
-            : 24 +
-                  widget.gutterWidth * 2 +
+            : (widget.singleGutter
+                      ? 18 + widget.gutterWidth
+                      : 24 + widget.gutterWidth * 2) +
                   widget.prefixWidth +
                   rows.leftCells * metrics.cell +
                   1,
@@ -297,21 +317,30 @@ class _HunkLinesState extends ConsumerState<HunkLines> {
         onTap: () => _showInFull(row.clipped),
       );
     }
+    Widget wrapped(DiffPiece? piece, Widget child) =>
+        piece == null ? child : widget.wrapPiece?.call(piece, child) ?? child;
     if (!_rows.split) {
-      return DiffLineRow(
-        piece: row.left!,
-        language: widget.language,
-        gutterWidth: widget.gutterWidth,
-        prefixWidth: widget.prefixWidth,
+      return wrapped(
+        row.left,
+        DiffLineRow(
+          piece: row.left!,
+          language: widget.language,
+          gutterWidth: widget.gutterWidth,
+          prefixWidth: widget.prefixWidth,
+          singleGutter: widget.singleGutter,
+        ),
       );
     }
     Widget side(DiffPiece? piece, int cells, {required bool old}) => Expanded(
       flex: _sideWidth(cells, metrics).round(),
-      child: _SplitCell(
-        piece: piece,
-        old: old,
-        language: widget.language,
-        gutterWidth: widget.gutterWidth,
+      child: wrapped(
+        piece,
+        _SplitCell(
+          piece: piece,
+          old: old,
+          language: widget.language,
+          gutterWidth: widget.gutterWidth,
+        ),
       ),
     );
     return Row(

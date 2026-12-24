@@ -220,7 +220,12 @@ class _SideRailState extends ConsumerState<SideRail> {
       _ => null,
     };
     if (to == null) return KeyEventResult.ignored;
-    _nodes[items[to % items.length].icon]!.requestFocus();
+    final next = items[to % items.length];
+    // Tab goes out of the rail from here, not to the stop of the last build.
+    for (final item in items) {
+      _nodes[item.icon]!.skipTraversal = item != next;
+    }
+    _nodes[next.icon]!.requestFocus();
     return KeyEventResult.handled;
   }
 

@@ -133,6 +133,21 @@ final class GitCliFileReader {
     }
   }
 
+  /// The files in an untracked [folder], which `git status` names as one. A
+  /// repository in it stays one path, with a slash at the end.
+  Future<List<String>> untrackedFiles(RepoLocation repo, String folder) async {
+    final stdout = await _runner.run(repo.path, [
+      '--literal-pathspecs',
+      'ls-files',
+      '--others',
+      '--exclude-standard',
+      '-z',
+      '--',
+      folder,
+    ]);
+    return stdout.split('\u0000').where((path) => path.isNotEmpty).toList();
+  }
+
   Future<DiffResult> getStashDiff(RepoLocation repo, CommitSha stash) async {
     final stdout = await _runner.run(repo.path, [
       ...gitDiffConfig,

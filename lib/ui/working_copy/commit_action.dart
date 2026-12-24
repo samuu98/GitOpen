@@ -1,0 +1,149 @@
+import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/git/commit_request.dart';
+import 'package:gitopen/application/git/git_result.dart';
+import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/working_copy/commit_draft.dart';
+import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/domain/repositories/repo_id.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/git/action_runner.dart';
+import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/operations/action_feedback.dart';
+import 'package:gitopen/ui/working_copy/staging.dart';
+
+/// The commit template of a repository, null without one.
+final commitTemplateProvider = FutureProvider.autoDispose
+    .family<String?, RepoLocation>(
+      (ref, repo) => ref.read(gitCommitTemplateReaderProvider).read(repo),
+    );
+
+/// The repositories a commit is being made in.
+final commitActionProvider = NotifierProvider<CommitAction, Set<RepoId>>(
+  CommitAction.new,
+);
+
+/// Makes a commit out of the draft of a repository. It outlives the view that
+/// asked for it: a commit goes on, and ends, while another view is shown.
+class CommitAction extends Notifier<Set<RepoId>> {
+  @override
+  Set<RepoId> build() => const {};
+
+  Future<void> commit(
+    BuildContext context,
+    RepoLocation repo, {
+    bool thenPush = false,
+  }) async {
+    if (state.contains(repo.id)) return;
+    // The view may be gone by the time the push asks for a password.
+    final root = Navigator.of(context, rootNavigator: true);
+    state = {...state, repo.id};
+    var committed = false;
+    try {
+      committed = await _commit(repo);
+    } finally {
+      if (ref.mounted) state = {...state}..remove(repo.id);
+    }
+    if (!committed || !thenPush) return;
+    if (root.mounted) {
+      await ref.read(gitActionsControllerProvider).push(root.context, repo);
+    } else if (ref.mounted) {
+      _say('The commit was made, but it was not pushed.', 'Push');
+    }
+  }
+
+  Future<bool> _commit(RepoLocation repo) async {
+    // What was just taken belongs to this commit.
+    if (!await ref.read(stagingProvider(repo).notifier).settled) {
+      _say('Not committed: some of what was taken is not in it.', 'Commit');
+      return false;
+    }
+    final draft = ref.read(commitDraftsProvider.notifier).of(repo.id);
+    final settings = ref.read(appSettingsProvider);
+    final label = draft.amend ? 'Amend commit' : 'Commit';
+    final String message;
+    try {
+      final written = await _message(repo, draft, label);
+      if (written == null) return false;
+      message = written;
+    } on Object catch (error) {
+      _say('$error', label);
+      return false;
+    }
+    final run = await ref
+        .read(actionRunnerProvider)
+        .runAndRefresh<GitResult<CommitSha>>(
+          key: 'working-copy:commit',
+          repo: repo,
+          scopes: const {
+            RefreshScope.status,
+            RefreshScope.graph,
+            RefreshScope.sidebar,
+            RefreshScope.workingCopy,
+          },
+          label: label,
+          failed: (value) => value is GitFailure<CommitSha>,
+          successMessage: draft.amend ? 'Commit amended' : 'Commit created',
+          action: () async {
+            final result = await ref
+                .read(gitWriteOperationsProvider)
+                .commit(
+                  repo,
+                  CommitRequest(
+                    message: message,
+                    amend: draft.amend,
+                    signOff: draft.signOff ?? settings.commitSignoffDefault,
+                    sign: draft.sign ?? settings.gpgSignByDefault,
+                  ),
+                );
+            if (result is GitSuccess<CommitSha>) {
+              ref.read(commitDraftsProvider.notifier).clear(repo.id);
+            }
+            return result;
+          },
+        );
+    if (run.value case final GitFailure<CommitSha> failure) {
+      _say(failure.message, label);
+    }
+    return run.value is GitSuccess<CommitSha>;
+  }
+
+  /// The message to commit with, or null after saying what is missing.
+  Future<String?> _message(
+    RepoLocation repo,
+    CommitDraft draft,
+    String label,
+  ) async {
+    final template =
+        (await ref.read(gitCommitTemplateReaderProvider).read(repo))?.trim() ??
+        '';
+    final text = (draft.message ?? template).trim();
+    final untouched = template.isNotEmpty && text == template;
+    if (text.isNotEmpty && !untouched) return text;
+    if (!draft.amend) {
+      _say(
+        untouched
+            ? 'Edit the commit template before committing.'
+            : 'Write a message before committing.',
+        label,
+      );
+      return null;
+    }
+    final git = ref.read(gitReadOperationsProvider);
+    final head = (await git.getStatus(repo)).headSha;
+    final kept = head == null
+        ? null
+        : (await git.getCommitFullMessage(repo, head))?.trim();
+    if (kept != null && kept.isNotEmpty) return kept;
+    _say(
+      head == null
+          ? 'There is no commit to amend yet.'
+          : 'The commit has no message to keep: write one.',
+      label,
+    );
+    return null;
+  }
+
+  void _say(String message, String label) =>
+      ref.read(actionFeedbackProvider).showActionFailure(message, label: label);
+}

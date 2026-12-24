@@ -1,69 +1,223 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/working_copy/change_sheet.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
-import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
-import 'package:gitopen/ui/common/horizontal_splitter.dart';
+import 'package:gitopen/ui/common/shortcut_label.dart';
+import 'package:gitopen/ui/common/skeleton.dart';
+import 'package:gitopen/ui/common/skeleton_handoff.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
-import 'package:gitopen/ui/working_copy/commit_compose.dart';
-import 'package:gitopen/ui/working_copy/diff_preview_pane.dart';
-import 'package:gitopen/ui/working_copy/file_list.dart';
+import 'package:gitopen/ui/working_copy/changes_sheet.dart';
+import 'package:gitopen/ui/working_copy/commit_box.dart';
+import 'package:gitopen/ui/working_copy/commit_chain.dart';
+import 'package:gitopen/ui/working_copy/flight.dart';
+import 'package:gitopen/ui/working_copy/staging.dart';
 import 'package:gitopen/ui/working_copy/working_copy_providers.dart';
 
-class WorkingCopyPanel extends ConsumerWidget {
+/// Changes: every changed file on the left, the commit being built on the
+/// right with the ones that wait to be pushed under it.
+class WorkingCopyPanel extends ConsumerStatefulWidget {
   const WorkingCopyPanel({required this.repo, super.key});
   final RepoLocation repo;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final async = ref.watch(workingCopyStatusProvider(repo));
-    final palette = AppPalette.of(context);
+  ConsumerState<WorkingCopyPanel> createState() => _WorkingCopyPanelState();
+}
+
+class _WorkingCopyPanelState extends ConsumerState<WorkingCopyPanel> {
+  final GlobalKey _landing = GlobalKey();
+
+  static const _gap = 18.0;
+  static const _boxWidth = 392.0;
+  static const _leastBoxWidth = 300.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final repo = widget.repo;
+    final changes = ref.watch(changesProvider(repo));
+    final staging = ref.watch(stagingProvider(repo));
+    final files = staging.held ?? changes.value ?? const <SheetFile>[];
     return ColoredBox(
-      color: palette.bg1,
-      child: async.when(
-        // Keep the change list visible during background reloads.
-        skipLoadingOnReload: true,
-        loading: () => const AppLoadingState.list(rows: 8),
-        error: (e, _) => AppErrorState(
-          message: 'Could not load working copy',
-          detail: '$e',
-          onRetry: () => ref.invalidate(workingCopyStatusProvider(repo)),
-        ),
-        data: (entries) {
-          if (entries.isEmpty) {
-            return const AppEmptyState(
+      color: AppPalette.of(context).bg2,
+      child: Column(
+        children: [
+          Expanded(
+            child: FlightLayer(
+              key: ValueKey(repo.id),
+              target: _landing,
+              builder: (context, inFlight, onTaken) => LayoutBuilder(
+                builder: (context, constraints) {
+                  final gap = constraints.maxWidth < 900 ? 12.0 : _gap;
+                  final box = (constraints.maxWidth * .4).clamp(
+                    math.min(_leastBoxWidth, constraints.maxWidth / 2),
+                    _boxWidth,
+                  );
+                  return Padding(
+                    padding: EdgeInsets.all(gap),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
+                          child: _Paper(child: _sheet(changes, files, onTaken)),
+                        ),
+                        SizedBox(width: gap),
+                        SizedBox(
+                          width: box.toDouble(),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Expanded(
+                                child: _Paper(
+                                  child: CommitBox(
+                                    repo: repo,
+                                    files: files,
+                                    inFlight: inFlight,
+                                    landing: _landing,
+                                  ),
+                                ),
+                              ),
+                              SizedBox(height: gap),
+                              _Paper(
+                                child: CommitChain(
+                                  repo: repo,
+                                  level: _level(files, staging, inFlight),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+          const _KeyHints(),
+        ],
+      ),
+    );
+  }
+
+  Widget _sheet(
+    AsyncValue<List<SheetFile>> changes,
+    List<SheetFile> files,
+    ValueChanged<TakenRows> onTaken,
+  ) {
+    // What waits for the status does not fail while the status is tried again.
+    final error =
+        changes.error ??
+        ref.watch(repoStatusProvider(widget.repo).select((s) => s.error));
+    if (error != null) {
+      return AppErrorState(
+        message: 'Failed to load the changes',
+        detail: '$error',
+        onRetry: () => ref.invalidate(repoStatusProvider(widget.repo)),
+      );
+    }
+    return SkeletonHandoff(
+      skeleton: const SkeletonList(rowHeight: 10),
+      child: !changes.hasValue
+          ? null
+          : files.isEmpty
+          ? const AppEmptyState(
               icon: Icons.check_circle_outline,
               title: 'Working tree clean',
-              message: 'There are no changes to stage or commit.',
-            );
-          }
-          final unstaged = entries
-              .where((e) => e.workingTreeState != WorkingFileState.unmodified)
-              .toList();
-          final staged = entries
-              .where((e) => e.indexState != WorkingFileState.unmodified)
-              .toList();
-          // Left pane (file list + commit box) is resizable; drag the handle
-          // to widen it so long file paths fit. Right pane shows the diff.
-          return HorizontalSplitter(
-            left: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(
-                  child: FileList(
-                    repo: repo,
-                    unstaged: unstaged,
-                    staged: staged,
-                  ),
-                ),
-                Divider(height: 1, color: palette.border),
-                CommitCompose(repo: repo, hasStaged: staged.isNotEmpty),
-              ],
-            ),
-            right: DiffPreviewPane(repo: repo),
-          );
-        },
+              message: 'There are no changes to commit.',
+            )
+          : ChangesSheet(repo: widget.repo, files: files, onTaken: onTaken),
+    );
+  }
+
+  /// The share of the changed lines taken; a file without lines counts as one.
+  static double _level(
+    List<SheetFile> files,
+    StagingState staging,
+    Set<InFlight> inFlight,
+  ) {
+    var all = 0;
+    var taken = 0;
+    for (final file in files) {
+      all += math.max(1, file.changes.length);
+      if (inFlight.contains((file.path, null))) continue;
+      taken += file.changes.isEmpty
+          ? (staging.takes(file) ?? true ? 1 : 0)
+          : staging.takenLines(file);
+    }
+    final flying = inFlight.where((line) => line.$2 != null).length;
+    return all == 0 ? 0 : math.max(0, taken - flying) / all;
+  }
+}
+
+/// A sheet of paper on the desk of the view.
+class _Paper extends StatelessWidget {
+  const _Paper({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final radius = AppRadii.of(context).panelRadius;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: palette.bg1,
+        borderRadius: radius,
+        boxShadow: [
+          BoxShadow(
+            color: palette.shadow.withValues(alpha: .08),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: Material(type: MaterialType.transparency, child: child),
+      ),
+    );
+  }
+}
+
+/// What the keys do here.
+class _KeyHints extends ConsumerWidget {
+  const _KeyHints();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final palette = AppPalette.of(context);
+    final style = AppTypography.of(context).meta.copyWith(color: palette.fg2);
+    final key = style.copyWith(fontWeight: FontWeight.w700);
+    final commit = ref.watch(
+      appSettingsProvider.select((s) => s.keybindings['commit']),
+    );
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      decoration: BoxDecoration(
+        color: palette.bg2,
+        border: Border(top: BorderSide(color: palette.border)),
+      ),
+      width: double.infinity,
+      child: Text.rich(
+        TextSpan(
+          children: [
+            for (final (keys, what) in [
+              ('Space', 'take a line'),
+              ('Shift+Space', 'take the block'),
+              if (commit != null) (shortcutLabel(commit), 'commit'),
+            ]) ...[
+              TextSpan(text: keys, style: key),
+              TextSpan(text: ' $what      '),
+            ],
+          ],
+        ),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: style,
       ),
     );
   }

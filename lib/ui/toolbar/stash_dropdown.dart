@@ -253,10 +253,7 @@ class StashActions {
           includeUntracked: includeUntracked,
           paths: [path],
         );
-    ref
-      ..invalidate(repoStatusProvider(repo))
-      ..invalidate(unstagedFileDiffProvider((repo, path)))
-      ..invalidate(stagedFileDiffProvider((repo, path)));
+    ref.invalidate(repoStatusProvider(repo));
   }
 
   Future<void> _viewStashes(RepoLocation repo) async {
@@ -273,7 +270,11 @@ class StashActions {
     String path,
   ) {
     for (final entry in entries) {
-      if (entry.path == path) return entry;
+      // Git names an untracked folder, not the files in it.
+      if (entry.path == path ||
+          (entry.path.endsWith('/') && path.startsWith(entry.path))) {
+        return entry;
+      }
     }
     return null;
   }

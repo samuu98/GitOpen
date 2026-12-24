@@ -44,6 +44,10 @@ class _WindowedColumnState extends State<WindowedColumn> {
   /// Children that hold part of the selection.
   final Set<int> _selected = {};
 
+  /// The children as built since this widget last changed: a scroll builds only
+  /// the ones that come into the window.
+  final Map<int, Widget> _children = {};
+
   List<double> _sum() {
     var at = 0.0;
     return [0, for (final extent in widget.extents) at += extent];
@@ -59,6 +63,7 @@ class _WindowedColumnState extends State<WindowedColumn> {
       _position?.removeListener(_follow);
       _position = position?..addListener(_follow);
     }
+    _children.clear();
     _window = _inView();
   }
 
@@ -66,6 +71,7 @@ class _WindowedColumnState extends State<WindowedColumn> {
   void didUpdateWidget(WindowedColumn oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!listEquals(oldWidget.extents, widget.extents)) _offsets = _sum();
+    _children.clear();
     _window = _inView();
   }
 
@@ -128,10 +134,11 @@ class _WindowedColumnState extends State<WindowedColumn> {
       if (until > at) children.add(SizedBox(key: key, height: until - at));
     }
 
+    _children.removeWhere((i, _) => !built.contains(i));
     for (final i in built) {
       leaveRoom(_offsets[i], ValueKey((i, 'room')));
       children.add(
-        _Selection(
+        _children[i] ??= _Selection(
           key: ValueKey(i),
           delegate: () =>
               widget.selectionOf?.call(i) ?? StaticSelectionContainerDelegate(),

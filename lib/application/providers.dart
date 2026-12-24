@@ -35,6 +35,7 @@ import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/application/settings/app_settings_notifier.dart';
 import 'package:gitopen/application/updates/update_controller.dart';
 import 'package:gitopen/application/watch/repo_watcher.dart';
+import 'package:gitopen/application/working_copy/commit_draft.dart';
 import 'package:gitopen/application/workspaces/repo_glance.dart';
 import 'package:gitopen/application/workspaces/repo_organizer.dart';
 import 'package:gitopen/application/workspaces/repo_tree_node.dart';
@@ -153,6 +154,11 @@ final gitReadOperationsProvider = Provider<GitReadOperations>((ref) {
 /// Re-reads the whole-file diff a hunk or line action is built from.
 final workingCopyPatchReaderProvider = Provider(
   (ref) => GitCliFileReader(ref.watch(gitProcessRunnerProvider)).getPatchDiff,
+);
+
+/// Lists the files of an untracked folder.
+final untrackedFilesReaderProvider = Provider(
+  (ref) => GitCliFileReader(ref.watch(gitProcessRunnerProvider)).untrackedFiles,
 );
 
 final gitCommitTemplateReaderProvider = Provider<GitCliCommitTemplateReader>(
@@ -428,6 +434,11 @@ final appSettingsProvider =
     StateNotifierProvider<AppSettingsNotifier, AppSettingsState>((ref) {
       return AppSettingsNotifier(ref.watch(settingsRepositoryProvider));
     });
+
+final commitDraftsProvider =
+    StateNotifierProvider<CommitDrafts, Map<String, CommitDraft>>(
+      (ref) => CommitDrafts(ref.watch(settingsRepositoryProvider)),
+    );
 
 final updaterProvider = Provider<GitHubReleaseUpdater>((ref) {
   return GitHubReleaseUpdater(

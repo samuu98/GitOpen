@@ -73,7 +73,6 @@ Future<void> _graphSplit(AppWindow app, DemoRepo? repo) async {
 Future<void> _changes(AppWindow app, DemoRepo? repo) async {
   await app.waitFor(find.text(_commit));
   app.container.read(mainViewProvider.notifier).state = MainView.changes;
-  await app.tap(find.textContaining('station.ts'));
   await app.waitFor(find.textContaining('STALE_AFTER_MINUTES'));
 }
 
