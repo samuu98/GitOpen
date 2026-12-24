@@ -5,6 +5,15 @@ All notable changes to GitOpen are documented here. The format is based on
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each release maps to a
 `v*` Git tag — the same tags the in-app updater checks.
 
+## [1.15.1] — 2026-12-24
+
+### Fixed
+- **A rebase no longer stops halfway on Windows because GitOpen is open.** To
+  notice changes made outside the app, 1.15.0 read the index of the repository
+  and could keep it open for a moment too long: a Git command that had to write
+  it then failed with "Unable to write new index file", in the app or in a
+  terminal.
+
 ## [1.15.0] — 2026-12-24
 
 ### Added

@@ -133,7 +133,7 @@ class _GitDirWatch {
       }
       for (final path in paths) {
         if (classifyGitChange(p.relative(path, from: gitDir)) == null) continue;
-        final stamp = await _stampOf(path);
+        final stamp = _stampOf(path);
         // A change that arrived meanwhile is reported, not remembered.
         if (stamp != null && !_changed.containsKey(path)) _stamps[path] = stamp;
       }
@@ -229,7 +229,7 @@ class _GitDirWatch {
         _stamps.remove(path);
         continue;
       }
-      final stamp = await _stampOf(path);
+      final stamp = _stampOf(path);
       if (stamp != null && stamp == _stamps[path]) continue;
       if (stamp == null) {
         _stamps.remove(path);
@@ -246,7 +246,10 @@ class _GitDirWatch {
   }
 
   /// Identifies the content at [path]; null when it cannot be read now.
-  static Future<String?> _stampOf(String path) async {
+  ///
+  /// Opens and closes the file in one go: on Windows git cannot replace a file
+  /// that is open here, and a rebase stops halfway when it is the index.
+  static String? _stampOf(String path) {
     try {
       final type = FileSystemEntity.typeSync(path);
       if (type == FileSystemEntityType.notFound) return 'absent';
@@ -254,14 +257,20 @@ class _GitDirWatch {
       final file = File(path);
       final isIndex = p.basename(path) == 'index';
       if (!isIndex && p.basename(p.dirname(path)) != 'logs') {
-        return '${sha1.convert(await file.readAsBytes())}';
+        return '${sha1.convert(file.readAsBytesSync())}';
       }
       // A log only grows and the index ends with its own checksum, so for
       // these large files the end tells enough.
-      final length = await file.length();
-      final tail = [
-        await for (final chunk in file.openRead(max(0, length - 20))) ...chunk,
-      ];
+      final open = file.openSync();
+      final int length;
+      final List<int> tail;
+      try {
+        length = open.lengthSync();
+        open.setPositionSync(max(0, length - 20));
+        tail = open.readSync(20);
+      } finally {
+        open.closeSync();
+      }
       final unsigned = tail.every((byte) => byte == 0); // index.skipHash
       final date = unsigned ? file.statSync().modified : null;
       return '$length $tail $date';
