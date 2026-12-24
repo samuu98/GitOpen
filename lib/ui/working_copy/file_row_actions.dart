@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/diff/build_patch_for_selection.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
+import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/diff/diff_line.dart';
 import 'package:gitopen/domain/diff/file_diff.dart';
@@ -11,6 +12,7 @@ import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/toolbar/stash_dropdown.dart';
 import 'package:gitopen/ui/working_copy/discard_changes.dart';
@@ -82,9 +84,9 @@ final class FileRowActions {
       title: isUntracked ? 'Delete untracked file?' : 'Discard changes?',
       body: isUntracked
           ? 'The file "${entry.path}" is untracked and will be removed '
-                'from disk. This cannot be undone.'
+                'from disk. $restorePointNote'
           : 'Local edits to "${entry.path}" will be lost and the file will '
-                'be restored to its committed state.',
+                'be restored to its committed state. $restorePointNote',
       confirmLabel: isUntracked ? 'Delete' : 'Discard',
       dangerous: true,
     );
@@ -110,7 +112,9 @@ final class FileRowActions {
       final confirmed = await ConfirmDialog.show(
         context,
         title: 'Discard $selection?',
-        body: 'Local edits in the $selection from "$path" will be lost.',
+        body:
+            'Local edits in the $selection from "$path" will be lost. '
+            '$restorePointNote',
         confirmLabel: inline ? 'Discard hunk' : 'Discard',
         dangerous: true,
       );
@@ -119,6 +123,7 @@ final class FileRowActions {
 
     final read = _ref.read(workingCopyPatchReaderProvider);
     final write = _ref.read(gitWriteOperationsProvider);
+    final points = _ref.read(restorePointsProvider);
     await _runWrite(repo, path, action.label, () async {
       try {
         final fresh = await read(
@@ -150,14 +155,24 @@ final class FileRowActions {
         return switch (action) {
           PatchAction.stage => write.stagePatch(repo, patch),
           PatchAction.unstage => write.unstagePatch(repo, patch),
-          PatchAction.discard => write.discardPatch(repo, patch),
-          PatchAction.stash => write.stashPatch(
+          PatchAction.discard => points.protect(
             repo,
-            [patch],
-            'Selected changes in $path',
-            worktreePatches: [
-              buildSelectionPatch(fresh, selected, reverse: true),
-            ],
+            'Discard changes in $path',
+            RestoreWriteSet.files([path]),
+            () => write.discardPatch(repo, patch),
+          ),
+          PatchAction.stash => points.protect(
+            repo,
+            'Stash changes in $path',
+            RestoreWriteSet.partialStash(path),
+            () => write.stashPatch(
+              repo,
+              [patch],
+              'Selected changes in $path',
+              worktreePatches: [
+                buildSelectionPatch(fresh, selected, reverse: true),
+              ],
+            ),
           ),
         };
       } on FormatException catch (error) {

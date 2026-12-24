@@ -12,6 +12,7 @@ import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
 import 'package:gitopen/infrastructure/git/io_git_dir_probe.dart';
 import 'package:path/path.dart' as p;
 
+import '../../_helpers/history_state.dart';
 import '../../_helpers/repo_fixture.dart';
 
 Future<void> git(String cwd, List<String> args) async {
@@ -84,6 +85,7 @@ void main() {
       final result = await GitCliWriteOperations().editAtCommit(
         repo,
         CommitSha(fixture.rebaseShas[2]),
+        await historyOf(repo),
       );
       expect(result, isA<GitSuccess<RebaseOutcome>>());
       expect(

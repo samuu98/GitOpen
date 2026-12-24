@@ -16,6 +16,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/common/app_animated_row.dart';
 import 'package:gitopen/ui/github/github_panel.dart';
+import 'package:gitopen/ui/github/workflow_run_detail_view.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 import '../../_helpers/operations.dart';
@@ -43,12 +44,16 @@ final class _FakeApi implements GitHubApi {
   String? createdIssueComment;
   String? replyBody;
   bool markedReady = false;
+  String headSha = 'a' * 40;
+  GitHubApiException? mergeError;
+  int filesCalls = 0;
   List<WorkflowJob> jobs = const [];
   String jobLog = '';
   int? rerunRunId;
   int? rerunFailedRunId;
   int? cancelRunId;
   int? loggedJobId;
+  bool logCancelled = false;
   Completer<void>? detailGate;
   int detailCalls = 0;
   int updateCalls = 0;
@@ -135,8 +140,10 @@ final class _FakeApi implements GitHubApi {
     RepoSlug slug,
     int jobId, {
     required String token,
+    Future<void>? cancelled,
   }) async {
     loggedJobId = jobId;
+    unawaited(cancelled?.then((_) => logCancelled = true));
     return jobLog;
   }
 
@@ -167,7 +174,7 @@ final class _FakeApi implements GitHubApi {
       mergeStateStatus: detailMergeStateStatus,
       baseRef: 'main',
       headRef: 'feat/widget',
-      headSha: 'a' * 40,
+      headSha: headSha,
       htmlUrl: 'https://github.com/o/r/pull/$number',
       createdAt: DateTime.utc(2026, 6, 10),
       updatedAt: DateTime.utc(2026, 6, 11),
@@ -179,16 +186,19 @@ final class _FakeApi implements GitHubApi {
     RepoSlug slug,
     int number, {
     required String token,
-  }) async => const [
-    PullRequestFile(
-      filename: 'lib/widget.dart',
-      status: 'modified',
-      additions: 2,
-      deletions: 1,
-      changes: 3,
-      patch: '@@ -1 +1,2 @@\n-old\n+new\n+line',
-    ),
-  ];
+  }) async {
+    filesCalls++;
+    return const [
+      PullRequestFile(
+        filename: 'lib/widget.dart',
+        status: 'modified',
+        additions: 2,
+        deletions: 1,
+        changes: 3,
+        patch: '@@ -1 +1,2 @@\n-old\n+new\n+line',
+      ),
+    ];
+  }
 
   @override
   Future<List<PullRequestReview>> listPullRequestReviews(
@@ -254,6 +264,8 @@ final class _FakeApi implements GitHubApi {
     required String token,
   }) async {
     mergedRequest = request;
+    final error = mergeError;
+    if (error != null) throw error;
   }
 
   @override
@@ -476,6 +488,11 @@ void main() {
 
     expect(api.loggedJobId, 5);
     expect(find.textContaining('compiling sources...'), findsOneWidget);
+
+    expect(api.logCancelled, isFalse);
+    Navigator.of(tester.element(find.byType(WorkflowLogDialog))).pop();
+    await tester.pumpAndSettle();
+    expect(api.logCancelled, isTrue, reason: 'closing stops the download');
   });
 
   testWidgets('selecting a PR shows detail and changed files', (tester) async {
@@ -525,6 +542,41 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(api.mergedRequest?.method, PullRequestMergeMethod.squash);
+    expect(api.mergedRequest?.toJson()['sha'], 'a' * 40);
+  });
+
+  testWidgets('a merge refused because the head moved reloads the PR', (
+    tester,
+  ) async {
+    final api = _FakeApi(detailDraft: false)
+      ..mergeError = const GitHubApiException(
+        GitHubApiErrorKind.conflict,
+        'head moved',
+      );
+    await _pump(tester, repo: repo, api: api, profile: profile);
+    await tester.tap(find.text('Improve the widget'));
+    await tester.pumpAndSettle();
+    expect((api.detailCalls, api.filesCalls), (1, 1));
+
+    // The author pushes while the merge dialog is open.
+    await tester.tap(find.text('Merge'));
+    await tester.pumpAndSettle();
+    api.headSha = 'b' * 40;
+    await tester.tap(find.text('Confirm merge'));
+    await tester.pumpAndSettle();
+
+    expect(api.mergedRequest?.toJson()['sha'], 'a' * 40);
+    expect(find.text('head moved'), findsOneWidget);
+    expect((api.detailCalls, api.filesCalls), (2, 2));
+
+    // Merging again is a new decision, on the head now on screen.
+    api.mergeError = null;
+    await tester.tap(find.text('Merge'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Confirm merge'));
+    await tester.pumpAndSettle();
+    expect(api.mergedRequest?.toJson()['sha'], 'b' * 40);
+    expect(find.text('head moved'), findsNothing);
   });
 
   testWidgets('Merge is disabled while branch protection blocks it', (

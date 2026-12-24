@@ -396,9 +396,21 @@ class WorkflowLogDialog extends ConsumerStatefulWidget {
 }
 
 class _WorkflowLogDialogState extends ConsumerState<WorkflowLogDialog> {
+  final _closed = Completer<void>();
   late final Future<String> _log = ref
       .read(gitHubApiProvider)
-      .jobLogs(widget.slug, widget.jobId, token: widget.token);
+      .jobLogs(
+        widget.slug,
+        widget.jobId,
+        token: widget.token,
+        cancelled: _closed.future,
+      );
+
+  @override
+  void dispose() {
+    _closed.complete();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {

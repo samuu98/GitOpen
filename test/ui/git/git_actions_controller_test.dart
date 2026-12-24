@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
+import 'package:gitopen/application/git/git_progress.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
@@ -12,7 +14,9 @@ import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/application/git/stash_safety_operations.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/branch.dart';
+import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
@@ -21,19 +25,22 @@ import 'package:gitopen/ui/operations/toast_overlay.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 import '../../_helpers/operations.dart';
+import '../../_helpers/restore_points.dart';
 
 class _StashSafetyFake implements StashSafetyOperations {
   int preserveCalls = 0;
   bool? pop;
 
   @override
-  Future<GitResult<List<String>>> overlap(RepoLocation repo, int index) async =>
-      const GitSuccess(['same file.txt', 'other.txt']);
+  Future<GitResult<List<String>>> overlap(
+    RepoLocation repo,
+    Stash stash,
+  ) async => const GitSuccess(['same file.txt', 'other.txt']);
 
   @override
   Future<GitResult<StashRestoreResult>> applyPreservingLocal(
     RepoLocation repo,
-    int index, {
+    Stash stash, {
     required bool pop,
   }) async {
     preserveCalls++;
@@ -50,6 +57,24 @@ class _FakeWrite implements GitWriteOperations {
   );
   final checkoutCompleter = Completer<GitResult<void>>();
   String? checkoutRef;
+  UnknownCommits? unknown;
+  final forced = <ForcePushTarget>[];
+
+  @override
+  Future<GitResult<UnknownCommits?>> checkForcePush(
+    RepoLocation r,
+    ForcePushTarget target,
+  ) async => GitSuccess(unknown);
+
+  @override
+  Stream<GitProgress> forcePush(
+    RepoLocation r,
+    ForcePushTarget target, {
+    AuthSpec? auth,
+  }) {
+    forced.add(target);
+    return const Stream.empty();
+  }
 
   @override
   Future<GitResult<void>> checkout(
@@ -124,6 +149,7 @@ void main() {
 
   GitActionsService service(_FakeWrite write) => GitActionsService(
     write: write,
+    restorePoints: FakeRestorePoints(),
     resolveProfile: (_) async => null,
     errorText: (e) => e.toString(),
   );
@@ -164,8 +190,9 @@ void main() {
     ),
   );
 
-  testWidgets('merge conflict surfaces a conflict failure toast',
-      (tester) async {
+  testWidgets('merge conflict surfaces a conflict failure toast', (
+    tester,
+  ) async {
     final write = _FakeWrite()
       ..mergeResult = const GitSuccess<MergeOutcome>(
         MergeConflict(['a.txt', 'b.txt']),
@@ -195,6 +222,66 @@ void main() {
 
     expect(find.byType(SnackBar), findsNothing);
     expect(container.read(operationsProvider), isEmpty);
+  });
+
+  testWidgets('a force push over unknown commits asks a second time', (
+    tester,
+  ) async {
+    const target = ForcePushTarget(
+      branch: 'topic',
+      sha: '1234567890',
+      remote: 'origin',
+      urls: ['https://example.com/r.git'],
+      ref: 'refs/heads/topic',
+      hasUpstream: true,
+    );
+    final subject = 'a long subject ' * 12;
+    final write = _FakeWrite()
+      ..unknown = UnknownCommits(7, ['abc1234 $subject', 'def5678 second']);
+    final container = containerWith([
+      gitActionsServiceProvider.overrideWithValue(service(write)),
+    ]);
+    // The narrowest window, with text at 130%.
+    tester.view
+      ..physicalSize = const Size(800, 500)
+      ..devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearAllTestValues);
+    await tester.pumpWidget(
+      host(
+        container,
+        Consumer(
+          builder: (context, ref, _) => ElevatedButton(
+            onPressed: () => ref
+                .read(gitActionsControllerProvider)
+                .forcePush(context, repo, target),
+            child: const Text('push'),
+          ),
+        ),
+      ),
+    );
+
+    Future<void> answer(String button) async {
+      await tester.tap(find.text('push'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      for (final part in ['7 commits', 'abc1234', 'def5678', 'and 5 more']) {
+        expect(find.textContaining(part), findsOneWidget);
+      }
+      expect(find.textContaining('never'), findsNothing);
+      expect(find.textContaining('merge'), findsNothing);
+      await tester.tap(find.text(button));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    await answer('Cancel');
+    expect(write.forced, isEmpty);
+    await answer('Remove them');
+    expect(write.forced, [target]);
+    // Lets the timers of the toast end.
+    await tester.pump(const Duration(seconds: 10));
   });
 
   testWidgets('checkout stays busy until the watched status refreshes', (
@@ -251,10 +338,18 @@ void main() {
     tester,
   ) async {
     final safety = _StashSafetyFake();
+    final points = FakeRestorePoints()..uncovered = const ['huge.bin'];
+    final stash = Stash(
+      index: 0,
+      sha: CommitSha('abcd1234'),
+      message: 'wip',
+      createdAt: DateTime(2026),
+    );
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           stashSafetyOperationsProvider.overrideWithValue(safety),
+          restorePointsProvider.overrideWithValue(points),
         ],
         child: MaterialApp(
           theme: ThemeData(extensions: [AppPalette.dark()]),
@@ -263,7 +358,7 @@ void main() {
               builder: (context, ref, _) => ElevatedButton(
                 onPressed: () => ref
                     .read(gitActionsControllerProvider)
-                    .stashPop(context, repo, 0),
+                    .stashPop(context, repo, stash),
                 child: const Text('Pop stash'),
               ),
             ),
@@ -283,6 +378,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Stash my changes and pop'));
     await tester.pumpAndSettle();
+    expect(find.textContaining('huge.bin'), findsOneWidget);
+    expect(safety.preserveCalls, 0, reason: 'waits for the uncovered file');
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(points.actions, ['Pop stash "wip"']);
+    expect(points.completed, 1);
     expect(safety.preserveCalls, 1);
     expect(safety.pop, isTrue);
   });

@@ -8,10 +8,11 @@ import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 /// password or a passphrase fails instead, in a window or in a terminal.
 /// Saved credentials work as always.
 final class UnattendedGitRunner extends GitProcessRunner {
-  UnattendedGitRunner({required this.stop, super.executable});
+  UnattendedGitRunner({required Future<void> stop, super.executable})
+    : _stopped = stop;
 
   /// Ends what runs, and what is still to start.
-  final Future<void> stop;
+  final Future<void> _stopped;
 
   @override
   Future<Process> start(
@@ -42,7 +43,7 @@ final class UnattendedGitRunner extends GitProcessRunner {
     var running = true;
     unawaited(process.exitCode.whenComplete(() => running = false));
     unawaited(
-      stop.then((_) async {
+      _stopped.then((_) async {
         if (!running) return;
         // On Windows the transport git started outlives it, and holds the
         // output open while its server does not answer.

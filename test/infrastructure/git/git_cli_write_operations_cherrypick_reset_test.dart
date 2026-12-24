@@ -10,6 +10,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
 import 'package:path/path.dart' as p;
 
+import '../../_helpers/history_state.dart';
 import '../../_helpers/repo_fixture.dart';
 
 void main() {
@@ -32,10 +33,7 @@ void main() {
         'git',
         ['rev-parse', 'HEAD'],
         workingDirectory: f.path,
-      ))
-          .stdout
-          .toString()
-          .trim();
+      )).stdout.toString().trim();
       await Process.run(
         'git',
         ['checkout', 'master'],
@@ -51,7 +49,9 @@ void main() {
         (res as GitSuccess<CherryPickOutcome>).value,
         isA<CherryPickApplied>(),
       );
-    } finally { await f.dispose(); }
+    } finally {
+      await f.dispose();
+    }
   });
 
   test('reset --hard moves HEAD', () async {
@@ -61,17 +61,18 @@ void main() {
         'git',
         ['rev-parse', 'HEAD~2'],
         workingDirectory: f.path,
-      ))
-          .stdout
-          .toString()
-          .trim();
+      )).stdout.toString().trim();
       final sut = GitCliWriteOperations();
+      final repo = RepoLocation(RepoId.newId(), f.path, 't');
       final res = await sut.reset(
-        RepoLocation(RepoId.newId(), f.path, 't'),
+        repo,
         CommitSha(older),
         ResetMode.hard,
+        await historyOf(repo),
       );
       expect(res, isA<GitSuccess<void>>());
-    } finally { await f.dispose(); }
+    } finally {
+      await f.dispose();
+    }
   });
 }

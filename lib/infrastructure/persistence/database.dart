@@ -23,15 +23,24 @@ class AppDatabase extends _$AppDatabase {
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
-    onUpgrade: (m, from, to) async {
+    onCreate: (m) => transaction(m.createAll),
+    // Drift saves the new version after this returns, so an interruption can
+    // still repeat an upgrade that is complete: every step checks what exists.
+    onUpgrade: (m, from, to) => transaction(() async {
       if (from < 2) {
         await m.createTable(activityLog);
       }
       if (from < 3) {
         await m.createTable(folders);
-        await m.addColumn(repositories, repositories.parentFolderId);
+        final column = repositories.parentFolderId;
+        final existing = await customSelect(
+          'PRAGMA table_info(${repositories.actualTableName})',
+        ).get();
+        if (!existing.any((row) => row.data['name'] == column.name)) {
+          await m.addColumn(repositories, column);
+        }
       }
-    },
+    }),
   );
 
   @override

@@ -10,6 +10,7 @@ import 'package:gitopen/application/git_lfs/git_lfs_operations.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/credential_helper.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
+import 'package:gitopen/infrastructure/git/git_remote_url_reader.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 import 'package:gitopen/infrastructure/git_lfs/git_lfs_parsers.dart';
 import 'package:path/path.dart' as p;
@@ -103,8 +104,21 @@ final class GitCliLfsOperations implements GitLfsOperations {
       _runLfsProgress(repo, ['lfs', 'pull'], auth: auth);
 
   @override
-  Stream<GitProgress> push(RepoLocation repo, {AuthSpec? auth}) =>
-      _runLfsProgress(repo, ['lfs', 'push', 'origin'], auth: auth);
+  Stream<GitProgress> push(RepoLocation repo, {AuthSpec? auth}) async* {
+    final remote = await GitRemoteUrlReader(
+      runner: _runner,
+    ).defaultPushRemote(repo);
+    final head = await _runner.run(repo.path, [
+      'rev-parse',
+      '--symbolic-full-name',
+      'HEAD',
+    ]);
+    yield* _runLfsProgress(
+      repo,
+      ['lfs', 'push', remote, head.trim()],
+      auth: auth,
+    );
+  }
 
   /// Streams every output line of a `git lfs` sync command as a progress
   /// event. LFS reports transfer progress on stdout (unlike git itself,
@@ -114,10 +128,8 @@ final class GitCliLfsOperations implements GitLfsOperations {
     List<String> args, {
     AuthSpec? auth,
   }) async* {
-    final helper = await CredentialHelper.setup(auth);
-    final effectiveArgs = helper.extraArgs.isEmpty
-        ? args
-        : <String>[...helper.extraArgs, ...args];
+    final helper = CredentialHelper.setup(auth);
+    final effectiveArgs = [...helper.extraArgs, ...args];
     final stderrBuf = StringBuffer();
     Process? proc;
     try {
@@ -166,7 +178,6 @@ final class GitCliLfsOperations implements GitLfsOperations {
     } finally {
       proc?.kill();
       await proc?.exitCode;
-      helper.dispose();
     }
   }
 }

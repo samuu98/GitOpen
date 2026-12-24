@@ -2,7 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
+import 'package:gitopen/application/launcher/process_runner.dart';
 import 'package:gitopen/application/updates/app_release.dart';
+import 'package:gitopen/application/updates/update_controller.dart';
+import 'package:gitopen/infrastructure/launcher/system_process_runner.dart';
+import 'package:gitopen/infrastructure/persistence/path_provider_helper.dart';
+import 'package:gitopen/infrastructure/updates/windows_update_helper.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
@@ -31,27 +37,62 @@ class UpdateTimeoutException implements Exception {
   String toString() => message;
 }
 
+/// Why an update was refused or not installed.
+class UpdateInstallException implements Exception {
+  const UpdateInstallException(this.message, {this.keepFile = false});
+
+  final String message;
+
+  /// The user can still install the downloaded, verified file.
+  final bool keepFile;
+
+  @override
+  String toString() => message;
+}
+
 /// Checks GitHub Releases for a newer version of GitOpen and can download +
 /// launch the platform installer in-app, so the user never has to open the
 /// browser to update.
-class GitHubReleaseUpdater {
+class GitHubReleaseUpdater implements AppUpdater {
   GitHubReleaseUpdater({
     this.owner = 'samuu98',
     this.repo = 'GitOpen',
     this.requestTimeout = const Duration(seconds: 30),
     http.Client? client,
     Future<String?> Function()? token,
+    InstallerPlatform? platform,
+    Future<String> Function() failurePath = GitOpenPaths.updateFailurePath,
+    Future<ProcessResult> Function(String, List<String>) run = Process.run,
+    ProcessRunner? launcher,
+    int? appPid,
+    String? appExecutable,
   }) : _client = client ?? http.Client(),
-       _token = token;
+       _token = token,
+       _platform = platform ?? _currentPlatform(),
+       _failurePath = failurePath,
+       _run = run,
+       _launcher = launcher ?? SystemProcessRunner(),
+       _appPid = appPid ?? pid,
+       // Read now: once the package manager has replaced the running file,
+       // Linux reports its path as deleted.
+       _appExecutable = appExecutable ?? Platform.resolvedExecutable;
   final String owner;
   final String repo;
   final Duration requestTimeout;
   final http.Client _client;
+  final InstallerPlatform _platform;
+  final Future<String> Function() _failurePath;
+  final Future<ProcessResult> Function(String, List<String>) _run;
+  final ProcessRunner _launcher;
+  final int _appPid;
+  final String _appExecutable;
 
   /// Resolves a GitHub token to authenticate the API call (5000 req/h instead
   /// of the shared 60/h unauthenticated per-IP limit — important on corporate
   /// NAT). Null/absent → unauthenticated.
   final Future<String?> Function()? _token;
+
+  static final _sha256Pattern = RegExp(r'^sha256:([0-9a-fA-F]{64})$');
 
   /// Fetches the latest GitHub release (version + assets). Returns null only
   /// when the response has no tag; transport and malformed-response failures
@@ -65,13 +106,21 @@ class GitHubReleaseUpdater {
     if (token != null && token.isNotEmpty) {
       headers['Authorization'] = 'Bearer $token';
     }
-    late final http.Response response;
+    late http.Response response;
     try {
       response = await _client
           .get(uri, headers: headers)
           .timeout(
             requestTimeout,
           );
+      // A revoked or restricted token must not stop a public lookup.
+      if (headers.containsKey('Authorization') &&
+          (response.statusCode == 401 || response.statusCode == 403)) {
+        headers.remove('Authorization');
+        response = await _client
+            .get(uri, headers: headers)
+            .timeout(requestTimeout);
+      }
     } on TimeoutException {
       throw const UpdateTimeoutException(
         'GitHub did not respond in time. Try the update check again.',
@@ -101,6 +150,10 @@ class GitHubReleaseUpdater {
           name: name,
           downloadUrl: url,
           sizeBytes: (raw['size'] as int?) ?? 0,
+          sha256: _sha256Pattern
+              .firstMatch('${raw['digest']}')
+              ?.group(1)!
+              .toLowerCase(),
         ),
       );
     }
@@ -110,6 +163,7 @@ class GitHubReleaseUpdater {
   /// Returns the latest release when it is newer than [currentVersion], or
   /// null when the app is up-to-date. Check failures are thrown so callers do
   /// not mistake an unavailable service for an up-to-date installation.
+  @override
   Future<AppRelease?> checkForUpdate(String currentVersion) async {
     final release = await fetchLatestRelease();
     if (release == null) return null;
@@ -122,29 +176,78 @@ class GitHubReleaseUpdater {
 
   /// The installer asset for the current OS, or null (→ fall back to the
   /// release page).
+  @override
   ReleaseAsset? installerAssetFor(AppRelease release) =>
-      selectInstallerAsset(release.assets, _currentPlatform());
+      selectInstallerAsset(release.assets, _platform);
 
-  /// Downloads [asset] to the temp directory reporting 0..1 [onProgress], then
-  /// launches it: on Windows runs the installer; on Linux opens the `.deb`
-  /// with the system handler. The caller should prompt the user to quit so
-  /// the installer can replace files.
+  /// Downloads [asset] into a fresh private folder, checks its size and
+  /// SHA-256 against what GitHub publishes, then installs it.
+  @override
   Future<void> downloadAndInstall(
     ReleaseAsset asset, {
     void Function(double progress)? onProgress,
+    void Function(UpdatePhase phase)? onPhase,
   }) async {
-    final file = await _download(asset, onProgress);
-    await _install(file);
+    final digest = asset.sha256;
+    if (digest == null) {
+      throw const UpdateInstallException(
+        'GitHub publishes no checksum for this file. Install it from the '
+        'release page.',
+      );
+    }
+    final uri = Uri.parse(asset.downloadUrl);
+    final fileName = p.basename(asset.name);
+    if (uri.scheme != 'https' ||
+        fileName.isEmpty ||
+        fileName == '.' ||
+        fileName == '..' ||
+        fileName != asset.name) {
+      throw const FormatException('Invalid installer asset.');
+    }
+    final dir = await Directory.systemTemp.createTemp('gitopen_update_');
+    var keepFile = false;
+    try {
+      final file = File(p.join(dir.path, fileName));
+      await _download(uri, asset.sizeBytes, file, onProgress);
+      onPhase?.call(UpdatePhase.verifying);
+      final actual = await sha256.bind(file.openRead()).single;
+      if (actual.toString() != digest) {
+        throw const UpdateInstallException(
+          'The downloaded file does not match the checksum published by '
+          'GitHub. It was deleted.',
+        );
+      }
+      onPhase?.call(UpdatePhase.installing);
+      if (_platform == InstallerPlatform.windows) {
+        await _handOverToHelper(file);
+        keepFile = true;
+      } else {
+        await _installPackage(file);
+      }
+    } on UpdateInstallException catch (e) {
+      keepFile = e.keepFile;
+      rethrow;
+    } finally {
+      if (!keepFile) {
+        try {
+          await dir.delete(recursive: true);
+        } on FileSystemException {
+          // A leftover in the temporary folder must not hide the outcome.
+        }
+      }
+    }
   }
 
-  Future<File> _download(
-    ReleaseAsset asset,
+  Future<void> _download(
+    Uri uri,
+    int size,
+    File file,
     void Function(double)? onProgress,
   ) async {
     late final http.StreamedResponse response;
     try {
       response = await _client
-          .send(http.Request('GET', Uri.parse(asset.downloadUrl)))
+          .send(http.Request('GET', uri))
           .timeout(requestTimeout);
     } on TimeoutException {
       throw const UpdateTimeoutException(
@@ -154,89 +257,117 @@ class GitHubReleaseUpdater {
     if (response.statusCode != 200) {
       throw Exception('Download failed: HTTP ${response.statusCode}');
     }
-    final total = response.contentLength ?? asset.sizeBytes;
-    final fileName = p.basename(asset.name);
-    if (fileName.isEmpty ||
-        fileName == '.' ||
-        fileName == '..' ||
-        fileName != asset.name) {
-      throw const FormatException('Invalid installer asset name.');
-    }
-    final file = File(p.join(Directory.systemTemp.path, fileName));
+    var received = 0;
+    final sink = file.openWrite();
     try {
-      final sink = file.openWrite();
-      try {
-        var received = 0;
-        await for (final chunk in response.stream.timeout(requestTimeout)) {
-          received += chunk.length;
-          sink.add(chunk);
-          if (onProgress != null && total > 0) {
-            onProgress((received / total).clamp(0.0, 1.0));
-          }
-        }
-      } on TimeoutException {
-        throw const UpdateTimeoutException(
-          'The installer download stalled. Try again.',
-        );
-      } finally {
-        await sink.close();
+      await for (final chunk in response.stream.timeout(requestTimeout)) {
+        received += chunk.length;
+        if (received > size) break;
+        sink.add(chunk);
+        onProgress?.call(received / size);
       }
-    } on Object {
-      if (file.existsSync()) await file.delete();
-      rethrow;
+    } on TimeoutException {
+      throw const UpdateTimeoutException(
+        'The installer download stalled. Try again.',
+      );
+    } finally {
+      await sink.close();
     }
-    return file;
+    if (received != size) {
+      throw UpdateInstallException(
+        'The download is not the size GitHub publishes ($size bytes). It was '
+        'deleted.',
+      );
+    }
   }
 
-  /// Installs [file] without a wizard. Windows: runs the Inno installer
-  /// silently (its `[Run]` step relaunches GitOpen). Linux: `pkexec dpkg -i`,
-  /// then schedules a relaunch once this process exits. On failure, opens the
-  /// package with the system handler and rethrows so the caller keeps the app
-  /// open.
-  Future<void> _install(File file) async {
-    if (Platform.isWindows) {
-      await Process.start(
-        file.path,
-        installerLaunchArgs(InstallerPlatform.windows),
-        mode: ProcessStartMode.detached,
-      );
-      return;
-    }
-    if (Platform.isLinux) {
-      ProcessResult result;
-      try {
-        result = await Process.run('pkexec', ['dpkg', '-i', file.path]);
-      } on ProcessException {
-        await Process.start(
-          'xdg-open',
-          [file.path],
-          mode: ProcessStartMode.detached,
-        );
-        throw Exception('pkexec is unavailable; opened the package installer.');
-      }
-      if (result.exitCode != 0) {
-        await Process.start(
-          'xdg-open',
-          [file.path],
-          mode: ProcessStartMode.detached,
-        );
-        throw Exception(
-          'Silent install failed (exit ${result.exitCode}); '
-          'opened the package installer instead.',
+  /// The installer aborts while GitOpen runs, so a helper waits for this
+  /// process to exit, runs it, and on failure leaves the reason in a file and
+  /// starts GitOpen again. Returns once the helper is waiting.
+  Future<void> _handOverToHelper(File setup) async {
+    final failure = File(await _failurePath());
+    if (failure.existsSync()) await failure.delete();
+    final ready = File(p.join(setup.parent.path, 'ready'));
+    // Not `detached`: PowerShell does not run without a console, and Dart only
+    // gives a hidden one to a normal child. It outlives this process anyway.
+    await Process.start(
+      p.join(
+        Platform.environment['SystemRoot'] ?? r'C:\Windows',
+        r'System32\WindowsPowerShell\v1.0\powershell.exe',
+      ),
+      ['-NoProfile', '-NonInteractive', '-Command', windowsUpdateHelperScript],
+      // Neither the folder it deletes nor the one the installer replaces.
+      workingDirectory: Directory.systemTemp.path,
+      environment: {
+        'GITOPEN_UPDATE_PID': '$_appPid',
+        'GITOPEN_UPDATE_SETUP': setup.path,
+        'GITOPEN_UPDATE_FLAGS': installerLaunchArgs(_platform).join(' '),
+        'GITOPEN_UPDATE_DIR': setup.parent.path,
+        'GITOPEN_UPDATE_READY': ready.path,
+        'GITOPEN_UPDATE_FAILURE': failure.path,
+        'GITOPEN_UPDATE_APP': _appExecutable,
+      },
+    );
+    final waited = Stopwatch()..start();
+    while (!ready.existsSync()) {
+      if (waited.elapsed > requestTimeout) {
+        // The caller deletes the folder, which stops a helper starting late.
+        throw const UpdateInstallException(
+          'The update helper did not start, so nothing was installed.',
         );
       }
-      final script = linuxRelaunchScript(pid, Platform.resolvedExecutable);
-      await Process.start(
-        'sh',
-        ['-c', script],
-        mode: ProcessStartMode.detached,
-      );
-      return;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
     }
-    await launchUrl(Uri.file(file.path));
   }
 
-  InstallerPlatform _currentPlatform() {
+  /// Installs [package] with its dependencies and schedules a relaunch for
+  /// when this process exits. Throws when it is not installed.
+  Future<void> _installPackage(File package) async {
+    int? code;
+    try {
+      final result = await _run('pkexec', [
+        ...['apt-get', 'install', '-y', package.path],
+      ]);
+      code = result.exitCode;
+    } on ProcessException {
+      code = null;
+    }
+    if (code == 0) {
+      await _launcher.startDetached('sh', [
+        '-c',
+        linuxRelaunchScript(_appPid, _appExecutable),
+      ]);
+      return;
+    }
+    if (code == 126) {
+      throw const UpdateInstallException(
+        'The authorization was cancelled, so nothing was installed.',
+      );
+    }
+    final reason = code == null
+        ? 'pkexec is not available'
+        : 'the package manager stopped with code $code';
+    final opened = await _launcher.startDetached('xdg-open', [package.path]);
+    throw UpdateInstallException(
+      opened
+          ? '$reason; the package was opened in the system installer instead.'
+          : '$reason. The package is ${package.path}. Install it from a '
+                "terminal with: sudo apt install '${package.path}'",
+      keepFile: true,
+    );
+  }
+
+  /// Why the installer started by the previous run failed, or null. The
+  /// reason is reported once.
+  Future<String?> takeInstallFailure() async {
+    final file = File(await _failurePath());
+    if (!file.existsSync()) return null;
+    final reason = await file.readAsString();
+    await file.delete();
+    return 'GitOpen was not updated. $reason';
+  }
+
+  static InstallerPlatform _currentPlatform() {
     if (Platform.isWindows) return InstallerPlatform.windows;
     if (Platform.isLinux) return InstallerPlatform.linux;
     return InstallerPlatform.other;

@@ -235,8 +235,9 @@ class _Row implements ProgressSink, AuthPrompt {
   @override
   Future<AuthProfile?> forAccount(
     RepoLocation repo,
-    AuthFailureReason reason,
-  ) async {
+    AuthFailureReason reason, {
+    required String? host,
+  }) async {
     failed = FetchFailed(
       switch (reason) {
         AuthFailureReason.authRequired => 'Sign in needed',

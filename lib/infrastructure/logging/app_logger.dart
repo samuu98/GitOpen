@@ -25,9 +25,21 @@ final appLog = Logger(
   // still land in the release log, which is what we need for diagnosis.
   level: kReleaseMode ? Level.info : Level.debug,
   output: MultiOutput([ConsoleOutput(), appLogFileOutput]),
-  printer: PrettyPrinter(
-    methodCount: 0,
-    colors: false,
-    printEmojis: false,
-  ),
+  printer: OneLinePrinter(),
 );
+
+/// Date, time, level and message on one line: line breaks become ` | `, so
+/// the log can be read and cut line by line.
+class OneLinePrinter extends LogPrinter {
+  static final _breaks = RegExp(r'\s*[\r\n]+\s*');
+
+  @override
+  List<String> log(LogEvent event) {
+    final text = [
+      event.message,
+      ?event.error,
+      ?event.stackTrace,
+    ].join('\n').trim().replaceAll(_breaks, ' | ');
+    return ['${event.time.toIso8601String()} [${event.level.name}] $text'];
+  }
+}

@@ -14,6 +14,8 @@ import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:path/path.dart' as p;
 
+import '../../_helpers/git_sandbox.dart' show stashAt;
+
 const _fixtureOverrides = {
   'GIT_DIR',
   'GIT_WORK_TREE',
@@ -101,7 +103,11 @@ void main() {
       ),
       isA<GitSuccess<void>>(),
     );
-    expect((await read.getStashDiff(repo, 0)).files.single.path, name);
+    final stash = await stashAt(repo.path);
+    expect(
+      (await read.getStashDiff(repo, stash.sha)).files.single.path,
+      name,
+    );
     expect(await git(repo, ['diff', '--cached', '--name-only']), isEmpty);
     expect(await git(repo, ['status', '--porcelain']), ' M i.tsx');
   });

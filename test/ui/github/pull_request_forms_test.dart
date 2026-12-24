@@ -24,7 +24,10 @@ void main() {
                   child: const Text('Edit PR'),
                 ),
                 TextButton(
-                  onPressed: () => showMergePullRequestDialog(context),
+                  onPressed: () => showMergePullRequestDialog(
+                    context,
+                    headSha: 'sha',
+                  ),
                   child: const Text('Merge PR'),
                 ),
                 TextButton(

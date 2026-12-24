@@ -211,6 +211,28 @@ void main() {
     await db.close();
   });
 
+  test('clearing a value takes effect at once', () async {
+    final db = newInMemoryDb();
+    final notifier = AppSettingsNotifier(SettingsRepository(db));
+    await notifier.loaded;
+    await notifier.setExternalEditorPath(r'C:\code.exe');
+    await notifier.setGithubClientId('client');
+    await notifier.setFontFamily('Fira Code');
+    // Changing something else keeps them.
+    await notifier.setFontSize(14);
+    expect(notifier.state.externalEditorPath, r'C:\code.exe');
+    expect(notifier.state.githubClientId, 'client');
+    expect(notifier.state.fontFamily, 'Fira Code');
+
+    await notifier.setExternalEditorPath(null);
+    await notifier.setGithubClientId(null);
+    await notifier.setFontFamily(null);
+    expect(notifier.state.externalEditorPath, isNull);
+    expect(notifier.state.githubClientId, isNull);
+    expect(notifier.state.fontFamily, isNull);
+    await db.close();
+  });
+
   test('setFileListsAsTree persists and re-loads', () async {
     final db = newInMemoryDb();
     final notifier = AppSettingsNotifier(SettingsRepository(db));

@@ -255,9 +255,18 @@ class _ProfileRow extends StatelessWidget {
                 dangerous: true,
               );
               if (!ok) return;
-              await refreshKey
-                  .read(authProfileStoreProvider)
-                  .delete(profile.id);
+              try {
+                await refreshKey
+                    .read(authProfileStoreProvider)
+                    .delete(profile.id);
+              } on Object catch (e) {
+                if (context.mounted) {
+                  refreshKey
+                      .read(actionFeedbackProvider)
+                      .showActionFailure('Could not delete the account: $e');
+                }
+                return;
+              }
               final notifier = refreshKey.read(appSettingsProvider.notifier);
               final current = refreshKey
                   .read(appSettingsProvider)
@@ -309,6 +318,7 @@ class _EmailsDialogState extends ConsumerState<_EmailsDialog> {
   late final Set<String> _emails = {...widget.profile.emails};
   final _addCtl = TextEditingController();
   bool _busy = false;
+  String? _error;
 
   @override
   void dispose() {
@@ -345,16 +355,28 @@ class _EmailsDialogState extends ConsumerState<_EmailsDialog> {
   }
 
   Future<void> _save() async {
-    setState(() => _busy = true);
-    await ref
-        .read(authProfileStoreProvider)
-        .upsert(
-          id: widget.profile.id,
-          host: widget.profile.host,
-          username: widget.profile.username,
-          spec: widget.profile.spec,
-          emails: _emails,
-        );
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await ref
+          .read(authProfileStoreProvider)
+          .upsert(
+            id: widget.profile.id,
+            host: widget.profile.host,
+            username: widget.profile.username,
+            spec: widget.profile.spec,
+            emails: _emails,
+          );
+    } on Object catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = 'Save failed: $e';
+      });
+      return;
+    }
     if (mounted) Navigator.pop(context);
   }
 
@@ -409,6 +431,13 @@ class _EmailsDialogState extends ConsumerState<_EmailsDialog> {
               AppButton.secondary(label: 'Add', onPressed: _add),
             ],
           ),
+          if (_error != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _error!,
+              style: TextStyle(color: palette.accentErr, fontSize: 11.5),
+            ),
+          ],
         ],
       ),
       actions: [

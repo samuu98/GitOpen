@@ -5,6 +5,7 @@ import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_profile_store.dart';
 import 'package:gitopen/application/auth/auth_resolver.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
+import 'package:gitopen/application/auth/remote_auth.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_remote_url_reader.dart';
@@ -67,6 +68,8 @@ class _FakeRemoteUrl implements RemoteUrlReader {
   final String? url;
   @override
   Future<String?> remoteUrl(RepoLocation repo, String remote) async => url;
+  @override
+  Future<List<String>> destinations(RemoteRequest request) async => [?url];
 }
 
 class _FakeIdentity implements RepoIdentityReader {
@@ -85,11 +88,14 @@ class _CountingRemoteUrl implements RemoteUrlReader {
     calls++;
     return url;
   }
+
+  @override
+  Future<List<String>> destinations(RemoteRequest request) async => [?url];
 }
 
 class _CountingIdentity implements RepoIdentityReader {
   _CountingIdentity(this.email);
-  final String? email;
+  String? email;
   int calls = 0;
   @override
   Future<String?> effectiveEmail(RepoLocation repo) async {
@@ -133,10 +139,89 @@ void main() {
       final r = resolver(
         store,
         bindingLookup: (id) => id == 'repo-1' ? 'p1' : null,
+        remoteUrl: _FakeRemoteUrl('https://github.com/x/y.git'),
       );
-      // Path need not be a real repo: the binding short-circuits before git.
-      final resolved = await r.resolveForRepo(locAt('/nonexistent'));
+      final resolved = await r.resolveForRepo(locAt('/any'));
       expect(resolved, p);
+    });
+
+    test('an account of the request comes before the binding', () async {
+      final first = profile('p2', 'github.com', 'bob');
+      final r = resolver(
+        FakeAuthProfileStore([profile('p1', 'github.com', 'alice'), first]),
+        bindingLookup: (_) => 'p1',
+        remoteUrl: _FakeRemoteUrl('https://github.com/x/y.git'),
+      );
+      Future<AuthProfile?> account(Set<String> ids) async => (await r.resolve(
+        RemoteRequest(locAt('/any'), accounts: ids),
+      )).accounts.values.single;
+      expect(await account({'p2'}), first);
+      expect((await account({'gone'}))?.id, 'p1');
+    });
+
+    test('a saved key leaves the other SSH servers to the system', () {
+      const key = AuthSsh(privateKeyPath: '/keys/id');
+      final urls = {
+        'git@github.com:a': const AuthProfile(
+          id: 'k',
+          host: 'github.com',
+          username: 'k',
+          spec: key,
+        ),
+        'git@example.com:b': null,
+        'https://example.com/c': null,
+      };
+      expect(
+        RemoteAuth(urls).spec,
+        const AuthPerUrl({
+          'git@github.com:a': key,
+          'git@example.com:b': AuthSystemDefault(),
+        }),
+      );
+      expect(RemoteAuth(urls..remove('git@github.com:a')).spec, isNull);
+    });
+
+    test('the failed host is the one that refused', () {
+      const auth = RemoteAuth({
+        'https://example.com/a': null,
+        'https://git.example.com/b': null,
+        'https://git.example.com:8443/c': null,
+        'git@ssh.example.com:d': null,
+      });
+      const fetched = 'From https://example.com/a\n   1..2  main -> main\n';
+      expect(
+        auth.failedHost(
+          "${fetched}fatal: Authentication failed for 'https://git.example.com/b/'",
+        ),
+        'git.example.com',
+      );
+      expect(
+        auth.failedHost(
+          '${fetched}fatal: could not read Username for '
+          "'https://git.example.com:8443': terminal prompts disabled",
+        ),
+        'git.example.com:8443',
+      );
+      expect(
+        auth.failedHost(
+          '${fetched}git@ssh.example.com: Permission denied (publickey).\n'
+          'fatal: Could not read from remote repository.',
+        ),
+        'ssh.example.com',
+      );
+      expect(auth.failedHost('error: something'), 'example.com');
+    });
+
+    test('a binding is not used for another host', () async {
+      final r = resolver(
+        FakeAuthProfileStore([profile('p1', 'github.com', 'alice')]),
+        bindingLookup: (_) => 'p1',
+        remoteUrl: _FakeRemoteUrl('https://github.com:8443/x/y.git'),
+      );
+      expect(await r.resolveForRepo(locAt('/any')), isNull);
+      final auth = await r.resolve(RemoteRequest(locAt('/any')));
+      expect(auth.spec, isNull);
+      expect(auth.failedHost(''), 'github.com:8443');
     });
 
     test(
@@ -412,7 +497,7 @@ void main() {
       },
     );
 
-    test('caches the remote url and email across resolves', () async {
+    test('caches the remote url but follows an email change', () async {
       final store = FakeAuthProfileStore([
         profileWithEmails('p1', 'a', {'a@x.com'}),
         profileWithEmails('p2', 'b', {'b@x.com'}),
@@ -421,11 +506,11 @@ void main() {
       final identity = _CountingIdentity('b@x.com');
       final r = resolver(store, remoteUrl: remoteUrl, identity: identity);
 
-      await r.resolveForRepo(locAt('/any'));
-      await r.resolveForRepo(locAt('/any'));
+      expect((await r.resolveForRepo(locAt('/any')))?.id, 'p2');
+      identity.email = 'a@x.com';
+      expect((await r.resolveForRepo(locAt('/any')))?.id, 'p1');
 
       expect(remoteUrl.calls, 1);
-      expect(identity.calls, 1);
     });
 
     test('clearCache forces the git facts to be re-read', () async {

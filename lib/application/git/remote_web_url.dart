@@ -1,6 +1,9 @@
+import 'package:gitopen/application/auth/git_url.dart';
+
 /// Converts a git remote URL to a browsable https URL, or null when it can't
 /// produce an http(s) URL. Handles scp-style `git@host:owner/repo(.git)`,
-/// `ssh://git@host/owner/repo(.git)`, and `http(s)://…(.git)`.
+/// `ssh://git@host/owner/repo(.git)`, and `http(s)://…(.git)`. Any user info
+/// is dropped: the browser must not receive the credential of the remote.
 String? remoteWebUrl(String gitUrl) {
   final url = gitUrl.trim();
   if (url.isEmpty) return null;
@@ -20,7 +23,7 @@ String? remoteWebUrl(String gitUrl) {
   }
   // http(s)://…
   if (url.startsWith('http://') || url.startsWith('https://')) {
-    return stripGit(url);
+    return stripGit(redactSecrets(url));
   }
   return null;
 }

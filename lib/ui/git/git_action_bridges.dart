@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
+import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/git/auth_failure_classifier.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
@@ -20,12 +21,10 @@ class DialogAuthPrompt implements AuthPrompt {
   @override
   Future<AuthProfile?> forAccount(
     RepoLocation repo,
-    AuthFailureReason reason,
-  ) async {
-    final host =
-        await _ref.read(authResolverProvider).hostFromRepo(repo, 'origin') ??
-        'github.com';
-    if (!_context.mounted) return null;
+    AuthFailureReason reason, {
+    required String? host,
+  }) async {
+    if (host == null || !_context.mounted) return null;
     final chosen = await AccountSwitcherDialog.show(
       _context,
       host: host,
@@ -37,9 +36,14 @@ class DialogAuthPrompt implements AuthPrompt {
       },
     );
     if (chosen == null) return null;
-    await _ref
-        .read(appSettingsProvider.notifier)
-        .setAuthBinding(repo.id.value, chosen.id);
+    final repoHost = await _ref
+        .read(authResolverProvider)
+        .hostFromRepo(repo, 'origin');
+    if (repoHost == null || sameHost(repoHost, host)) {
+      await _ref
+          .read(appSettingsProvider.notifier)
+          .setAuthBinding(repo.id.value, chosen.id);
+    }
     return chosen;
   }
 }

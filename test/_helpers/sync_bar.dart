@@ -7,6 +7,7 @@ import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_progress.dart';
+import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/providers.dart';
@@ -22,6 +23,7 @@ import 'package:gitopen/ui/toolbar/git_toolbar.dart';
 
 import 'fake_settings_store.dart';
 import 'operations.dart';
+import 'restore_points.dart';
 
 /// The network commands of git, held open by the test: each run is a stream
 /// that says what the test says.
@@ -51,18 +53,44 @@ class HeldGit implements GitWriteOperations {
   }) => _start('fetch ${remote ?? ''}'.trim());
 
   @override
-  Stream<GitProgress> pull(
+  Future<GitResult<PullStart>> preparePull(RepoLocation r) async =>
+      const GitSuccess(
+        PullStart(
+          branch: 'refs/heads/main',
+          remote: 'origin',
+          source: 'refs/heads/main',
+          fetched: 'refs/gitopen/pull',
+        ),
+      );
+
+  @override
+  Stream<GitProgress> fetchForPull(
     RepoLocation r,
-    PullStrategy strategy, {
+    PullStart start, {
     AuthSpec? auth,
   }) => _start('pull');
+
+  @override
+  Future<GitResult<String?>> fetchedByPull(
+    RepoLocation r,
+    PullStart start,
+    PullStrategy strategy,
+  ) async => const GitSuccess(null);
+
+  @override
+  Future<GitResult<SubmoduleUpdate?>> submodulesToUpdate(
+    RepoLocation r,
+    PullStart start,
+  ) async => const GitSuccess(null);
+
+  @override
+  Future<void> finishPull(RepoLocation r, PullStart start) async {}
 
   @override
   Stream<GitProgress> push(
     RepoLocation r, {
     String? remote,
     String? ref,
-    bool forceWithLease = false,
     bool pushTags = false,
     AuthSpec? auth,
   }) => _start(
@@ -70,10 +98,35 @@ class HeldGit implements GitWriteOperations {
       'push',
       ?remote,
       ?ref,
-      if (forceWithLease) 'force',
       if (pushTags) 'tags',
     ].join(' '),
   );
+
+  @override
+  Future<GitResult<ForcePushTarget>> resolveForcePush(RepoLocation r) async =>
+      const GitSuccess(
+        ForcePushTarget(
+          branch: 'main',
+          sha: '1111111111111111111111111111111111111111',
+          remote: 'origin',
+          urls: ['https://example.com/one.git'],
+          ref: 'refs/heads/main',
+          hasUpstream: true,
+        ),
+      );
+
+  @override
+  Future<GitResult<UnknownCommits?>> checkForcePush(
+    RepoLocation r,
+    ForcePushTarget target,
+  ) async => const GitSuccess(null);
+
+  @override
+  Stream<GitProgress> forcePush(
+    RepoLocation r,
+    ForcePushTarget target, {
+    AuthSpec? auth,
+  }) => _start('force push ${target.branch}');
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>
@@ -112,6 +165,7 @@ class SyncBar {
         gitActionsServiceProvider.overrideWith(
           (ref) => GitActionsService(
             write: bar.git,
+            restorePoints: FakeRestorePoints(),
             resolveProfile: (_) async => null,
             errorText: (e) => '$e'.replaceFirst('Exception: ', ''),
           ),

@@ -229,13 +229,15 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
       AuthSpec spec;
       String username;
       if (_tabs.index == 0) {
-        if (_userCtl.text.trim().isEmpty || _tokenCtl.text.isEmpty) {
+        // A pasted token often brings a line break along.
+        final token = _tokenCtl.text.trim();
+        if (_userCtl.text.trim().isEmpty || token.isEmpty) {
           throw const FormatException(
             'Username and token are required.',
           );
         }
         username = _userCtl.text.trim();
-        spec = AuthHttpsPat(username: username, token: _tokenCtl.text);
+        spec = AuthHttpsPat(username: username, token: token);
       } else {
         if (_sshPathCtl.text.trim().isEmpty) {
           throw const FormatException('Key path is required.');

@@ -123,8 +123,8 @@ final class DriftRepoTreeStore implements RepoTreeStore {
     required int atIndex,
     FolderId? toParent,
   }) async {
-    if (await _wouldCycle(id, toParent)) return;
     await _db.transaction(() async {
+      if (await _wouldCycle(id, toParent)) return;
       await (_db.update(_db.folders)..where((f) => f.id.equals(id.value)))
           .write(FoldersCompanion(parentId: Value(toParent?.value)));
       await _resequence(

@@ -24,6 +24,7 @@ import 'package:gitopen/ui/commit_graph/commit_row.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
+import '../../_helpers/restore_points.dart';
 import '../../_helpers/screenshot.dart';
 
 void main() {
@@ -70,6 +71,7 @@ void main() {
         gitActionsServiceProvider.overrideWithValue(
           GitActionsService(
             write: write,
+            restorePoints: FakeRestorePoints(),
             resolveProfile: (_) async => null,
             errorText: (error) => error.toString(),
           ),

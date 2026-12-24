@@ -10,6 +10,8 @@ final class Worktree extends Equatable {
     this.headSha,
     this.isBare = false,
     this.isDetached = false,
+    this.isLocked = false,
+    this.isPrunable = false,
   });
   final String path;
   final String? branch;
@@ -17,6 +19,20 @@ final class Worktree extends Equatable {
   final bool isBare;
   final bool isDetached;
 
+  /// `git worktree lock` protects it from removal.
+  final bool isLocked;
+
+  /// Its folder is missing, so git would prune it.
+  final bool isPrunable;
+
   @override
-  List<Object?> get props => [path, branch, headSha, isBare, isDetached];
+  List<Object?> get props => [
+    path,
+    branch,
+    headSha,
+    isBare,
+    isDetached,
+    isLocked,
+    isPrunable,
+  ];
 }

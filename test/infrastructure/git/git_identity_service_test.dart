@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_identity_service.dart';
+import '../../_helpers/git_http_host.dart';
 import '../../_helpers/repo_fixture.dart';
 
 void main() {
@@ -89,5 +90,27 @@ void main() {
         await f.dispose();
       }
     });
+  });
+
+  test('readEffective follows conditional includes as they change', () async {
+    final home = Directory.systemTemp.createTempSync('gitopen-identity-');
+    addTearDown(() => home.deleteSync(recursive: true));
+    final git = IsolatedGitRunner(home);
+    final work = Directory('${home.path}/work')..createSync();
+    await git.run(work.path, ['init', '-q']);
+    final included = File('${home.path}/work.inc')
+      ..writeAsStringSync('[user]\n\temail = work@x.test\n');
+    File(git.config).writeAsStringSync(
+      '[includeIf "gitdir/i:**/work/.git"]\n\tpath = work.inc\n',
+      mode: FileMode.append,
+    );
+    final sut = GitIdentityService(runner: git);
+    final repo = RepoLocation(const RepoId('r'), work.path, 'work');
+
+    final before = await sut.readEffective(repo);
+    expect(before, (name: 'Test', email: 'work@x.test'));
+    included.writeAsStringSync('[user]\n\temail = new@x.test\n');
+    expect((await sut.readEffective(repo)).email, 'new@x.test');
+    expect((await sut.readLocal(repo)).email, isNull);
   });
 }

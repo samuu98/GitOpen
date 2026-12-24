@@ -23,6 +23,7 @@ import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 import '../../_helpers/operations.dart';
+import '../../_helpers/restore_points.dart';
 import '../../_helpers/screenshot.dart';
 
 const _repo = RepoLocation(RepoId('screenshots'), 'unused', 'GitOpen');
@@ -51,13 +52,28 @@ const _linked = Branch(
   behind: 0,
 );
 
-class _Inspector implements BranchDeletionInspector {
+class _Inspector with NoServers {
+  _Inspector({this.lost = 0});
+
+  @override
+  final int lost;
+
   @override
   Future<BranchDeleteStatus> inspect(RepoLocation repo, String name) async =>
       BranchDeleteStatus(
         exists: true,
-        merged: true,
-        worktreePath: name == 'linked' ? 'C:/projects/linked' : null,
+        sha: name,
+        worktree: name == 'linked'
+            ? const WorktreeDeleteStatus(
+                path: 'C:/projects/linked',
+                branch: 'linked',
+                headSha: 'linked',
+                isMain: false,
+                dirty: false,
+                locked: false,
+                ignored: ['build/', '.env'],
+              )
+            : null,
       );
 
   @override
@@ -67,6 +83,8 @@ class _Inspector implements BranchDeletionInspector {
   ) async => WorktreeDeleteStatus(
     path: path,
     branch: 'linked',
+    headSha: 'linked',
+    ignored: const ['build/', '.env'],
     isMain: false,
     dirty: true,
     locked: false,
@@ -74,11 +92,6 @@ class _Inspector implements BranchDeletionInspector {
 }
 
 class _Write implements GitWriteOperations {
-  _Write({this.refuse = false});
-
-  /// Answers an unforced delete the way git answers a branch that is not
-  /// merged into its upstream.
-  final bool refuse;
   final first = Completer<GitResult<void>>();
   final second = Completer<GitResult<void>>();
   int calls = 0;
@@ -91,21 +104,13 @@ class _Write implements GitWriteOperations {
   }) async => const GitSuccess(null);
 
   @override
-  Future<GitResult<void>> deleteBranch(
+  Future<GitResult<void>> deleteBranchAt(
     RepoLocation repo,
-    String name, {
-    bool force = false,
-    bool remote = false,
+    String name,
+    String sha, {
+    String? worktree,
   }) {
     calls++;
-    if (refuse && !force) {
-      return Future.value(
-        const GitFailure(
-          GitErrorKind.other,
-          "error: the branch 'linked' is not fully merged",
-        ),
-      );
-    }
     return calls == 1 ? first.future : second.future;
   }
 
@@ -129,7 +134,12 @@ void main() {
     expect(shots.fileFor(name).existsSync(), isTrue);
   }
 
-  Future<void> host(WidgetTester tester, Widget home, _Write write) async {
+  Future<void> host(
+    WidgetTester tester,
+    Widget home,
+    _Write write, {
+    int lost = 0,
+  }) async {
     await tester.binding.setSurfaceSize(const Size(950, 650));
     await tester.pumpWidget(
       RepaintBoundary(
@@ -138,8 +148,9 @@ void main() {
           overrides: [
             branchDeletionFlowProvider.overrideWithValue(
               BranchDeletionFlow(
-                inspector: _Inspector(),
+                inspector: _Inspector(lost: lost),
                 write: write,
+                restorePoints: FakeRestorePoints(),
               ),
             ),
             appSettingsProvider.overrideWith(
@@ -298,7 +309,7 @@ void main() {
     await capture(tester, 'remove_worktree.png');
   });
 
-  testWidgets('branch refused after its worktree went screenshot', (
+  testWidgets('branch with commits of its own screenshot', (
     tester,
   ) async {
     final previous = goldenFileComparator;
@@ -319,20 +330,18 @@ void main() {
           ),
         ),
       ),
-      _Write(refuse: true),
+      _Write(),
+      lost: 2,
     );
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Also remove the worktree'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Delete'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('Enable force delete'), findsWidgets);
-    expect(find.text('Force delete unmerged branches'), findsOneWidget);
+    expect(find.text('Delete commits that exist only here'), findsOneWidget);
     await capture(tester, 'branch_delete_force_offer.png');
   });
 
-  testWidgets('worktree removal leaving a refused branch screenshot', (
+  testWidgets('worktree removal with commits of its own screenshot', (
     tester,
   ) async {
     final previous = goldenFileComparator;
@@ -355,18 +364,14 @@ void main() {
           ),
         ),
       ),
-      _Write(refuse: true),
+      _Write(),
+      lost: 2,
     );
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Also delete the branch'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Remove worktree'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Force remove'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('Enable force delete'), findsOneWidget);
-    expect(find.text('Delete branch'), findsOneWidget);
+    expect(find.text('2 commits exist only here.'), findsOneWidget);
     await capture(tester, 'remove_worktree_force_offer.png');
   });
 }

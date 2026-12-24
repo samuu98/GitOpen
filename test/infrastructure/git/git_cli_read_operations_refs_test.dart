@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_cli_read_operations.dart';
+import '../../_helpers/git_sandbox.dart';
 import '../../_helpers/repo_fixture.dart';
 
 void main() {
@@ -73,7 +74,8 @@ void main() {
         expect(stash.exitCode, 0, reason: stash.stderr.toString());
 
         final sut = GitCliReadOperations();
-        final diff = await sut.getStashDiff(loc(f), 0);
+        final shown = await stashAt(f.path);
+        final diff = await sut.getStashDiff(loc(f), shown.sha);
 
         expect(diff.files, hasLength(1));
         expect(diff.files.single.path, 'file_0.txt');

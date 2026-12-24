@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/auth/git_url.dart';
+import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
@@ -12,6 +14,7 @@ import 'package:gitopen/ui/common/progress_button.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/dialogs/push_branch_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/operations/sync_operations.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/toolbar/repo_action.dart';
@@ -247,7 +250,7 @@ class SyncActions {
     );
   }
 
-  /// Runs once more what [failed] was, asking nothing.
+  /// Runs once more what [failed] was.
   void _again(SyncOperation failed) {
     final (:operation, :action, settling: _) = failed;
     final onRetry = operation.onRetry;
@@ -261,6 +264,8 @@ class SyncActions {
       'fetch' => actions.fetchRemote(context, repo, target),
       'pull' => actions.pull(context, repo),
       'push-tag' => actions.pushTag(context, repo, target),
+      // What it replaces may have changed since, so it is confirmed again.
+      'push' when target == 'force' => _runFromPushMenu(repo, 'force'),
       _ when target.length > 1 => actions.push(
         context,
         repo,
@@ -271,7 +276,6 @@ class SyncActions {
         context,
         repo,
         // The one trace the service leaves of how it pushed.
-        forceWithLease: operation.label == 'Force-pushing',
         pushTags: operation.label == 'Pushing tags',
       ),
     };
@@ -282,17 +286,35 @@ class SyncActions {
     final actions = ref.read(gitActionsControllerProvider);
     switch (selected) {
       case 'force':
-        final confirmed = await ConfirmDialog.show(
-          context,
-          title: 'Force push?',
-          body:
-              'This rewrites the remote branch using --force-with-lease, '
-              'and refuses if someone else pushed first.',
-          confirmLabel: 'Force push',
-          dangerous: true,
-        );
-        if (!confirmed || !context.mounted) return;
-        await actions.push(context, repo, forceWithLease: true);
+        final resolved = await ref
+            .read(gitActionsServiceProvider)
+            .resolveForcePush(repo);
+        if (!context.mounted) return;
+        switch (resolved) {
+          case GitFailure(:final message):
+            ref.read(actionFeedbackProvider).showActionFailure(message);
+          case GitSuccess(value: final target):
+            final replaced = target.expected?.substring(0, 7);
+            final confirmed = await ConfirmDialog.show(
+              context,
+              title: 'Force push?',
+              body:
+                  'This replaces the branch "${target.destination}" on '
+                  '"${target.remote}" '
+                  '(${target.urls.map(redactSecrets).join(', ')}) with your '
+                  'branch "${target.branch}" at '
+                  '${target.sha.substring(0, 7)}.\n\n'
+                  '${replaced == null ? 'The commit it replaces is not known '
+                            'here, so nothing is pushed if the server already '
+                            'has this branch.' : 'The server branch was last '
+                            'seen at $replaced. If it has commits your branch '
+                            'does not know, you are asked again.'}',
+              confirmLabel: 'Force push',
+              dangerous: true,
+            );
+            if (!confirmed || !context.mounted) return;
+            await actions.forcePush(context, repo, target);
+        }
       case 'tags':
         await actions.push(context, repo, pushTags: true);
       case 'branch':
