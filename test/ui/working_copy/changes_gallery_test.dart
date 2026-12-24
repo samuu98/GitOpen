@@ -4,6 +4,7 @@
 //   flutter test test/ui/working_copy/changes_gallery_test.dart --concurrency=1
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -262,6 +263,15 @@ void main() {
       '/ 22.5) % 16;',
       'if (s.speed < CALM)',
     ]) {
+      // Only what is near the screen is built.
+      while (find.textContaining(line).evaluate().isEmpty) {
+        final sheet = Scrollable.of(
+          app.tester.element(find.byType(SheetFileHeader).first),
+        ).position;
+        expect(sheet.extentAfter, greaterThan(0), reason: line);
+        sheet.jumpTo(math.min(sheet.maxScrollExtent, sheet.pixels + 200));
+        await app.settle();
+      }
       await app.tester.ensureVisible(find.textContaining(line));
       await app.tester.pump();
       await _take(app, line);

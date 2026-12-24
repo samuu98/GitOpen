@@ -113,6 +113,8 @@ void main() {
     expect(git(['rev-parse', 'main']), made);
     expect(find.text('Undo this action?'), findsNothing);
 
+    // The field took its own typing back.
+    await tester.enterText(box, 'draft');
     FocusManager.instance.primaryFocus!.unfocus();
     await app.settle();
     await app.press(LogicalKeyboardKey.keyZ, control: true);
