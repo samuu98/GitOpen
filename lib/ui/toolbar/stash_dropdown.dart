@@ -350,7 +350,7 @@ class _StashListDialogState extends ConsumerState<_StashListDialog> {
           '"stash@{${stash.index}}: ${stash.message}" will be dropped. '
           '$restorePointNote',
       confirmLabel: 'Drop',
-      dangerous: true,
+      hold: true,
     );
     if (!confirmed || !mounted) return;
     await ref.read(gitActionsControllerProvider).stashDrop(widget.repo, stash);

@@ -17,6 +17,7 @@ import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/toolbar/git_toolbar.dart';
 
+import '../../_helpers/hold_button.dart';
 import '../../_helpers/operations.dart';
 import '../../_helpers/repository_validator.dart';
 import '../../_helpers/restore_points.dart';
@@ -149,7 +150,7 @@ void main() {
     expect(actions.pushed, isEmpty);
 
     await force();
-    await tester.tap(find.text('Force push'));
+    await holdToConfirm(tester, 'Force push');
     await tester.pumpAndSettle();
     expect(actions.pushed, [_target]);
 

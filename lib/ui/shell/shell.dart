@@ -38,6 +38,10 @@ class Shell extends ConsumerStatefulWidget {
 }
 
 class _ShellState extends ConsumerState<Shell> {
+  /// Keeps the bar and the rail when the first repository opens and the scope
+  /// of its refresh comes around them: the selector would stay dead.
+  final GlobalKey _frame = GlobalKey();
+
   /// Opens the command palette and runs the chosen command with the Shell's
   /// own (live) context + ref, so actions outlive the dismissed palette.
   Future<void> _openCommandPalette() async {
@@ -100,6 +104,7 @@ class _ShellState extends ConsumerState<Shell> {
     final palette = AppPalette.of(context);
 
     final frame = Column(
+      key: _frame,
       children: [
         TopBar(repo: repo),
         Expanded(

@@ -99,7 +99,7 @@ class GitActionsController {
           'history was cleaned. The force push removes them from the '
           'server branch:\n\n$list',
       confirmLabel: 'Remove them',
-      dangerous: true,
+      hold: true,
     );
   }
 

@@ -458,6 +458,69 @@ void main() {
     expect(find.text('Passed'), findsOneWidget);
   });
 
+  testWidgets('another repository keeps the tab and nothing of the old one', (
+    tester,
+  ) async {
+    final other = RepoLocation(RepoId.newId(), 'other', 'other');
+    final otherSlug = Completer<RepoSlug?>();
+    final shown = ValueNotifier(repo);
+    addTearDown(shown.dispose);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          gitHubApiProvider.overrideWithValue(_FakeApi()),
+          operationsProvider.overrideWith(
+            (ref) => OperationsNotifier(InMemoryActivityLog()),
+          ),
+          githubSlugProvider.overrideWith(
+            (ref, of) =>
+                of == repo ? (owner: 'o', repo: 'r') : otherSlug.future,
+          ),
+          repoActiveProfileProvider.overrideWith((ref, of) async => profile),
+          repoStatusProvider.overrideWith(
+            (ref, of) async => RepoStatus(
+              isDetached: false,
+              isBare: false,
+              entries: const [],
+              currentBranch: of == repo ? 'main' : 'next',
+            ),
+          ),
+        ],
+        child: screenshotApp(
+          theme: ThemeData(extensions: [AppPalette.dark()]),
+          home: Scaffold(
+            body: ValueListenableBuilder(
+              valueListenable: shown,
+              builder: (context, of, _) => GitHubPanel(repo: of),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('CI GitOpen'));
+    await tester.pumpAndSettle();
+    expect(find.byType(WorkflowRunDetailView), findsOneWidget);
+
+    shown.value = other;
+    await tester.pump();
+    expect(find.text('Not a GitHub repository'), findsNothing);
+    otherSlug.complete((owner: 'o', repo: 'other'));
+    await tester.pumpAndSettle();
+    expect(find.byType(WorkflowRunDetailView), findsNothing);
+    expect(find.text('next'), findsOneWidget);
+
+    // Both are known by now: nothing loads in between.
+    await tester.tap(find.text('CI GitOpen'));
+    await tester.pumpAndSettle();
+    shown.value = repo;
+    await tester.pumpAndSettle();
+    expect(find.byType(WorkflowRunDetailView), findsNothing);
+    expect(find.text('main'), findsOneWidget);
+  });
+
   testWidgets('Actions: re-run all jobs calls the API', (tester) async {
     final api = _FakeApi();
     await _pump(tester, repo: repo, api: api, profile: profile);

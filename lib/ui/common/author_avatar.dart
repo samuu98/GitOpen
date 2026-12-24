@@ -3,6 +3,28 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 
+/// Tells the avatars below whether they may ask Gravatar for a picture: the
+/// app root sets it from the settings.
+class AuthorPictures extends InheritedWidget {
+  const AuthorPictures({
+    required this.fromGravatar,
+    required super.child,
+    super.key,
+  });
+
+  final bool fromGravatar;
+
+  static bool _allowed(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<AuthorPictures>()
+          ?.fromGravatar ??
+      true;
+
+  @override
+  bool updateShouldNotify(AuthorPictures oldWidget) =>
+      fromGravatar != oldWidget.fromGravatar;
+}
+
 /// Round avatar in the GitHub style: Gravatar by email when available,
 /// deterministic initials-disc fallback on any network/load error.
 ///
@@ -21,6 +43,9 @@ class AuthorAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (!AuthorPictures._allowed(context)) {
+      return _initials(context, name, email, size);
+    }
     final hash = _gravatarHash(email);
     // s=2x for HiDPI sharpness; d=404 so we can detect "no avatar" and
     // fall through to our local identicon instead of Gravatar's grey.

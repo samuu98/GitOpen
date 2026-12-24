@@ -98,7 +98,7 @@ Future<void> confirmAndDiscardAll(
     title: 'Discard all unstaged changes?',
     body: 'This will ${parts.join(' and ')}. $restorePointNote',
     confirmLabel: 'Discard all',
-    dangerous: true,
+    hold: true,
   );
   if (!confirmed || !context.mounted) return;
   await discardEntries(context, ref, repo, entries);

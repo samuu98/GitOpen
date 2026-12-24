@@ -35,6 +35,10 @@ void _expectAa(String label, Color fg, Color bg) {
   );
 }
 
+/// [color] as it shows laid with [opacity] on [ground].
+Color _over(Color color, double opacity, Color ground) =>
+    Color.alphaBlend(color.withValues(alpha: opacity), ground);
+
 /// Every pair of text and ground the app draws.
 Map<String, (Color, Color)> _pairs(AppPalette p) => {
   for (final (ground, color) in [
@@ -73,6 +77,12 @@ Map<String, (Color, Color)> _pairs(AppPalette p) => {
   'warning badge': (p.accentWarn, p.warnBg),
   'added line': (p.fg0, p.addedBg),
   'removed line': (p.fg0, p.removedBg),
+  'line number of an added line': (p.fg2, p.addedBg),
+  'line number of a removed line': (p.fg2, p.removedBg),
+  'added words': (p.fg0, _over(p.accentCurrent, 0.35, p.addedBg)),
+  'removed words': (p.fg0, _over(p.accentErr, 0.35, p.removedBg)),
+  'tooltip': (p.fg0, p.bg5),
+  'secondary text on a control under the pointer': (p.fg2, p.bg4),
   'tag sign': (p.onAccentCurrent, p.accentTag),
   for (final (i, line) in p.lanePalette.indexed) ...{
     'sign on line $i': (p.onAccentCurrent, line),

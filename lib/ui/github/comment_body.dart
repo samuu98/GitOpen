@@ -255,7 +255,12 @@ class SuggestedChange extends StatelessWidget {
             ),
             if (lines.isEmpty)
               Padding(
-                padding: EdgeInsets.fromLTRB(spacing.sm, 0, spacing.sm, 6),
+                padding: EdgeInsets.fromLTRB(
+                  spacing.sm,
+                  0,
+                  spacing.sm,
+                  spacing.xs,
+                ),
                 child: Text(
                   'Takes these lines away.',
                   style: AppTypography.of(

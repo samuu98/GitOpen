@@ -31,6 +31,7 @@ import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 import '../../_helpers/fake_settings_store.dart';
+import '../../_helpers/hold_button.dart';
 import '../../_helpers/operations.dart';
 import '../../_helpers/restore_points.dart';
 
@@ -313,6 +314,17 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  /// Presses the button that confirms the action that sends [sent].
+  Future<void> confirmWith(
+    WidgetTester tester,
+    String label,
+    String sent,
+  ) async {
+    if (!sent.startsWith('hard')) return press(tester, label);
+    await holdToConfirm(tester, label);
+    await tester.pumpAndSettle();
+  }
+
   List<String?> errors() => [
     for (final op in container.read(operationsProvider)) op.errorMessage,
   ];
@@ -338,7 +350,7 @@ void main() {
       if (sent.startsWith('reword')) {
         await tester.enterText(find.byType(TextField).last, 'typed');
       }
-      if (confirm != null) await press(tester, confirm);
+      if (confirm != null) await confirmWith(tester, confirm, sent);
       expect(write.sent, [(sent, _seen)]);
     });
 
@@ -355,7 +367,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(CommitGraphPanel), findsNothing);
 
-      await press(tester, confirm);
+      await confirmWith(tester, confirm, sent);
       expect(write.sent, isEmpty);
       expect(errors(), contains(historyChangedMessage));
       expect(

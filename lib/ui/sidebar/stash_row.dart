@@ -105,7 +105,7 @@ class StashRow extends ConsumerWidget {
               '"stash@{${stash.index}}: ${stash.message}" will be dropped. '
               '$restorePointNote',
           confirmLabel: 'Drop',
-          dangerous: true,
+          hold: true,
         );
         if (!confirmed || !context.mounted) return;
         await actions.stashDrop(repo, stash);

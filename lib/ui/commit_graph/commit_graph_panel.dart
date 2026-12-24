@@ -1421,7 +1421,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
         title: 'Hard reset branch?',
         body: 'This discards all uncommitted changes and rewrites history.',
         confirmLabel: 'Reset',
-        dangerous: true,
+        hold: true,
       );
       if (!confirmed) return;
     }

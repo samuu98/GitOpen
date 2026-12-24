@@ -8,8 +8,10 @@ import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -28,25 +30,16 @@ class RepoInfoDialog extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final palette = AppPalette.of(context);
     final info = ref.watch(repoInfoProvider(repo));
     final lfsAsync = ref.watch(gitLfsStatusProvider(repo));
     return AppDialog(
       title: 'Repository',
       content: info.when(
-        loading: () => const Padding(
-          padding: EdgeInsets.all(16),
-          child: Center(
-            child: SizedBox(
-              width: 22,
-              height: 22,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            ),
-          ),
-        ),
-        error: (_, _) => Text(
-          'Could not read repository info.',
-          style: TextStyle(color: palette.fg2, fontSize: 12.5),
+        loading: () => const AppLoadingState.detail(),
+        error: (e, _) => AppErrorState(
+          message: 'Could not read repository info.',
+          detail: '$e',
+          onRetry: () => ref.invalidate(repoInfoProvider(repo)),
         ),
         data: (i) {
           final identity = (i.userName == null && i.userEmail == null)
@@ -172,27 +165,30 @@ class _InfoRow extends StatelessWidget {
   final List<Widget> actions;
   final bool muted;
 
+  static const double _labelWidth = 112;
+
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
+      padding: EdgeInsets.symmetric(vertical: spacing.xs),
       child: Row(
         children: [
           SizedBox(
-            width: 96,
+            width: _labelWidth,
             child: Text(
               label,
-              style: TextStyle(color: palette.fg2, fontSize: 11.5),
+              style: typography.meta.copyWith(color: palette.fg2),
             ),
           ),
           Expanded(
             child: Text(
               value,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
+              style: typography.body.copyWith(
                 color: muted ? palette.fg2 : palette.fg0,
-                fontSize: 12.5,
               ),
             ),
           ),
@@ -235,7 +231,6 @@ class _ActionButton extends StatelessWidget {
     return AppIconButton(
       icon: icon,
       tooltip: tooltip,
-      size: 30,
       onPressed: onTap,
     );
   }

@@ -127,9 +127,9 @@ void main() {
       );
     });
 
-    test('props enumerates all twenty fields', () {
+    test('props enumerates all twenty-one fields', () {
       const state = AppSettingsState();
-      expect(state.props, hasLength(20));
+      expect(state.props, hasLength(21));
     });
 
     test('pinnedBranches defaults empty and copyWith overrides it', () {
@@ -195,6 +195,20 @@ void main() {
     final fresh = AppSettingsNotifier(SettingsRepository(db));
     await Future<void>.delayed(const Duration(milliseconds: 50));
     expect(fresh.state.confirmPushPull, isFalse);
+    await db.close();
+  });
+
+  test('pictures from Gravatar are on until turned off for good', () async {
+    final db = newInMemoryDb();
+    final notifier = AppSettingsNotifier(SettingsRepository(db));
+    await notifier.loaded;
+    expect(notifier.state.gravatarPictures, isTrue);
+    await notifier.setGravatarPictures(false);
+    expect(notifier.state.gravatarPictures, isFalse);
+
+    final reloaded = AppSettingsNotifier(SettingsRepository(db));
+    await reloaded.loaded;
+    expect(reloaded.state.gravatarPictures, isFalse);
     await db.close();
   });
 

@@ -10,9 +10,12 @@ import 'package:gitopen/application/git/git_progress.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/common/app_check_row.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
+import 'package:gitopen/ui/common/progress_button.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/welcome/workspace_ready.dart';
 
@@ -26,10 +29,18 @@ class CloneDialog extends ConsumerStatefulWidget {
 }
 
 class _State extends ConsumerState<CloneDialog> {
+  static const _opening = ButtonWork(name: 'Opening');
+
   final _urlCtl = TextEditingController();
   final _destCtl = TextEditingController();
   bool _openAfter = true;
   bool _busy = false;
+
+  /// Where the clone is, for its button. Null at rest.
+  ButtonWork? _work;
+
+  /// Says "Done" on the button until this closes the dialog.
+  Timer? _done;
   bool _cancelled = false;
   String? _operationId;
   StreamSubscription<GitProgress>? _subscription;
@@ -41,6 +52,7 @@ class _State extends ConsumerState<CloneDialog> {
   void dispose() {
     final sub = _subscription;
     if (sub != null) unawaited(sub.cancel());
+    _done?.cancel();
     _urlCtl.dispose();
     _destCtl.dispose();
     super.dispose();
@@ -49,11 +61,12 @@ class _State extends ConsumerState<CloneDialog> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final body = AppTypography.of(context).body;
     return PopScope(
       canPop: !_busy,
       child: AppDialog(
         title: 'Clone repository',
-        busy: _busy,
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -61,27 +74,27 @@ class _State extends ConsumerState<CloneDialog> {
             TextField(
               controller: _urlCtl,
               autofocus: true,
-              style: TextStyle(color: palette.fg0, fontSize: 13),
+              style: body.copyWith(color: palette.fg0),
               decoration: appInputDecoration(
                 context,
                 label: 'Repository URL',
                 hint: 'https://github.com/user/repo.git',
               ),
             ),
-            const SizedBox(height: 12),
+            SizedBox(height: spacing.md),
             Row(
               children: [
                 Expanded(
                   child: TextField(
                     controller: _destCtl,
-                    style: TextStyle(color: palette.fg0, fontSize: 13),
+                    style: body.copyWith(color: palette.fg0),
                     decoration: appInputDecoration(
                       context,
                       label: 'Destination',
                     ),
                   ),
                 ),
-                const SizedBox(width: 6),
+                SizedBox(width: spacing.xs),
                 AppIconButton(
                   icon: Icons.folder_open,
                   tooltip: 'Browse…',
@@ -89,41 +102,15 @@ class _State extends ConsumerState<CloneDialog> {
                 ),
               ],
             ),
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                Checkbox(
-                  value: _openAfter,
-                  onChanged: (v) => setState(() => _openAfter = v ?? true),
-                  visualDensity: VisualDensity.compact,
-                ),
-                Text(
-                  'Open after clone',
-                  style: TextStyle(color: palette.fg2, fontSize: 12.5),
-                ),
-              ],
+            SizedBox(height: spacing.xs),
+            AppCheckRow(
+              label: 'Open after clone',
+              value: _openAfter,
+              onChanged: (v) => setState(() => _openAfter = v),
             ),
-            if (_error != null) ...[
-              const SizedBox(height: 8),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(Icons.error_outline, size: 14, color: palette.accentErr),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      _error!,
-                      style: TextStyle(
-                        color: palette.accentErr,
-                        fontSize: 11.5,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
+            if (_error case final error?) AppDialogError(error),
             if (_loadError != null) ...[
-              const SizedBox(height: 12),
+              SizedBox(height: spacing.md),
               AppErrorState(
                 message: 'Could not load repository',
                 detail: _loadError,
@@ -134,12 +121,17 @@ class _State extends ConsumerState<CloneDialog> {
         ),
         actions: [
           AppButton.secondary(
-            label: 'Cancel',
+            label: _done == null ? 'Cancel' : 'Close',
             onPressed: _cancel,
           ),
-          AppButton.primary(
-            label: _error == null ? 'Clone' : 'Retry',
-            onPressed: _busy || _loadError != null ? null : _clone,
+          ProgressButton(
+            work: _work,
+            succeeded: _done != null,
+            child: AppButton.primary(
+              icon: Icons.download,
+              label: _error == null ? 'Clone' : 'Retry',
+              onPressed: _busy || _loadError != null ? null : _clone,
+            ),
           ),
         ],
       ),
@@ -163,9 +155,26 @@ class _State extends ConsumerState<CloneDialog> {
 
   void _close() {
     if (!mounted) return;
-    setState(() => _busy = false);
+    setState(() {
+      _busy = false;
+      _work = null;
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) Navigator.pop(context);
+    });
+  }
+
+  /// Leaves "Done" on the button long enough to be read.
+  void _finish() {
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _work = null;
+      _done = Timer(ProgressButton.doneFor, () {
+        if (mounted && (ModalRoute.of(context)?.isCurrent ?? false)) {
+          Navigator.pop(context);
+        }
+      });
     });
   }
 
@@ -175,12 +184,13 @@ class _State extends ConsumerState<CloneDialog> {
   }
 
   Future<void> _clone() async {
-    if (_busy) return;
+    if (_busy || _done != null) return;
     if (_urlCtl.text.isEmpty || _destCtl.text.isEmpty) return;
     final url = _urlCtl.text.trim();
     final dest = _destCtl.text.trim();
     setState(() {
       _busy = true;
+      _work = const ButtonWork(name: 'Cloning');
       _cancelled = false;
       _error = null;
       _loadError = null;
@@ -216,7 +226,17 @@ class _State extends ConsumerState<CloneDialog> {
               auth: profiles.length == 1 ? profiles.single.spec : null,
             )
             .listen(
-              (ev) => ops.updateProgress(id, ev.fraction, ev.phase),
+              (ev) {
+                ops.updateProgress(id, ev.fraction, ev.phase);
+                if (!mounted) return;
+                setState(
+                  () => _work = ButtonWork(
+                    name: 'Cloning',
+                    phase: ev.phase,
+                    fraction: ev.fraction,
+                  ),
+                );
+              },
               onError: (Object e, StackTrace s) {
                 if (!done.isCompleted) done.completeError(e, s);
               },
@@ -235,7 +255,10 @@ class _State extends ConsumerState<CloneDialog> {
       if (_openAfter && mounted) {
         final manager = ref.read(workspaceManagerProvider.notifier);
         final active = ref.read(activeWorkspaceIdProvider.notifier);
+        final organizer = ref.read(repoOrganizerProvider.notifier);
+        setState(() => _work = _opening);
         final ws = await manager.open(dest);
+        await organizer.refresh();
         if (!mounted || _cancelled) {
           if (_cancelled) _close();
           return;
@@ -249,7 +272,7 @@ class _State extends ConsumerState<CloneDialog> {
         active.state = ws.location.id;
       }
       ops.finishSuccess(id);
-      _close();
+      _finish();
     } on Object catch (e) {
       final message = errorText(e);
       if (!_cancelled) ops.finishFailure(id, message);
@@ -258,6 +281,7 @@ class _State extends ConsumerState<CloneDialog> {
       if (mounted) {
         setState(() {
           _busy = false;
+          _work = null;
           if (cloneFinished && _readyRepo != null) {
             _loadError = message;
           } else {
@@ -289,6 +313,7 @@ class _State extends ConsumerState<CloneDialog> {
     if (_busy || repo == null) return;
     setState(() {
       _busy = true;
+      _work = _opening;
       _loadError = null;
     });
     try {
@@ -298,11 +323,12 @@ class _State extends ConsumerState<CloneDialog> {
       );
       if (!mounted) return;
       ref.read(activeWorkspaceIdProvider.notifier).state = repo.id;
-      _close();
+      _finish();
     } on Object catch (error) {
       if (mounted) {
         setState(() {
           _busy = false;
+          _work = null;
           _loadError = ref.read(gitErrorTextProvider)(error);
         });
       }

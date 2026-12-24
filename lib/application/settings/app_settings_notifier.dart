@@ -84,6 +84,7 @@ class AppSettingsNotifier extends StateNotifier<AppSettingsState> {
         GraphDensity.comfortable,
       ),
       reduceMotion: (all['reduce_motion'] as bool?) ?? false,
+      gravatarPictures: (all['gravatar_pictures'] as bool?) ?? true,
       keybindings: _withNewDefaults(_decodeBindings(all['keybindings'])),
       gitIdentities: _decodeIdentities(all['git_identities']),
       authRepoBindings: _decodeStringMap(all['auth_repo_bindings']),
@@ -167,6 +168,14 @@ class AppSettingsNotifier extends StateNotifier<AppSettingsState> {
   Future<void> setReduceMotion(bool v) async {
     state = state.copyWith(reduceMotion: v);
     await _repo.put('reduce_motion', v);
+  }
+
+  // Positional bool retained so the method can be used as a void Function(bool)
+  // tear-off for a Switch's onChanged callback in the settings UI.
+  // ignore: avoid_positional_boolean_parameters
+  Future<void> setGravatarPictures(bool v) async {
+    state = state.copyWith(gravatarPictures: v);
+    await _repo.put('gravatar_pictures', v);
   }
 
   Future<void> setExternalEditorPath(String? v) async {
