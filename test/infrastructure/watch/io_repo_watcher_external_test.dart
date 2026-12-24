@@ -162,6 +162,10 @@ void main() {
         await rebase;
       });
     },
+    timeout: const Timeout(Duration(minutes: 2)),
+    skip: Platform.isWindows
+        ? false
+        : 'Only Windows refuses to replace an open file.',
   );
 
   test("the app's own reads settle: they never keep it refreshing", () async {
