@@ -1092,6 +1092,42 @@ final class GitActionsService {
   Future<ActionResult> discardHunk(RepoLocation repo, String patch) =>
       _simple('Discard', _write.discardPatch(repo, patch));
 
+  /// Makes the file at [path] what it was in [version], given as the user reads
+  /// it, whose content is [blob]. A change to commit, behind a restore point.
+  Future<ActionResult> bringFileBack(
+    RepoLocation repo,
+    String path, {
+    required String version,
+    required String blob,
+    required bool executable,
+    Future<bool> Function(List<String> files)? confirmUncovered,
+  }) async {
+    final result = await _simple(
+      'Bring back',
+      _restorePoints.protect(
+        repo,
+        'Bring back $path, $version',
+        RestoreWriteSet.files([path]),
+        () => _write.writeFileVersion(
+          repo,
+          path,
+          blob: blob,
+          executable: executable,
+        ),
+        confirmUncovered: confirmUncovered,
+      ),
+    );
+    return result.outcome == ActionOutcome.success
+        ? ActionResult(
+            ActionOutcome.success,
+            message:
+                '$path is what it was in $version. Commit it to keep the '
+                'change.',
+            severity: MessageSeverity.success,
+          )
+        : result;
+  }
+
   // ---- In-progress-op flow control ---------------------------------------
   // Abort/continue for merge/cherry-pick/revert/rebase. These end (or advance)
   // an in-progress op, so they refresh the repo state too — and, on continue,

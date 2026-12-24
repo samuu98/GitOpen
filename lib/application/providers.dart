@@ -10,6 +10,7 @@ import 'package:gitopen/application/auth/credential_tester.dart';
 import 'package:gitopen/application/auth/device_flow_controller.dart';
 import 'package:gitopen/application/auth/remote_auth.dart';
 import 'package:gitopen/application/branch_visibility_provider.dart';
+import 'package:gitopen/application/file_history/file_history_reader.dart';
 import 'package:gitopen/application/git/branch_deletion_flow.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
@@ -55,6 +56,7 @@ import 'package:gitopen/infrastructure/auth/github_user_service.dart';
 import 'package:gitopen/infrastructure/auth/secure_auth_profile_store.dart';
 import 'package:gitopen/infrastructure/git/git_cli_branch_deletion_inspector.dart';
 import 'package:gitopen/infrastructure/git/git_cli_commit_template_reader.dart';
+import 'package:gitopen/infrastructure/git/git_cli_file_history_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_file_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_read_operations.dart';
 import 'package:gitopen/infrastructure/git/git_cli_repo_glance_reader.dart';
@@ -528,6 +530,10 @@ final availableEditorsProvider = FutureProvider<List<EditorTarget>>((ref) {
 final repoOverviewReaderProvider = Provider<RepoOverviewReader>((ref) {
   return GitCliRepoOverviewReader(runner: ref.watch(gitProcessRunnerProvider));
 });
+
+final fileHistoryReaderProvider = Provider<FileHistoryReader>(
+  (ref) => GitCliFileHistoryReader(ref.watch(gitProcessRunnerProvider)),
+);
 
 /// Reads a repository that need not be open.
 final repoGlanceReaderProvider = Provider<RepoGlanceReader>((ref) {

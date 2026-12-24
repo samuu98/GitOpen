@@ -19,6 +19,7 @@ import 'package:gitopen/ui/common/contained_wheel.dart';
 import 'package:gitopen/ui/common/segmented_choice.dart';
 import 'package:gitopen/ui/common/skeleton.dart';
 import 'package:gitopen/ui/common/skeleton_handoff.dart';
+import 'package:gitopen/ui/file_history/file_history_navigation.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -270,6 +271,12 @@ class _Files extends ConsumerWidget {
                                     files: files,
                                     current: current,
                                     onChoose: onChoose,
+                                    onHistory: (path) => openFileHistory(
+                                      ref,
+                                      repo,
+                                      path,
+                                      at: sha,
+                                    ),
                                   ),
                           ),
                   ),

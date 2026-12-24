@@ -12,6 +12,7 @@ import 'package:gitopen/ui/checkout/safe_checkout.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_search_field.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/shortcut_label.dart';
+import 'package:gitopen/ui/file_history/file_history_navigation.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/shell/branch_drawer.dart';
 import 'package:gitopen/ui/shell/repo_selector.dart';
@@ -245,6 +246,22 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
       'Stash',
       stashActions(repo, selectedFile: ref.read(selectedFileProvider)?.path),
     ),
+    if (ref.read(selectedFileProvider) case final file?)
+      PaletteCommand(
+        label: 'File history of ${file.path}',
+        category: 'Repository',
+        icon: Icons.history,
+        run: (ctx, ref) async => openFileHistory(
+          ref,
+          repo,
+          file.path,
+          committedPath: ref
+              .read(workingCopyStatusProvider(repo))
+              .value
+              ?.firstWhereOrNull((entry) => entry.path == file.path)
+              ?.oldPath,
+        ),
+      ),
     PaletteCommand(
       label: 'Add remote…',
       category: 'Repository',

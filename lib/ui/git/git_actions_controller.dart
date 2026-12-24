@@ -718,6 +718,30 @@ class GitActionsController {
     () => _ref.read(gitActionsServiceProvider).discardHunk(repo, patch),
   );
 
+  /// Makes the file at [path] what it was in [version].
+  Future<ActionResult> bringFileBack(
+    BuildContext context,
+    RepoLocation repo,
+    String path, {
+    required String version,
+    required String blob,
+    required bool executable,
+  }) => _runLocal(
+    repo,
+    key: 'bring-back:$path',
+    scopes: _worktreeScopes,
+    () => _ref
+        .read(gitActionsServiceProvider)
+        .bringFileBack(
+          repo,
+          path,
+          version: version,
+          blob: blob,
+          executable: executable,
+          confirmUncovered: (files) => confirmUncoveredFiles(context, files),
+        ),
+  );
+
   /// `git merge --abort`.
   Future<ActionResult> mergeAbort(RepoLocation repo) => _runLocal(
     repo,
