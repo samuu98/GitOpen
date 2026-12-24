@@ -127,13 +127,48 @@ void main() {
     );
   });
 
+  test(
+    'a rebase in a terminal ends while the app watches and is busy',
+    () async {
+      final path = fixture.path;
+      Future<void> git(List<String> args) async {
+        final result = await Process.run('git', args, workingDirectory: path);
+        expect(result.exitCode, 0, reason: '$args ${result.stderr}');
+      }
+
+      Future<void> commit(String name) async {
+        File(p.join(path, name)).writeAsStringSync(name);
+        await git(['add', name]);
+        await git(['commit', '-qm', name]);
+      }
+
+      await git(['checkout', '-qb', 'topic']);
+      for (var i = 0; i < 40; i++) {
+        await commit('topic$i');
+      }
+      await git(['checkout', '-q', '-']);
+      await commit('base');
+      await git(['branch', 'onto']);
+      await git(['checkout', '-q', 'topic']);
+      final after = await watch(path, recursive: !Platform.isLinux);
+      await after(() async {
+        var ended = false;
+        final rebase = git(['rebase', 'onto']).whenComplete(() => ended = true);
+        // A file left open between two steps of the app stays open this long.
+        while (!ended) {
+          sleep(const Duration(milliseconds: 100));
+          await Future<void>.delayed(const Duration(milliseconds: 1));
+        }
+        await rebase;
+      });
+    },
+  );
+
   test("the app's own reads settle: they never keep it refreshing", () async {
     final path = fixture.path;
     final read = GitCliReadOperations(runner: GitProcessRunner());
     final repo = RepoLocation(RepoId.newId(), path, 't');
-    final tracked = Directory(
-      path,
-    ).listSync().whereType<File>().first;
+    final tracked = Directory(path).listSync().whereType<File>().first;
     // Same content, new date: git wants to rewrite the index while reading.
     await tracked.setLastModified(DateTime(2030));
     final after = await watch(path, recursive: !Platform.isLinux);
