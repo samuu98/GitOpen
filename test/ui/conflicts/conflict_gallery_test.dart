@@ -47,6 +47,9 @@ void main() {
     ('merge', 'merge', _both),
     ('merge_open', 'merge', nothing),
     ('rebase', 'rebase', _both),
+    ('cherry_pick', 'cherry-pick', _both),
+    ('revert', 'revert', nothing),
+    ('stash', 'stash', nothing),
     (
       'image',
       'others',
@@ -100,7 +103,7 @@ void main() {
           try {
             final repo = repos[kind] ??= switch (kind) {
               'others' => DemoRepo.inConflictWithoutTexts(),
-              _ => DemoRepo.inConflict(rebase: kind == 'rebase'),
+              _ => DemoRepo.inConflict(by: kind),
             };
             tester.platformDispatcher.textScaleFactorTestValue = scale;
             addTearDown(

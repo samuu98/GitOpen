@@ -6,12 +6,16 @@ import 'package:gitopen/application/git/repo_overview_reader.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/application/git/stopped_operation.dart'
     show StoppedOperation;
+import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/scroll_request_provider.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
+import 'package:gitopen/ui/commit_graph/stopped_graph.dart';
+import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/relative_time.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -70,6 +74,11 @@ class _StatusBarState extends ConsumerState<StatusBar> {
     );
   }
 
+  void _showConflict() {
+    showView(ref, MainView.graph);
+    ref.read(scrollRequestProvider.notifier).state = stopSha;
+  }
+
   Widget _content(RepoLocation repo) {
     final palette = AppPalette.of(context);
     final words = AppTypography.of(
@@ -93,6 +102,25 @@ class _StatusBarState extends ConsumerState<StatusBar> {
     final lastFetch = ref.watch(lastFetchProvider(repo)).value;
     final changed = status.entries.length;
     final line = ref.watch(headLineColorProvider(repo.id));
+    final waiting = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+      decoration: BoxDecoration(
+        color: palette.warnBg,
+        borderRadius: AppRadii.of(context).signRadius,
+      ),
+      child: Text(
+        [
+          [operation ?? 'Files in conflict', ?merged].join(' '),
+          ?_solvedInWords(status, stopped),
+        ].join(', '),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: words.copyWith(
+          color: palette.accentWarn,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
 
     return Row(
       children: [
@@ -100,30 +128,17 @@ class _StatusBarState extends ConsumerState<StatusBar> {
           child: Row(
             spacing: 18,
             children: [
-              if (operation != null)
+              if (operation != null || status.hasConflicts)
                 Flexible(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: palette.warnBg,
-                      borderRadius: AppRadii.of(context).signRadius,
-                    ),
-                    child: Text(
-                      [
-                        [operation, ?merged].join(' '),
-                        ?_solvedInWords(status, stopped),
-                      ].join(', '),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: words.copyWith(
-                        color: palette.accentWarn,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
+                  child: status.hasConflicts
+                      ? AppInteractiveSurface(
+                          tooltip: 'Show the conflict in History',
+                          alignment: null,
+                          borderRadius: AppRadii.of(context).signRadius,
+                          onTap: _showConflict,
+                          child: (context, _) => waiting,
+                        )
+                      : waiting,
                 ),
               if (status.currentBranch case final branch?
                   when !status.isDetached)

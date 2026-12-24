@@ -11,13 +11,20 @@ import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
 
 /// The commits of a preview among the others, and the lines that lead to them.
 final class GraphGhosts {
-  GraphGhosts(List<CommitNode> nodes, this.commits, {this.landed = false})
-    : _lanes = _through(nodes, commits);
+  GraphGhosts(
+    List<CommitNode> nodes,
+    this.commits, {
+    this.landed = false,
+    this.leaving = false,
+  }) : _lanes = _through(nodes, commits);
 
   final Set<CommitSha> commits;
 
   /// They are real now: their dashes close.
   final bool landed;
+
+  /// They are not going to be: they fade.
+  final bool leaving;
 
   /// Lanes where a line of theirs passes through a row, by row.
   final Map<int, Set<int>> _lanes;

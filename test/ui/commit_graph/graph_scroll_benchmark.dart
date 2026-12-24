@@ -2,6 +2,7 @@
 // `_test` file, so CI and `flutter test` skip it. Run it by path:
 //
 //   flutter test test/ui/commit_graph/graph_scroll_benchmark.dart
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/gestures.dart';
@@ -13,7 +14,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/commit_graph/commit_graph_layout.dart';
 import 'package:gitopen/application/commit_graph/commit_node.dart';
 import 'package:gitopen/application/git/branch_preview.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
+import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings_notifier.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
@@ -22,11 +25,14 @@ import 'package:gitopen/domain/commits/commit_signature.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
+import 'package:gitopen/domain/status/working_file_entry.dart';
+import 'package:gitopen/infrastructure/git/git_identity_service.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_panel.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
 import 'package:gitopen/ui/commit_graph/ref_sign.dart';
+import 'package:gitopen/ui/conflicts/conflict_resolution_panel.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -289,6 +295,239 @@ void main() {
     );
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('open a conflict in the line of 50,000 commits', (tester) async {
+    await loadAppFonts();
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const repo = RepoLocation(RepoId('r'), '/r', 'r');
+    final (:nodes, :end) = const DefaultCommitGraphLayout().computeFrom(
+      const CommitGraphState(),
+      _history(),
+    );
+    final git = _Stopped(nodes);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appSettingsProvider.overrideWith(
+            (ref) => AppSettingsNotifier(FakeSettingsStore()),
+          ),
+          gitReadOperationsProvider.overrideWithValue(git),
+          gitIdentityServiceProvider.overrideWithValue(_Me()),
+          commitGraphDataProvider(repo).overrideWith(
+            (ref) async => GraphData(
+              nodes,
+              {
+                for (var i = 0; i < _count; i += 11)
+                  nodes[i].commit.sha.value: [
+                    RefDecoration(
+                      name: 'feature/number-$i',
+                      isRemote: false,
+                      isTag: false,
+                      isCurrent: i == 0,
+                    ),
+                  ],
+              },
+              end.maxLane,
+              hasMore: false,
+              headSha: nodes[0].commit.sha,
+            ),
+          ),
+          bisectStateProvider(repo).overrideWith((ref) async => null),
+          branchesProvider(repo).overrideWith((ref) async => []),
+          remoteBranchesProvider(repo).overrideWith((ref) async => []),
+          repoStateProvider(repo).overrideWith(
+            (ref) async =>
+                git.inConflict ? InProgressOp.merge : InProgressOp.none,
+          ),
+          repoStatusProvider(repo).overrideWith((ref) => git.getStatus(repo)),
+        ],
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: ThemeData(
+            extensions: [
+              AppPalette.light(),
+              const AppSpacing.desktop(),
+              const AppRadii.desktop(),
+              const AppTypography.desktop(),
+              const AppMotion.standard(),
+            ],
+          ),
+          home: Scaffold(
+            body: Consumer(
+              builder: (context, ref, _) => CommitGraphPanel(
+                repo: repo,
+                inConflict:
+                    ref.watch(repoStatusProvider(repo)).value?.hasConflicts ??
+                    false,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(CommitGraphPanel)),
+    );
+    Future<void> frames(int count, List<int> into) async {
+      for (var i = 0; i < count; i++) {
+        final watch = Stopwatch()..start();
+        await tester.pump(const Duration(milliseconds: 16));
+        into.add(watch.elapsedMicroseconds);
+      }
+    }
+
+    Future<void> turn(List<int> into, {required bool on}) async {
+      git.inConflict = on;
+      container
+        ..invalidate(repoStatusProvider(repo))
+        ..invalidate(repoStateProvider(repo));
+      await frames(40, into);
+      expect(
+        find.byType(ConflictResolutionPanel),
+        on ? findsOneWidget : findsNothing,
+      );
+    }
+
+    Future<void> scroll(String name) async {
+      final position = tester
+          .state<ScrollableState>(
+            find
+                .descendant(
+                  of: find.byType(GraphMap),
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          )
+          .position;
+      // Slowly past the view, then away from it.
+      for (final (pace, step, count) in [
+        ('wheel', 53.0, 20),
+        ('fling', 611.0, 60),
+      ]) {
+        final took = <int>[];
+        for (var round = 0; round < 10; round++) {
+          position.jumpTo(0);
+          await tester.pump();
+          for (var i = 0; i < count; i++) {
+            position.jumpTo(position.pixels + step);
+            await frames(1, took);
+          }
+        }
+        position.jumpTo(0);
+        await tester.pump();
+        debugPrint('BENCH $pace, $name: ${_stats(took)}');
+      }
+    }
+
+    final opening = <int>[];
+    final closing = <int>[];
+    // The first round warms the code up.
+    for (var round = 0; round < 11; round++) {
+      if (round == 1) {
+        opening.clear();
+        closing.clear();
+      }
+      await turn(opening, on: true);
+      await turn(closing, on: false);
+    }
+    for (final (name, took) in [('open', opening), ('close', closing)]) {
+      debugPrint(
+        'BENCH $name a conflict: ${_stats(took)}, '
+        'worst ${took.reduce(max) / 1000} ms',
+      );
+    }
+    await scroll('no conflict');
+    await turn([], on: true);
+    await scroll('conflict open');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+}
+
+class _Me extends GitIdentityService {
+  @override
+  Future<({String? name, String? email})> readEffective(
+    RepoLocation repo,
+  ) async => (name: 'Author Number0', email: 'a0@example.com');
+}
+
+/// A merge of one file, stopped while [inConflict].
+class _Stopped implements GitReadOperations {
+  _Stopped(this.nodes);
+
+  final List<CommitNode> nodes;
+  bool inConflict = false;
+
+  @override
+  Future<RepoStatus> getStatus(RepoLocation repo) async => RepoStatus(
+    isDetached: false,
+    isBare: false,
+    currentBranch: 'feature/number-0',
+    entries: [
+      if (inConflict)
+        const WorkingFileEntry(
+          path: 'lib/units.dart',
+          indexState: WorkingFileState.unmodified,
+          workingTreeState: WorkingFileState.conflicted,
+          unmerged: UnmergedKind.bothModified,
+        ),
+    ],
+  );
+
+  @override
+  Future<StoppedOperation> getStoppedOperation(
+    RepoLocation repo,
+    InProgressOp op,
+  ) async => StoppedOperation(
+    op: op,
+    commit: nodes[11].commit.sha,
+    subject: nodes[11].commit.summary,
+    name: 'feature/number-11',
+    waiting: true,
+  );
+
+  @override
+  Stream<CommitInfo> getCommits(RepoLocation repo, CommitQuery query) =>
+      Stream.value(nodes[11].commit);
+
+  @override
+  Future<Uint8List?> readWorkingFile(RepoLocation repo, String path) async =>
+      path == 'lib/units.dart'
+      ? utf8.encode(
+          [
+            for (var i = 0; i < 300; i++)
+              i % 60 == 30
+                  ? '<<<<<<< HEAD\nfinal ours$i = $i;\n=======\n'
+                        'final theirs$i = $i;\n>>>>>>> feature/number-11\n'
+                  : 'final line$i = $i;\n',
+          ].join(),
+        )
+      : null;
+
+  @override
+  Future<Uint8List?> readConflictSide(
+    RepoLocation repo,
+    String path, {
+    required bool ours,
+  }) async => null;
+
+  @override
+  Future<bool> isConflictEdited(RepoLocation repo, String path) async => false;
+
+  @override
+  Future<int> conflictMarkerSize(RepoLocation repo, String path) async => 7;
+
+  @override
+  Future<Map<String, int?>> conflictMarkersLeft(
+    RepoLocation repo,
+    List<String> paths,
+  ) async => {for (final path in paths) path: 5};
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName} is not faked');
 }
 
 /// What git would answer, at once.
