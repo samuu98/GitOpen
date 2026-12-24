@@ -92,10 +92,14 @@ void main() {
   ) async {
     await pump(
       tester,
-      RemoteGroup(
-        remote: const Remote(name: 'origin', url: _secretUrl, branches: []),
-        repo: _repo,
-        onChanged: () {},
+      CustomScrollView(
+        slivers: [
+          RemoteGroup(
+            remote: const Remote(name: 'origin', url: _secretUrl, branches: []),
+            repo: _repo,
+            onChanged: () {},
+          ),
+        ],
       ),
     );
     final row = tester.widget<SidebarRowSurface>(

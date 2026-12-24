@@ -53,6 +53,11 @@ class HeldGit implements GitWriteOperations {
   }) => _start('fetch ${remote ?? ''}'.trim());
 
   @override
+  Future<({String id, String? remote})?> openIntegration(
+    RepoLocation r,
+  ) async => null;
+
+  @override
   Future<GitResult<PullStart>> preparePull(RepoLocation r) async =>
       const GitSuccess(
         PullStart(
