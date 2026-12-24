@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/skeleton.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -87,7 +88,9 @@ class AppErrorState extends StatelessWidget {
             if (detail != null && detail!.isNotEmpty) ...[
               SizedBox(height: spacing.xxs),
               ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 360),
+                constraints: const BoxConstraints(
+                  maxWidth: AppEmptyState.textWidth,
+                ),
                 child: Text(
                   detail!,
                   textAlign: TextAlign.center,

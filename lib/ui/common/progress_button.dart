@@ -63,6 +63,9 @@ class ProgressButton extends StatefulWidget {
     this.failure,
   });
 
+  /// How long it says "Done".
+  static const doneFor = Duration(seconds: 1);
+
   /// The button at rest. While it is covered it keeps the look it had.
   final Widget child;
 
@@ -81,8 +84,6 @@ class ProgressButton extends StatefulWidget {
 
 class _ProgressButtonState extends State<ProgressButton>
     with SingleTickerProviderStateMixin {
-  static const _doneFor = Duration(seconds: 1);
-
   /// Where the caret of a split button is, so a double click on the button
   /// does not cancel what its first click started.
   static const double _cancelWidth = 21;
@@ -161,7 +162,7 @@ class _ProgressButtonState extends State<ProgressButton>
       });
     }
     if (widget.succeeded) {
-      _done = Timer(_doneFor, () {
+      _done = Timer(ProgressButton.doneFor, () {
         setState(() {
           _done = null;
           _button = widget.child;
@@ -321,8 +322,7 @@ class _ProgressButtonState extends State<ProgressButton>
             : AppInteractiveSurface(
                 onTap: onCancel,
                 tooltip: work.cancelLabel,
-                semanticLabel:
-                    '${work.cancelLabel} ${work.name.toLowerCase()}',
+                semanticLabel: '${work.cancelLabel} ${work.name.toLowerCase()}',
                 height: double.infinity,
                 hoverColor: AppPalette.of(context).bg4,
                 borderRadius: AppRadii.of(context).controlRadius,

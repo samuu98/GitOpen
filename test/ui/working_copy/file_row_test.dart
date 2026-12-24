@@ -21,6 +21,7 @@ import 'package:gitopen/ui/working_copy/file_row_actions.dart';
 import 'package:gitopen/ui/working_copy/state_badge.dart';
 import 'package:gitopen/ui/working_copy/working_copy_providers.dart';
 
+import '../../_helpers/hold_button.dart';
 import '../../_helpers/operations.dart';
 import '../../_helpers/restore_points.dart';
 
@@ -206,7 +207,7 @@ void main() {
     await tester.tap(find.byTooltip('Discard hunk 1'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('Discard hunk'));
+    await holdToConfirm(tester, 'Discard hunk');
     await tester.pumpAndSettle();
     expect(write.discardedPatches, hasLength(1));
     expect(find.text('Stage selected hunks'), findsNothing);
@@ -413,7 +414,7 @@ void main() {
       await tester.tap(find.text('Apply selection'));
       await tester.pumpAndSettle();
       if (action == PatchAction.discard) {
-        await tester.tap(find.text('Discard'));
+        await holdToConfirm(tester, 'Discard');
         await tester.pumpAndSettle();
       }
       expect(write.stagedPatches, isEmpty);

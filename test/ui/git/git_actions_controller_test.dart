@@ -24,6 +24,7 @@ import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/operations/toast_overlay.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
+import '../../_helpers/hold_button.dart';
 import '../../_helpers/operations.dart';
 import '../../_helpers/restore_points.dart';
 
@@ -262,7 +263,7 @@ void main() {
       ),
     );
 
-    Future<void> answer(String button) async {
+    Future<void> answer(Future<void> Function() press) async {
       await tester.tap(find.text('push'));
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
@@ -271,14 +272,14 @@ void main() {
       }
       expect(find.textContaining('never'), findsNothing);
       expect(find.textContaining('merge'), findsNothing);
-      await tester.tap(find.text(button));
+      await press();
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
     }
 
-    await answer('Cancel');
+    await answer(() => tester.tap(find.text('Cancel')));
     expect(write.forced, isEmpty);
-    await answer('Remove them');
+    await answer(() => holdToConfirm(tester, 'Remove them'));
     expect(write.forced, [target]);
     // Lets the timers of the toast end.
     await tester.pump(const Duration(seconds: 10));

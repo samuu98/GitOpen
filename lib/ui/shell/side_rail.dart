@@ -187,7 +187,8 @@ class _SideRailState extends ConsumerState<SideRail> {
         count: changed,
         inWords: changed == 1 ? '1 file changed' : '$changed files changed',
       ),
-      if (isOnGitHub(ref, repo))
+      // The view on show keeps its place whatever the repository.
+      if (isOnGitHub(ref, repo) || view == MainView.github)
         viewItem(
           LineIcons.pullRequests,
           'Pull requests',
@@ -215,7 +216,7 @@ class _SideRailState extends ConsumerState<SideRail> {
         onTap: () => toggleBranchDrawer(ref),
       ),
       activity,
-      if (usesLfs(ref, repo))
+      if (usesLfs(ref, repo) || view == MainView.lfs)
         viewItem(LineIcons.lfs, 'Git LFS', MainView.lfs, 'viewLfs'),
       settings,
     ];

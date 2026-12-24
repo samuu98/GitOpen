@@ -49,6 +49,11 @@ class PullRequestDetailView extends ConsumerStatefulWidget {
 }
 
 class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
+  static const double _drawerWidth = 280;
+
+  /// Under the files, where there is no room beside them.
+  static const double _drawerHeight = 180;
+
   String? _error;
 
   /// Null until asked: then it is open where there is room for it.
@@ -167,7 +172,7 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
         children: [
           Expanded(child: files),
           line,
-          SizedBox(height: 180, child: drawer),
+          SizedBox(height: _drawerHeight, child: drawer),
         ],
       );
     }
@@ -176,7 +181,7 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
       children: [
         Expanded(child: files),
         line,
-        SizedBox(width: 280, child: drawer),
+        SizedBox(width: _drawerWidth, child: drawer),
       ],
     );
   }

@@ -12,8 +12,9 @@ class SettingsPageHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 18),
+      padding: EdgeInsets.only(bottom: spacing.lg),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -24,7 +25,7 @@ class SettingsPageHeader extends StatelessWidget {
             ).pageTitle.copyWith(color: palette.fg0),
           ),
           if (description != null) ...[
-            const SizedBox(height: 4),
+            SizedBox(height: spacing.xxs),
             Text(
               description!,
               style: AppTypography.of(
@@ -46,8 +47,9 @@ class SettingsSectionTitle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
     return Padding(
-      padding: const EdgeInsets.only(top: 4, bottom: 8),
+      padding: EdgeInsets.only(top: spacing.xxs, bottom: spacing.sm),
       child: Text(
         text,
         style: AppTypography.of(
@@ -64,21 +66,24 @@ class SettingsCard extends StatelessWidget {
   const SettingsCard({
     required this.child,
     super.key,
-    this.padding = const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+    this.padding,
   });
   final Widget child;
-  final EdgeInsetsGeometry padding;
+
+  /// Null for the padding of a list of rows.
+  final EdgeInsetsGeometry? padding;
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
     return Container(
       decoration: BoxDecoration(
         color: palette.bg2,
         border: Border.all(color: palette.border),
         borderRadius: AppRadii.of(context).panelRadius,
       ),
-      padding: padding,
+      padding: padding ?? EdgeInsets.symmetric(horizontal: spacing.lg),
       child: child,
     );
   }
@@ -93,7 +98,7 @@ class SettingsRow extends StatelessWidget {
     super.key,
     this.description,
     this.divider = true,
-    this.labelWidth = 180,
+    this.labelWidth = 240,
   });
   final String label;
   final String? description;
@@ -104,8 +109,9 @@ class SettingsRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 12),
+      padding: EdgeInsets.symmetric(vertical: spacing.md),
       decoration: divider
           ? BoxDecoration(
               border: Border(bottom: BorderSide(color: palette.border)),
@@ -126,14 +132,14 @@ class SettingsRow extends StatelessWidget {
                   ).body.copyWith(color: palette.fg0),
                 ),
                 if (description != null) ...[
-                  const SizedBox(height: 2),
+                  SizedBox(height: spacing.xxs),
                   Padding(
-                    padding: const EdgeInsets.only(right: 12),
+                    padding: EdgeInsets.only(right: spacing.md),
                     child: Text(
                       description!,
                       style: AppTypography.of(
                         context,
-                      ).caption.copyWith(color: palette.fg2),
+                      ).meta.copyWith(color: palette.fg2),
                     ),
                   ),
                 ],
@@ -151,5 +157,36 @@ class SettingsRow extends StatelessWidget {
 class SettingsGap extends StatelessWidget {
   const SettingsGap({super.key});
   @override
-  Widget build(BuildContext context) => const SizedBox(height: 22);
+  Widget build(BuildContext context) =>
+      SizedBox(height: AppSpacing.of(context).xl);
+}
+
+/// Why the list of a section is not there, where it would be.
+class SettingsHint extends StatelessWidget {
+  const SettingsHint({required this.icon, required this.text, super.key});
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    return SettingsCard(
+      padding: EdgeInsets.all(spacing.lg),
+      child: Row(
+        children: [
+          Icon(icon, size: spacing.lg, color: palette.fg3),
+          SizedBox(width: spacing.sm),
+          Expanded(
+            child: Text(
+              text,
+              style: AppTypography.of(
+                context,
+              ).body.copyWith(color: palette.fg2),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

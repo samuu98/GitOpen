@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// What the user asked for in [TagCreateDialog]: a tag [name] and an optional
@@ -50,24 +51,26 @@ class _TagCreateDialogContentState extends State<_TagCreateDialogContent> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     return AppDialog(
       title: 'Tag here',
-      width: 420,
+      width: AppDialog.narrow,
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           TextField(
             controller: _nameCtl,
             autofocus: true,
-            style: TextStyle(color: palette.fg0, fontSize: 13),
+            style: typography.body.copyWith(color: palette.fg0),
             decoration: appInputDecoration(context, label: 'Tag name'),
             onSubmitted: (_) => Navigator.pop(context, _submit()),
           ),
-          const SizedBox(height: 12),
+          SizedBox(height: spacing.md),
           TextField(
             controller: _messageCtl,
             maxLines: 3,
-            style: TextStyle(color: palette.fg0, fontSize: 13),
+            style: typography.body.copyWith(color: palette.fg0),
             decoration: appInputDecoration(
               context,
               label: 'Message (optional — creates an annotated tag)',

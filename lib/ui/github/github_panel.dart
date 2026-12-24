@@ -25,7 +25,10 @@ class _GitHubPanelState extends ConsumerState<GitHubPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final slug = ref.watch(githubSlugProvider(widget.repo)).value;
+    const loading = SkeletonHandoff(skeleton: SkeletonList(), child: null);
+    final slugAsync = ref.watch(githubSlugProvider(widget.repo));
+    if (slugAsync.isLoading && !slugAsync.hasValue) return loading;
+    final slug = slugAsync.value;
     if (slug == null) {
       return const AppEmptyState(
         icon: Icons.cloud_off_outlined,
@@ -33,9 +36,7 @@ class _GitHubPanelState extends ConsumerState<GitHubPanel> {
       );
     }
     final profileAsync = ref.watch(repoActiveProfileProvider(widget.repo));
-    if (profileAsync.isLoading) {
-      return const SkeletonHandoff(skeleton: SkeletonList(), child: null);
-    }
+    if (profileAsync.isLoading) return loading;
     final token = githubTokenOf(profileAsync.value?.spec);
     if (token == null) return GitHubSignInCta(repo: widget.repo);
     return Column(
@@ -43,8 +44,18 @@ class _GitHubPanelState extends ConsumerState<GitHubPanel> {
         GitHubTabsBar(active: _tab, onSelect: (v) => setState(() => _tab = v)),
         Expanded(
           child: _tab == 'prs'
-              ? PullRequestsTab(repo: widget.repo, slug: slug, token: token)
-              : GitHubActionsTab(repo: widget.repo, slug: slug, token: token),
+              ? PullRequestsTab(
+                  key: ValueKey(widget.repo.id),
+                  repo: widget.repo,
+                  slug: slug,
+                  token: token,
+                )
+              : GitHubActionsTab(
+                  key: ValueKey(widget.repo.id),
+                  repo: widget.repo,
+                  slug: slug,
+                  token: token,
+                ),
         ),
       ],
     );

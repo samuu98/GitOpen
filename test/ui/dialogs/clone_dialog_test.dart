@@ -20,9 +20,12 @@ import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
+import 'package:gitopen/ui/common/progress_button.dart';
 import 'package:gitopen/ui/dialogs/clone_dialog.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+
+import '../../_helpers/repo_list.dart';
 
 void main() {
   testWidgets('clone waits for initial views and retries a graph load error', (
@@ -35,13 +38,14 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         gitWriteOperationsProvider.overrideWithValue(
-          _CloneWrite(stream.stream),
+          _CloneWrite(() => stream.stream),
         ),
         authProfileStoreProvider.overrideWithValue(_Profiles()),
         operationsProvider.overrideWith(
           (ref) => OperationsNotifier(_ActivityStore()),
         ),
         repositoryRegistryProvider.overrideWithValue(_Registry()),
+        repoTreeStoreProvider.overrideWithValue(FakeRepoList({})),
         repositoryValidatorProvider.overrideWithValue(const _Validator()),
         repoStatusProvider.overrideWith(
           (ref, repo) async =>
@@ -94,8 +98,10 @@ void main() {
     await tester.pump();
     expect(container.read(activeWorkspaceIdProvider), isNull);
     retryGraph.complete(GraphData([], {}, 0, hasMore: false));
-    await tester.pumpAndSettle();
+    await tester.pump();
     expect(container.read(activeWorkspaceIdProvider), const RepoId('repo'));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
     expect(find.text('Clone repository'), findsNothing);
   });
 
@@ -105,7 +111,7 @@ void main() {
     final stream = StreamController<GitProgress>();
     var stopped = false;
     stream.onCancel = () => stopped = true;
-    final write = _CloneWrite(stream.stream);
+    final write = _CloneWrite(() => stream.stream);
     final ops = OperationsNotifier(_ActivityStore());
     await tester.pumpWidget(
       ProviderScope(
@@ -151,11 +157,81 @@ void main() {
     expect(find.text('Clone repository'), findsNothing);
   });
 
+  testWidgets('the button turns into the progress of the clone, then Done', (
+    tester,
+  ) async {
+    var stream = StreamController<GitProgress>();
+    final write = _CloneWrite(() => stream.stream);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          gitWriteOperationsProvider.overrideWithValue(write),
+          authProfileStoreProvider.overrideWithValue(_Profiles()),
+          operationsProvider.overrideWith(
+            (ref) => OperationsNotifier(_ActivityStore()),
+          ),
+        ],
+        child: MaterialApp(
+          theme: ThemeData(extensions: [AppPalette.dark()]),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => CloneDialog.show(context),
+                child: const Text('Open clone'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open clone'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).at(0), 'https://x.org/r');
+    await tester.enterText(find.byType(TextField).at(1), 'dest');
+    await tester.tap(find.text('Open after clone'));
+    await tester.pumpAndSettle();
+    final button = find.byType(ProgressButton);
+    final atRest = tester.getSize(button);
+
+    await tester.tap(find.text('Clone'));
+    await tester.pump();
+    stream.add(
+      const GitProgress(
+        phase: 'Receiving objects',
+        rawLine: '',
+        fraction: 0.42,
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('42%'), findsOneWidget);
+    expect(tester.getSize(button), atRest);
+
+    stream.addError(StateError('no route to host'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('no route to host'), findsOneWidget);
+    expect(find.text('42%'), findsNothing);
+
+    stream = StreamController<GitProgress>();
+    await tester.tap(find.text('Retry'));
+    await tester.pump();
+    expect(write.calls, 2);
+    expect(find.textContaining('no route to host'), findsNothing);
+    await stream.close();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Done'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('Clone repository'), findsNothing);
+    expect(find.text('Open clone'), findsOneWidget);
+  });
+
   testWidgets('clone starts when saved accounts cannot be read', (
     tester,
   ) async {
     final stream = StreamController<GitProgress>();
-    final write = _CloneWrite(stream.stream);
+    final write = _CloneWrite(() => stream.stream);
     final ops = OperationsNotifier(_ActivityStore());
     await tester.pumpWidget(
       ProviderScope(
@@ -201,8 +277,8 @@ final class _Validator implements RepositoryValidator {
 }
 
 final class _CloneWrite implements GitWriteOperations {
-  _CloneWrite(this.stream);
-  final Stream<GitProgress> stream;
+  _CloneWrite(this.start);
+  final Stream<GitProgress> Function() start;
   int calls = 0;
   AuthSpec? auth;
 
@@ -210,7 +286,7 @@ final class _CloneWrite implements GitWriteOperations {
   Stream<GitProgress> clone(String url, String destination, {AuthSpec? auth}) {
     calls++;
     this.auth = auth;
-    return stream;
+    return start();
   }
 
   @override

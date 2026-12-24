@@ -310,7 +310,7 @@ class SyncActions {
                             'seen at $replaced. If it has commits your branch '
                             'does not know, you are asked again.'}',
               confirmLabel: 'Force push',
-              dangerous: true,
+              hold: true,
             );
             if (!confirmed || !context.mounted) return;
             await actions.forcePush(context, repo, target);

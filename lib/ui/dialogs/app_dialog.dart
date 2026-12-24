@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
+import 'package:gitopen/ui/common/app_mark.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -13,16 +14,31 @@ class AppDialog extends StatelessWidget {
     super.key,
     this.actions = const [],
     this.subtitle,
-    this.width = 460,
-    this.contentPadding = const EdgeInsets.fromLTRB(20, 16, 20, 16),
+    this.width = regular,
+    this.contentPadding,
     this.busy = false,
   });
+
+  /// A question or a field or two.
+  static const double narrow = 420;
+  static const double regular = 460;
+
+  /// Lists.
+  static const double wide = 600;
+
+  /// Code beside code.
+  static const double widest = 920;
+
+  static const double _elevation = 12;
+
   final String title;
   final String? subtitle;
   final Widget content;
   final List<Widget> actions;
   final double width;
-  final EdgeInsetsGeometry contentPadding;
+
+  /// Null for the padding of every dialog.
+  final EdgeInsetsGeometry? contentPadding;
   final bool busy;
 
   @override
@@ -30,9 +46,12 @@ class AppDialog extends StatelessWidget {
     final palette = AppPalette.of(context);
     final typography = AppTypography.of(context);
     final radii = AppRadii.of(context);
+    final spacing = AppSpacing.of(context);
     return Dialog(
       backgroundColor: palette.bg2,
-      elevation: 12,
+      elevation: _elevation,
+      // The ground of the actions stays inside the rounded corners.
+      clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
         borderRadius: radii.dialogRadius,
         side: BorderSide(color: palette.border),
@@ -44,7 +63,12 @@ class AppDialog extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+              padding: EdgeInsets.fromLTRB(
+                spacing.lg,
+                spacing.lg,
+                spacing.lg,
+                spacing.md,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
@@ -54,10 +78,10 @@ class AppDialog extends StatelessWidget {
                     style: typography.title.copyWith(color: palette.fg0),
                   ),
                   if (subtitle != null) ...[
-                    const SizedBox(height: 4),
+                    SizedBox(height: spacing.xxs),
                     Text(
                       subtitle!,
-                      style: typography.caption.copyWith(color: palette.fg2),
+                      style: typography.body.copyWith(color: palette.fg2),
                     ),
                   ],
                 ],
@@ -66,34 +90,63 @@ class AppDialog extends StatelessWidget {
             Divider(height: 1, thickness: 1, color: palette.border),
             Flexible(
               child: SingleChildScrollView(
-                child: Padding(padding: contentPadding, child: content),
+                child: Padding(
+                  padding: contentPadding ?? EdgeInsets.all(spacing.lg),
+                  child: content,
+                ),
               ),
             ),
             if (actions.isNotEmpty) ...[
               Divider(height: 1, thickness: 1, color: palette.border),
               Container(
                 color: palette.bg1,
-                padding: const EdgeInsets.fromLTRB(20, 10, 12, 10),
+                padding: EdgeInsets.symmetric(
+                  horizontal: spacing.lg,
+                  vertical: spacing.md,
+                ),
                 child: Row(
                   children: [
                     if (busy) ...[
-                      const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
+                      const AppMark(working: true),
+                      SizedBox(width: spacing.sm),
+                    ],
+                    Expanded(
+                      child: Wrap(
+                        alignment: WrapAlignment.end,
+                        spacing: spacing.sm,
+                        runSpacing: spacing.sm,
+                        children: actions,
                       ),
-                      const SizedBox(width: 10),
-                    ],
-                    const Spacer(),
-                    for (var i = 0; i < actions.length; i++) ...[
-                      if (i > 0) const SizedBox(width: 8),
-                      actions[i],
-                    ],
+                    ),
                   ],
                 ),
               ),
             ],
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// What went wrong, inside the dialog it stopped.
+class AppDialogError extends StatelessWidget {
+  const AppDialogError(this.message, {super.key});
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    return Padding(
+      padding: EdgeInsets.only(top: spacing.sm),
+      child: Semantics(
+        liveRegion: true,
+        child: Text(
+          message,
+          style: AppTypography.of(
+            context,
+          ).body.copyWith(color: palette.accentErr),
         ),
       ),
     );
@@ -117,7 +170,8 @@ class AppButton extends StatelessWidget {
     this.compact = false,
     this.tooltip,
     this.visualStates = const {},
-  });
+  }) : semanticLabel = null,
+       fill = null;
 
   const AppButton.primary({
     required this.label,
@@ -129,7 +183,9 @@ class AppButton extends StatelessWidget {
     this.compact = false,
     this.tooltip,
     this.visualStates = const {},
-  }) : kind = AppButtonKind.primary;
+  }) : kind = AppButtonKind.primary,
+       semanticLabel = null,
+       fill = null;
 
   const AppButton.secondary({
     required this.label,
@@ -141,12 +197,16 @@ class AppButton extends StatelessWidget {
     this.compact = false,
     this.tooltip,
     this.visualStates = const {},
-  }) : kind = AppButtonKind.secondary;
+  }) : kind = AppButtonKind.secondary,
+       semanticLabel = null,
+       fill = null;
 
   const AppButton.danger({
     required this.label,
     required this.onPressed,
     super.key,
+    this.semanticLabel,
+    this.fill,
     this.icon,
     this.autofocus = false,
     this.selected = false,
@@ -163,6 +223,12 @@ class AppButton extends StatelessWidget {
   final bool compact;
   final String? tooltip;
   final Set<WidgetState> visualStates;
+
+  /// What a screen reader says, when it is not the [label].
+  final String? semanticLabel;
+
+  /// How much of the button is filled from its left, while it is held.
+  final Animation<double>? fill;
 
   @override
   Widget build(BuildContext context) {
@@ -185,9 +251,10 @@ class AppButton extends StatelessWidget {
         palette.borderStrong,
       ),
     };
+    final padding = EdgeInsets.symmetric(horizontal: spacing.md);
     return AppInteractiveSurface(
       onTap: onPressed,
-      semanticLabel: label,
+      semanticLabel: semanticLabel ?? label,
       tooltip: tooltip,
       selected: selected,
       autofocus: autofocus,
@@ -195,7 +262,7 @@ class AppButton extends StatelessWidget {
       height: compact
           ? spacing.compactControlHeight
           : spacing.regularControlHeight,
-      padding: const EdgeInsets.symmetric(horizontal: 14),
+      padding: fill == null ? padding : null,
       alignment: null,
       baseColor: bg,
       hoverColor: kind == AppButtonKind.secondary
@@ -203,27 +270,55 @@ class AppButton extends StatelessWidget {
           : Color.lerp(bg, palette.fg0, 0.12),
       foregroundColor: fg,
       borderColor: border,
-      child: (context, visual) => Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (icon != null) ...[
-            Icon(icon, size: spacing.regularIconSize, color: visual.foreground),
-            const SizedBox(width: 6),
-          ],
-          Padding(
-            // Overpass sits high in its box.
-            padding: const EdgeInsets.only(top: 1),
-            child: Text(
-              label,
-              style:
-                  (kind == AppButtonKind.secondary
-                          ? AppTypography.of(context).body
-                          : AppTypography.of(context).bodyStrong)
-                      .copyWith(color: visual.foreground),
+      child: (context, visual) {
+        final words = Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              Icon(
+                icon,
+                size: spacing.regularIconSize,
+                color: visual.foreground,
+              ),
+              SizedBox(width: spacing.xs),
+            ],
+            Padding(
+              // Overpass sits high in its box.
+              padding: const EdgeInsets.only(top: 1),
+              child: Text(
+                label,
+                style:
+                    (kind == AppButtonKind.secondary
+                            ? AppTypography.of(context).body
+                            : AppTypography.of(context).bodyStrong)
+                        .copyWith(color: visual.foreground),
+              ),
             ),
-          ),
-        ],
-      ),
+          ],
+        );
+        final fill = this.fill;
+        if (fill == null) return words;
+        return Stack(
+          alignment: Alignment.center,
+          children: [
+            Positioned.fill(
+              child: ClipRRect(
+                borderRadius: AppRadii.of(context).signRadius,
+                child: MatrixTransition(
+                  animation: fill,
+                  alignment: Alignment.centerLeft,
+                  onTransform: (held) => Matrix4.diagonal3Values(held, 1, 1),
+                  child: ColoredBox(color: Color.lerp(bg, palette.fg0, 0.4)!),
+                ),
+              ),
+            ),
+            Padding(
+              padding: padding,
+              child: ExcludeSemantics(child: words),
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -237,14 +332,21 @@ InputDecoration appInputDecoration(
 }) {
   final palette = AppPalette.of(context);
   final radii = AppRadii.of(context);
+  final spacing = AppSpacing.of(context);
   final typography = AppTypography.of(context);
   return InputDecoration(
     labelText: label,
     hintText: hint,
     isDense: true,
-    labelStyle: typography.caption.copyWith(color: palette.fg2),
-    hintStyle: typography.caption.copyWith(color: palette.fg2),
-    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+    labelStyle: typography.body.copyWith(color: palette.fg2),
+    // Material draws the raised label at three quarters of its size.
+    floatingLabelStyle: typography.title.copyWith(
+      color: palette.fg2,
+      fontWeight: FontWeight.w400,
+      fontVariations: const [],
+    ),
+    hintStyle: typography.body.copyWith(color: palette.fg2),
+    contentPadding: EdgeInsets.all(spacing.md),
     filled: true,
     fillColor: palette.bg1,
     border: OutlineInputBorder(

@@ -7,6 +7,7 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/common/skeleton.dart';
 import 'package:gitopen/ui/common/skeleton_handoff.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
@@ -277,6 +278,8 @@ class _JobSection extends StatelessWidget {
   final String token;
   final WorkflowJob job;
 
+  static const double _readable = 760;
+
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
@@ -296,7 +299,7 @@ class _JobSection extends StatelessWidget {
           heightFactor: 1,
           child: ConstrainedBox(
             // How a step went stays near its name in a wide window.
-            constraints: const BoxConstraints(maxWidth: 760),
+            constraints: const BoxConstraints(maxWidth: _readable),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -416,6 +419,9 @@ class WorkflowLogDialog extends ConsumerStatefulWidget {
 }
 
 class _WorkflowLogDialogState extends ConsumerState<WorkflowLogDialog> {
+  static const double _width = 760;
+  static const double _height = 520;
+
   final _closed = Completer<void>();
   late final Future<String> _log = ref
       .read(gitHubApiProvider)
@@ -435,26 +441,29 @@ class _WorkflowLogDialogState extends ConsumerState<WorkflowLogDialog> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     return Dialog(
       child: SizedBox(
-        width: 760,
-        height: 520,
+        width: _width,
+        height: _height,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+              padding: EdgeInsets.fromLTRB(
+                spacing.lg,
+                spacing.md,
+                spacing.sm,
+                spacing.sm,
+              ),
               child: Row(
                 children: [
                   Expanded(
                     child: Text(
                       'Log — ${widget.jobName}',
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: palette.fg0,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                      ),
+                      style: typography.bodyStrong.copyWith(color: palette.fg0),
                     ),
                   ),
                   AppIconButton(
@@ -477,19 +486,14 @@ class _WorkflowLogDialogState extends ConsumerState<WorkflowLogDialog> {
                     );
                   }
                   if (snapshot.hasError) {
-                    return Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Text(
-                          'Could not load the log:\n${snapshot.error}',
-                          style: TextStyle(color: palette.accentErr),
-                        ),
-                      ),
+                    return AppErrorState(
+                      message: 'Could not load the log',
+                      detail: '${snapshot.error}',
                     );
                   }
                   final text = snapshot.data ?? '';
                   return SingleChildScrollView(
-                    padding: const EdgeInsets.all(12),
+                    padding: EdgeInsets.all(spacing.md),
                     child: SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       child: SelectableText(

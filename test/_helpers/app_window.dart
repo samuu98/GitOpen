@@ -44,6 +44,8 @@ class AppWindow {
     required AppTheme theme,
     String? repoPath,
     GitHubApi? gitHub,
+    AuthProfileStore? accounts,
+    GitHubReleaseUpdater? updater,
     List<Override> overrides = const [],
   }) async {
     BitsdojoWindowPlatform.instance = _FakeWindowPlatform();
@@ -56,9 +58,9 @@ class AppWindow {
     final container = ProviderContainer(
       overrides: [
         appDatabaseProvider.overrideWithValue(db),
-        authProfileStoreProvider.overrideWithValue(_NoProfiles()),
+        authProfileStoreProvider.overrideWithValue(accounts ?? _NoProfiles()),
         gitHubApiProvider.overrideWithValue(gitHub ?? _NoGitHub()),
-        updaterProvider.overrideWithValue(_NoUpdater()),
+        updaterProvider.overrideWithValue(updater ?? _NoUpdater()),
         appVersionProvider.overrideWith((ref) async => '1.14.1'),
         ...overrides,
       ],

@@ -26,6 +26,7 @@ final class AppSettingsState extends Equatable {
     this.fileListsAsTree = false,
     this.graphDensity = GraphDensity.comfortable,
     this.reduceMotion = false,
+    this.gravatarPictures = true,
     this.keybindings = const {},
     this.gitIdentities = const [],
     this.authRepoBindings = const {},
@@ -62,6 +63,10 @@ final class AppSettingsState extends Equatable {
 
   /// Turns every movement into an immediate change, as the system setting does.
   final bool reduceMotion;
+
+  /// Whether the pictures of the authors come from Gravatar, which is asked
+  /// with a hash of their email. Without it the app draws their initials.
+  final bool gravatarPictures;
   final Map<String, LogicalKeySet> keybindings;
   final List<GitIdentity> gitIdentities;
 
@@ -101,6 +106,7 @@ final class AppSettingsState extends Equatable {
     bool? fileListsAsTree,
     GraphDensity? graphDensity,
     bool? reduceMotion,
+    bool? gravatarPictures,
     Map<String, LogicalKeySet>? keybindings,
     List<GitIdentity>? gitIdentities,
     Map<String, String>? authRepoBindings,
@@ -129,6 +135,7 @@ final class AppSettingsState extends Equatable {
       fileListsAsTree: fileListsAsTree ?? this.fileListsAsTree,
       graphDensity: graphDensity ?? this.graphDensity,
       reduceMotion: reduceMotion ?? this.reduceMotion,
+      gravatarPictures: gravatarPictures ?? this.gravatarPictures,
       keybindings: keybindings ?? this.keybindings,
       gitIdentities: gitIdentities ?? this.gitIdentities,
       authRepoBindings: authRepoBindings ?? this.authRepoBindings,
@@ -154,6 +161,7 @@ final class AppSettingsState extends Equatable {
     fileListsAsTree,
     graphDensity,
     reduceMotion,
+    gravatarPictures,
     keybindings,
     gitIdentities,
     authRepoBindings,

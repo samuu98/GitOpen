@@ -7,6 +7,7 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_select.dart';
+import 'package:gitopen/ui/common/app_switch.dart';
 import 'package:gitopen/ui/common/segmented_choice.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/settings/settings_widgets.dart';
@@ -16,14 +17,18 @@ import 'package:gitopen/ui/theme/app_palette.dart';
 class GeneralSection extends ConsumerWidget {
   const GeneralSection({super.key});
 
+  static const double _numberWidth = 90;
+  static const double _choiceWidth = 200;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
     final typography = AppTypography.of(context);
     final s = ref.watch(appSettingsProvider);
     final notifier = ref.read(appSettingsProvider.notifier);
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(28, 24, 28, 32),
+      padding: EdgeInsets.all(spacing.xl),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -74,9 +79,24 @@ class GeneralSection extends ConsumerWidget {
                       'when the system asks for it.',
                   child: Align(
                     alignment: Alignment.centerLeft,
-                    child: Switch(
+                    child: AppSwitch(
+                      label: 'Reduce motion',
                       value: s.reduceMotion,
                       onChanged: notifier.setReduceMotion,
+                    ),
+                  ),
+                ),
+                SettingsRow(
+                  label: 'Author pictures from Gravatar',
+                  description:
+                      'Sends a hash of the commit email to gravatar.com. When '
+                      'off, the initials of the author are drawn instead.',
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: AppSwitch(
+                      label: 'Author pictures from Gravatar',
+                      value: s.gravatarPictures,
+                      onChanged: notifier.setGravatarPictures,
                     ),
                   ),
                 ),
@@ -84,20 +104,23 @@ class GeneralSection extends ConsumerWidget {
                   label: 'Font size',
                   description: 'Used by the diff view and lists.',
                   divider: false,
-                  child: SizedBox(
-                    width: 90,
-                    child: TextFormField(
-                      key: ValueKey('font-${s.fontSize}'),
-                      initialValue: '${s.fontSize}',
-                      keyboardType: TextInputType.number,
-                      style: typography.body.copyWith(color: palette.fg0),
-                      decoration: appInputDecoration(context, label: ''),
-                      onFieldSubmitted: (v) {
-                        final i = int.tryParse(v);
-                        if (i != null && i >= 10 && i <= 24) {
-                          unawaited(notifier.setFontSize(i));
-                        }
-                      },
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: SizedBox(
+                      width: _numberWidth,
+                      child: TextFormField(
+                        key: ValueKey('font-${s.fontSize}'),
+                        initialValue: '${s.fontSize}',
+                        keyboardType: TextInputType.number,
+                        style: typography.body.copyWith(color: palette.fg0),
+                        decoration: appInputDecoration(context, label: ''),
+                        onFieldSubmitted: (v) {
+                          final i = int.tryParse(v);
+                          if (i != null && i >= 10 && i <= 24) {
+                            unawaited(notifier.setFontSize(i));
+                          }
+                        },
+                      ),
                     ),
                   ),
                 ),
@@ -128,7 +151,7 @@ class GeneralSection extends ConsumerWidget {
                           notifier.setExternalEditorPath(v.isEmpty ? null : v),
                     ),
                   ),
-                  const SizedBox(width: 6),
+                  SizedBox(width: spacing.xs),
                   AppIconButton(
                     icon: Icons.folder_open,
                     tooltip: 'Browse…',
@@ -158,7 +181,7 @@ class GeneralSection extends ConsumerWidget {
                   child: Align(
                     alignment: Alignment.centerLeft,
                     child: SizedBox(
-                      width: 200,
+                      width: _choiceWidth,
                       child: AppSelect<DefaultPullStrategy>(
                         label: 'Pull strategy',
                         value: s.defaultPullStrategy,
@@ -177,7 +200,8 @@ class GeneralSection extends ConsumerWidget {
                   description: 'Adds Signed-off-by to every commit message.',
                   child: Align(
                     alignment: Alignment.centerLeft,
-                    child: Switch(
+                    child: AppSwitch(
+                      label: 'Sign-off by default',
                       value: s.commitSignoffDefault,
                       onChanged: notifier.setCommitSignoffDefault,
                     ),
@@ -190,7 +214,8 @@ class GeneralSection extends ConsumerWidget {
                       'configured signing key.',
                   child: Align(
                     alignment: Alignment.centerLeft,
-                    child: Switch(
+                    child: AppSwitch(
+                      label: 'Sign commits (GPG) by default',
                       value: s.gpgSignByDefault,
                       onChanged: notifier.setGpgSignByDefault,
                     ),
@@ -205,7 +230,8 @@ class GeneralSection extends ConsumerWidget {
                       'regains focus.',
                   child: Align(
                     alignment: Alignment.centerLeft,
-                    child: Switch(
+                    child: AppSwitch(
+                      label: 'Auto-refresh',
                       value: s.autoRefresh,
                       onChanged: notifier.setAutoRefresh,
                     ),
@@ -219,7 +245,8 @@ class GeneralSection extends ConsumerWidget {
                   divider: false,
                   child: Align(
                     alignment: Alignment.centerLeft,
-                    child: Switch(
+                    child: AppSwitch(
+                      label: 'Confirm before pull/push',
                       value: s.confirmPushPull,
                       onChanged: notifier.setConfirmPushPull,
                     ),

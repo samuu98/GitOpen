@@ -11,7 +11,9 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/checkout/safe_checkout.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_search_field.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
+import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/shortcut_label.dart';
+import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/shell/branch_drawer.dart';
 import 'package:gitopen/ui/shell/repo_selector.dart';
@@ -73,7 +75,10 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
   final _scroll = ScrollController();
   int _selected = 0;
 
-  static const double _rowHeight = 34;
+  /// How far from the top of the window it opens.
+  static const double _top = 90;
+  static const double _categoryWidth = 88;
+  static const double _shortcutWidth = 128;
 
   @override
   void dispose() {
@@ -348,12 +353,12 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
     if (count == 0) return;
     setState(() => _selected = (_selected + delta).clamp(0, count - 1));
     final position = _scroll.position;
-    final top = _selected * _rowHeight;
+    final rowHeight = AppSpacing.of(context).listRowHeight;
+    final top = _selected * rowHeight;
     if (top < position.pixels) {
       position.jumpTo(top);
-    } else if (top + _rowHeight >
-        position.pixels + position.viewportDimension) {
-      position.jumpTo(top + _rowHeight - position.viewportDimension);
+    } else if (top + rowHeight > position.pixels + position.viewportDimension) {
+      position.jumpTo(top + rowHeight - position.viewportDimension);
     }
   }
 
@@ -363,6 +368,7 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final radii = AppRadii.of(context);
+    final spacing = AppSpacing.of(context);
     final typography = AppTypography.of(context);
     final bindings = ref.watch(appSettingsProvider).keybindings;
     final filtered = _filtered(_allCommands());
@@ -372,14 +378,19 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
 
     return Dialog(
       alignment: Alignment.topCenter,
-      insetPadding: const EdgeInsets.fromLTRB(20, 90, 20, 20),
+      insetPadding: EdgeInsets.fromLTRB(
+        spacing.lg,
+        _top,
+        spacing.lg,
+        spacing.lg,
+      ),
       backgroundColor: palette.bg2,
       shape: RoundedRectangleBorder(
         borderRadius: radii.dialogRadius,
         side: BorderSide(color: palette.border),
       ),
       child: SizedBox(
-        width: 560,
+        width: AppDialog.wide,
         child: Focus(
           onKeyEvent: (node, event) {
             if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
@@ -406,7 +417,7 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Padding(
-                padding: const EdgeInsets.all(10),
+                padding: EdgeInsets.all(spacing.sm),
                 child: TextField(
                   controller: _queryCtl,
                   focusNode: _focus,
@@ -416,10 +427,12 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
                     if (_scroll.hasClients) _scroll.jumpTo(0);
                   },
                   style: typography.body.copyWith(color: palette.fg0),
+                  textAlignVertical: TextAlignVertical.center,
                   decoration: InputDecoration(
+                    isCollapsed: true,
                     prefixIcon: Icon(
                       Icons.search,
-                      size: 18,
+                      size: spacing.lg,
                       color: palette.fg2,
                     ),
                     hintText: 'Type a command or branch…',
@@ -432,71 +445,89 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
               Flexible(
                 child: filtered.isEmpty
                     ? Padding(
-                        padding: const EdgeInsets.all(24),
+                        padding: EdgeInsets.all(spacing.xl),
                         child: Text(
                           'No matching commands',
                           style: typography.body.copyWith(color: palette.fg2),
                         ),
                       )
-                    : ListView.builder(
-                        controller: _scroll,
-                        shrinkWrap: true,
-                        itemExtent: _rowHeight,
-                        itemCount: filtered.length,
-                        itemBuilder: (_, i) {
-                          final c = filtered[i];
-                          final isSel = i == _selected;
-                          final fg = isSel ? palette.fg0 : palette.fg2;
-                          final catFg = isSel ? palette.fg0 : palette.fg2;
-                          return InkWell(
-                            onTap: () => _pick(c),
-                            child: Container(
-                              color: isSel
-                                  ? palette.bgAccent
-                                  : Colors.transparent,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    c.icon,
-                                    size: 15,
-                                    color: isSel ? palette.fg0 : palette.fg2,
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Text(
-                                      c.label,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: typography.body.copyWith(
-                                        color: fg,
-                                      ),
-                                    ),
-                                  ),
-                                  if (c.category != null)
-                                    Text(
-                                      [
-                                        c.category!,
-                                        if (bindings[c.shortcut]
-                                            case final keys?)
-                                          shortcutLabel(keys),
-                                      ].join('  '),
-                                      style: typography.caption.copyWith(
-                                        color: catFg,
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
+                    : Padding(
+                        padding: EdgeInsets.all(spacing.xs),
+                        child: ListView.builder(
+                          controller: _scroll,
+                          shrinkWrap: true,
+                          itemExtent: spacing.listRowHeight,
+                          itemCount: filtered.length,
+                          itemBuilder: (_, i) => _buildRow(
+                            context,
+                            filtered[i],
+                            bindings[filtered[i].shortcut],
+                            selected: i == _selected,
+                          ),
+                        ),
                       ),
               ),
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildRow(
+    BuildContext context,
+    PaletteCommand command,
+    LogicalKeySet? keys, {
+    required bool selected,
+  }) {
+    final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
+    return AppInteractiveSurface(
+      onTap: () => _pick(command),
+      selected: selected,
+      focused: selected,
+      semanticLabel: command.label,
+      padding: EdgeInsets.symmetric(horizontal: spacing.sm),
+      borderRadius: AppRadii.of(context).rowRadius,
+      child: (context, visual) => Row(
+        children: [
+          Icon(
+            command.icon,
+            size: spacing.regularIconSize,
+            color: visual.foreground,
+          ),
+          SizedBox(width: spacing.sm),
+          Expanded(
+            child: Text(
+              command.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: typography.body.copyWith(color: palette.fg0),
+            ),
+          ),
+          SizedBox(width: spacing.sm),
+          // Columns of their own, so the words line up from row to row.
+          SizedBox(
+            width: _categoryWidth,
+            child: Text(
+              command.category ?? '',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: typography.meta.copyWith(color: palette.fg2),
+            ),
+          ),
+          SizedBox(
+            width: _shortcutWidth,
+            child: Text(
+              keys == null ? '' : shortcutLabel(keys),
+              textAlign: TextAlign.end,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: typography.meta.copyWith(color: palette.fg2),
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/settings/settings_widgets.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -31,8 +32,15 @@ class _State extends ConsumerState<GitHubSection> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(28, 24, 28, 32),
+      padding: EdgeInsets.fromLTRB(
+        spacing.xl,
+        spacing.xl,
+        spacing.xl,
+        spacing.xxl,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -42,7 +50,7 @@ class _State extends ConsumerState<GitHubSection> {
           ),
           const SettingsSectionTitle('OAuth Device Flow'),
           SettingsCard(
-            padding: const EdgeInsets.all(16),
+            padding: EdgeInsets.all(spacing.lg),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -50,27 +58,26 @@ class _State extends ConsumerState<GitHubSection> {
                   'To enable in-app GitHub sign-in, register an OAuth App on '
                   'GitHub (any callback URL works — Device Flow ignores it) '
                   'and paste the Client ID below.',
-                  style: TextStyle(
-                      color: palette.fg2, fontSize: 12.5, height: 1.4),
+                  style: typography.body.copyWith(color: palette.fg2),
                 ),
-                const SizedBox(height: 14),
+                SizedBox(height: spacing.md),
                 TextField(
                   controller: _ctl,
-                  style: TextStyle(color: palette.fg0, fontSize: 13),
-                  decoration:
-                      appInputDecoration(context, label: 'Client ID'),
+                  style: typography.body.copyWith(color: palette.fg0),
+                  decoration: appInputDecoration(context, label: 'Client ID'),
                   onChanged: (v) => ref
                       .read(appSettingsProvider.notifier)
                       .setGithubClientId(v.isEmpty ? null : v),
                 ),
-                const SizedBox(height: 14),
+                SizedBox(height: spacing.md),
                 Align(
                   alignment: Alignment.centerLeft,
                   child: AppButton.secondary(
                     icon: Icons.open_in_new,
                     label: 'Register a new OAuth App on GitHub',
-                    onPressed: () => launchUrl(Uri.parse(
-                        'https://github.com/settings/applications/new')),
+                    onPressed: () => launchUrl(
+                      Uri.parse('https://github.com/settings/applications/new'),
+                    ),
                   ),
                 ),
               ],

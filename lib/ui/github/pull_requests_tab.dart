@@ -40,6 +40,8 @@ class PullRequestsTab extends ConsumerStatefulWidget {
 }
 
 class _PullRequestsTabState extends ConsumerState<PullRequestsTab> {
+  static const double _listWidth = 340;
+
   /// Keeps the open pull request as it is while the window is resized.
   GlobalKey _detail = GlobalKey();
   int? _selectedNumber;
@@ -121,7 +123,7 @@ class _PullRequestsTabState extends ConsumerState<PullRequestsTab> {
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            SizedBox(width: 340, child: list),
+            SizedBox(width: _listWidth, child: list),
             ColoredBox(
               color: AppPalette.of(context).border,
               child: const SizedBox(width: 1),

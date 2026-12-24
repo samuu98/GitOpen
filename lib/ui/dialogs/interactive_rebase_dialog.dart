@@ -10,6 +10,7 @@ import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/common/app_select.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -81,6 +82,8 @@ class InteractiveRebaseDialog extends ConsumerStatefulWidget {
 
 class _InteractiveRebaseDialogState
     extends ConsumerState<InteractiveRebaseDialog> {
+  static const double _planHeight = 360;
+
   late final Future<List<CommitInfo>> _commitsFuture;
   List<_PlanRow>? _plan;
   late RebaseStart _start;
@@ -218,42 +221,31 @@ class _InteractiveRebaseDialogState
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     return AppDialog(
       title: 'Interactive rebase',
       subtitle:
           'Reorder, reword, squash, fixup or drop commits on top of '
           '${widget.onto.short()}',
-      width: 600,
+      width: AppDialog.wide,
       content: FutureBuilder<List<CommitInfo>>(
         future: _commitsFuture,
         builder: (context, snap) {
           if (snap.connectionState != ConnectionState.done) {
-            return const SizedBox(
-              height: 120,
-              child: Center(child: CircularProgressIndicator()),
-            );
+            return const AppLoadingState.detail();
           }
           if (snap.hasError) {
-            return SizedBox(
-              height: 120,
-              child: Center(
-                child: Text(
-                  'Failed to load commits: ${snap.error}',
-                  style: TextStyle(color: palette.accentErr, fontSize: 12.5),
-                ),
-              ),
+            return AppErrorState(
+              message: 'Could not read the commits',
+              detail: '${snap.error}',
             );
           }
           final commits = snap.data ?? const <CommitInfo>[];
           if (commits.isEmpty) {
-            return SizedBox(
-              height: 80,
-              child: Center(
-                child: Text(
-                  'No commits between ${widget.onto.short()} and HEAD.',
-                  style: TextStyle(color: palette.fg2, fontSize: 12.5),
-                ),
-              ),
+            return Text(
+              'No commits between ${widget.onto.short()} and HEAD.',
+              style: typography.body.copyWith(color: palette.fg2),
             );
           }
           final plan = _plan!;
@@ -265,18 +257,18 @@ class _InteractiveRebaseDialogState
               Text(
                 'Newest first — drag or use the arrows to reorder. '
                 'squash/fixup fold a commit into the one below it.',
-                style: TextStyle(color: palette.fg2, fontSize: 11.5),
+                style: typography.meta.copyWith(color: palette.fg2),
               ),
               if (_published case (:final upstream, :final commits)) ...[
-                const SizedBox(height: 4),
+                SizedBox(height: spacing.xxs),
                 Text(
                   '$commits of ${plan.length} commits already on $upstream.',
-                  style: TextStyle(color: palette.fg2, fontSize: 11.5),
+                  style: typography.meta.copyWith(color: palette.fg2),
                 ),
               ],
-              const SizedBox(height: 10),
+              SizedBox(height: spacing.sm),
               ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 360),
+                constraints: const BoxConstraints(maxHeight: _planHeight),
                 child: ReorderableListView.builder(
                   shrinkWrap: true,
                   buildDefaultDragHandles: false,
@@ -303,13 +295,7 @@ class _InteractiveRebaseDialogState
                   ),
                 ),
               ),
-              if (validationError != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  validationError,
-                  style: TextStyle(color: palette.accentErr, fontSize: 11.5),
-                ),
-              ],
+              if (validationError != null) AppDialogError(validationError),
             ],
           );
         },
@@ -357,11 +343,15 @@ class _PlanRowTile extends StatelessWidget {
   final VoidCallback onUp;
   final VoidCallback onDown;
 
+  static const double _actionWidth = 132;
+
   @override
   Widget build(BuildContext context) {
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     final dropped = row.action == RebaseTodoAction.drop;
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 6),
+      padding: EdgeInsets.symmetric(vertical: spacing.xs),
       decoration: isLast
           ? null
           : BoxDecoration(
@@ -378,14 +368,14 @@ class _PlanRowTile extends StatelessWidget {
                   cursor: SystemMouseCursors.grab,
                   child: Icon(
                     Icons.drag_indicator,
-                    size: 16,
+                    size: spacing.regularIconSize,
                     color: palette.fg3,
                   ),
                 ),
               ),
-              const SizedBox(width: 6),
+              SizedBox(width: spacing.xs),
               SizedBox(
-                width: 132,
+                width: _actionWidth,
                 child: AppSelect<RebaseTodoAction>(
                   label: 'Action for ${row.commit.summary}',
                   value: row.action,
@@ -395,21 +385,20 @@ class _PlanRowTile extends StatelessWidget {
                   onChanged: onActionChanged,
                 ),
               ),
-              const SizedBox(width: 10),
+              SizedBox(width: spacing.sm),
               Text(
                 row.commit.sha.short(),
                 style: AppTypography.of(
                   context,
                 ).monoSmall.copyWith(color: palette.fg2),
               ),
-              const SizedBox(width: 10),
+              SizedBox(width: spacing.sm),
               Expanded(
                 child: Text(
                   row.commit.summary,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
+                  style: typography.body.copyWith(
                     color: dropped ? palette.fg2 : palette.fg0,
-                    fontSize: 12.5,
                     decoration: dropped
                         ? TextDecoration.lineThrough
                         : TextDecoration.none,
@@ -418,13 +407,11 @@ class _PlanRowTile extends StatelessWidget {
               ),
               AppIconButton(
                 icon: Icons.keyboard_arrow_up,
-                iconSize: 18,
                 tooltip: 'Move up',
                 onPressed: isFirst ? null : onUp,
               ),
               AppIconButton(
                 icon: Icons.keyboard_arrow_down,
-                iconSize: 18,
                 tooltip: 'Move down',
                 onPressed: isLast ? null : onDown,
               ),
@@ -432,20 +419,18 @@ class _PlanRowTile extends StatelessWidget {
           ),
           if (row.wantsMessage)
             Padding(
-              padding: const EdgeInsets.only(left: 22, top: 6),
+              padding: EdgeInsets.only(left: spacing.xl, top: spacing.xs),
               child: TextField(
                 controller: row.messageController,
                 onChanged: onMessageChanged,
                 maxLines: 4,
                 minLines: 2,
-                style: TextStyle(color: palette.fg0, fontSize: 12.5),
-                decoration: InputDecoration(
-                  isDense: true,
-                  border: const OutlineInputBorder(),
-                  hintText: row.action == RebaseTodoAction.squash
+                style: typography.body.copyWith(color: palette.fg0),
+                decoration: appInputDecoration(
+                  context,
+                  label: row.action == RebaseTodoAction.squash
                       ? "Combined message (leave empty to keep git's)"
                       : 'New commit message',
-                  hintStyle: TextStyle(color: palette.fg2, fontSize: 11.5),
                 ),
               ),
             ),

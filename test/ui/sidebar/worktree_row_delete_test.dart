@@ -12,6 +12,7 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/worktree.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/common/app_mark.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/sidebar/worktree_row.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -192,7 +193,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Remove worktree').last);
     await tester.pump();
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(
+      find.byWidgetPredicate((w) => w is AppMark && w.working),
+      findsOneWidget,
+    );
     final removeButton = tester.widget<AppButton>(
       find.byWidgetPredicate(
         (widget) => widget is AppButton && widget.label == 'Remove worktree',

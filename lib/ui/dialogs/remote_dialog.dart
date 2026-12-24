@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 enum RemoteDialogMode { add, editUrl, rename }
@@ -12,9 +13,9 @@ class RemoteDialogResult {
 }
 
 class RemoteDialog extends StatefulWidget {
-
   const RemoteDialog({
-    required this.mode, super.key,
+    required this.mode,
+    super.key,
     this.initialName,
     this.initialUrl,
   });
@@ -29,35 +30,40 @@ class RemoteDialog extends StatefulWidget {
       );
 
   static Future<RemoteDialogResult?> showEditUrl(
-          BuildContext context, String name, String currentUrl) =>
-      showDialog<RemoteDialogResult>(
-        context: context,
-        builder: (_) => RemoteDialog(
-          mode: RemoteDialogMode.editUrl,
-          initialName: name,
-          initialUrl: currentUrl,
-        ),
-      );
+    BuildContext context,
+    String name,
+    String currentUrl,
+  ) => showDialog<RemoteDialogResult>(
+    context: context,
+    builder: (_) => RemoteDialog(
+      mode: RemoteDialogMode.editUrl,
+      initialName: name,
+      initialUrl: currentUrl,
+    ),
+  );
 
   static Future<RemoteDialogResult?> showRename(
-          BuildContext context, String currentName) =>
-      showDialog<RemoteDialogResult>(
-        context: context,
-        builder: (_) => RemoteDialog(
-          mode: RemoteDialogMode.rename,
-          initialName: currentName,
-        ),
-      );
+    BuildContext context,
+    String currentName,
+  ) => showDialog<RemoteDialogResult>(
+    context: context,
+    builder: (_) => RemoteDialog(
+      mode: RemoteDialogMode.rename,
+      initialName: currentName,
+    ),
+  );
 
   @override
   State<RemoteDialog> createState() => _RemoteDialogState();
 }
 
 class _RemoteDialogState extends State<RemoteDialog> {
-  late final TextEditingController _nameCtl =
-      TextEditingController(text: widget.initialName ?? '');
-  late final TextEditingController _urlCtl =
-      TextEditingController(text: widget.initialUrl ?? '');
+  late final TextEditingController _nameCtl = TextEditingController(
+    text: widget.initialName ?? '',
+  );
+  late final TextEditingController _urlCtl = TextEditingController(
+    text: widget.initialUrl ?? '',
+  );
 
   @override
   void dispose() {
@@ -67,16 +73,16 @@ class _RemoteDialogState extends State<RemoteDialog> {
   }
 
   String get _title => switch (widget.mode) {
-        RemoteDialogMode.add => 'Add remote',
-        RemoteDialogMode.editUrl => 'Edit remote URL',
-        RemoteDialogMode.rename => 'Rename remote',
-      };
+    RemoteDialogMode.add => 'Add remote',
+    RemoteDialogMode.editUrl => 'Edit remote URL',
+    RemoteDialogMode.rename => 'Rename remote',
+  };
 
   String get _confirmLabel => switch (widget.mode) {
-        RemoteDialogMode.add => 'Add',
-        RemoteDialogMode.editUrl => 'Save',
-        RemoteDialogMode.rename => 'Rename',
-      };
+    RemoteDialogMode.add => 'Add',
+    RemoteDialogMode.editUrl => 'Save',
+    RemoteDialogMode.rename => 'Rename',
+  };
 
   bool get _hasCredential => splitUrlCredential(_urlCtl.text).auth != null;
 
@@ -110,6 +116,8 @@ class _RemoteDialogState extends State<RemoteDialog> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     final showName = widget.mode != RemoteDialogMode.editUrl;
     final showUrl = widget.mode != RemoteDialogMode.rename;
     final nameEnabled = widget.mode != RemoteDialogMode.editUrl;
@@ -125,18 +133,21 @@ class _RemoteDialogState extends State<RemoteDialog> {
               controller: _nameCtl,
               autofocus: widget.mode != RemoteDialogMode.editUrl,
               enabled: nameEnabled,
-              style: TextStyle(color: palette.fg0, fontSize: 13),
-              decoration: appInputDecoration(context,
-                  label: 'Name', hint: 'origin'),
+              style: typography.body.copyWith(color: palette.fg0),
+              decoration: appInputDecoration(
+                context,
+                label: 'Name',
+                hint: 'origin',
+              ),
               onChanged: (_) => setState(() {}),
               onSubmitted: (_) => _submit(),
             ),
-          if (showName && showUrl) const SizedBox(height: 12),
+          if (showName && showUrl) SizedBox(height: spacing.md),
           if (showUrl)
             TextField(
               controller: _urlCtl,
               autofocus: widget.mode == RemoteDialogMode.editUrl,
-              style: TextStyle(color: palette.fg0, fontSize: 13),
+              style: typography.body.copyWith(color: palette.fg0),
               decoration: appInputDecoration(
                 context,
                 label: 'URL',
@@ -145,13 +156,7 @@ class _RemoteDialogState extends State<RemoteDialog> {
               onChanged: (_) => setState(() {}),
               onSubmitted: (_) => _submit(),
             ),
-          if (_hasCredential) ...[
-            const SizedBox(height: 8),
-            Text(
-              urlCredentialMessage,
-              style: TextStyle(color: palette.accentErr, fontSize: 11.5),
-            ),
-          ],
+          if (_hasCredential) const AppDialogError(urlCredentialMessage),
         ],
       ),
       actions: [

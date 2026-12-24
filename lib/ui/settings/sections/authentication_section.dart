@@ -4,11 +4,14 @@ import 'package:gitopen/application/auth/account_emails.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/auth_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/settings/settings_widgets.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 final _profilesProvider = FutureProvider.autoDispose<List<AuthProfile>>((
@@ -26,10 +29,15 @@ class AuthenticationSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
     final profiles = ref.watch(_profilesProvider);
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(28, 24, 28, 32),
+      padding: EdgeInsets.fromLTRB(
+        spacing.xl,
+        spacing.xl,
+        spacing.xl,
+        spacing.xxl,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -57,23 +65,20 @@ class AuthenticationSection extends ConsumerWidget {
               ),
             ],
           ),
-          const SizedBox(height: 6),
+          SizedBox(height: spacing.xs),
           profiles.when(
-            loading: () => const Padding(
-              padding: EdgeInsets.all(16),
-              child: Center(child: CircularProgressIndicator()),
-            ),
-            error: (e, _) => Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text(
-                'Error: $e',
-                style: TextStyle(color: palette.accentErr),
-              ),
+            loading: () => const AppLoadingState.detail(),
+            error: (e, _) => AppErrorState(
+              message: 'Could not read the saved accounts',
+              detail: '$e',
+              onRetry: () => ref.invalidate(_profilesProvider),
             ),
             data: (list) => list.isEmpty
-                ? _EmptyState()
+                ? const SettingsHint(
+                    icon: Icons.lock_open_outlined,
+                    text: 'No saved accounts yet.',
+                  )
                 : SettingsCard(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: Column(
                       children: [
                         for (var i = 0; i < list.length; i++)
@@ -92,6 +97,7 @@ class AuthenticationSection extends ConsumerWidget {
   }
 
   Future<String?> _promptHost(BuildContext context) async {
+    final typography = AppTypography.of(context);
     final ctl = TextEditingController();
     return showDialog<String>(
       context: context,
@@ -99,11 +105,11 @@ class AuthenticationSection extends ConsumerWidget {
         final palette = AppPalette.of(ctx);
         return AppDialog(
           title: 'Add account for host',
-          width: 420,
+          width: AppDialog.narrow,
           content: TextField(
             controller: ctl,
             autofocus: true,
-            style: TextStyle(color: palette.fg0, fontSize: 13),
+            style: typography.body.copyWith(color: palette.fg0),
             decoration: appInputDecoration(
               ctx,
               label: 'Host',
@@ -127,26 +133,6 @@ class AuthenticationSection extends ConsumerWidget {
   }
 }
 
-class _EmptyState extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    return SettingsCard(
-      padding: const EdgeInsets.all(20),
-      child: Row(
-        children: [
-          Icon(Icons.lock_open_outlined, size: 18, color: palette.fg3),
-          const SizedBox(width: 10),
-          Text(
-            'No saved accounts yet.',
-            style: TextStyle(color: palette.fg2, fontSize: 12.5),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class _ProfileRow extends StatelessWidget {
   const _ProfileRow({
     required this.profile,
@@ -160,11 +146,13 @@ class _ProfileRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     final emailSuffix = profile.emails.isEmpty
         ? ''
-        : ' · ${profile.emails.length} email(s)';
+        : ', ${profile.emails.length} email(s)';
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 12),
+      padding: EdgeInsets.symmetric(vertical: spacing.md),
       decoration: isLast
           ? null
           : BoxDecoration(
@@ -172,22 +160,12 @@ class _ProfileRow extends StatelessWidget {
             ),
       child: Row(
         children: [
-          Container(
-            width: 32,
-            height: 32,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: palette.bg3,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: palette.border),
-            ),
-            child: Icon(
-              Icons.account_circle_outlined,
-              size: 18,
-              color: palette.fg2,
-            ),
+          Icon(
+            Icons.account_circle_outlined,
+            size: spacing.xl,
+            color: palette.fg2,
           ),
-          const SizedBox(width: 12),
+          SizedBox(width: spacing.md),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -195,30 +173,28 @@ class _ProfileRow extends StatelessWidget {
               children: [
                 Text(
                   profile.username,
-                  style: TextStyle(
-                    color: palette.fg0,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                  ),
+                  style: typography.bodyStrong.copyWith(color: palette.fg0),
                 ),
-                const SizedBox(height: 2),
+                SizedBox(height: spacing.xxs),
                 Text(
-                  '${profile.host} · ${_kindLabel(profile.spec)}$emailSuffix',
-                  style: TextStyle(color: palette.fg2, fontSize: 11.5),
+                  '${profile.host}, ${_kindLabel(profile.spec)}$emailSuffix',
+                  style: typography.meta.copyWith(color: palette.fg2),
                 ),
               ],
             ),
           ),
           AppButton.secondary(
             label: 'Emails…',
+            compact: true,
             onPressed: () async {
               await _EmailsDialog.show(context, profile);
               refreshKey.invalidate(_profilesProvider);
             },
           ),
-          const SizedBox(width: 6),
+          SizedBox(width: spacing.xs),
           AppButton.secondary(
             label: 'Test',
+            compact: true,
             onPressed: () async {
               final result = await refreshKey
                   .read(credentialTesterProvider)
@@ -233,17 +209,19 @@ class _ProfileRow extends StatelessWidget {
               }
             },
           ),
-          const SizedBox(width: 6),
+          SizedBox(width: spacing.xs),
           AppButton.secondary(
             label: 'Edit',
+            compact: true,
             onPressed: () async {
               await AuthDialog.show(context, profile.host, editing: profile);
               refreshKey.invalidate(_profilesProvider);
             },
           ),
-          const SizedBox(width: 6),
+          SizedBox(width: spacing.xs),
           AppButton.danger(
             label: 'Delete',
+            compact: true,
             onPressed: () async {
               final ok = await ConfirmDialog.show(
                 context,
@@ -383,6 +361,8 @@ class _EmailsDialogState extends ConsumerState<_EmailsDialog> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     final canRefresh =
         githubApiToken(widget.profile.spec) != null &&
         widget.profile.host == 'github.com';
@@ -398,46 +378,46 @@ class _EmailsDialogState extends ConsumerState<_EmailsDialog> {
         children: [
           if (_emails.isEmpty)
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
+              padding: EdgeInsets.symmetric(vertical: spacing.sm),
               child: Text(
                 'No emails yet.',
-                style: TextStyle(color: palette.fg2, fontSize: 12),
+                style: typography.meta.copyWith(color: palette.fg2),
               ),
             )
           else
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final e in _emails)
-                  Chip(
-                    label: Text(e, style: const TextStyle(fontSize: 11.5)),
-                    onDeleted: () => setState(() => _emails.remove(e)),
+            for (final e in _emails)
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      e,
+                      overflow: TextOverflow.ellipsis,
+                      style: typography.body.copyWith(color: palette.fg0),
+                    ),
                   ),
-              ],
-            ),
-          const SizedBox(height: 12),
+                  AppIconButton(
+                    icon: Icons.close,
+                    tooltip: 'Remove $e',
+                    onPressed: () => setState(() => _emails.remove(e)),
+                  ),
+                ],
+              ),
+          SizedBox(height: spacing.md),
           Row(
             children: [
               Expanded(
                 child: TextField(
                   controller: _addCtl,
-                  style: TextStyle(color: palette.fg0, fontSize: 13),
+                  style: typography.body.copyWith(color: palette.fg0),
                   decoration: appInputDecoration(context, label: 'Add email'),
                   onSubmitted: (_) => _add(),
                 ),
               ),
-              const SizedBox(width: 8),
+              SizedBox(width: spacing.sm),
               AppButton.secondary(label: 'Add', onPressed: _add),
             ],
           ),
-          if (_error != null) ...[
-            const SizedBox(height: 8),
-            Text(
-              _error!,
-              style: TextStyle(color: palette.accentErr, fontSize: 11.5),
-            ),
-          ],
+          if (_error case final error?) AppDialogError(error),
         ],
       ),
       actions: [

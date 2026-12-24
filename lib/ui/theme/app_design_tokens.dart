@@ -471,6 +471,7 @@ final class AppMotion extends ThemeExtension<AppMotion> {
     required this.rearrangeCurve,
     required this.indicatorDelay,
     required this.indicatorMinimum,
+    this.hold = const Duration(milliseconds: 900),
   });
 
   const factory AppMotion.standard() = AppMotion._standard;
@@ -483,7 +484,8 @@ final class AppMotion extends ThemeExtension<AppMotion> {
       curve = const Cubic(0.2, 0.8, 0.2, 1),
       rearrangeCurve = Curves.easeOutQuart,
       indicatorDelay = const Duration(milliseconds: 150),
-      indicatorMinimum = const Duration(milliseconds: 400);
+      indicatorMinimum = const Duration(milliseconds: 400),
+      hold = const Duration(milliseconds: 900);
 
   /// Feedback on hover, press and focus.
   final Duration fast;
@@ -508,6 +510,9 @@ final class AppMotion extends ThemeExtension<AppMotion> {
   /// cannot make it blink out the frame after it appeared.
   final Duration indicatorMinimum;
 
+  /// How long a button that asks to be held must be.
+  final Duration hold;
+
   @override
   AppMotion copyWith({
     Duration? fast,
@@ -518,6 +523,7 @@ final class AppMotion extends ThemeExtension<AppMotion> {
     Curve? rearrangeCurve,
     Duration? indicatorDelay,
     Duration? indicatorMinimum,
+    Duration? hold,
   }) {
     return AppMotion(
       fast: fast ?? this.fast,
@@ -528,6 +534,7 @@ final class AppMotion extends ThemeExtension<AppMotion> {
       rearrangeCurve: rearrangeCurve ?? this.rearrangeCurve,
       indicatorDelay: indicatorDelay ?? this.indicatorDelay,
       indicatorMinimum: indicatorMinimum ?? this.indicatorMinimum,
+      hold: hold ?? this.hold,
     );
   }
 
@@ -551,6 +558,7 @@ final class AppMotion extends ThemeExtension<AppMotion> {
         other.indicatorMinimum,
         t,
       ),
+      hold: _lerpDuration(hold, other.hold, t),
     );
   }
 
@@ -565,6 +573,7 @@ final class AppMotion extends ThemeExtension<AppMotion> {
       normal: Duration.zero,
       rearrange: Duration.zero,
       cycle: Duration.zero,
+      hold: Duration.zero,
     );
   }
 }

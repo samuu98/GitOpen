@@ -209,6 +209,24 @@ void main() {
     expect(find.bySemanticsLabel('Git LFS'), findsNothing);
   });
 
+  testWidgets('the view shown keeps its place in a repository without it', (
+    tester,
+  ) async {
+    final container = await _pump(tester);
+    for (final (view, label) in [
+      (MainView.github, 'Pull requests'),
+      (MainView.lfs, 'Git LFS'),
+    ]) {
+      container.read(mainViewProvider.notifier).state = view;
+      await tester.pumpAndSettle();
+      expect(_labels(tester), contains(label));
+    }
+    container.read(mainViewProvider.notifier).state = MainView.graph;
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Pull requests'), findsNothing);
+    expect(find.bySemanticsLabel('Git LFS'), findsNothing);
+  });
+
   testWidgets('counts show in a badge and are said in words', (tester) async {
     await _pump(tester, changed: 3, stashes: 120);
     expect(find.text('3'), findsOneWidget);
