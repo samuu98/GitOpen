@@ -2,12 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:gitopen/application/commit_search_provider.dart';
 import 'package:gitopen/application/git/repo_overview_reader.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/branch.dart';
-import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
@@ -39,10 +37,6 @@ class _StatusBarState extends ConsumerState<StatusBar> {
   /// Moves "last fetch 2 min ago" on.
   late final Timer _minutes;
 
-  /// Index of the colour of the line HEAD is on, by repository, as the graph
-  /// last drew it.
-  final Map<RepoId, int> _line = {};
-
   @override
   void initState() {
     super.initState();
@@ -56,23 +50,6 @@ class _StatusBarState extends ConsumerState<StatusBar> {
   void dispose() {
     _minutes.cancel();
     super.dispose();
-  }
-
-  /// Follows the graph without keeping it loaded behind the other views. The
-  /// results of a search have colours of their own.
-  void _followGraph(RepoLocation repo) {
-    ref.listen(commitGraphDataProvider(repo), (_, next) {
-      final graph = next.value;
-      if (graph == null || !ref.read(commitSearchProvider(repo.id)).isEmpty) {
-        return;
-      }
-      final head = graph.nodes
-          .where((node) => node.commit.sha == graph.headSha)
-          .firstOrNull;
-      if (head != null && head.color != _line[repo.id]) {
-        setState(() => _line[repo.id] = head.color);
-      }
-    }, weak: true);
   }
 
   @override
@@ -91,7 +68,6 @@ class _StatusBarState extends ConsumerState<StatusBar> {
   }
 
   Widget _content(RepoLocation repo) {
-    _followGraph(repo);
     final palette = AppPalette.of(context);
     final words = AppTypography.of(
       context,
@@ -109,7 +85,7 @@ class _StatusBarState extends ConsumerState<StatusBar> {
     );
     final lastFetch = ref.watch(lastFetchProvider(repo)).value;
     final changed = status.entries.length;
-    final line = _line[repo.id];
+    final line = ref.watch(headLineColorProvider(repo.id));
 
     return Row(
       children: [

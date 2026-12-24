@@ -7,6 +7,7 @@ import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/commits/commit_signature.dart';
 import 'package:gitopen/ui/commit_graph/commit_row.dart';
+import 'package:gitopen/ui/commit_graph/future_graph.dart';
 import 'package:gitopen/ui/commit_graph/graph_lines_painter.dart';
 import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
@@ -72,6 +73,8 @@ Widget _app(
   ValueListenable<DateTime>? now,
   List<RefDecoration> refs = const [],
   void Function(RefDecoration)? onRefDoubleTap,
+  GraphGhosts? ghosts,
+  Map<CommitSha, CommitSha> origins = const {},
 }) => MaterialApp(
   theme: ThemeData(
     fontFamily: AppTypography.family,
@@ -98,6 +101,8 @@ Widget _app(
       maxLane: maxLane,
       headSha: nodes.first.commit.sha,
       hasMore: false,
+      ghosts: ghosts,
+      origins: origins,
       rowBuilder: (context, i, layout) => CommitRow(
         node: nodes[i],
         layout: layout,
@@ -177,6 +182,54 @@ void main() {
       await tester.pump(const Duration(milliseconds: 460));
       expect(positions.at(0, 2), place(0, 2));
       expect(positions.at(1, 0), place(1, 0));
+    });
+
+    testWidgets('a preview comes from its commit, and closes its dashes', (
+      tester,
+    ) async {
+      CommitSha sha(String letter) => CommitSha(letter * 40);
+      final now = [_node('a', lane: 0), _node('b', lane: 0)];
+      await tester.pumpWidget(_app(now));
+      await tester.pumpAndSettle();
+      final positions = _painter(tester).positions;
+
+      // `c` is made from `b`, `d` from nothing.
+      final then = [
+        _node('d', lane: 0),
+        _node('c', lane: 0),
+        _node('a', lane: 0),
+      ];
+      final ghosts = GraphGhosts(then, {sha('c'), sha('d')});
+      final origins = {sha('c'): sha('b')};
+      await tester.pumpWidget(_app(then, ghosts: ghosts, origins: origins));
+      expect(positions.at(1, 0), place(1, 0), reason: 'where `b` was');
+      expect(positions.at(0, 0), place(-1, 0), reason: 'in from above');
+      expect(positions.presenceOf(0), 0);
+      expect(positions.presenceOf(1), 1);
+      await tester.pumpAndSettle();
+      expect(positions.presenceOf(0), 1);
+      expect(_painter(tester).landing.value, 1);
+
+      // They are real, under other names.
+      final real = [
+        _node('f', lane: 0),
+        _node('e', lane: 0),
+        _node('a', lane: 0),
+      ];
+      final names = {sha('f'): sha('d'), sha('e'): sha('c')};
+      await tester.pumpWidget(
+        _app(
+          real,
+          ghosts: GraphGhosts(real, names.keys.toSet(), landed: true),
+          origins: names,
+        ),
+      );
+      expect(positions.at(0, 0), place(0, 0), reason: 'nothing jumps');
+      expect(_painter(tester).landing.value, 0);
+      await tester.pump(const Duration(milliseconds: 230));
+      expect(_painter(tester).landing.value, inExclusiveRange(0, 1));
+      await tester.pumpAndSettle();
+      expect(_painter(tester).landing.value, 1);
     });
 
     testWidgets('is there at once with animations disabled', (tester) async {

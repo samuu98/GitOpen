@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
+import 'package:gitopen/ui/common/magnetic.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -205,6 +206,7 @@ class AppButton extends StatelessWidget {
       borderColor: border,
       child: (context, visual) => Row(
         mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
           if (icon != null) ...[
             Icon(icon, size: spacing.regularIconSize, color: visual.foreground),
@@ -213,13 +215,15 @@ class AppButton extends StatelessWidget {
           Padding(
             // Overpass sits high in its box.
             padding: const EdgeInsets.only(top: 1),
-            child: Text(
-              label,
-              style:
-                  (kind == AppButtonKind.secondary
-                          ? AppTypography.of(context).body
-                          : AppTypography.of(context).bodyStrong)
-                      .copyWith(color: visual.foreground),
+            child: MagneticLabel(
+              child: Text(
+                label,
+                style:
+                    (kind == AppButtonKind.secondary
+                            ? AppTypography.of(context).body
+                            : AppTypography.of(context).bodyStrong)
+                        .copyWith(color: visual.foreground),
+              ),
             ),
           ),
         ],

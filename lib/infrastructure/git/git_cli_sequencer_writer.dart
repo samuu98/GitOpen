@@ -60,7 +60,7 @@ final class GitCliSequencerWriter {
       case MergeStrategy.noCommit:
         args.addAll(['--no-ff', '--no-commit']);
     }
-    args.addAll(['--', ref]);
+    args.addAll(['--', await _git.nameOf(r, ref)]);
     // Capture stdout+stderr so both can be inspected on failure.
     final result = await _git.capture(r.path, args);
     final out = result.stdout.toString();
@@ -177,7 +177,7 @@ final class GitCliSequencerWriter {
       final gitDir = await _gitDir(r);
       if (rebaseFolder(gitDir) != null) return _rebaseInProgress;
       if (await readHistory(_git.runner, r) != expected) return historyChanged;
-      final args = ['rebase', '--', upstream];
+      final args = ['rebase', '--', await _git.nameOf(r, upstream)];
       final result = await _git.capture(r.path, args);
       final out = result.stdout.toString();
       final err = result.stderr.toString();

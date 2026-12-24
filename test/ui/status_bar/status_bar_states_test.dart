@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,6 +16,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
+import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/status_bar/status_bar.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -33,7 +36,6 @@ Future<ProviderContainer> _pump(
   InProgressOp operation = InProgressOp.none,
   OperationStep? step,
   DateTime? fetchedAt,
-  int lane = 0,
 }) async {
   final signature = CommitSignature('Ada', 'ada@meridian.dev', DateTime(2026));
   final container = ProviderContainer(
@@ -76,28 +78,31 @@ Future<ProviderContainer> _pump(
         FakeRepoOverviewReader(fetchedAt: fetchedAt, step: step),
       ),
       commitGraphDataProvider(_repo).overrideWith(
-        (_) async => GraphData(
-          [
-            CommitNode(
-              commit: CommitInfo(
-                sha: _sha,
-                parentShas: const [],
-                author: signature,
-                committer: signature,
-                summary: 'Wind',
-                message: 'Wind',
+        (_) async {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          return GraphData(
+            [
+              CommitNode(
+                commit: CommitInfo(
+                  sha: _sha,
+                  parentShas: const [],
+                  author: signature,
+                  committer: signature,
+                  summary: 'Wind',
+                  message: 'Wind',
+                ),
+                lane: 0,
+                color: 0,
+                topSegments: const [],
+                bottomSegments: const [],
               ),
-              lane: 0,
-              color: lane,
-              topSegments: const [],
-              bottomSegments: const [],
-            ),
-          ],
-          {},
-          0,
-          hasMore: false,
-          headSha: _sha,
-        ),
+            ],
+            {},
+            0,
+            hasMore: false,
+            headSha: _sha,
+          );
+        },
       ),
     ],
   );
@@ -188,20 +193,29 @@ void main() {
     expect(find.textContaining('work'), findsNothing);
   });
 
+  testWidgets('a refresh with History off screen ends', (tester) async {
+    final container = await _pump(tester);
+    var ended = false;
+    unawaited(
+      container
+          .read(actionRunnerProvider)
+          .refreshOnly(_repo, const {RefreshScope.graph})
+          .then((_) => ended = true),
+    );
+    await tester.pump(const Duration(seconds: 5));
+    expect(ended, isTrue);
+  });
+
   testWidgets('the branch has the colour of its line, once History drew it', (
     tester,
   ) async {
-    final container = await _pump(tester, lane: 1);
+    final container = await _pump(tester);
     final palette = AppPalette.dark();
     Color? color() => tester.widget<Text>(find.text('main')).style!.color;
     expect(color(), palette.accentCurrent);
 
-    final graph = container.listen(commitGraphDataProvider(_repo), (_, _) {});
-    await tester.pumpAndSettle();
-    expect(color(), palette.lanePalette[1]);
-    // Another view in front: the graph goes, the colour stays.
-    graph.close();
-    await tester.pumpAndSettle();
+    container.read(headLineColorProvider(_repo.id).notifier).state = 1;
+    await tester.pump();
     expect(color(), palette.lanePalette[1]);
   });
 }

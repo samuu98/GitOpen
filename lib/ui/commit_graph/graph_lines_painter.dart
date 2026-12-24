@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:gitopen/application/commit_graph/commit_node.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/ui/commit_graph/future_graph.dart';
 import 'package:gitopen/ui/commit_graph/graph_layout.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 
@@ -21,7 +22,9 @@ class GraphLinesPainter extends CustomPainter {
     required this.headSha,
     required this.hasMore,
     required Listenable gaps,
-  }) : super(repaint: Listenable.merge([scroll, positions, gaps]));
+    this.ghosts,
+    this.landing = kAlwaysCompleteAnimation,
+  }) : super(repaint: Listenable.merge([scroll, positions, gaps, landing]));
 
   final List<CommitNode> nodes;
   final GraphPositions positions;
@@ -34,6 +37,19 @@ class GraphLinesPainter extends CustomPainter {
 
   /// Whether older commits exist: the last row's lines then go on below it.
   final bool hasMore;
+
+  /// Commits that are only a preview: hollow stops and dashed lines.
+  final GraphGhosts? ghosts;
+
+  /// Closes the dashes of [ghosts] that have become real.
+  final Animation<double> landing;
+
+  /// How open the dashes are: 1 for a preview, 0 for what is there.
+  double get _open => switch (ghosts) {
+    null => 0,
+    GraphGhosts(landed: true) => 1 - landing.value,
+    _ => 1,
+  };
 
   Color _color(int index) => lineColors[index % lineColors.length];
 
@@ -93,11 +109,20 @@ class GraphLinesPainter extends CustomPainter {
         final a = positions.at(row, from);
         final b = positions.at(row + 1, to);
         final running = open[from];
+        final dashed = ghosts?.isDashed(node, row, i) ?? false;
         final _Line line;
-        if (from == to && running != null && running.color == segment.color) {
+        if (from == to &&
+            running != null &&
+            running.color == segment.color &&
+            running.dashed == dashed) {
           line = running;
         } else {
-          line = _Line(segment.color)..path.moveTo(a.dx, a.dy);
+          line = _Line(
+            segment.color,
+            dashed: dashed,
+            // One that comes from above the view keeps its dashes in place.
+            phase: i < firstParent ? a.dy % (_dash + _gap) : 0,
+          )..path.moveTo(a.dx, a.dy);
           lines.add(line);
         }
         if (from == to) {
@@ -115,9 +140,36 @@ class GraphLinesPainter extends CustomPainter {
     final paint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = metrics.lineWidth;
+    final opening = _open;
     for (final line in lines.reversed) {
-      canvas.drawPath(line.path, paint..color = _color(line.color));
+      final color = _color(line.color);
+      if (line.dashed && opening > 0) {
+        canvas.drawPath(
+          _dashes(line.path, _dash, _gap * opening, from: -line.phase),
+          paint..color = color.withValues(alpha: 1 - 0.2 * opening),
+        );
+      } else {
+        canvas.drawPath(line.path, paint..color = color);
+      }
     }
+  }
+
+  // Dash and gap of a line, then of a stop.
+  static const _dash = 5.0;
+  static const _gap = 6.0;
+  static const _stopDash = 3.0;
+
+  static Path _dashes(Path path, double dash, double gap, {double from = 0}) {
+    final dashes = Path();
+    for (final metric in path.computeMetrics()) {
+      for (var at = from; at < metric.length; at += dash + gap) {
+        dashes.addPath(
+          metric.extractPath(math.max(0, at), at + dash),
+          Offset.zero,
+        );
+      }
+    }
+    return dashes;
   }
 
   // Shape of a turn, in rows: it takes 36 of the 42 px between two stops.
@@ -161,6 +213,21 @@ class GraphLinesPainter extends CustomPainter {
     final isHead = node.commit.sha == headSha;
     final radius = isHead ? metrics.headRadius : metrics.stopRadius;
     final stroke = isHead ? metrics.headStroke : metrics.stopStroke;
+    final open = _open;
+    if (open > 0 && ghosts!.commits.contains(node.commit.sha)) {
+      final ring = Path()
+        ..addOval(Rect.fromCircle(center: center, radius: radius));
+      canvas
+        ..drawCircle(center, radius + stroke / 2, Paint()..color = stopFill)
+        ..drawPath(
+          _dashes(ring, _stopDash, _stopDash * open),
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = stroke
+            ..color = _color(node.color),
+        );
+      return;
+    }
     canvas
       ..drawCircle(
         center,
@@ -220,11 +287,14 @@ class GraphLinesPainter extends CustomPainter {
       old.lineColors != lineColors ||
       old.stopFill != stopFill ||
       old.headSha != headSha ||
-      old.hasMore != hasMore;
+      old.hasMore != hasMore ||
+      old.ghosts != ghosts;
 }
 
 class _Line {
-  _Line(this.color);
+  _Line(this.color, {required this.dashed, required this.phase});
   final int color;
+  final bool dashed;
+  final double phase;
   final Path path = Path();
 }

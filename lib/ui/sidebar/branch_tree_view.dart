@@ -4,8 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/branch_visibility_provider.dart';
-import 'package:gitopen/application/git/git_read_operations.dart';
-import 'package:gitopen/application/git/git_write_operations.dart';
+import 'package:gitopen/application/git/branch_preview.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/branch.dart';
@@ -17,12 +16,10 @@ import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/divergence_badge.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/compare_refs_dialog.dart';
-import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/dialogs/delete_branch_dialog.dart';
 import 'package:gitopen/ui/dialogs/interactive_rebase_dialog.dart';
-import 'package:gitopen/ui/dialogs/merge_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
-import 'package:gitopen/ui/operations/action_feedback.dart';
+import 'package:gitopen/ui/merge_preview/open_preview.dart';
 import 'package:gitopen/ui/sidebar/branch_tree.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -291,6 +288,11 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
           label: isLocal ? 'Checkout' : 'Checkout as local branch',
           icon: Icons.swap_horiz,
         ),
+      const AppMenuItem(
+        value: 'join',
+        label: 'Merge or move…',
+        icon: Icons.merge_type,
+      ),
       if (!isCurrent) ...const [
         AppMenuItem(
           value: 'merge',
@@ -362,43 +364,24 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
           isRemote: branch.isRemote,
         );
 
+      case 'join':
+        await openBranchPreview(ref, widget.repo, source: endOf(branch));
+
       case 'merge':
-        final current = await currentBranchName(ref, widget.repo);
-        if (!context.mounted) return;
-        final strategy = await MergeDialog.show(
-          context,
-          repo: widget.repo,
-          sourceRef: branch.fullName,
-          sourceLabel: branchName,
-          targetRef: current ?? 'HEAD',
+        await openBranchPreview(
+          ref,
+          widget.repo,
+          source: endOf(branch),
+          action: PreviewAction.merge,
         );
-        if (strategy == null || !context.mounted) return;
-        await ref
-            .read(gitActionsControllerProvider)
-            .merge(widget.repo, branch.fullName, strategy);
 
       case 'rebase':
-        final repo = widget.repo;
-        final HistoryState history;
-        try {
-          history = await ref.read(gitReadOperationsProvider).getHistory(repo);
-        } on GitReadException catch (error) {
-          if (context.mounted) {
-            ref.read(actionFeedbackProvider).showActionFailure(error.message);
-          }
-          return;
-        }
-        if (!context.mounted) return;
-        final confirmed = await ConfirmDialog.show(
-          context,
-          title: 'Rebase current branch?',
-          body:
-              'The current branch will be rebased onto "$branchName". '
-              'Its commits will be rewritten.',
-          confirmLabel: 'Rebase',
+        await openBranchPreview(
+          ref,
+          widget.repo,
+          target: endOf(branch),
+          action: PreviewAction.rebase,
         );
-        if (!confirmed) return;
-        await actions.rebase(repo, branch.fullName, history);
 
       case 'interactive_rebase':
         final tip = branch.tipSha;

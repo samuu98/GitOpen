@@ -142,11 +142,6 @@ Future<void> _branchMenu(AppWindow app, String branch, String item) async {
   await app.tap(find.text(item));
 }
 
-Future<void> _mergeDialog(AppWindow app, DemoRepo? repo) async {
-  await _branchMenu(app, 'wind-rose', 'Merge into current');
-  await app.waitFor(find.textContaining('Merge will'));
-}
-
 Future<void> _interactiveRebase(AppWindow app, DemoRepo? repo) async {
   final commit = find.text('Add a high-contrast theme');
   await app.waitFor(find.text(_commit));
@@ -244,7 +239,6 @@ void main() {
         ('graph_split', _graphSplit, _Fixture.working),
         ('changes', _changes, _Fixture.working),
         ('conflict', _conflict, _Fixture.conflicted),
-        ('merge_dialog', _mergeDialog, _Fixture.working),
         ('interactive_rebase', _interactiveRebase, _Fixture.working),
         ('command_palette', _commandPalette, _Fixture.working),
         ('delete_branch', _deleteBranch, _Fixture.working),

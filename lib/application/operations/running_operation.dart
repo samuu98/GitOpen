@@ -18,12 +18,12 @@ enum OpKind {
 enum OperationStatus { pending, running, success, failed, cancelled }
 
 class RunningOperation extends Equatable {
-
   const RunningOperation({
     required this.id,
     required this.kind,
     required this.label,
-    required this.startedAt, this.repo,
+    required this.startedAt,
+    this.repo,
     this.status = OperationStatus.pending,
     this.progress,
     this.phase = '',
@@ -31,6 +31,7 @@ class RunningOperation extends Equatable {
     this.finishedAt,
     this.onCancel,
     this.onRetry,
+    this.onUndo,
     this.errorMessage,
   });
   final String id;
@@ -51,6 +52,9 @@ class RunningOperation extends Equatable {
   /// Re-runs the part that failed (typically the view refresh after a git
   /// command that itself succeeded). Null when there is nothing to retry.
   final void Function()? onRetry;
+
+  /// Puts back what the operation changed. Null when it cannot.
+  final void Function()? onUndo;
   final String? errorMessage;
 
   RunningOperation copyWith({
@@ -66,7 +70,10 @@ class RunningOperation extends Equatable {
     String? errorMessage,
   }) {
     return RunningOperation(
-      id: id, kind: kind, repo: repo, startedAt: startedAt,
+      id: id,
+      kind: kind,
+      repo: repo,
+      startedAt: startedAt,
       label: label ?? this.label,
       status: status ?? this.status,
       progress: unknownProgress ? null : progress ?? this.progress,
@@ -75,6 +82,7 @@ class RunningOperation extends Equatable {
       finishedAt: finishedAt ?? this.finishedAt,
       onCancel: onCancel ?? this.onCancel,
       onRetry: onRetry ?? this.onRetry,
+      onUndo: onUndo,
       errorMessage: errorMessage ?? this.errorMessage,
     );
   }

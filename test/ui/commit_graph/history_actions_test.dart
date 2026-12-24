@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/commit_graph/commit_node.dart';
+import 'package:gitopen/application/git/branch_preview.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
@@ -12,20 +13,24 @@ import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/settings/app_settings_notifier.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/commits/commit_signature.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_panel.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/commit_graph/commit_row.dart';
+import 'package:gitopen/ui/merge_preview/open_preview.dart';
 import 'package:gitopen/ui/sidebar/branch_tree.dart';
 import 'package:gitopen/ui/sidebar/branch_tree_view.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
+import '../../_helpers/fake_settings_store.dart';
 import '../../_helpers/operations.dart';
 import '../../_helpers/restore_points.dart';
 
@@ -85,6 +90,17 @@ class _Reads implements GitReadOperations {
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnimplementedError('${invocation.memberName}');
+}
+
+/// Never gets to the end of a preview.
+class _NoPreview implements BranchPreviewReader {
+  @override
+  Stream<BranchPreview> foresee(RepoLocation repo, PreviewRequest request) =>
+      const Stream.empty();
+
+  @override
+  Future<PreviewTips?> tips(RepoLocation repo, PreviewRequest request) async =>
+      null;
 }
 
 /// Records the history each action was sent with.
@@ -210,6 +226,18 @@ void main() {
           _repo,
         ).overrideWith((ref) async => InProgressOp.none),
         bisectStateProvider(_repo).overrideWith((ref) async => null),
+        repoStatusProvider(_repo).overrideWith(
+          (ref) async => const RepoStatus(
+            isDetached: false,
+            isBare: false,
+            currentBranch: 'main',
+            entries: [],
+          ),
+        ),
+        branchPreviewReaderProvider.overrideWithValue(_NoPreview()),
+        appSettingsProvider.overrideWith(
+          (ref) => AppSettingsNotifier(FakeSettingsStore()),
+        ),
         localBranchesProvider(_repo).overrideWith((ref) async => branches),
         branchesProvider(_repo).overrideWith((ref) async => branches),
         branchDivergenceProvider(_repo).overrideWith(
@@ -291,7 +319,6 @@ void main() {
 
   // Menu entry, button that confirms it (null: it runs at once), what is sent.
   const actions = [
-    ('Rebase current onto this', 'Rebase', 'rebase'),
     ('Reword message…', 'OK', 'reword typed'),
     ('Edit (amend) here', 'Pause here', 'edit'),
     ('Undo last commit (soft reset)', 'Undo commit', 'soft a'),
@@ -361,31 +388,96 @@ void main() {
     expect(find.text('Undo last commit (soft reset)'), findsNothing);
   });
 
-  for (final (item, confirm, sent) in [
-    ('Rebase current onto this', 'Rebase', 'rebase'),
-    ('Interactive rebase onto this…', 'Start rebase', 'interactive'),
-  ]) {
-    testWidgets('sidebar: $item checks the repository and the history', (
-      tester,
-    ) async {
-      for (final moved in [false, true]) {
-        await pump(
-          tester,
-          BranchTreeView(nodes: BranchTree.build(branches), repo: _repo),
-        );
-        await openMenu(tester, find.text('other'));
-        await press(tester, item);
-        reads.history = HistoryState(worktree: 'unused', head: _parent);
-        if (moved) {
-          container.read(activeWorkspaceIdProvider.notifier).state =
-              RepoId.newId();
-          await tester.pumpAndSettle();
-        }
-        await press(tester, confirm);
-        expect(write.sent, moved ? isEmpty : [(sent, _seen)]);
-        expect(errors().contains(historyChangedMessage), moved);
-        await tester.pumpWidget(const SizedBox());
+  Widget sidebar() => CustomScrollView(
+    slivers: [BranchTreeView(nodes: BranchTree.build(branches), repo: _repo)],
+  );
+
+  testWidgets('sidebar: an interactive rebase checks the repository and the '
+      'history', (tester) async {
+    for (final moved in [false, true]) {
+      await pump(tester, sidebar());
+      await openMenu(tester, find.text('other'));
+      await press(tester, 'Interactive rebase onto this…');
+      reads.history = HistoryState(worktree: 'unused', head: _parent);
+      if (moved) {
+        container.read(activeWorkspaceIdProvider.notifier).state =
+            RepoId.newId();
+        await tester.pumpAndSettle();
       }
-    });
-  }
+      await press(tester, 'Start rebase');
+      expect(write.sent, moved ? isEmpty : [('interactive', _seen)]);
+      expect(errors().contains(historyChangedMessage), moved);
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('to merge or to rebase, the menus open the preview', (
+    tester,
+  ) async {
+    const main = PreviewEnd.local('main');
+    const other = PreviewEnd.local('other');
+    final commit = PreviewEnd.commit(_head);
+    for (final (view, row, item, action, source, target) in [
+      (
+        sidebar(),
+        find.text('other'),
+        'Merge or move…',
+        PreviewAction.merge,
+        other,
+        main,
+      ),
+      (
+        sidebar(),
+        find.text('other'),
+        'Merge into current',
+        PreviewAction.merge,
+        other,
+        main,
+      ),
+      (
+        sidebar(),
+        find.text('other'),
+        'Rebase current onto this',
+        PreviewAction.rebase,
+        main,
+        other,
+      ),
+      (
+        sidebar(),
+        find.text('main'),
+        'Merge or move…',
+        PreviewAction.merge,
+        main,
+        other,
+      ),
+      (
+        CommitGraphPanel(repo: _repo),
+        find.byType(CommitRow),
+        'Merge into current',
+        PreviewAction.merge,
+        commit,
+        main,
+      ),
+      (
+        CommitGraphPanel(repo: _repo),
+        find.byType(CommitRow),
+        'Rebase current onto this',
+        PreviewAction.rebase,
+        main,
+        commit,
+      ),
+    ]) {
+      await pump(tester, view);
+      await openMenu(tester, row);
+      await press(tester, item);
+      final open = container.read(openPreviewProvider(_repo.id))!;
+      expect(
+        open.request,
+        PreviewRequest(action: action, source: source, target: target),
+      );
+      expect(open.chooses, isTrue);
+      expect(write.sent, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
 }

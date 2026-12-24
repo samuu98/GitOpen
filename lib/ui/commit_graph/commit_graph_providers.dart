@@ -10,6 +10,7 @@ import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/branch.dart';
+import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
 
@@ -199,18 +200,7 @@ final commitGraphDataProvider =
 
   // Sort within each sha: current first, then locals, then tags, then remotes.
   for (final list in refsBySha.values) {
-    list.sort((a, b) {
-      int rank(RefDecoration r) {
-        if (r.isCurrent) return 0;
-        if (!r.isRemote && !r.isTag) return 1;
-        if (r.isTag) return 2;
-        return 3;
-      }
-
-      final cmp = rank(a).compareTo(rank(b));
-      if (cmp != 0) return cmp;
-      return a.name.compareTo(b.name);
-    });
+    list.sort(compareDecorations);
   }
 
   return GraphData(
@@ -222,6 +212,12 @@ final commitGraphDataProvider =
     isDetached: current == null && branches.isNotEmpty,
   );
 });
+
+/// Index of the colour of the line HEAD is on, as the graph last drew it. It
+/// stays when the graph goes away, and keeps nothing of the graph alive.
+final headLineColorProvider = StateProvider.family<int?, RepoId>(
+  (ref, repo) => null,
+);
 
 /// The commit HEAD is on, or null on a branch that has none yet.
 Future<String?> _headTip(GitReadOperations git, RepoLocation repo) async {
