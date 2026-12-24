@@ -23,6 +23,7 @@ enum RestoreScope {
 final class RestoreWriteSet {
   const RestoreWriteSet({
     this.head = false,
+    this.headOnRefs = false,
     this.index = RestoreScope.none,
     this.files = RestoreScope.none,
     this.paths = const [],
@@ -32,6 +33,7 @@ final class RestoreWriteSet {
     this.refs = const {},
     this.worktrees = const [],
     this.serverBranches = const {},
+    this.losesNothing = false,
   });
 
   /// `git reset --<mode>` to [to].
@@ -68,6 +70,9 @@ final class RestoreWriteSet {
 
   /// HEAD, the branch it is on, and a merge, cherry-pick or revert under way.
   final bool head;
+
+  /// [head], but only when it is on one of [refs].
+  final bool headOnRefs;
   final RestoreScope index;
   final RestoreScope files;
 
@@ -92,6 +97,25 @@ final class RestoreWriteSet {
   /// Branches it removes on a server, `<remote>/<branch>` to commit. Their
   /// commits must be present locally.
   final Map<String, String> serverBranches;
+
+  /// The point is only there to undo the action, so it can be saved after it,
+  /// together with what the action left.
+  final bool losesNothing;
+
+  RestoreWriteSet _losingNothing() => RestoreWriteSet(
+    head: head,
+    headOnRefs: headOnRefs,
+    index: index,
+    files: files,
+    paths: paths,
+    target: target,
+    stash: stash,
+    stashList: stashList,
+    refs: refs,
+    worktrees: worktrees,
+    serverBranches: serverBranches,
+    losesNothing: true,
+  );
 }
 
 /// Result of [RestorePoints.capture]: the new point, or the untracked files
@@ -127,6 +151,36 @@ final class RestorePoint {
   /// Branches the action removed on a server. Putting one back is a separate
   /// push, never part of [RestorePoints.restore].
   final Map<String, String> serverBranches;
+}
+
+/// What undoing an action means, for the questions asked before.
+final class UndoPlan {
+  const UndoPlan({
+    required this.action,
+    this.serverBranches = const {},
+    this.message,
+    this.sentTo,
+    this.replaced,
+    this.revertable,
+  });
+
+  final String action;
+
+  /// Branches the action removed on a server, with their commits.
+  final Map<String, String> serverBranches;
+
+  /// Message of the commit the action made, or took back.
+  final String? message;
+
+  /// The branch of a server that got the outcome of the action since, such as
+  /// `origin/main`.
+  final String? sentTo;
+
+  /// The commit [sentTo] was at when the action was a push that replaced it.
+  final CommitSha? replaced;
+
+  /// The one commit the action added, which a new commit can take back.
+  final CommitSha? revertable;
 }
 
 /// Where [RestorePoints.recover] put the data.
@@ -167,6 +221,9 @@ abstract interface class RestorePoints {
   Future<void> complete(RepoLocation repo, String id);
 
   Future<GitResult<List<RestorePoint>>> list(RepoLocation repo);
+
+  /// What undoing the action of point [id] would mean now.
+  Future<GitResult<UndoPlan>> plan(RepoLocation repo, String id);
 
   /// Undoes the action of point [id] and returns the point that undoes this.
   /// Refuses, naming what changed, when anything the action wrote is no longer
@@ -214,6 +271,25 @@ extension ProtectedAction on RestorePoints {
         } finally {
           await complete(repo, id);
         }
+    }
+  }
+
+  /// Runs [write], which loses nothing, behind a restore point when one can be
+  /// saved whole, and without it otherwise.
+  Future<T> offerUndo<T>(
+    RepoLocation repo,
+    String action,
+    RestoreWriteSet writes,
+    Future<T> Function() write,
+  ) async {
+    final id = switch (await capture(repo, action, writes._losingNothing())) {
+      GitSuccess(value: RestoreCapture(:final id)) => id,
+      GitFailure() => null,
+    };
+    try {
+      return await write();
+    } finally {
+      if (id != null) await complete(repo, id);
     }
   }
 

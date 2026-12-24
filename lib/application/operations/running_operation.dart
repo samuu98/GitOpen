@@ -1,4 +1,5 @@
 import 'package:equatable/equatable.dart';
+import 'package:gitopen/application/git/git_command.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 
 enum OpKind {
@@ -31,8 +32,12 @@ class RunningOperation extends Equatable {
     this.finishedAt,
     this.onCancel,
     this.onRetry,
-    this.onUndo,
+    this.retryLabel = 'Retry',
     this.errorMessage,
+    this.commands = const [],
+    this.point,
+    this.undone = false,
+    this.quiet = false,
   });
   final String id;
   final OpKind kind;
@@ -53,9 +58,41 @@ class RunningOperation extends Equatable {
   /// command that itself succeeded). Null when there is nothing to retry.
   final void Function()? onRetry;
 
-  /// Puts back what the operation changed. Null when it cannot.
-  final void Function()? onUndo;
+  /// What the button for [onRetry] says.
+  final String retryLabel;
   final String? errorMessage;
+
+  /// The git commands it ran, without secrets.
+  final List<GitCommand> commands;
+
+  /// The restore point that undoes it.
+  final String? point;
+
+  /// Whether it was undone since.
+  final bool undone;
+
+  /// Only listed in Activity: what it did is on screen already.
+  final bool quiet;
+
+  bool get canUndo =>
+      point != null &&
+      !undone &&
+      repo != null &&
+      status != OperationStatus.running &&
+      status != OperationStatus.pending;
+
+  /// Whether it took back an action, so undoing it is a redo.
+  bool get isUndo => point != null && label.startsWith('Undo ');
+
+  /// What the lists call it.
+  String get title => isUndo
+      ? 'Undone: ${label.substring('Undo '.length)}'
+      : isRedo
+      ? 'Done again: ${label.substring('Redo '.length)}'
+      : label;
+
+  /// Whether it did again what an undo took back.
+  bool get isRedo => point != null && label.startsWith('Redo ');
 
   RunningOperation copyWith({
     String? label,
@@ -67,7 +104,12 @@ class RunningOperation extends Equatable {
     DateTime? finishedAt,
     void Function()? onCancel,
     void Function()? onRetry,
+    String? retryLabel,
     String? errorMessage,
+    List<GitCommand>? commands,
+    String? point,
+    bool? undone,
+    bool? quiet,
   }) {
     return RunningOperation(
       id: id,
@@ -82,11 +124,24 @@ class RunningOperation extends Equatable {
       finishedAt: finishedAt ?? this.finishedAt,
       onCancel: onCancel ?? this.onCancel,
       onRetry: onRetry ?? this.onRetry,
-      onUndo: onUndo,
+      retryLabel: retryLabel ?? this.retryLabel,
       errorMessage: errorMessage ?? this.errorMessage,
+      commands: commands ?? this.commands,
+      point: point ?? this.point,
+      undone: undone ?? this.undone,
+      quiet: quiet ?? this.quiet,
     );
   }
 
   @override
-  List<Object?> get props => [id, status, progress, phase, finishedAt];
+  List<Object?> get props => [
+    id,
+    status,
+    progress,
+    phase,
+    finishedAt,
+    label,
+    undone,
+    quiet,
+  ];
 }

@@ -4,6 +4,7 @@ import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/git/auth_failure_classifier.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
+import 'package:gitopen/application/operations/action_record.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
@@ -61,8 +62,11 @@ class OperationsProgressSink implements ProgressSink {
     String label, {
     RepoLocation? repo,
     void Function()? onCancel,
-  }) =>
-      _ops.start(kind, label, repo: repo, onCancel: onCancel);
+  }) {
+    final id = _ops.start(kind, label, repo: repo, onCancel: onCancel);
+    ActionRecord.current?.operationId = id;
+    return id;
+  }
 
   @override
   void progress(String id, double? fraction, String phase) =>

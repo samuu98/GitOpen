@@ -505,6 +505,14 @@ class _ConflictFileViewState extends ConsumerState<ConflictFileView> {
                     stacked: stacked,
                     label: _goLabel,
                     line: _goLine,
+                    safety: switch (widget.stopped?.op) {
+                      final op? => safetyLine(
+                        ref.watch(operationsProvider),
+                        widget.repo,
+                        op,
+                      ),
+                      null => null,
+                    },
                     onGo: _go,
                     stopped: widget.stopped,
                     onStep: onStep,

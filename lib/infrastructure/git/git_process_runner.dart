@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:gitopen/application/auth/git_url.dart';
+import 'package:gitopen/application/operations/action_record.dart';
 import 'package:gitopen/infrastructure/logging/app_logger.dart';
 import 'package:path/path.dart' as p;
 
@@ -262,17 +263,19 @@ class GitProcessRunner {
       throw GitProcessException(args, -1, 'Git arguments contain a NUL byte.');
     }
     final env = buildGitEnvironment(environment);
+    final ended = ActionRecord.current?.started(args, workingDir);
     try {
-      if (startProcess != null) {
-        return await startProcess(executable, args, workingDir, env);
-      }
-      return await Process.start(
-        executable,
-        args,
-        workingDirectory: workingDir,
-        environment: env,
-        includeParentEnvironment: false,
-      );
+      final process = startProcess != null
+          ? await startProcess(executable, args, workingDir, env)
+          : await Process.start(
+              executable,
+              args,
+              workingDirectory: workingDir,
+              environment: env,
+              includeParentEnvironment: false,
+            );
+      if (ended != null) unawaited(process.exitCode.then(ended));
+      return process;
     } on ProcessException catch (error) {
       throw GitProcessException(
         args,
@@ -326,6 +329,7 @@ class GitProcessRunner {
     List<int>? input = const [],
   }) async {
     final proc = await start(workingDir, args, environment: environment);
+    if (input?.isNotEmpty ?? false) ActionRecord.current?.gaveInput(args);
     unawaited(cancel?.then((_) => proc.kill()));
     final pipes = (
       proc.stdout.transform(gitOutputDecoder).join(),
@@ -358,13 +362,22 @@ class GitProcessRunner {
 
   /// Like [run] but returns raw stdout bytes (no UTF-8 decode) — blob
   /// content such as images would be corrupted by text decoding.
-  Future<Uint8List> runBytes(String workingDir, List<String> args) async {
+  Future<Uint8List> runBytes(String workingDir, List<String> args) =>
+      runWithInputBytes(workingDir, args, null);
+
+  /// [runBytes] for a command that reads [input].
+  Future<Uint8List> runWithInputBytes(
+    String workingDir,
+    List<String> args,
+    List<int>? input,
+  ) async {
     final proc = await start(workingDir, args);
     final builder = BytesBuilder(copy: false);
-    final (_, err, exitCode) = await (
+    final (_, err, exitCode, _) = await (
       proc.stdout.forEach(builder.add),
       proc.stderr.transform(gitOutputDecoder).join(),
       proc.exitCode,
+      input == null ? Future<IOException?>.value() : writeGitInput(proc, input),
     ).wait;
     if (exitCode != 0) throw GitProcessException(args, exitCode, err);
     return builder.takeBytes();

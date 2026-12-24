@@ -8,6 +8,8 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/git/undo_actions.dart';
+import 'package:gitopen/ui/operations/activity_panel.dart';
 import 'package:gitopen/ui/operations/sync_operations.dart';
 import 'package:gitopen/ui/status_bar/status_bar.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -54,7 +56,12 @@ class _ToastOverlayState extends ConsumerState<ToastOverlay> {
     final now = DateTime.now();
     final visible = ops
         .where((o) {
-          if (_dismissed.contains(o.id) || told.contains(o.id)) return false;
+          final offersUndo = o.canUndo && o.status == OperationStatus.success;
+          if (o.quiet ||
+              _dismissed.contains(o.id) ||
+              (told.contains(o.id) && !offersUndo)) {
+            return false;
+          }
           if (o.status == OperationStatus.running ||
               o.status == OperationStatus.pending) {
             return true;
@@ -144,7 +151,7 @@ class _ToastItem extends ConsumerWidget {
                         SizedBox(width: spacing.sm),
                         Expanded(
                           child: Text(
-                            op.label,
+                            op.title,
                             style: typography.body.copyWith(color: palette.fg0),
                           ),
                         ),
@@ -156,28 +163,22 @@ class _ToastItem extends ConsumerWidget {
                                 .read(operationsProvider.notifier)
                                 .cancel(op.id),
                           ),
-                        if (op.onUndo case final undo?
-                            when op.status == OperationStatus.success)
-                          AppInteractiveSurface(
+                        if (op.canUndo &&
+                            op.status == OperationStatus.success) ...[
+                          SizedBox(width: spacing.sm),
+                          _TextAction(
+                            label: op.isUndo ? 'Redo' : 'Undo',
+                            about: op.label,
+                            style: typography.bodyStrong,
                             onTap: () {
                               onDismiss();
-                              undo();
+                              unawaited(
+                                ref.read(undoActionsProvider).undo(context, op),
+                              );
                             },
-                            semanticLabel: 'Undo: ${op.label}',
-                            alignment: null,
-                            padding: EdgeInsets.symmetric(
-                              horizontal: spacing.sm,
-                              vertical: spacing.xs,
-                            ),
-                            child: (context, visual) => Text(
-                              'Undo',
-                              style: typography.bodyStrong.copyWith(
-                                color: palette.fg0,
-                                decoration: TextDecoration.underline,
-                                decorationColor: palette.fg0,
-                              ),
-                            ),
                           ),
+                          SizedBox(width: spacing.sm),
+                        ],
                         AppIconButton(
                           icon: Icons.close,
                           tooltip: 'Dismiss',
@@ -202,12 +203,19 @@ class _ToastItem extends ConsumerWidget {
                           style: small.copyWith(color: palette.accentErr),
                         ),
                       ),
+                    if (!isRunning && op.commands.isNotEmpty)
+                      _TextAction(
+                        label: 'Git commands',
+                        about: op.label,
+                        style: typography.caption,
+                        onTap: () => showActivityEntry(ref, op.id),
+                      ),
                     if (isError && op.onRetry != null)
                       Align(
                         alignment: Alignment.centerRight,
                         child: AppButton.secondary(
-                          label: 'Retry',
-                          icon: Icons.refresh,
+                          label: op.retryLabel,
+                          icon: op.retryLabel == 'Retry' ? Icons.refresh : null,
                           compact: true,
                           onPressed: () {
                             onDismiss();
@@ -220,6 +228,40 @@ class _ToastItem extends ConsumerWidget {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// An underlined word of a toast that does something about [about].
+class _TextAction extends StatelessWidget {
+  const _TextAction({
+    required this.label,
+    required this.about,
+    required this.style,
+    required this.onTap,
+  });
+  final String label;
+  final String about;
+  final TextStyle style;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = AppPalette.of(context).fg0;
+    final spacing = AppSpacing.of(context);
+    return AppInteractiveSurface(
+      onTap: onTap,
+      semanticLabel: '$label: $about',
+      alignment: null,
+      padding: EdgeInsets.symmetric(vertical: spacing.xs),
+      child: (context, visual) => Text(
+        label,
+        style: style.copyWith(
+          color: color,
+          decoration: TextDecoration.underline,
+          decorationColor: color,
         ),
       ),
     );

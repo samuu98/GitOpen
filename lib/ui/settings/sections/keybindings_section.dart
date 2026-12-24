@@ -13,6 +13,8 @@ class KeybindingsSection extends ConsumerWidget {
   static const _actions = [
     ('commit', 'Commit'),
     ('commitAndPush', 'Commit & Push'),
+    ('undo', 'Undo Last Action'),
+    ('redo', 'Redo'),
     ('fetch', 'Fetch'),
     ('refresh', 'Refresh'),
     ('openRepoSelector', 'Open Repo Selector'),

@@ -1,4 +1,6 @@
 import 'package:gitopen/application/git/stopped_operation.dart';
+import 'package:gitopen/application/operations/running_operation.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 
 /// The two sides as the cards call them: [conflictSides], with the words git
@@ -51,6 +53,41 @@ String stepLine(StoppedOperation stopped, OperationStep step) {
         'Abort puts your branch and files back to how they were',
       _ => 'Abort puts your branch back to how it was before the $name',
     },
+  };
+}
+
+/// Says that the operation in progress in [repo] can be taken back whole, when
+/// [operations], newest first, hold the restore point of its start.
+String? safetyLine(
+  List<RunningOperation> operations,
+  RepoLocation repo,
+  InProgressOp op,
+) {
+  // The steps of the operation have points of their own.
+  final step = RegExp('^(Resolve|Continue|Skip) ');
+  final start = operations
+      .where(
+        (operation) =>
+            operation.repo?.id == repo.id &&
+            operation.point != null &&
+            !step.hasMatch(operation.label),
+      )
+      .firstOrNull;
+  if (start == null ||
+      start.status != OperationStatus.failed ||
+      start.label.startsWith('Abort ')) {
+    return null;
+  }
+  return switch (op) {
+    InProgressOp.merge =>
+      'A safety copy of both branches was saved before the merge',
+    InProgressOp.rebase =>
+      'A safety copy of your branch was saved before the rebase',
+    InProgressOp.cherryPick =>
+      'A safety copy of your branch was saved before the cherry-pick',
+    InProgressOp.revert =>
+      'A safety copy of your branch was saved before the revert',
+    InProgressOp.none || InProgressOp.bisect => null,
   };
 }
 

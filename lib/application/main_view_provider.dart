@@ -11,6 +11,9 @@ enum MainView {
   lfs,
   repositories,
 
+  /// The work the branches no longer reach.
+  recover,
+
   /// The history of one file, over the section it was opened from.
   fileHistory,
 }

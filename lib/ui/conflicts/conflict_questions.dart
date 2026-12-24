@@ -13,7 +13,8 @@ typedef ConflictQuestion = ({String title, String body, String confirm});
 String conflictPointNote(InProgressOp? op) => op == InProgressOp.rebase
     ? 'This cannot be undone. A restore point keeps a copy of your files, but '
           'the state of a rebase cannot be put back.'
-    : restorePointNote;
+    : 'You can undo this for 30 days, from Activity too. Ignored files and the '
+          'contents of submodules are not covered.';
 
 String _resolvedNote(List<String> resolved) => switch (resolved.length) {
   0 => 'No file was resolved yet.',

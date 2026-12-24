@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/main_view_provider.dart';
+import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/settings_open_provider.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -13,6 +14,7 @@ import 'package:gitopen/ui/auto_refresh/repo_auto_refresh_scope.dart';
 import 'package:gitopen/ui/command_palette/command_palette.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_search_field.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/undo_actions.dart';
 import 'package:gitopen/ui/operations/activity_panel.dart';
 import 'package:gitopen/ui/operations/blocking_overlay.dart';
 import 'package:gitopen/ui/operations/toast_overlay.dart';
@@ -46,6 +48,15 @@ class _ShellState extends ConsumerState<Shell> {
     await cmd.run(context, ref);
   }
 
+  /// Whether nothing is over the window and nothing runs.
+  bool _canUndo() =>
+      (ModalRoute.of(context)?.isCurrent ?? true) &&
+      !ref.read(repoPopoverProvider).isShowing &&
+      !ref.read(busyProvider).isBusy &&
+      !ref
+          .read(operationsProvider)
+          .any((op) => op.status == OperationStatus.running);
+
   /// What the shortcuts do, by their name in the settings.
   Map<String, VoidCallback> _shortcuts(RepoLocation? repo) => {
     'openRepoSelector': ref.read(repoPopoverProvider).toggle,
@@ -57,6 +68,15 @@ class _ShellState extends ConsumerState<Shell> {
     'viewActivity': () => showView(ref, MainView.activity),
     'viewRepositories': () => showView(ref, MainView.repositories),
     if (repo != null) ...{
+      if (!ref.watch(settingsOpenProvider) &&
+          ref.watch(mainViewProvider) != MainView.repositories) ...{
+        'undo': () => unawaited(
+          ref.read(undoActionsProvider).undoLatest(context, repo),
+        ),
+        'redo': () => unawaited(
+          ref.read(undoActionsProvider).redoLatest(context, repo),
+        ),
+      },
       'commit': () => ref.read(triggerCommitProvider.notifier).state++,
       'commitAndPush': () =>
           ref.read(triggerCommitAndPushProvider.notifier).state++,
@@ -76,8 +96,7 @@ class _ShellState extends ConsumerState<Shell> {
     },
     if (ref.watch(mainViewProvider) == MainView.repositories &&
         !ref.watch(settingsOpenProvider))
-      'refresh': () =>
-          ref.read(repositoryGlancesProvider.notifier).readAll(),
+      'refresh': () => ref.read(repositoryGlancesProvider.notifier).readAll(),
   };
 
   @override
@@ -143,7 +162,11 @@ class _ShellState extends ConsumerState<Shell> {
         for (final MapEntry(key: action, value: run) in _shortcuts(
           repo,
         ).entries)
-          if (bindings[action] != null) bindings[action]!: run,
+          if (bindings[action] case final keys?)
+            if (action == 'undo' || action == 'redo')
+              UndoActivator(keys, enabled: _canUndo): run
+            else
+              keys: run,
       },
       // A scope, not a node: the shortcuts keep working after a field lets the
       // focus go.

@@ -122,8 +122,15 @@ void main() {
     expect(repo.git(['log', '-1', '--format=%P', 'main']), '$main $wind');
     expect(card, findsNothing);
     expect(find.text('preview'), findsNothing);
-    // A merge has no restore point.
-    expect(find.text('Undo'), findsNothing);
+
+    await tester.tap(find.text('Undo'));
+    for (var i = 0; i < 400 && repo.sha('main') != main; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 25)),
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(repo.sha('main'), main);
     await app.close();
   });
 
@@ -141,7 +148,16 @@ void main() {
     expect(repo.sha('${PreviewRepo.wind}~3'), repo.sha('main'));
     expect(repo.git(['branch', '--show-current']), PreviewRepo.wind);
 
-    await tester.tap(find.text('Undo'));
+    // The switch before it can be undone too.
+    await tester.tap(
+      find.descendant(
+        of: find.ancestor(
+          of: find.text('Moved 3 commits on top of main'),
+          matching: find.byType(Row),
+        ),
+        matching: find.text('Undo'),
+      ),
+    );
     for (var i = 0; i < 400 && repo.sha(PreviewRepo.wind) != wind; i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 25)),

@@ -298,11 +298,15 @@ class ConflictFooter extends StatelessWidget {
     required this.onGo,
     super.key,
     this.line,
+    this.safety,
     this.stopped,
     this.onStep,
   });
 
   final bool stacked;
+
+  /// That a restore point was taken before the operation.
+  final String? safety;
 
   /// The way on, and what it does.
   final String label;
@@ -326,6 +330,13 @@ class ConflictFooter extends StatelessWidget {
               step: step,
               onPressed: onStep == null ? null : () => onStep!(step),
             ),
+      if (safety case final safety?)
+        Text(
+          safety,
+          style: AppTypography.of(
+            context,
+          ).caption.copyWith(color: AppPalette.of(context).fg2),
+        ),
     ];
     final note = line == null
         ? null
