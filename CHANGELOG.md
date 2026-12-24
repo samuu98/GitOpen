@@ -5,7 +5,7 @@ All notable changes to GitOpen are documented here. The format is based on
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each release maps to a
 `v*` Git tag — the same tags the in-app updater checks.
 
-## [1.15.0] — 2026-12-23
+## [1.15.0] — 2026-12-24
 
 ### Added
 - **Restore points.** Before discarding changes, a hard reset, a rebase,
