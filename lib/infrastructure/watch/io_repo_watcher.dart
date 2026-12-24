@@ -134,7 +134,9 @@ class _GitDirWatch {
       for (final path in paths) {
         if (classifyGitChange(p.relative(path, from: gitDir)) == null) continue;
         final stamp = _stampOf(path);
-        // A change that arrived meanwhile is reported, not remembered.
+        // A change that arrived meanwhile is reported, not remembered: its
+        // event may still be waiting.
+        await Future<void>.delayed(Duration.zero);
         if (stamp != null && !_changed.containsKey(path)) _stamps[path] = stamp;
       }
     }
