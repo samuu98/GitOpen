@@ -28,6 +28,7 @@ import 'package:gitopen/ui/dialogs/repo_info_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/github/github_panel.dart';
 import 'package:gitopen/ui/lfs/lfs_panel.dart';
+import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/operations/blocking_overlay.dart';
 import 'package:gitopen/ui/operations/toast_overlay.dart';
 import 'package:gitopen/ui/settings/settings_page.dart';
@@ -83,6 +84,10 @@ Future<void> main() async {
         );
       }
     },
+    onExitRequested: () async {
+      await appLogFileOutput.destroy();
+      return AppExitResponse.exit;
+    },
   );
 
   final container = ProviderContainer();
@@ -90,9 +95,8 @@ Future<void> main() async {
   _subscribePersistence(container);
   _subscribeRepoSwitch(container);
 
-  if (container.read(appSettingsProvider).autoUpdateCheck) {
-    unawaited(_checkForUpdatesQuietly(container));
-  }
+  await _loadSettings(container);
+  unawaited(checkForUpdatesAtStartup(container));
 
   runApp(
     UncontrolledProviderScope(
@@ -100,6 +104,8 @@ Future<void> main() async {
       child: const GitOpenApp(),
     ),
   );
+
+  unawaited(_reportFailedUpdate(container));
 
   doWhenWindowReady(() {
     const initialSize = Size(1400, 900);
@@ -152,8 +158,40 @@ void _subscribePersistence(ProviderContainer container) {
   });
 }
 
-Future<void> _checkForUpdatesQuietly(ProviderContainer container) async {
+/// Waits for the saved settings, so the first frame and the startup update
+/// check use the user's choices and not the defaults.
+Future<void> _loadSettings(ProviderContainer container) async {
   try {
+    await container.read(appSettingsProvider.notifier).loaded;
+  } on Object catch (e) {
+    _log.w('Settings not loaded: $e');
+  }
+}
+
+/// Tells the user why the update started by the previous run did not finish.
+Future<void> _reportFailedUpdate(ProviderContainer container) async {
+  try {
+    final reason = await container.read(updaterProvider).takeInstallFailure();
+    if (reason == null) return;
+    _log.w('Update failed: $reason');
+    container
+        .read(updateControllerProvider.notifier)
+        .reportFailedInstall(reason);
+    container
+        .read(actionFeedbackProvider)
+        .showActionFailure(reason, label: 'Update failed');
+  } on Object catch (e) {
+    _log.w('Update outcome not readable: $e');
+  }
+}
+
+/// Looks for a newer release unless the user turned the check off. Settings
+/// that cannot be read count as off.
+@visibleForTesting
+Future<void> checkForUpdatesAtStartup(ProviderContainer container) async {
+  try {
+    await container.read(appSettingsProvider.notifier).loaded;
+    if (!container.read(appSettingsProvider).autoUpdateCheck) return;
     final currentVersion = await container.read(appVersionProvider.future);
     final updater = container.read(updaterProvider);
     final newer = await updater.checkForUpdates(currentVersion);

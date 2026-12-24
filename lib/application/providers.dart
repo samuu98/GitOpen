@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:gitopen/application/auth/account_emails.dart';
@@ -6,12 +8,14 @@ import 'package:gitopen/application/auth/auth_profile_store.dart';
 import 'package:gitopen/application/auth/auth_resolver.dart';
 import 'package:gitopen/application/auth/credential_tester.dart';
 import 'package:gitopen/application/auth/device_flow_controller.dart';
+import 'package:gitopen/application/auth/remote_auth.dart';
 import 'package:gitopen/application/git/branch_deletion_flow.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_dir_probe.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
+import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/git/stash_safety_operations.dart';
 import 'package:gitopen/application/git_lfs/git_lfs_models.dart';
 import 'package:gitopen/application/git_lfs/git_lfs_operations.dart';
@@ -27,6 +31,7 @@ import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/application/settings/app_settings_notifier.dart';
+import 'package:gitopen/application/updates/update_controller.dart';
 import 'package:gitopen/application/watch/repo_watcher.dart';
 import 'package:gitopen/application/workspaces/repo_organizer.dart';
 import 'package:gitopen/application/workspaces/repo_tree_node.dart';
@@ -40,13 +45,16 @@ import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/refs/submodule.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
+import 'package:gitopen/infrastructure/auth/auth_storage.dart';
 import 'package:gitopen/infrastructure/auth/github_credential_tester.dart';
 import 'package:gitopen/infrastructure/auth/github_device_flow.dart';
 import 'package:gitopen/infrastructure/auth/github_user_service.dart';
 import 'package:gitopen/infrastructure/auth/secure_auth_profile_store.dart';
 import 'package:gitopen/infrastructure/git/git_cli_branch_deletion_inspector.dart';
 import 'package:gitopen/infrastructure/git/git_cli_commit_template_reader.dart';
+import 'package:gitopen/infrastructure/git/git_cli_file_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_read_operations.dart';
+import 'package:gitopen/infrastructure/git/git_cli_restore_points.dart';
 import 'package:gitopen/infrastructure/git/git_cli_stash_safety_operations.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
 import 'package:gitopen/infrastructure/git/git_identity_service.dart';
@@ -69,6 +77,7 @@ import 'package:gitopen/infrastructure/persistence/settings_repository.dart';
 import 'package:gitopen/infrastructure/persistence/workspace_persistence_impl.dart';
 import 'package:gitopen/infrastructure/updates/github_release_updater.dart';
 import 'package:gitopen/infrastructure/watch/io_repo_watcher.dart';
+import 'package:gitopen/ui/services/app_quitter.dart';
 import 'package:gitopen/ui/services/folder_picker.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -87,9 +96,18 @@ final branchDeletionFlowProvider = Provider<BranchDeletionFlow>((ref) {
   return BranchDeletionFlow(
     inspector: GitCliBranchDeletionInspector(
       runner: ref.watch(gitProcessRunnerProvider),
+      auth: (repo, remote) async => (await ref
+              .read(authResolverProvider)
+              .resolve(RemoteRequest(repo, remote: remote)))
+          .spec,
     ),
     write: ref.watch(gitWriteOperationsProvider),
+    restorePoints: ref.watch(restorePointsProvider),
   );
+});
+
+final restorePointsProvider = Provider<RestorePoints>((ref) {
+  return GitCliRestorePoints(runner: ref.watch(gitProcessRunnerProvider));
 });
 
 final stashSafetyOperationsProvider = Provider<StashSafetyOperations>((ref) {
@@ -124,6 +142,11 @@ final loggerProvider = Provider<LoggerPort>((ref) => const AppLoggerPort());
 final gitReadOperationsProvider = Provider<GitReadOperations>((ref) {
   return GitCliReadOperations(runner: ref.watch(gitProcessRunnerProvider));
 });
+
+/// Re-reads the whole-file diff a hunk or line action is built from.
+final workingCopyPatchReaderProvider = Provider(
+  (ref) => GitCliFileReader(ref.watch(gitProcessRunnerProvider)).getPatchDiff,
+);
 
 final gitCommitTemplateReaderProvider = Provider<GitCliCommitTemplateReader>(
   (ref) =>
@@ -191,8 +214,8 @@ final gitLfsOperationsProvider = Provider<GitLfsOperations>((ref) {
 final gitLfsServiceProvider = Provider<GitLfsService>((ref) {
   return GitLfsService(
     lfs: ref.watch(gitLfsOperationsProvider),
-    resolveProfile: (repo) =>
-        ref.read(authResolverProvider).resolveForRepo(repo),
+    resolveProfile: (request) =>
+        ref.read(authResolverProvider).resolve(request),
     errorText: ref.watch(gitErrorTextProvider),
   );
 });
@@ -235,8 +258,9 @@ final gitErrorTextProvider = Provider<String Function(Object error)>(
 final gitActionsServiceProvider = Provider<GitActionsService>((ref) {
   return GitActionsService(
     write: ref.watch(gitWriteOperationsProvider),
-    resolveProfile: (repo) =>
-        ref.read(authResolverProvider).resolveForRepo(repo),
+    restorePoints: ref.watch(restorePointsProvider),
+    resolveProfile: (request) =>
+        ref.read(authResolverProvider).resolve(request),
     errorText: ref.watch(gitErrorTextProvider),
   );
 });
@@ -260,9 +284,10 @@ final busyProvider = StateNotifierProvider<BusyNotifier, BusyState>((ref) {
   );
 });
 
-final authProfileStoreProvider = Provider<AuthProfileStore>(
-  (ref) => SecureAuthProfileStore(),
-);
+final authProfileStoreProvider = Provider<AuthProfileStore>((ref) {
+  final storage = platformAuthStorage(windows: Platform.isWindows);
+  return SecureAuthProfileStore(storage: storage.secrets, index: storage.index);
+});
 
 final repoIdentityReaderProvider = Provider<RepoIdentityReader>((ref) {
   return GitRepoIdentityReader(identity: ref.watch(gitIdentityServiceProvider));
@@ -388,17 +413,31 @@ final updaterProvider = Provider<GitHubReleaseUpdater>((ref) {
     // (5000 req/h vs the shared 60/h unauthenticated per-IP limit — the latter
     // is easily exhausted behind a corporate NAT).
     token: () async {
-      final profiles = await ref
-          .read(authProfileStoreProvider)
-          .forHost('github.com');
-      for (final p in profiles) {
-        final t = githubApiToken(p.spec);
-        if (t != null && t.isNotEmpty) return t;
+      try {
+        final profiles = await ref
+            .read(authProfileStoreProvider)
+            .forHost('github.com');
+        for (final p in profiles) {
+          final t = githubApiToken(p.spec);
+          if (t != null && t.isNotEmpty) return t;
+        }
+      } on Object catch (e) {
+        appLog.w('updates: saved accounts unavailable: $e');
       }
       return null;
     },
   );
 });
+
+/// The update flow. It outlives the settings page that shows it.
+final updateControllerProvider =
+    StateNotifierProvider<UpdateController, UpdateState>((ref) {
+      return UpdateController(
+        updater: ref.watch(updaterProvider),
+        currentVersion: () => ref.read(appVersionProvider.future),
+        quit: () => ref.read(appQuitterProvider)(),
+      );
+    });
 
 /// The installed app version (e.g. `0.1.25`), read from the platform package
 /// metadata. Used by the update check instead of a hard-coded string.

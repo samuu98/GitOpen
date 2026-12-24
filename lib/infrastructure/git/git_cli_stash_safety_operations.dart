@@ -1,12 +1,19 @@
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/stash_safety_operations.dart';
+import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/infrastructure/git/diff_parser.dart';
 import 'package:gitopen/infrastructure/git/git_cli_status_reader.dart';
+import 'package:gitopen/infrastructure/git/git_cli_worktree_writer.dart'
+    show patchApplyOptions;
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
+import 'package:gitopen/infrastructure/git/stash_list.dart';
 
 export 'package:gitopen/application/git/stash_safety_operations.dart'
     show StashRestoreResult;
+
+const _backupMessage = 'GitOpen local edits before applying stash';
 
 final class GitCliStashSafetyOperations implements StashSafetyOperations {
   GitCliStashSafetyOperations({GitProcessRunner? runner})
@@ -14,24 +21,23 @@ final class GitCliStashSafetyOperations implements StashSafetyOperations {
 
   final GitProcessRunner _runner;
 
-  Future<String> _stashSha(RepoLocation repo, int index) async =>
-      (await _runner.run(repo.path, [
-        'rev-parse',
-        '--verify',
-        'stash@{$index}',
-      ])).trim();
+  StashList get _stashes => StashList(_runner);
 
   @override
-  Future<GitResult<List<String>>> overlap(RepoLocation repo, int index) async {
+  Future<GitResult<List<String>>> overlap(
+    RepoLocation repo,
+    Stash stash,
+  ) async {
     try {
-      final sha = await _stashSha(repo, index);
       final paths = (await _runner.run(repo.path, [
+        ...gitDiffConfig,
         'stash',
         'show',
+        ...gitDiffOptions,
         '--name-only',
         '-z',
         '--include-untracked',
-        sha,
+        stash.sha.value,
       ])).split('\x00').where((path) => path.isNotEmpty).toSet();
       final status = await GitCliStatusReader(_runner).getStatus(repo);
       final dirty = [
@@ -63,29 +69,41 @@ final class GitCliStashSafetyOperations implements StashSafetyOperations {
   @override
   Future<GitResult<StashRestoreResult>> applyPreservingLocal(
     RepoLocation repo,
-    int index, {
+    Stash stash, {
     required bool pop,
   }) async {
-    String? targetSha;
+    final targetSha = stash.sha.value;
     String? localSha;
     var localDropped = false;
     try {
-      targetSha = await _stashSha(repo, index);
-      final before = await _stashSha(repo, 0);
+      final before = await _stashes.read(repo.path);
+      if (pop) {
+        await _stashes.locate(repo.path, targetSha, shown: stash.index);
+      }
       await _runner.run(repo.path, [
         'stash',
         'push',
         '-u',
         '-m',
-        'GitOpen local edits before applying stash',
+        _backupMessage,
       ]);
-      localSha = await _stashSha(repo, 0);
-      if (localSha == before) {
-        return const GitFailure(
+      // Another program can add stashes at the same time.
+      final added = [
+        for (final entry in await _stashes.read(repo.path))
+          if (!before.contains(entry) && entry.message.endsWith(_backupMessage))
+            entry.sha,
+      ];
+      if (added.length != 1) {
+        return GitFailure(
           GitErrorKind.other,
-          'No local backup was created; the target stash was left untouched.',
+          added.isEmpty
+              ? 'No local backup was created; the target stash was left '
+                    'untouched.'
+              : 'More than one local backup was created at once; your edits '
+                    'are in the newest stashes.',
         );
       }
+      localSha = added.single;
       try {
         await _runner.run(repo.path, ['stash', 'apply', targetSha]);
       } on GitProcessException catch (error) {
@@ -124,22 +142,26 @@ final class GitCliStashSafetyOperations implements StashSafetyOperations {
         );
       }
       await _runner.run(repo.path, ['reset', '--mixed']);
-      final stagedPatch = await _runner.run(repo.path, [
+      final stagedPatch = await _runner.runBytes(repo.path, [
+        ...gitDiffConfig,
         'diff',
+        ...gitDiffOptions,
         '--binary',
         '$localSha^1',
         '$localSha^2',
       ]);
       if (stagedPatch.isNotEmpty) {
-        await _runner.runWithStdin(
+        await _runner.runWithInput(
           repo.path,
-          ['apply', '--cached', '-'],
+          ['apply', '--cached', ...patchApplyOptions, '-'],
           stagedPatch,
         );
       }
-      await _dropSha(repo, localSha);
+      await _stashes.drop(repo.path, localSha);
       localDropped = true;
-      if (pop) await _dropSha(repo, targetSha);
+      if (pop) {
+        await _stashes.drop(repo.path, targetSha, shown: stash.index);
+      }
       return const GitSuccess(StashRestoreResult());
     } on GitProcessException catch (error) {
       final localRef = localSha == null || localDropped
@@ -159,29 +181,9 @@ final class GitCliStashSafetyOperations implements StashSafetyOperations {
   }
 
   Future<String> _describe(RepoLocation repo, String sha) async {
-    final index = await _indexOf(repo, sha);
-    return index == null ? sha : 'stash@{$index} ($sha)';
-  }
-
-  Future<int?> _indexOf(RepoLocation repo, String sha) async {
-    final shas = (await _runner.run(repo.path, [
-      'stash',
-      'list',
-      '--format=%H',
-    ])).trim().split('\n');
-    final index = shas.indexOf(sha);
-    return index < 0 ? null : index;
-  }
-
-  Future<void> _dropSha(RepoLocation repo, String sha) async {
-    final index = await _indexOf(repo, sha);
-    if (index == null) {
-      throw GitProcessException(
-        ['stash', 'drop'],
-        1,
-        'The applied stash $sha was not found for cleanup.',
-      );
-    }
-    await _runner.run(repo.path, ['stash', 'drop', 'stash@{$index}']);
+    final index = (await _stashes.read(
+      repo.path,
+    )).indexWhere((entry) => entry.sha == sha);
+    return index < 0 ? sha : 'stash@{$index} ($sha)';
   }
 }

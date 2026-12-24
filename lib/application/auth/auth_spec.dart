@@ -48,3 +48,13 @@ final class AuthGitHubOauth extends AuthSpec {
 final class AuthSystemDefault extends AuthSpec {
   const AuthSystemDefault();
 }
+
+/// Saved credentials for the URLs a command contacts; every other host keeps
+/// the system authentication. Never stored in a profile.
+final class AuthPerUrl extends AuthSystemDefault {
+  const AuthPerUrl(this.specs);
+  final Map<String, AuthSpec> specs;
+
+  @override
+  List<Object?> get props => [specs];
+}

@@ -1,26 +1,35 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:gitopen/application/git/branch_deletion.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/git/branch_deletion_flow.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
+import 'package:gitopen/application/git/rebase_plan.dart';
+import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/git/stash_safety_operations.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
+import 'package:gitopen/ui/dialogs/restore_point_list_provider.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_action_bridges.dart';
+import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 
 /// Exposes [GitActionsController] — the single UI entry point for git actions.
 final gitActionsControllerProvider = Provider<GitActionsController>(
   GitActionsController.new,
 );
+
+/// Pending key shared by the actions on restore points, so one runs at a time.
+const restorePointActionKey = 'restore-point';
 
 /// Thin UI adapter over the pure [GitActionsService].
 ///
@@ -63,17 +72,68 @@ class GitActionsController {
       (prompt, progress) => _ref
           .read(gitActionsServiceProvider)
           .pull(repo, strategy, prompt: prompt, progress: progress),
+      busyLabel: 'Pulling…',
+    );
+  }
+
+  Future<bool> _confirmUnknown(
+    BuildContext context,
+    ForcePushTarget target,
+    UnknownCommits commits,
+  ) async {
+    if (!context.mounted) return false;
+    final UnknownCommits(:count, :first) = commits;
+    final list = [
+      ...first,
+      if (count > first.length) 'and ${count - first.length} more',
+    ].join('\n');
+    return ConfirmDialog.show(
+      context,
+      title: 'Remove commits from the server?',
+      body:
+          '"${target.destination}" on "${target.remote}" has '
+          '${count == 1 ? '1 commit' : '$count commits'} your branch '
+          '"${target.branch}" does not know. A colleague can have pushed '
+          'them, or you did, before the branch was created again or its '
+          'history was cleaned. The force push removes them from the '
+          'server branch:\n\n$list',
+      confirmLabel: 'Remove them',
+      dangerous: true,
+    );
+  }
+
+  /// Force-pushes the [target] the user confirmed, and asks a second time
+  /// before that removes commits the branch does not know.
+  Future<ActionResult> forcePush(
+    BuildContext context,
+    RepoLocation repo,
+    ForcePushTarget target,
+  ) {
+    return _run(
+      context,
+      repo,
+      key: 'push:force',
+      scopes: _refScopes,
+      (prompt, progress) => _ref
+          .read(gitActionsServiceProvider)
+          .forcePush(
+            repo,
+            target,
+            confirmUnknown: (commits) =>
+                _confirmUnknown(context, target, commits),
+            prompt: prompt,
+            progress: progress,
+          ),
     );
   }
 
   /// `git push` with progress + auth-retry; the optional knobs mirror
-  /// [GitActionsService.push] (single ref, --force-with-lease, --tags).
+  /// [GitActionsService.push] (single ref, --tags).
   Future<ActionResult> push(
     BuildContext context,
     RepoLocation repo, {
     String? remote,
     String? branch,
-    bool forceWithLease = false,
     bool pushTags = false,
   }) {
     return _run(
@@ -87,7 +147,6 @@ class GitActionsController {
             repo,
             remote: remote,
             branch: branch,
-            forceWithLease: forceWithLease,
             pushTags: pushTags,
             prompt: prompt,
             progress: progress,
@@ -129,8 +188,8 @@ class GitActionsController {
     );
   }
 
-  /// Fetches GitHub PR [number] into `pr/<number>` and checks it out.
-  Future<ActionResult> checkoutPullRequest(
+  /// Fetches GitHub PR [number] without moving a local branch.
+  Future<ActionResult> fetchPullRequest(
     BuildContext context,
     RepoLocation repo,
     int number,
@@ -138,11 +197,11 @@ class GitActionsController {
     return _run(
       context,
       repo,
-      key: 'pr-checkout:$number',
-      scopes: _fullScopes,
+      key: 'pr-fetch:$number',
+      scopes: const {},
       (prompt, progress) => _ref
           .read(gitActionsServiceProvider)
-          .checkoutPullRequest(
+          .fetchPullRequest(
             repo,
             number,
             prompt: prompt,
@@ -150,6 +209,27 @@ class GitActionsController {
           ),
     );
   }
+
+  /// Checks out the branch of a fetched pull request.
+  Future<ActionResult> checkoutPullRequest(
+    RepoLocation repo,
+    PullRequestCheckout request, {
+    DiscardSelection? discard,
+    Future<bool> Function(List<String> files)? confirmUncovered,
+  }) => _runLocal(
+    repo,
+    key: 'checkout:${request.branch}',
+    scopes: _fullScopes,
+    () => _ref
+        .read(gitActionsServiceProvider)
+        .checkoutPullRequest(
+          repo,
+          request,
+          discard: discard,
+          confirmUncovered: confirmUncovered,
+        ),
+    busyLabel: 'Checking out ${request.branch}…',
+  );
 
   /// `git merge <ref>` into the current branch.
   Future<ActionResult> merge(
@@ -167,11 +247,11 @@ class GitActionsController {
   Future<ActionResult> rebase(
     RepoLocation repo,
     String upstream,
-  ) => _runLocal(
+    HistoryState expected,
+  ) => _runRewrite(
     repo,
     key: 'rebase:$upstream',
-    scopes: _fullScopes,
-    () => _ref.read(gitActionsServiceProvider).rebase(repo, upstream),
+    () => _ref.read(gitActionsServiceProvider).rebase(repo, upstream, expected),
   );
 
   /// `git cherry-pick <sha>` onto the current branch.
@@ -201,25 +281,25 @@ class GitActionsController {
     RepoLocation repo,
     CommitSha to,
     ResetMode mode,
-  ) => _runLocal(
+    HistoryState expected,
+  ) => _runRewrite(
     repo,
     key: 'reset:${to.value}',
-    scopes: _fullScopes,
-    () => _ref.read(gitActionsServiceProvider).reset(repo, to, mode),
+    () => _ref.read(gitActionsServiceProvider).reset(repo, to, mode, expected),
   );
 
   /// `git rebase -i` driven by a scripted [plan].
   Future<ActionResult> interactiveRebase(
     RepoLocation repo,
-    CommitSha onto,
+    RebaseStart start,
     List<RebaseTodoEntry> plan,
-  ) => _runLocal(
+  ) => _runRewrite(
     repo,
-    key: 'rebase-i:${onto.value}',
-    scopes: _fullScopes,
+    key: 'rebase-i:${start.onto.value}',
     () => _ref
         .read(gitActionsServiceProvider)
-        .interactiveRebase(repo, onto, plan),
+        .interactiveRebase(repo, start, plan),
+    typed: typedMessages(plan),
   );
 
   /// Rewrites [sha]'s commit message via a scripted rebase.
@@ -227,47 +307,112 @@ class GitActionsController {
     RepoLocation repo,
     CommitSha sha,
     String message,
-  ) => _runLocal(
+    HistoryState expected,
+  ) => _runRewrite(
     repo,
     key: 'reword:${sha.value}',
-    scopes: _fullScopes,
-    () => _ref.read(gitActionsServiceProvider).rewordCommit(repo, sha, message),
+    () => _ref
+        .read(gitActionsServiceProvider)
+        .rewordCommit(repo, sha, message, expected),
+    typed: [UnappliedMessage(sha, message)],
   );
 
   /// Starts a rebase paused at [sha] for amending.
   Future<ActionResult> editAtCommit(
     RepoLocation repo,
     CommitSha sha,
-  ) => _runLocal(
+    HistoryState expected,
+  ) => _runRewrite(
     repo,
     key: 'edit:${sha.value}',
-    scopes: _fullScopes,
-    () => _ref.read(gitActionsServiceProvider).editAtCommit(repo, sha),
+    () =>
+        _ref.read(gitActionsServiceProvider).editAtCommit(repo, sha, expected),
   );
 
-  /// `git checkout <ref>`.
+  /// Switches branches or detaches at an explicit tag or commit, after
+  /// discarding the files in [discard].
   Future<ActionResult> checkout(
     RepoLocation repo,
-    String ref,
-  ) => _runLocal(
+    String ref, {
+    bool detach = false,
+    DiscardSelection? discard,
+    Future<bool> Function(List<String> files)? confirmUncovered,
+  }) => _runLocal(
     repo,
     key: 'checkout:$ref',
     scopes: _fullScopes,
-    () => _ref.read(gitActionsServiceProvider).checkout(repo, ref),
+    () => _ref
+        .read(gitActionsServiceProvider)
+        .checkout(
+          repo,
+          ref,
+          detach: detach,
+          discard: discard,
+          confirmUncovered: confirmUncovered,
+        ),
     busyLabel: 'Checking out $ref…',
   );
 
-  /// `git checkout --track <remoteRef>` (remote branch → local branch).
+  /// `git checkout --track <remoteRef>` (remote branch → local branch), after
+  /// discarding the files in [discard].
   Future<ActionResult> checkoutTrack(
     RepoLocation repo,
-    String remoteRef,
-  ) => _runLocal(
+    String remoteRef, {
+    DiscardSelection? discard,
+    Future<bool> Function(List<String> files)? confirmUncovered,
+  }) => _runLocal(
     repo,
     key: 'checkout:$remoteRef',
     scopes: _fullScopes,
-    () => _ref.read(gitActionsServiceProvider).checkoutTrack(repo, remoteRef),
+    () => _ref
+        .read(gitActionsServiceProvider)
+        .checkoutTrack(
+          repo,
+          remoteRef,
+          discard: discard,
+          confirmUncovered: confirmUncovered,
+        ),
     busyLabel: 'Checking out $remoteRef…',
   );
+
+  /// Undoes what restore point [id] was taken for. The message goes to the
+  /// shared feedback surface unless [shownByCaller] says it is on screen.
+  Future<ActionResult> restorePoint(
+    RepoLocation repo,
+    String id, {
+    bool Function()? shownByCaller,
+  }) async {
+    final result = await _runLocal(
+      repo,
+      key: restorePointActionKey,
+      scopes: _fullScopes,
+      () => _ref.read(gitActionsServiceProvider).restorePoint(repo, id),
+      busyLabel: 'Restoring…',
+      shownByCaller: shownByCaller,
+    );
+    _ref.invalidate(restorePointListProvider(repo));
+    return result;
+  }
+
+  /// Copies what restore point [id] saved to the new [folder] and to new
+  /// branches and stashes, with the messages of [restorePoint].
+  Future<ActionResult> recoverPoint(
+    RepoLocation repo,
+    String id,
+    String folder, {
+    bool Function()? shownByCaller,
+  }) async {
+    final result = await _runLocal(
+      repo,
+      key: restorePointActionKey,
+      scopes: _refScopes,
+      () => _ref.read(gitActionsServiceProvider).recoverPoint(repo, id, folder),
+      busyLabel: 'Copying…',
+      shownByCaller: shownByCaller,
+    );
+    _ref.invalidate(restorePointListProvider(repo));
+    return result;
+  }
 
   /// `git branch <name>` (optionally at [at], optionally checked out).
   Future<ActionResult> createBranch(
@@ -298,68 +443,6 @@ class GitActionsController {
         .renameBranch(repo, oldName, newName),
   );
 
-  /// `git branch -d/-D <name>`.
-  Future<ActionResult> deleteBranch(
-    RepoLocation repo,
-    String name, {
-    bool force = false,
-  }) => _runLocal(
-    repo,
-    key: 'branch-delete:$name',
-    scopes: _refScopes,
-    busyLabel: 'Deleting branch $name…',
-    () => _ref
-        .read(gitActionsServiceProvider)
-        .deleteBranch(repo, name, force: force),
-  );
-
-  /// `git push <remote> --delete <branch>` with progress + auth-retry.
-  Future<ActionResult> deleteRemoteBranch(
-    BuildContext context,
-    RepoLocation repo,
-    String remoteRef,
-  ) {
-    return _run(
-      context,
-      repo,
-      key: 'branch-delete-remote:$remoteRef',
-      scopes: _refScopes,
-      (prompt, progress) => _ref
-          .read(gitActionsServiceProvider)
-          .deleteRemoteBranch(
-            repo,
-            remoteRef,
-            prompt: prompt,
-            progress: progress,
-          ),
-    );
-  }
-
-  /// Deletes the selected sides of a branch (remote then local). The sides are
-  /// independent — a failure on one does not skip the other. Returns whether
-  /// the LOCAL delete failed only because the branch is not fully merged, so
-  /// the caller can offer a force retry.
-  Future<({bool localNeedsForce})> deleteBranchTargets(
-    BuildContext context,
-    RepoLocation repo, {
-    String? remoteRef,
-    String? localName,
-    bool forceLocal = false,
-  }) async {
-    if (remoteRef != null) {
-      await deleteRemoteBranch(context, repo, remoteRef);
-    }
-    var localNeedsForce = false;
-    if (localName != null && context.mounted) {
-      final result = await deleteBranch(repo, localName, force: forceLocal);
-      localNeedsForce =
-          !forceLocal &&
-          result.outcome == ActionOutcome.failed &&
-          isNotFullyMergedError(result.message ?? '');
-    }
-    return (localNeedsForce: localNeedsForce);
-  }
-
   /// One pending lifecycle and one sidebar/graph reload for a whole batch.
   /// Server-side deletes keep the push auth path (saved account, prompt on an
   /// auth failure); their progress records finish once the views reloaded.
@@ -384,12 +467,15 @@ class GitActionsController {
                 repo,
                 requests,
                 onProgress: onProgress,
-                deleteRemote: (remoteRef) async {
+                confirmUncovered: (files) =>
+                    confirmUncoveredFiles(context, files),
+                deleteRemote: (remoteRef, sha) async {
                   final result = await _ref
                       .read(gitActionsServiceProvider)
                       .deleteRemoteBranch(
                         repo,
                         remoteRef,
+                        sha: sha,
                         prompt: prompt,
                         progress: OperationsProgressSink(_ref),
                       );
@@ -404,28 +490,25 @@ class GitActionsController {
     return run;
   }
 
+  /// Removes a worktree, and its branch when [request] names it.
   Future<ActionRun<BranchDeleteResult>> removeWorktreeWithBranch(
+    BuildContext context,
     RepoLocation repo,
-    String path, {
-    bool force = false,
-    bool deleteBranch = false,
-    bool forceBranch = false,
-  }) => _ref
+    BranchDeleteRequest request,
+  ) => _ref
       .read(actionRunnerProvider)
       .runAndRefresh(
-        key: 'worktree-remove:$path',
+        key: 'worktree-remove:${request.worktree!.path}',
         repo: repo,
         scopes: _refScopes,
         label: 'Removing worktree…',
-        action: () => _ref
-            .read(branchDeletionFlowProvider)
-            .removeWorktree(
+        action: () async =>
+            (await _ref.read(branchDeletionFlowProvider).deleteMany(
               repo,
-              path,
-              force: force,
-              deleteBranch: deleteBranch,
-              forceBranch: forceBranch,
-            ),
+              [request],
+              confirmUncovered: (files) =>
+                  confirmUncoveredFiles(context, files),
+            )).single,
       );
 
   /// `git branch --set-upstream-to=<upstream> <branch>`.
@@ -492,24 +575,24 @@ class GitActionsController {
   Future<ActionResult> stashApply(
     BuildContext context,
     RepoLocation repo,
-    int index,
-  ) => _applyStash(context, repo, index, pop: false);
+    Stash stash,
+  ) => _applyStash(context, repo, stash, pop: false);
 
   /// `git stash pop stash@{index}`.
   Future<ActionResult> stashPop(
     BuildContext context,
     RepoLocation repo,
-    int index,
-  ) => _applyStash(context, repo, index, pop: true);
+    Stash stash,
+  ) => _applyStash(context, repo, stash, pop: true);
 
   Future<ActionResult> _applyStash(
     BuildContext context,
     RepoLocation repo,
-    int index, {
+    Stash stash, {
     required bool pop,
   }) async {
     final safety = _ref.read(stashSafetyOperationsProvider);
-    final checked = await safety.overlap(repo, index);
+    final checked = await safety.overlap(repo, stash);
     if (!context.mounted) return const ActionResult(ActionOutcome.failed);
     if (checked case GitFailure<List<String>>(:final message)) {
       final result = ActionResult(
@@ -524,11 +607,11 @@ class GitActionsController {
     if (paths.isEmpty) {
       return _runLocal(
         repo,
-        key: 'stash-restore:$index',
+        key: 'stash-restore:${stash.index}',
         scopes: _stashScopes,
         () => pop
-            ? _ref.read(gitActionsServiceProvider).stashPop(repo, index)
-            : _ref.read(gitActionsServiceProvider).stashApply(repo, index),
+            ? _ref.read(gitActionsServiceProvider).stashPop(repo, stash)
+            : _ref.read(gitActionsServiceProvider).stashApply(repo, stash),
       );
     }
     final confirmed = await showDialog<bool>(
@@ -562,10 +645,19 @@ class GitActionsController {
     }
     return _runLocal(
       repo,
-      key: 'stash-restore:$index',
+      key: 'stash-restore:${stash.index}',
       scopes: _stashScopes,
       () async {
-        final result = await safety.applyPreservingLocal(repo, index, pop: pop);
+        final result = await _ref
+            .read(restorePointsProvider)
+            .protect(
+              repo,
+              '${pop ? 'Pop' : 'Apply'} stash "${stash.message}"',
+              RestoreWriteSet.stashApply(stash.sha, overLocal: true),
+              () => safety.applyPreservingLocal(repo, stash, pop: pop),
+              confirmUncovered: (files) =>
+                  confirmUncoveredFiles(context, files),
+            );
         return switch (result) {
           GitSuccess<StashRestoreResult>(:final value) when value.hasConflict =>
             ActionResult(
@@ -593,12 +685,12 @@ class GitActionsController {
   /// `git stash drop stash@{index}`.
   Future<ActionResult> stashDrop(
     RepoLocation repo,
-    int index,
+    Stash stash,
   ) => _runLocal(
     repo,
-    key: 'stash-drop:$index',
+    key: 'stash-drop:${stash.index}',
     scopes: _stashScopes,
-    () => _ref.read(gitActionsServiceProvider).stashDrop(repo, index),
+    () => _ref.read(gitActionsServiceProvider).stashDrop(repo, stash),
   );
 
   /// Resolves a conflicted file by taking one side wholesale.
@@ -700,14 +792,24 @@ class GitActionsController {
     op, {
     required String key,
     required Set<RefreshScope> scopes,
+    String? busyLabel,
   }) async {
     return _finish(
+      again: () => _run(
+        context,
+        repo,
+        op,
+        key: key,
+        scopes: scopes,
+        busyLabel: busyLabel,
+      ),
       await _ref
           .read(actionRunnerProvider)
           .runAndRefresh<ActionResult>(
             key: key,
             repo: repo,
             scopes: scopes,
+            label: busyLabel,
             action: () => op(
               DialogAuthPrompt(context, _ref),
               OperationsProgressSink(_ref),
@@ -727,8 +829,12 @@ class GitActionsController {
     required String key,
     required Set<RefreshScope> scopes,
     String? busyLabel,
+    bool Function()? shownByCaller,
   }) async {
     return _finish(
+      shownByCaller: shownByCaller,
+      again: () =>
+          _runLocal(repo, op, key: key, scopes: scopes, busyLabel: busyLabel),
       await _ref
           .read(actionRunnerProvider)
           .runAndRefresh<ActionResult>(
@@ -742,21 +848,91 @@ class GitActionsController {
     );
   }
 
+  /// Local action that rewrites the history the user saw in [repo]. Another
+  /// repository opened meanwhile stops it, and the messages in [typed] are
+  /// shown again when nothing runs.
+  Future<ActionResult> _runRewrite(
+    RepoLocation repo,
+    Future<ActionResult> Function() op, {
+    required String key,
+    List<UnappliedMessage> typed = const [],
+  }) async {
+    if (_ref.read(activeWorkspaceIdProvider) != repo.id) {
+      _ref
+          .read(actionFeedbackProvider)
+          .showActionFailure(historyChangedMessage);
+      _showUnapplied(typed);
+      return const ActionResult(ActionOutcome.failed);
+    }
+    var ran = false;
+    final result = await _runLocal(
+      repo,
+      () {
+        ran = true;
+        return op();
+      },
+      key: key,
+      scopes: _fullScopes,
+    );
+    if (!ran) _showUnapplied(typed);
+    return result;
+  }
+
+  void _showUnapplied(List<UnappliedMessage> messages) {
+    if (messages.isEmpty) return;
+    _ref
+        .read(actionFeedbackProvider)
+        .showActionFailure(
+          [
+            for (final UnappliedMessage(:commit, :text) in messages)
+              '${commit.short()}:\n$text',
+          ].join('\n\n'),
+          label: 'Commit messages not applied',
+        );
+  }
+
   /// Surfaces the action's own message (git's words) on the shared feedback
   /// surface. A refresh failure is reported by the runner instead, so it can
-  /// never read as a failed command.
-  ActionResult _finish(ActionRun<ActionResult> run) {
+  /// never read as a failed command. When a lock the app itself left is in the
+  /// way, Retry removes it and runs the action [again]. Any other message is
+  /// left to the caller when [shownByCaller] says it shows it.
+  ActionResult _finish(
+    ActionRun<ActionResult> run, {
+    required Future<ActionResult> Function() again,
+    bool Function()? shownByCaller,
+  }) {
     final result = run.value;
     if (result == null) return const ActionResult(ActionOutcome.failed);
     final message = result.message;
     if (message != null && run.status != ActionRunStatus.stale) {
       final feedback = _ref.read(actionFeedbackProvider);
+      final shown = shownByCaller?.call() ?? false;
       if (result.severity == MessageSeverity.error) {
-        feedback.showActionFailure(message);
-      } else {
+        final service = _ref.read(gitActionsServiceProvider);
+        final lock = message.contains('index.lock')
+            ? service.leftLock(message)
+            : null;
+        if (lock == null) {
+          if (!shown) feedback.showActionFailure(message);
+        } else {
+          feedback.showActionFailure(
+            '$message\nA command GitOpen stopped left it. Retry removes the '
+            'lock file and runs the action again.',
+            retry: () async {
+              final removed = await service.removeLeftLock(lock);
+              if (removed.message case final error?) {
+                feedback.showActionFailure(error);
+              } else {
+                await again();
+              }
+            },
+          );
+        }
+      } else if (!shown) {
         feedback.showActionSuccess(message);
       }
     }
+    _showUnapplied(result.unapplied);
     return result;
   }
 }

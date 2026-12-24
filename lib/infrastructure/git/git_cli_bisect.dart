@@ -93,11 +93,11 @@ final class GitCliBisect {
     );
     final subject = (await _runner.run(
       repo.path,
-      ['show', '-s', '--format=%s', candidate.value],
+      ['show', '-s', '--encoding=UTF-8', '--format=%s', candidate.value],
     )).trim();
     final log = await _runner.run(repo.path, ['bisect', 'log']);
     final match = RegExp(
-      r'^# first bad commit: \[([0-9a-f]{40})\]',
+      r'^# first bad commit: \[([0-9a-f]{40}(?:[0-9a-f]{24})?)\]',
       multiLine: true,
     ).firstMatch(log);
     final count = int.parse(

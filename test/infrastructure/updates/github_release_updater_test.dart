@@ -92,6 +92,23 @@ void main() {
       expect(sentAuth, 'Bearer gho_x');
     });
 
+    test('a revoked token does not stop the check', () async {
+      final sent = <String?>[];
+      final client = MockClient((req) async {
+        final auth = req.headers['Authorization'];
+        sent.add(auth);
+        return auth == null
+            ? _jsonResponse({'tag_name': 'v1.2.0'})
+            : _jsonResponse({'message': 'Bad credentials'}, status: 401);
+      });
+      final updater = GitHubReleaseUpdater(
+        client: client,
+        token: () async => 'gho_revoked',
+      );
+      expect(await updater.checkForUpdates('1.0.0'), '1.2.0');
+      expect(sent, ['Bearer gho_revoked', null]);
+    });
+
     test('returns null when tag_name is absent', () async {
       final client = MockClient(
         (_) async => _jsonResponse({'name': 'no tag here'}),
@@ -119,11 +136,13 @@ void main() {
               'name': 'GitOpen-Setup-2.0.0.exe',
               'browser_download_url': 'https://example.com/win',
               'size': 123,
+              'digest': 'sha256:${'AB' * 32}',
             },
             {
               'name': 'gitopen_2.0.0_amd64.deb',
               'browser_download_url': 'https://example.com/deb',
               'size': 456,
+              'digest': 'md5:abcd',
             },
           ],
         }),
@@ -135,6 +154,8 @@ void main() {
       expect(release.assets.first.name, 'GitOpen-Setup-2.0.0.exe');
       expect(release.assets.first.downloadUrl, 'https://example.com/win');
       expect(release.assets.first.sizeBytes, 123);
+      expect(release.assets.first.sha256, 'ab' * 32);
+      expect(release.assets.last.sha256, isNull);
     });
 
     test('returns null when the remote is not newer', () async {

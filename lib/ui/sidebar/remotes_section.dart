@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/remote.dart';
@@ -105,7 +106,7 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SidebarRowSurface(
-          tooltip: widget.remote.url,
+          tooltip: redactSecrets(widget.remote.url),
           semanticLabel: 'Remote ${widget.remote.name}',
           onTap: pending ? null : () => setState(() => _open = !_open),
           onSecondaryTapDown: pending
@@ -226,7 +227,7 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
         final result = await RemoteDialog.showEditUrl(
           context,
           remote.name,
-          remote.url,
+          splitUrlCredential(remote.url).url,
         );
         if (result == null) return;
         await _runRemoteWrite(

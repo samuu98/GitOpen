@@ -14,6 +14,7 @@ import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/working_copy/discard_changes.dart';
 import 'package:gitopen/ui/working_copy/file_row.dart';
+import 'package:gitopen/ui/working_copy/file_row_actions.dart';
 
 class FileList extends ConsumerStatefulWidget {
   const FileList({
@@ -58,7 +59,7 @@ class _FileListState extends ConsumerState<FileList> {
                   )
                 : write.unstageFiles(
                     repo,
-                    widget.staged.map((e) => e.path).toList(),
+                    widget.staged.expand(unstagePaths).toSet().toList(),
                   ),
           );
       if (run.value case final GitFailure<void> failure) {

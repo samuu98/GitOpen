@@ -212,21 +212,31 @@ Win32Window::MessageHandler(HWND hwnd,
       // Nothing needs resizing while iconic anyway: the restore sends its own
       // WM_SIZE with the real client area.
       if (wparam == SIZE_MINIMIZED) {
-        is_minimized_ = true;
         return 0;
       }
-      const bool restoring = is_minimized_;
-      is_minimized_ = false;
       RECT rect = GetClientArea();
       if (child_content_ != nullptr) {
         // Size and position the child window.
         MoveWindow(child_content_, rect.left, rect.top, rect.right - rect.left,
                    rect.bottom - rect.top, TRUE);
       }
-      if (restoring) {
+      return 0;
+    }
+
+    case WM_WINDOWPOSCHANGED: {
+      // Unlike WM_SIZE/SIZE_MINIMIZED, bitsdojo_window lets this through on
+      // every minimize path, so the iconic state is tracked here.
+      if (IsIconic(hwnd)) {
+        is_minimized_ = true;
+        break;
+      }
+      // Sends the WM_SIZE that gives the child its real bounds back.
+      const LRESULT result = DefWindowProc(hwnd, message, wparam, lparam);
+      if (is_minimized_) {
+        is_minimized_ = false;
         OnWindowRestoredFromMinimized();
       }
-      return 0;
+      return result;
     }
 
     case WM_ACTIVATE:

@@ -10,6 +10,7 @@ import 'package:gitopen/application/git_lfs/git_lfs_operations.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/credential_helper.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
+import 'package:gitopen/infrastructure/git/git_remote_url_reader.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 import 'package:gitopen/infrastructure/git_lfs/git_lfs_parsers.dart';
 import 'package:path/path.dart' as p;
@@ -20,38 +21,14 @@ import 'package:path/path.dart' as p;
 final class GitCliLfsOperations implements GitLfsOperations {
   GitCliLfsOperations({
     GitProcessRunner? runner,
-    Future<Process> Function(
-      String executable,
-      List<String> args,
-      String workingDirectory,
-      Map<String, String> environment,
-    )?
-    startProcess,
+    GitProcessStarter? startProcess,
   }) : _runner = runner ?? GitProcessRunner(),
        _git = GitResultRunner(runner ?? GitProcessRunner()),
-       _startProcess = startProcess ?? _defaultStartProcess;
+       _startProcess = startProcess;
 
   final GitProcessRunner _runner;
   final GitResultRunner _git;
-  final Future<Process> Function(
-    String executable,
-    List<String> args,
-    String workingDirectory,
-    Map<String, String> environment,
-  )
-  _startProcess;
-
-  static Future<Process> _defaultStartProcess(
-    String executable,
-    List<String> args,
-    String workingDirectory,
-    Map<String, String> environment,
-  ) => Process.start(
-    executable,
-    args,
-    workingDirectory: workingDirectory,
-    environment: environment,
-  );
+  final GitProcessStarter? _startProcess;
 
   @override
   Future<GitLfsStatus> status(RepoLocation repo) async {
@@ -127,8 +104,21 @@ final class GitCliLfsOperations implements GitLfsOperations {
       _runLfsProgress(repo, ['lfs', 'pull'], auth: auth);
 
   @override
-  Stream<GitProgress> push(RepoLocation repo, {AuthSpec? auth}) =>
-      _runLfsProgress(repo, ['lfs', 'push', 'origin'], auth: auth);
+  Stream<GitProgress> push(RepoLocation repo, {AuthSpec? auth}) async* {
+    final remote = await GitRemoteUrlReader(
+      runner: _runner,
+    ).defaultPushRemote(repo);
+    final head = await _runner.run(repo.path, [
+      'rev-parse',
+      '--symbolic-full-name',
+      'HEAD',
+    ]);
+    yield* _runLfsProgress(
+      repo,
+      ['lfs', 'push', remote, head.trim()],
+      auth: auth,
+    );
+  }
 
   /// Streams every output line of a `git lfs` sync command as a progress
   /// event. LFS reports transfer progress on stdout (unlike git itself,
@@ -138,18 +128,16 @@ final class GitCliLfsOperations implements GitLfsOperations {
     List<String> args, {
     AuthSpec? auth,
   }) async* {
-    final helper = await CredentialHelper.setup(auth);
-    final effectiveArgs = helper.extraArgs.isEmpty
-        ? args
-        : <String>[...helper.extraArgs, ...args];
+    final helper = CredentialHelper.setup(auth);
+    final effectiveArgs = [...helper.extraArgs, ...args];
     final stderrBuf = StringBuffer();
     Process? proc;
     try {
-      proc = await _startProcess(
-        _runner.executable,
-        effectiveArgs,
+      proc = await _runner.start(
         repo.path,
-        buildGitEnvironment(helper.env),
+        effectiveArgs,
+        environment: helper.env,
+        startProcess: _startProcess,
       );
       // Merge stdout and stderr into one line stream so neither pipe can
       // fill up and block the child while the other is being read.
@@ -161,11 +149,11 @@ final class GitCliLfsOperations implements GitLfsOperations {
       }
 
       proc.stdout
-          .transform(utf8.decoder)
+          .transform(gitOutputDecoder)
           .transform(const LineSplitter())
           .listen(lines.add, onDone: onPipeDone, onError: lines.addError);
       proc.stderr
-          .transform(utf8.decoder)
+          .transform(gitOutputDecoder)
           .transform(const LineSplitter())
           .listen(
             (line) {
@@ -190,7 +178,6 @@ final class GitCliLfsOperations implements GitLfsOperations {
     } finally {
       proc?.kill();
       await proc?.exitCode;
-      helper.dispose();
     }
   }
 }

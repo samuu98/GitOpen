@@ -9,14 +9,18 @@ class ReleaseAsset extends Equatable {
     required this.name,
     required this.downloadUrl,
     required this.sizeBytes,
+    this.sha256,
   });
 
   final String name;
   final String downloadUrl;
   final int sizeBytes;
 
+  /// The lowercase hex SHA-256 GitHub publishes for the file, or null.
+  final String? sha256;
+
   @override
-  List<Object?> get props => [name, downloadUrl, sizeBytes];
+  List<Object?> get props => [name, downloadUrl, sizeBytes, sha256];
 }
 
 /// A GitHub release: its version (tag without the `v`) and its assets.
@@ -50,7 +54,7 @@ ReleaseAsset? selectInstallerAsset(
 }
 
 /// Command-line args that make the platform installer run without a wizard.
-/// Windows → Inno Setup silent flags. Linux installs via `dpkg` (see the
+/// Windows → Inno Setup silent flags. Linux installs via `apt-get` (see the
 /// updater), so there are no installer args there.
 List<String> installerLaunchArgs(InstallerPlatform platform) {
   return switch (platform) {

@@ -3,40 +3,284 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:gitopen/infrastructure/git/credential_helper.dart';
+import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/infrastructure/logging/app_logger.dart';
+import 'package:path/path.dart' as p;
 
-/// Locale forced on every git subprocess so stdout/stderr messages are
-/// always parseable English, regardless of the host system locale. The
-/// error classifier matches English substrings, so this keeps it
-/// deterministic on non-English machines.
-const Map<String, String> kGitLocaleEnv = {'LC_ALL': 'C', 'LANG': 'C'};
+// The error classifier matches English diagnostics.
+const _gitLocale = {'LC_ALL': 'C', 'LANG': 'C'};
 
-/// Merges caller-supplied [extra] env (e.g. credential-helper vars) with
-/// the forced C locale. Locale keys are applied last so they always win.
+// Nobody sees the terminal the app was started from, and on Windows it is a
+// hidden one: git fails instead of waiting there, and ssh only opens a window.
+const _noTerminalPrompt = {
+  'GIT_TERMINAL_PROMPT': '0',
+  'SSH_ASKPASS_REQUIRE': 'force',
+};
+
+// From git rev-parse --local-env-vars, plus editor and pathspec overrides
+// that must not leak from the shell that launched the app.
+const _unsetGitEnvironment = {
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_COMMON_DIR',
+  'GIT_CONFIG',
+  'GIT_CONFIG_COUNT',
+  'GIT_CONFIG_PARAMETERS',
+  'GIT_DIR',
+  'GIT_EDITOR',
+  'GIT_GRAFT_FILE',
+  'GIT_GLOB_PATHSPECS',
+  'GIT_ICASE_PATHSPECS',
+  'GIT_IMPLICIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_LITERAL_PATHSPECS',
+  'GIT_NOGLOB_PATHSPECS',
+  'GIT_NO_REPLACE_OBJECTS',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_PREFIX',
+  'GIT_REPLACE_REF_BASE',
+  'GIT_SEQUENCE_EDITOR',
+  'GIT_SHALLOW_FILE',
+  'GIT_WORK_TREE',
+};
+
+/// Preserves the host environment except for Git's repository and UI
+/// overrides. Explicit values can still select a temporary index or editor.
 Map<String, String> buildGitEnvironment([
   Map<String, String> extra = const {},
-]) => {...extra, ...kGitLocaleEnv};
+]) {
+  String key(String name) => Platform.isWindows ? name.toUpperCase() : name;
+
+  return {
+    for (final entry in Platform.environment.entries)
+      if (!_unsetGitEnvironment.contains(key(entry.key)))
+        key(entry.key): entry.value,
+    ..._gitLocale,
+    ..._noTerminalPrompt,
+    'GIT_EDITOR': 'true',
+    for (final entry in extra.entries) key(entry.key): entry.value,
+  };
+}
+
+/// Decode a complete pipe with one decoder, including split UTF-8 sequences.
+const gitOutputDecoder = Utf8Decoder(allowMalformed: true);
+
+typedef GitProcessStarter =
+    Future<Process> Function(
+      String executable,
+      List<String> args,
+      String workingDirectory,
+      Map<String, String> environment,
+    );
 
 final class GitProcessException implements Exception {
-  GitProcessException(this.args, this.exitCode, this.stderr);
+  /// The error text and the message are shown and logged, so neither keeps a
+  /// credential that git or the user put in a URL.
+  GitProcessException(this.args, this.exitCode, String stderr)
+    : stderr = redactSecrets(_explainHostKey(_explainLock(stderr)));
   final List<String> args;
   final int exitCode;
   final String stderr;
 
-  /// Args with any `http.[<url>.]extraheader=Authorization: Basic …` value
-  /// redacted, so the exception message (and any logs derived from it) never
-  /// leaks the in-app credential.
-  List<String> get _safeArgs =>
-      args.map(redactExtraheaderArg).toList(growable: false);
-
   @override
-  String toString() => 'git ${_safeArgs.join(' ')} failed ($exitCode): $stderr';
+  String toString() =>
+      'git ${redactSecrets(args.join(' '))} failed ($exitCode): $stderr';
 }
+
+final _lockRefusal = RegExp(
+  r"Unable to create '(.*[/\\]index\.lock)': File exists",
+);
+final _lockExplained = RegExp(r"the lock file '(.*[/\\]index\.lock)'");
+
+/// Says which lock stopped a command and what to do, when that was the cause.
+String _explainLock(String stderr) {
+  final path = _lockRefusal.firstMatch(stderr)?[1];
+  return path == null
+      ? stderr
+      : 'Another Git command is using this repository, or one that stopped '
+            "left the lock file '$path' behind. Wait for the other command to "
+            'finish. If no Git program is working here, delete that file and '
+            'try again.';
+}
+
+/// Says how to accept an SSH server that ssh does not know yet. A key that
+/// changed can be an attack, so there the warning of ssh stays.
+String _explainHostKey(String stderr) =>
+    stderr.contains('Host key verification failed') &&
+        !stderr.contains('IDENTIFICATION HAS CHANGED')
+    ? 'This computer has not accepted the key of the SSH server yet. Connect '
+          'to it once in a terminal with ssh, check and accept its key, then '
+          'try again.'
+    : stderr;
+
+/// A lock file as a stopped process left it.
+typedef _LeftLock = ({DateTime modified, int size, String owner});
 
 class GitProcessRunner {
   GitProcessRunner({this.executable = 'git'});
   final String executable;
+
+  /// The environment the app itself runs in.
+  Map<String, String> get hostEnvironment => Platform.environment;
+
+  /// Locks left by the processes [stop] ended, by path.
+  final Map<String, _LeftLock> _leftLocks = {};
+
+  /// Ends [process] and everything it started, and waits for it. When the
+  /// command ran with `core.lockfilePid`, remembers an index lock it held in
+  /// the repository at [repoDir].
+  Future<void> stop(Process process, {required String repoDir}) async {
+    final pids = await _killTree(process);
+    if (!Directory(repoDir).existsSync()) return;
+    final result = await capture(repoDir, [
+      'rev-parse',
+      '--path-format=absolute',
+      '--git-path',
+      'index.lock',
+    ]);
+    if (result.exitCode != 0) return;
+    final path = p.normalize((result.stdout as String).trim());
+    final left = _lockAt(path);
+    if (left != null && pids.contains(int.tryParse(left.owner))) {
+      _leftLocks[path] = left;
+    }
+  }
+
+  /// The lock that made a command fail with [message], when it is still the
+  /// one a process ended by [stop] left.
+  String? leftLock(String message) {
+    final path = _lockExplained.firstMatch(message)?[1];
+    if (path == null) return null;
+    for (final MapEntry(key: known, value: left) in _leftLocks.entries) {
+      if (p.equals(known, path) && _lockAt(known) == left) return known;
+    }
+    return null;
+  }
+
+  /// Deletes the lock at [path], unless it is not the one [leftLock] found.
+  bool removeLeftLock(String path) {
+    final left = _leftLocks.remove(path);
+    if (left == null || _lockAt(path) != left) return false;
+    File(path).deleteSync();
+    File(_ownerFile(path)).deleteSync();
+    return true;
+  }
+
+  String _ownerFile(String lock) => p.join(p.dirname(lock), 'index~pid.lock');
+
+  _LeftLock? _lockAt(String path) {
+    try {
+      final stat = File(path).statSync();
+      if (stat.type != FileSystemEntityType.file) return null;
+      final owner = File(_ownerFile(path)).readAsStringSync();
+      return (
+        modified: stat.modified,
+        size: stat.size,
+        owner: owner.replaceFirst('pid ', '').trim(),
+      );
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  /// Returns the processes it ended. Killing only [process] would leave the
+  /// ones that do the work: on Windows `git` itself is a launcher.
+  Future<Set<int>> _killTree(Process process) async {
+    if (Platform.isWindows) {
+      var ended = '';
+      try {
+        final result = await Process.run(
+          p.join(
+            Platform.environment['SystemRoot'] ?? r'C:\Windows',
+            'System32',
+            'taskkill.exe',
+          ),
+          ['/PID', '${process.pid}', '/T', '/F'],
+        );
+        ended = '${result.stdout}';
+      } on ProcessException catch (error) {
+        appLog.w('git: could not end the process tree: ${error.message}');
+      }
+      process.kill();
+      await process.exitCode;
+      // It names each process it ended, in the language of the system.
+      return {
+        for (final match in RegExp(r'\d+').allMatches(ended))
+          int.parse(match[0]!),
+      };
+    }
+    final pids = _descendants(process.pid)..forEach(Process.killPid);
+    process.kill();
+    await process.exitCode.timeout(
+      const Duration(seconds: 5),
+      onTimeout: () {
+        for (final pid in pids) {
+          Process.killPid(pid, ProcessSignal.sigkill);
+        }
+        return process.exitCode;
+      },
+    );
+    return pids;
+  }
+
+  /// [root] and the processes below it, from the parent in `/proc/<pid>/stat`.
+  Set<int> _descendants(int root) {
+    final parents = <int, int>{};
+    final proc = Directory('/proc');
+    if (proc.existsSync()) {
+      for (final entry in proc.listSync(followLinks: false)) {
+        final pid = int.tryParse(p.basename(entry.path));
+        if (pid == null) continue;
+        try {
+          final stat = File(p.join(entry.path, 'stat')).readAsStringSync();
+          // The name in parentheses can hold anything; the state and the
+          // parent follow it.
+          final fields = stat.substring(stat.lastIndexOf(')') + 2).split(' ');
+          parents[pid] = int.parse(fields[1]);
+        } on FileSystemException {
+          continue; // It ended in the meantime.
+        }
+      }
+    }
+    final found = {root};
+    for (var before = 0; before != found.length;) {
+      before = found.length;
+      for (final MapEntry(key: pid, value: parent) in parents.entries) {
+        if (found.contains(parent)) found.add(pid);
+      }
+    }
+    return found;
+  }
+
+  Future<Process> start(
+    String workingDir,
+    List<String> args, {
+    Map<String, String> environment = const {},
+    GitProcessStarter? startProcess,
+  }) async {
+    if (workingDir.contains('\x00') ||
+        args.any((arg) => arg.contains('\x00'))) {
+      throw GitProcessException(args, -1, 'Git arguments contain a NUL byte.');
+    }
+    final env = buildGitEnvironment(environment);
+    try {
+      if (startProcess != null) {
+        return await startProcess(executable, args, workingDir, env);
+      }
+      return await Process.start(
+        executable,
+        args,
+        workingDirectory: workingDir,
+        environment: env,
+        includeParentEnvironment: false,
+      );
+    } on ProcessException catch (error) {
+      throw GitProcessException(
+        args,
+        -1,
+        'Could not start Git in $workingDir: ${error.message}',
+      );
+    }
+  }
 
   /// Runs `git args` in [workingDir] and returns stdout, throwing a
   /// [GitProcessException] on a non-zero exit. When [timeout] is given and the
@@ -53,55 +297,71 @@ class GitProcessRunner {
     final tag = args.take(3).join(' ');
     final sw = Stopwatch()..start();
     appLog.d('git[$tag] start');
-    final proc = await Process.start(
-      executable,
+    final result = await capture(
+      workingDir,
       args,
-      workingDirectory: workingDir,
-      environment: buildGitEnvironment(),
+      timeout: timeout,
+      input: null,
     );
-    final stdoutF = proc.stdout.transform(utf8.decoder).join();
-    final stderrF = proc.stderr.transform(utf8.decoder).join();
-    late final int exitCode;
+    final out = result.stdout as String;
+    appLog.d(
+      'git[$tag] done in ${sw.elapsedMilliseconds}ms '
+      '(exit=${result.exitCode}, stdout=${out.length}B)',
+    );
+    if (result.exitCode != 0) {
+      throw GitProcessException(args, result.exitCode, result.stderr as String);
+    }
+    return out;
+  }
+
+  /// Collects both pipes, including on a non-zero Git exit.
+  Future<ProcessResult> capture(
+    String workingDir,
+    List<String> args, {
+    Map<String, String> environment = const {},
+    Duration? timeout,
+    List<int>? input = const [],
+  }) async {
+    final proc = await start(workingDir, args, environment: environment);
+    final pipes = (
+      proc.stdout.transform(gitOutputDecoder).join(),
+      proc.stderr.transform(gitOutputDecoder).join(),
+      proc.exitCode,
+      input == null ? Future<IOException?>.value() : writeGitInput(proc, input),
+    ).wait;
     try {
-      exitCode = await (timeout == null
-          ? proc.exitCode
-          : proc.exitCode.timeout(timeout));
+      final (out, err, exit, inputError) = await (timeout == null
+          ? pipes
+          : pipes.timeout(timeout));
+      if (exit == 0 && inputError != null) {
+        throw GitProcessException(
+          args,
+          -1,
+          'Could not send Git input: $inputError',
+        );
+      }
+      return ProcessResult(proc.pid, exit, out, err);
     } on TimeoutException {
       proc.kill();
-      // Let the now-orphaned pipe futures settle without surfacing their error.
-      unawaited(stdoutF.catchError((_) => ''));
-      unawaited(stderrF.catchError((_) => ''));
       throw GitProcessException(
         args,
         -1,
-        'git $tag timed out after ${timeout!.inMilliseconds}ms',
+        'git ${args.take(3).join(' ')} timed out after '
+        '${timeout!.inMilliseconds}ms',
       );
     }
-    final out = await stdoutF;
-    final err = await stderrF;
-    appLog.d(
-      'git[$tag] done in ${sw.elapsedMilliseconds}ms '
-      '(exit=$exitCode, stdout=${out.length}B)',
-    );
-    if (exitCode != 0) throw GitProcessException(args, exitCode, err);
-    return out;
   }
 
   /// Like [run] but returns raw stdout bytes (no UTF-8 decode) — blob
   /// content such as images would be corrupted by text decoding.
   Future<Uint8List> runBytes(String workingDir, List<String> args) async {
-    final proc = await Process.start(
-      executable,
-      args,
-      workingDirectory: workingDir,
-      environment: buildGitEnvironment(),
-    );
+    final proc = await start(workingDir, args);
     final builder = BytesBuilder(copy: false);
-    final stdoutF = proc.stdout.forEach(builder.add);
-    final stderrF = proc.stderr.transform(utf8.decoder).join();
-    final exitCode = await proc.exitCode;
-    await stdoutF;
-    final err = await stderrF;
+    final (_, err, exitCode) = await (
+      proc.stdout.forEach(builder.add),
+      proc.stderr.transform(gitOutputDecoder).join(),
+      proc.exitCode,
+    ).wait;
     if (exitCode != 0) throw GitProcessException(args, exitCode, err);
     return builder.takeBytes();
   }
@@ -110,23 +370,40 @@ class GitProcessRunner {
     String workingDir,
     List<String> args,
     String input,
-  ) async {
-    final proc = await Process.start(
-      executable,
+  ) => runWithInput(workingDir, args, utf8.encode(input));
+
+  Future<String> runWithInput(
+    String workingDir,
+    List<String> args,
+    List<int> input, {
+    Map<String, String> environment = const {},
+  }) async {
+    final result = await capture(
+      workingDir,
       args,
-      workingDirectory: workingDir,
-      environment: buildGitEnvironment(),
+      input: input,
+      environment: environment,
     );
-    proc.stdin.add(utf8.encode(input));
-    await proc.stdin.close();
-    final outBuf = StringBuffer();
-    final errBuf = StringBuffer();
-    await Future.wait([
-      proc.stdout.transform(utf8.decoder).forEach(outBuf.write),
-      proc.stderr.transform(utf8.decoder).forEach(errBuf.write),
+    if (result.exitCode != 0) {
+      throw GitProcessException(args, result.exitCode, result.stderr as String);
+    }
+    return result.stdout as String;
+  }
+}
+
+/// Writes stdin while stdout and stderr are being drained. A Git diagnostic
+/// takes precedence over a broken pipe when the child rejects its arguments.
+Future<IOException?> writeGitInput(Process process, List<int> input) async {
+  try {
+    await Future.wait<void>([
+      process.stdin.done.then<void>((_) {}),
+      Future<void>.sync(() async {
+        process.stdin.add(input);
+        await process.stdin.close();
+      }),
     ]);
-    final exit = await proc.exitCode;
-    if (exit != 0) throw GitProcessException(args, exit, errBuf.toString());
-    return outBuf.toString();
+    return null;
+  } on IOException catch (error) {
+    return error;
   }
 }

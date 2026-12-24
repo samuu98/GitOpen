@@ -64,15 +64,19 @@ final class AppSettingsState extends Equatable {
   /// list of branch `fullName`s, surfaced in a "PINNED" sidebar section.
   final Map<String, List<String>> pinnedBranches;
 
+  /// Tells an argument left out of [copyWith] from an explicit null, which
+  /// clears the value.
+  static const Object _omitted = Object();
+
   AppSettingsState copyWith({
     AppTheme? theme,
-    String? externalEditorPath,
+    Object? externalEditorPath = _omitted,
     DefaultPullStrategy? defaultPullStrategy,
     bool? commitSignoffDefault,
     bool? gpgSignByDefault,
     int? fontSize,
-    String? fontFamily,
-    String? githubClientId,
+    Object? fontFamily = _omitted,
+    Object? githubClientId = _omitted,
     bool? autoUpdateCheck,
     bool? autoRefresh,
     bool? confirmPushPull,
@@ -84,13 +88,19 @@ final class AppSettingsState extends Equatable {
   }) {
     return AppSettingsState(
       theme: theme ?? this.theme,
-      externalEditorPath: externalEditorPath ?? this.externalEditorPath,
+      externalEditorPath: externalEditorPath == _omitted
+          ? this.externalEditorPath
+          : externalEditorPath as String?,
       defaultPullStrategy: defaultPullStrategy ?? this.defaultPullStrategy,
       commitSignoffDefault: commitSignoffDefault ?? this.commitSignoffDefault,
       gpgSignByDefault: gpgSignByDefault ?? this.gpgSignByDefault,
       fontSize: fontSize ?? this.fontSize,
-      fontFamily: fontFamily ?? this.fontFamily,
-      githubClientId: githubClientId ?? this.githubClientId,
+      fontFamily: fontFamily == _omitted
+          ? this.fontFamily
+          : fontFamily as String?,
+      githubClientId: githubClientId == _omitted
+          ? this.githubClientId
+          : githubClientId as String?,
       autoUpdateCheck: autoUpdateCheck ?? this.autoUpdateCheck,
       autoRefresh: autoRefresh ?? this.autoRefresh,
       confirmPushPull: confirmPushPull ?? this.confirmPushPull,

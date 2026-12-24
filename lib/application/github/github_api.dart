@@ -70,11 +70,14 @@ abstract interface class GitHubApi {
   });
 
   /// The full plain-text log of job [jobId]. Follows GitHub's redirect to a
-  /// signed URL, which the `Authorization` header must NOT be sent to.
+  /// signed URL, which the `Authorization` header must NOT be sent to. Only
+  /// the end of a very large log is returned, after a note that says so. The
+  /// download stops, and the future fails, when [cancelled] completes.
   Future<String> jobLogs(
     RepoSlug slug,
     int jobId, {
     required String token,
+    Future<void>? cancelled,
   });
 
   /// Check-run summary for the commit [headSha] (a PR's head).

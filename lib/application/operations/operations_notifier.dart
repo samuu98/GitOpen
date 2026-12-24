@@ -2,10 +2,13 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter_riverpod/legacy.dart';
+import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/operations/activity_log_store.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 
+/// Every label, phase and message is redacted here, before it is shown or
+/// stored: git and the user may put credentials in a URL.
 class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
   OperationsNotifier(this._log) : super(const []) {
     unawaited(_hydrate());
@@ -17,7 +20,16 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
     final recent = await _log.recent();
     if (!mounted) return;
     // Any "running" row from a previous session is stale — mark failed.
-    final cleaned = recent.map((op) {
+    final cleaned = recent.map((stored) {
+      // Labels saved by earlier versions may still hold a credential.
+      final label = redactSecrets(stored.label);
+      final op = stored.copyWith(
+        label: label,
+        errorMessage: switch (stored.errorMessage) {
+          final message? => redactSecrets(message),
+          null => null,
+        },
+      );
       if (op.status == OperationStatus.running ||
           op.status == OperationStatus.pending) {
         final interrupted = op.copyWith(
@@ -27,6 +39,9 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
         );
         unawaited(_log.upsert(interrupted));
         return interrupted;
+      }
+      if (label != stored.label || op.errorMessage != stored.errorMessage) {
+        unawaited(_log.upsert(op));
       }
       return op;
     }).toList();
@@ -49,7 +64,7 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
     final op = RunningOperation(
       id: id,
       kind: kind,
-      label: label,
+      label: redactSecrets(label),
       repo: repo,
       status: OperationStatus.running,
       startedAt: DateTime.now(),
@@ -62,12 +77,15 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
   }
 
   void updateProgress(String id, double? fraction, String phase) {
-    _update(id, (op) => op.copyWith(progress: fraction, phase: phase));
+    _update(
+      id,
+      (op) => op.copyWith(progress: fraction, phase: redactSecrets(phase)),
+    );
   }
 
   void appendStderr(String id, String line) {
     _update(id, (op) {
-      final next = [...op.stderrTail, line];
+      final next = [...op.stderrTail, redactSecrets(line)];
       if (next.length > _stderrMax) next.removeAt(0);
       return op.copyWith(stderrTail: next);
     });
@@ -89,7 +107,7 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
       (op) => op.copyWith(
         status: OperationStatus.failed,
         finishedAt: DateTime.now(),
-        errorMessage: message,
+        errorMessage: redactSecrets(message),
         onRetry: onRetry,
       ),
     );
@@ -100,6 +118,7 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
       (o) => o.id == id,
       orElse: () => throw StateError('no op $id'),
     );
+    if (op.status != OperationStatus.running) return;
     op.onCancel?.call();
     _update(
       id,

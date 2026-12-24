@@ -150,6 +150,37 @@ void main() {
     expect(ops.state.single.status, OperationStatus.cancelled);
     expect(find.text('Clone repository'), findsNothing);
   });
+
+  testWidgets('clone starts when saved accounts cannot be read', (
+    tester,
+  ) async {
+    final stream = StreamController<GitProgress>();
+    final write = _CloneWrite(stream.stream);
+    final ops = OperationsNotifier(_ActivityStore());
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          gitWriteOperationsProvider.overrideWithValue(write),
+          authProfileStoreProvider.overrideWithValue(_Profiles(locked: true)),
+          operationsProvider.overrideWith((ref) => ops),
+        ],
+        child: MaterialApp(
+          theme: ThemeData(extensions: [AppPalette.dark()]),
+          home: const Scaffold(body: CloneDialog()),
+        ),
+      ),
+    );
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'https://u:tok@github.com/o/r.git');
+    await tester.enterText(fields.at(1), 'dest');
+    await tester.tap(find.text('Clone'));
+    await tester.pump();
+    expect(write.calls, 1);
+    expect(write.auth, isNull);
+    expect(ops.state.single.label, 'Cloning https://github.com/o/r.git');
+    ops.cancel(ops.state.single.id);
+    await tester.pumpAndSettle();
+  });
 }
 
 final class _Registry implements RepositoryRegistry {
@@ -188,8 +219,12 @@ final class _CloneWrite implements GitWriteOperations {
 }
 
 final class _Profiles implements AuthProfileStore {
+  _Profiles({this.locked = false});
+  final bool locked;
+
   @override
   Future<List<AuthProfile>> forHost(String host) async => [
+    if (locked) throw StateError('locked'),
     const AuthProfile(
       id: 'profile',
       host: 'github.com',

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
+import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/refs/reflog_entry.dart';
@@ -52,7 +52,7 @@ final class GitCliRefReader {
   Future<Map<String, ({int ahead, int behind})>> localBranchDivergence(
     RepoLocation repo,
   ) async {
-    const fmt = '%(refname:short)%00%(upstream:track)';
+    const fmt = '%(refname:lstrip=2)%00%(upstream:track)';
     try {
       final out = await _runner.run(
         repo.path,
@@ -92,21 +92,15 @@ final class GitCliRefReader {
     required String scope,
     Duration? timeout,
   }) async {
-    const format =
-        '%(refname)%00%(objectname)%00%(HEAD)%00%(upstream)%00';
+    const format = '%(refname)%00%(objectname)%00%(HEAD)%00%(upstream)%00';
     final args = ['for-each-ref', '--format=$format', scope];
     final sw = Stopwatch()..start();
     appLog.d('git[for-each-ref $scope] start (streaming)');
 
-    final proc = await Process.start(
-      _runner.executable,
-      args,
-      workingDirectory: repo.path,
-    );
+    final proc = await _runner.start(repo.path, args);
 
     final branches = <Branch>[];
-    final stderrBuf = StringBuffer();
-    unawaited(proc.stderr.transform(utf8.decoder).forEach(stderrBuf.write));
+    final stderr = proc.stderr.transform(gitOutputDecoder).join();
 
     // Race the stdout consumer against the timeout.  If git is wedged in
     // a kernel I/O wait (AV scanning a huge refs/ directory, slow network
@@ -117,18 +111,18 @@ final class GitCliRefReader {
     final stdoutCompleter = Completer<void>();
     var timedOut = false;
     final sub = proc.stdout
-        .transform(utf8.decoder)
+        .transform(gitOutputDecoder)
         .transform(const LineSplitter())
         .listen(
-      (line) => _parseRefLine(line, branches, sw, scope),
-      onDone: () {
-        if (!stdoutCompleter.isCompleted) stdoutCompleter.complete();
-      },
-      onError: (Object e) {
-        if (!stdoutCompleter.isCompleted) stdoutCompleter.complete();
-      },
-      cancelOnError: true,
-    );
+          (line) => _parseRefLine(line, branches, sw, scope),
+          onDone: () {
+            if (!stdoutCompleter.isCompleted) stdoutCompleter.complete();
+          },
+          onError: (Object e) {
+            if (!stdoutCompleter.isCompleted) stdoutCompleter.complete();
+          },
+          cancelOnError: true,
+        );
 
     Timer? timeoutTimer;
     if (timeout != null) {
@@ -148,18 +142,24 @@ final class GitCliRefReader {
     timeoutTimer?.cancel();
 
     if (timedOut) {
+      unawaited(stderr.catchError((_) => ''));
       // Don't wait for exitCode — process may still be wedged.  The
       // partial branches list is what we have.
-      appLog.d('git[for-each-ref $scope] returning ${branches.length} '
-          'partial branches after timeout (${sw.elapsedMilliseconds}ms)');
+      appLog.d(
+        'git[for-each-ref $scope] returning ${branches.length} '
+        'partial branches after timeout (${sw.elapsedMilliseconds}ms)',
+      );
       return branches;
     }
 
     final exit = await proc.exitCode;
-    appLog.d('git[for-each-ref $scope] done in ${sw.elapsedMilliseconds}ms '
-        '(exit=$exit, count=${branches.length})');
+    final diagnostic = await stderr;
+    appLog.d(
+      'git[for-each-ref $scope] done in ${sw.elapsedMilliseconds}ms '
+      '(exit=$exit, count=${branches.length})',
+    );
     if (exit != 0) {
-      throw GitProcessException(args, exit, stderrBuf.toString());
+      throw GitProcessException(args, exit, diagnostic);
     }
     return branches;
   }
@@ -221,7 +221,8 @@ final class GitCliRefReader {
   }
 
   Future<List<Tag>> getTags(RepoLocation repo) async {
-    const format = '--format=%(refname:short)%00%(refname)%00'
+    const format =
+        '--format=%(refname:lstrip=2)%00%(refname)%00'
         '%(*objectname)%00%(objectname)%00%(objecttype)';
     final args = [
       'for-each-ref',
@@ -316,17 +317,11 @@ final class GitCliRefReader {
         final withoutPrefix = refname.substring('refs/remotes/'.length);
 
         // Determine which remote this belongs to
-        String? remoteName;
-        for (final rn in remoteUrls.keys) {
-          if (withoutPrefix.startsWith('$rn/')) {
-            remoteName = rn;
-            break;
-          }
-        }
+        final remoteName = remoteNameForBranch(withoutPrefix, remoteUrls.keys);
         if (remoteName == null) continue;
 
         // Skip the HEAD symbolic ref (e.g., refs/remotes/origin/HEAD)
-        if (withoutPrefix.endsWith('/HEAD')) continue;
+        if (withoutPrefix == '$remoteName/HEAD') continue;
 
         final ab = parseAheadBehind(track);
         final ahead = ab.ahead;
@@ -432,16 +427,28 @@ final class GitCliRefReader {
   }
 
   Future<List<Worktree>> getWorktrees(RepoLocation repo) async {
-    // Porcelain output is blank-line-separated records of
-    //   worktree <path> / HEAD <sha> / branch refs/heads/x | detached | bare.
-    final stdout =
-        await _runner.run(repo.path, ['worktree', 'list', '--porcelain']);
+    // Porcelain output is records of NUL-terminated fields, separated by an
+    // empty one:
+    //   worktree <path> / HEAD <sha> / branch refs/heads/x | detached | bare
+    //   / locked [reason] / prunable [reason].
+    const args = ['worktree', 'list', '--porcelain'];
+    Iterable<String> fields;
+    try {
+      final out = await _runner.run(repo.path, [...args, '-z']);
+      fields = out.split('\x00');
+    } on GitProcessException catch (error) {
+      // 129 is a usage error: `-z` needs git 2.36.
+      if (error.exitCode != 129) rethrow;
+      fields = const LineSplitter().convert(await _runner.run(repo.path, args));
+    }
     final trees = <Worktree>[];
     String? path;
     String? sha;
     String? branch;
     var bare = false;
     var detached = false;
+    var locked = false;
+    var prunable = false;
 
     void flush() {
       if (path != null) {
@@ -451,6 +458,8 @@ final class GitCliRefReader {
           headSha: sha != null ? CommitSha(sha!) : null,
           isBare: bare,
           isDetached: detached,
+          isLocked: locked,
+          isPrunable: prunable,
         ));
       }
       path = null;
@@ -458,9 +467,11 @@ final class GitCliRefReader {
       branch = null;
       bare = false;
       detached = false;
+      locked = false;
+      prunable = false;
     }
 
-    for (final line in const LineSplitter().convert(stdout)) {
+    for (final line in fields) {
       if (line.isEmpty) {
         flush();
       } else if (line.startsWith('worktree ')) {
@@ -473,6 +484,10 @@ final class GitCliRefReader {
         bare = true;
       } else if (line == 'detached') {
         detached = true;
+      } else if (line == 'locked' || line.startsWith('locked ')) {
+        locked = true;
+      } else if (line == 'prunable' || line.startsWith('prunable ')) {
+        prunable = true;
       }
     }
     flush();
@@ -482,18 +497,21 @@ final class GitCliRefReader {
   Future<List<Submodule>> getSubmodules(RepoLocation repo) async {
     // `git submodule status` exits 0 even with no submodules; empty output
     // means none are registered. Each line is:
-    //   "<flag><40-hex> <path>[ (<describe>)]"
+    //   "<flag><sha> <path>[ (<describe>)]"
     // where <flag> is one of ' ', '-', '+', 'U'. The describe suffix is
     // present only for initialized submodules and is optional.
     final stdout = await _runner.run(repo.path, [
-      '-c', 'core.quotePath=false', 'submodule', 'status',
+      '-c',
+      'core.quotePath=false',
+      'submodule',
+      'status',
     ]);
     if (stdout.trim().isEmpty) return [];
 
     // flag, sha, path, optional "(describe)".  The path can contain spaces, so
     // capture it lazily up to an optional trailing " (...)" group.
     final lineRe = RegExp(
-      r'^([ \-+U])([0-9a-f]{40}) (.+?)(?: \((.*)\))?$',
+      r'^([ \-+U])([0-9a-f]{40}(?:[0-9a-f]{24})?) (.+?)(?: \((.*)\))?$',
     );
 
     final submodules = <Submodule>[];

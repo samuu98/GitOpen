@@ -2,14 +2,19 @@ import 'dart:async';
 
 import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
+import 'package:gitopen/application/auth/git_url.dart';
+import 'package:gitopen/application/auth/remote_auth.dart';
 import 'package:gitopen/application/git/auth_failure_classifier.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_progress.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
+import 'package:gitopen/application/git/rebase_plan.dart';
+import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 
 /// How an action finished, from the caller's point of view.
@@ -45,6 +50,8 @@ final class ActionResult {
     this.message,
     this.severity,
     this.operationId,
+    this.restorePoint,
+    this.unapplied = const [],
   });
 
   /// What happened.
@@ -61,12 +68,21 @@ final class ActionResult {
   /// so a spinner never ends before the result is on screen.
   final String? operationId;
 
+  /// Restore point to offer when the action failed after it had already
+  /// discarded files.
+  final String? restorePoint;
+
+  /// Messages the user typed for a rebase that ended without them.
+  final List<UnappliedMessage> unapplied;
+
   /// The same result, carrying [id] as its unfinished progress record.
   ActionResult withOperation(String? id) => ActionResult(
     outcome,
     message: message,
     severity: severity,
     operationId: id ?? operationId,
+    restorePoint: restorePoint,
+    unapplied: unapplied,
   );
 }
 
@@ -82,21 +98,30 @@ final class ActionResult {
 final class GitActionsService {
   GitActionsService({
     required GitWriteOperations write,
-    required Future<AuthProfile?> Function(RepoLocation repo) resolveProfile,
+    required RestorePoints restorePoints,
+    required Future<RemoteAuth?> Function(RemoteRequest request) resolveProfile,
     required String Function(Object error) errorText,
     AuthFailureClassifier classifier = const AuthFailureClassifier(),
     LoggerPort? log,
   }) : _write = write,
+       _restorePoints = restorePoints,
        _resolveProfile = resolveProfile,
        _errorText = errorText,
        _classifier = classifier,
        _log = log;
 
   final GitWriteOperations _write;
-  final Future<AuthProfile?> Function(RepoLocation repo) _resolveProfile;
+  final RestorePoints _restorePoints;
+  final Future<RemoteAuth?> Function(RemoteRequest request) _resolveProfile;
   final String Function(Object error) _errorText;
   final AuthFailureClassifier _classifier;
   final LoggerPort? _log;
+
+  /// The remote and the ids of the accounts of the last pull that stopped in
+  /// each repository, by path. An entry counts only while the merge or rebase
+  /// with its id is open.
+  final _openPulls =
+      <String, ({String id, String remote, Set<String> accounts})>{};
 
   /// `git fetch` with progress + auth-retry.
   Future<ActionResult> fetch(
@@ -107,45 +132,227 @@ final class GitActionsService {
     return _runStream(
       OpKind.fetch,
       'Fetching origin',
-      repo,
+      RemoteRequest(repo),
       (auth) => _write.fetch(repo, auth: auth),
       prompt: prompt,
       progress: progress,
     );
   }
 
-  /// `git pull` (with the caller-chosen [strategy]) with progress + auth-retry.
+  /// `git pull` with the caller-chosen [strategy]: a fetch with progress,
+  /// auth-retry and cancel, then an integration that cannot be cancelled.
   Future<ActionResult> pull(
     RepoLocation repo,
     PullStrategy strategy, {
     required AuthPrompt prompt,
     required ProgressSink progress,
-  }) {
-    return _runStream(
-      OpKind.pull,
-      'Pulling',
-      repo,
-      (auth) => _write.pull(repo, strategy, auth: auth),
-      prompt: prompt,
-      progress: progress,
-    );
+  }) async {
+    final PullStart start;
+    switch (await _write.preparePull(repo)) {
+      case GitFailure(:final message):
+        return ActionResult(
+          ActionOutcome.failed,
+          message: 'Pull failed: $message',
+          severity: MessageSeverity.error,
+        );
+      case GitSuccess(:final value):
+        start = value;
+    }
+    RemoteAuth? used;
+    try {
+      final fetched = await _runStream(
+        OpKind.pull,
+        'Fetching ${start.remote}',
+        RemoteRequest(repo, remote: start.remote),
+        (auth) => _write.fetchForPull(repo, start, auth: auth),
+        others: start.submoduleUrls,
+        prompt: prompt,
+        progress: progress,
+        onAuth: (auth) => used = auth,
+        stopped: const ActionResult(
+          ActionOutcome.failed,
+          message: 'The fetch was stopped. Your branch was not changed.',
+          severity: MessageSeverity.info,
+        ),
+      );
+      if (fetched.outcome != ActionOutcome.success) return fetched;
+      // Its cancel button goes with it.
+      if (fetched.operationId case final id?) progress.success(id);
+      final accounts = {
+        for (final account in used?.accounts.values.nonNulls ?? <AuthProfile>[])
+          account.id,
+      };
+      final before = await _write.openIntegration(repo);
+      final integrated = await _integratePull(
+        repo,
+        start,
+        strategy,
+        used?.spec,
+      );
+      final open = await _write.openIntegration(repo);
+      if (open != null && open.id != before?.id) {
+        _openPulls[repo.path] = (
+          id: open.id,
+          remote: start.remote,
+          accounts: accounts,
+        );
+      }
+      switch (integrated) {
+        case GitFailure(:final message):
+          return ActionResult(
+            ActionOutcome.failed,
+            message: 'Fetched, not integrated: $message',
+            severity: MessageSeverity.error,
+          );
+        case GitSuccess(value: PullStopped(conflicts: [])):
+          return const ActionResult(
+            ActionOutcome.conflict,
+            message:
+                'Pull is waiting: git already resolved every conflict. Check '
+                'the files, then press Continue in the conflicts panel below.',
+            severity: MessageSeverity.error,
+          );
+        case GitSuccess(value: PullStopped()):
+          return _conflictable(integrated, 'Pull', (stop) => stop?.conflicts);
+        case GitSuccess():
+          break;
+      }
+      switch (await _write.submodulesToUpdate(repo, start)) {
+        case GitFailure(:final message):
+          return ActionResult(
+            ActionOutcome.failed,
+            message: 'Pulled, but the submodules were not updated: $message',
+            severity: MessageSeverity.error,
+          );
+        case GitSuccess(value: null):
+          return const ActionResult(ActionOutcome.success);
+        case GitSuccess(value: (:final urls, :final missing)?):
+          RemoteAuth? auth = await _savedAccounts(repo, urls, accounts);
+          const stopped = ActionResult(
+            ActionOutcome.failed,
+            message: 'Pulled. The update of the submodules was stopped.',
+            severity: MessageSeverity.info,
+          );
+          for (final MapEntry(key: folder, value: paths) in missing.entries) {
+            final cloned = await _runStream(
+              OpKind.pull,
+              'Cloning submodules',
+              RemoteRequest(repo),
+              (auth) => _write.cloneSubmodules(
+                repo,
+                folder,
+                paths,
+                strategy,
+                auth: auth,
+              ),
+              prompt: prompt,
+              progress: progress,
+              auth: auth,
+              authResolved: true,
+              onAuth: (used) => auth = used,
+              stopped: stopped,
+            );
+            // One missing inside a submodule does not keep that one behind.
+            if (cloned.outcome != ActionOutcome.success &&
+                (cloned == stopped || folder == repo.path)) {
+              return cloned;
+            }
+            if (cloned.operationId case final id?) progress.success(id);
+          }
+          return await _runStream(
+            OpKind.pull,
+            'Updating submodules',
+            RemoteRequest(repo),
+            (auth) => _write.updatePulledSubmodules(repo, strategy, auth: auth),
+            prompt: prompt,
+            progress: progress,
+            auth: auth,
+            authResolved: true,
+            cancelable: false,
+          );
+      }
+    } finally {
+      await _write.finishPull(repo, start);
+    }
+  }
+
+  Future<GitResult<PullStopped?>> _integratePull(
+    RepoLocation repo,
+    PullStart start,
+    PullStrategy strategy,
+    AuthSpec? auth,
+  ) async {
+    switch (await _write.fetchedByPull(repo, start, strategy)) {
+      case GitFailure(:final kind, :final message, :final rawOutput):
+        return GitFailure(kind, message, rawOutput);
+      case GitSuccess(value: null):
+        return const GitSuccess(null);
+      case GitSuccess(value: final sha?):
+        return _restorePoints.protect(
+          repo,
+          'Pull ${start.branch}',
+          RestoreWriteSet(
+            head: true,
+            index: RestoreScope.changed,
+            files: RestoreScope.changed,
+            target: sha,
+          ),
+          () => _write.integratePull(repo, start, sha, strategy, auth: auth),
+        );
+    }
+  }
+
+  /// The saved account for each of [remotes], names or URLs, with those in
+  /// [first] before any other.
+  Future<RemoteAuth> _savedAccounts(
+    RepoLocation repo,
+    Iterable<String?> remotes, [
+    Set<String> first = const {},
+  ]) async => RemoteAuth({
+    for (final remote in remotes)
+      ...?(await _resolveProfile(
+        RemoteRequest(repo, remote: remote, accounts: first),
+      ))?.accounts,
+  });
+
+  /// The account for the next step of what is in progress in [repo]: the one
+  /// of its pull, or the saved one when the app was started again since.
+  Future<AuthSpec?> _accountToContinue(RepoLocation repo) async {
+    try {
+      final open = await _write.openIntegration(repo);
+      final last = _openPulls[repo.path];
+      final pull = last?.id == open?.id ? last : null;
+      if (pull != null) {
+        final auth = await _savedAccounts(repo, [pull.remote], pull.accounts);
+        if (auth.accounts.keys.any((url) => remoteHost(url) != null)) {
+          return auth.spec;
+        }
+        // The remote can have another name by now.
+      }
+      return (await _savedAccounts(
+        repo,
+        [open?.remote],
+        pull?.accounts ?? const {},
+      )).spec;
+    } on Object catch (e) {
+      // Most steps need no account.
+      _log?.w('no account to continue with: $e');
+      return null;
+    }
   }
 
   /// `git push` with progress + auth-retry. The optional knobs map straight
-  /// onto the write op: [remote]+[branch] push one ref, [forceWithLease]
-  /// adds --force-with-lease, [pushTags] adds --tags.
+  /// onto the write op: [remote]+[branch] push one ref, [pushTags] adds
+  /// --tags.
   Future<ActionResult> push(
     RepoLocation repo, {
     required AuthPrompt prompt,
     required ProgressSink progress,
     String? remote,
     String? branch,
-    bool forceWithLease = false,
     bool pushTags = false,
   }) {
-    final label = forceWithLease
-        ? 'Force-pushing'
-        : pushTags
+    final label = pushTags
         ? 'Pushing tags'
         : branch != null
         ? 'Pushing $branch'
@@ -153,18 +360,84 @@ final class GitActionsService {
     return _runStream(
       OpKind.push,
       label,
-      repo,
+      RemoteRequest(repo, remote: remote, push: true),
       (auth) => _write.push(
         repo,
         remote: remote,
-        branch: branch,
-        forceWithLease: forceWithLease,
+        ref: branch == null ? null : 'refs/heads/$branch',
         pushTags: pushTags,
         auth: auth,
       ),
       prompt: prompt,
       progress: progress,
     );
+  }
+
+  /// Where [forcePush] would send the current branch, for the confirmation.
+  Future<GitResult<ForcePushTarget>> resolveForcePush(RepoLocation repo) =>
+      _write.resolveForcePush(repo);
+
+  /// Force-pushes the confirmed [target], and nothing when the branch or its
+  /// push settings are not the confirmed ones any more. [confirmUnknown] is
+  /// asked before commits the local branch does not know are removed.
+  Future<ActionResult> forcePush(
+    RepoLocation repo,
+    ForcePushTarget target, {
+    required Future<bool> Function(UnknownCommits commits) confirmUnknown,
+    required AuthPrompt prompt,
+    required ProgressSink progress,
+  }) async {
+    UnknownCommits? confirmed;
+    // Checked again after the question: it can stay open for long.
+    for (var ready = false; !ready;) {
+      switch (await _write.checkForcePush(repo, target)) {
+        case GitFailure(:final message):
+          return ActionResult(
+            ActionOutcome.failed,
+            message: 'Force push refused: $message',
+            severity: MessageSeverity.error,
+          );
+        case GitSuccess(value: final unknown?) when unknown != confirmed:
+          if (!await confirmUnknown(unknown)) {
+            return const ActionResult(ActionOutcome.failed);
+          }
+          confirmed = unknown;
+        case GitSuccess():
+          ready = true;
+      }
+    }
+    // The push moves the local ref that still holds the replaced commits, and
+    // can set the upstream of the branch.
+    final String point;
+    switch (await _restorePoints.captureConfirmed(
+      repo,
+      'Force push ${target.branch}',
+      RestoreWriteSet(
+        refs: {'refs/heads/${target.branch}', ?target.tracking},
+      ),
+    )) {
+      case GitFailure(:final message):
+        return ActionResult(
+          ActionOutcome.failed,
+          message: message,
+          severity: MessageSeverity.error,
+        );
+      case GitSuccess(:final value):
+        point = value;
+    }
+    try {
+      return await _runStream(
+        OpKind.push,
+        'Force-pushing ${target.branch} to '
+        '${target.remote}/${target.destination}',
+        RemoteRequest(repo, remote: target.remote, push: true),
+        (auth) => _write.forcePush(repo, target, auth: auth),
+        prompt: prompt,
+        progress: progress,
+      );
+    } finally {
+      await _restorePoints.complete(repo, point);
+    }
   }
 
   /// `git push <remote> <tag>` — pushes exactly one tag ref, with progress +
@@ -179,26 +452,54 @@ final class GitActionsService {
     return _runStream(
       OpKind.push,
       'Pushing tag $tagName',
-      repo,
-      (auth) => _write.push(repo, remote: remote, branch: tagName, auth: auth),
+      RemoteRequest(repo, remote: remote, push: true),
+      (auth) => _write.push(
+        repo,
+        remote: remote,
+        ref: 'refs/tags/$tagName',
+        auth: auth,
+      ),
       prompt: prompt,
       progress: progress,
     );
   }
 
   /// `git push <remote> --delete <branch>` — deletes [remoteRef]
-  /// (`<remote>/<branch>`) on the server, with progress + auth-retry.
+  /// (`<remote>/<branch>`) on the server while it is at [sha], with progress +
+  /// auth-retry.
   Future<ActionResult> deleteRemoteBranch(
     RepoLocation repo,
     String remoteRef, {
+    required String sha,
     required AuthPrompt prompt,
     required ProgressSink progress,
   }) {
     return _runStream(
       OpKind.push,
       'Deleting $remoteRef',
-      repo,
-      (auth) => _write.deleteRemoteBranch(repo, remoteRef, auth: auth),
+      RemoteRequest(repo, remoteRef: remoteRef, push: true),
+      (auth) =>
+          _write.deleteRemoteBranch(repo, remoteRef, sha: sha, auth: auth),
+      prompt: prompt,
+      progress: progress,
+    );
+  }
+
+  /// Puts back a server branch a restore point holds. Always a step of its
+  /// own, because everyone who uses the server sees it.
+  Future<ActionResult> restoreRemoteBranch(
+    RepoLocation repo,
+    String remoteRef, {
+    required String sha,
+    required AuthPrompt prompt,
+    required ProgressSink progress,
+  }) {
+    return _runStream(
+      OpKind.push,
+      'Restoring $remoteRef',
+      RemoteRequest(repo, remoteRef: remoteRef, push: true),
+      (auth) =>
+          _write.restoreRemoteBranch(repo, remoteRef, sha: sha, auth: auth),
       prompt: prompt,
       progress: progress,
     );
@@ -214,47 +515,58 @@ final class GitActionsService {
     return _runStream(
       OpKind.fetch,
       'Fetching $remote',
-      repo,
+      RemoteRequest(repo, remote: remote),
       (auth) => _write.fetch(repo, remote: remote, auth: auth),
       prompt: prompt,
       progress: progress,
     );
   }
 
-  /// Materialises GitHub PR [number] as the local branch `pr/<number>`
-  /// (forced fetch of `pull/<number>/head`) and checks it out. The fetch has
-  /// progress + auth-retry; a fetch failure stops before the checkout.
-  Future<ActionResult> checkoutPullRequest(
+  /// Fetches GitHub PR [number] into a private ref, with progress +
+  /// auth-retry. No local branch moves.
+  Future<ActionResult> fetchPullRequest(
     RepoLocation repo,
     int number, {
     required AuthPrompt prompt,
     required ProgressSink progress,
-  }) async {
-    final branch = 'pr/$number';
-    final fetched = await _runStream(
-      OpKind.fetch,
-      'Fetching PR #$number',
+  }) => _runStream(
+    OpKind.fetch,
+    'Fetching PR #$number',
+    RemoteRequest(repo, remote: 'origin'),
+    (auth) => _write.fetchRefspec(
       repo,
-      (auth) => _write.fetchRefspec(
-        repo,
-        'origin',
-        '+pull/$number/head:refs/heads/$branch',
-        auth: auth,
-      ),
-      prompt: prompt,
-      progress: progress,
-    );
-    if (fetched.outcome != ActionOutcome.success) return fetched;
-    final checkedOut = await _simple('Checkout', _write.checkout(repo, branch));
-    final id = fetched.operationId;
-    if (checkedOut.outcome != ActionOutcome.success) {
-      // The fetch itself did complete; close its record here because the
-      // failed checkout ends the action before any refresh.
-      if (id != null) progress.success(id);
-      return checkedOut;
-    }
-    return checkedOut.withOperation(id);
-  }
+      'origin',
+      '+refs/pull/$number/head:${_pullRequestRef(number)}',
+      auth: auth,
+    ),
+    prompt: prompt,
+    progress: progress,
+  );
+
+  static String _pullRequestRef(int number) => 'refs/gitopen/pr/origin/$number';
+
+  /// How the PR [fetchPullRequest] fetched compares to its local branch.
+  Future<GitResult<PullRequestCheckout>> resolvePullRequest(
+    RepoLocation repo,
+    int number,
+  ) => _write.resolvePullRequest(repo, _pullRequestRef(number), number);
+
+  /// Creates or advances the branch in [request] and checks it out, after
+  /// discarding the files in [discard].
+  Future<ActionResult> checkoutPullRequest(
+    RepoLocation repo,
+    PullRequestCheckout request, {
+    DiscardSelection? discard,
+    Future<bool> Function(List<String> files)? confirmUncovered,
+  }) => _leaveFor(
+    repo,
+    'Checkout ${request.branch}',
+    request.sha,
+    () => _write.checkoutPullRequest(repo, request),
+    refs: {'refs/heads/${request.branch}'},
+    discard: discard,
+    confirmUncovered: confirmUncovered,
+  );
 
   // ---- Local (non-streaming) actions ------------------------------------
   // No auth / progress streaming; each maps the write op's GitResult to a
@@ -296,12 +608,26 @@ final class GitActionsService {
   );
 
   /// `git rebase <upstream>`.
-  Future<ActionResult> rebase(RepoLocation repo, String upstream) async =>
-      _conflictable(
-        await _write.rebase(repo, upstream),
-        'Rebase',
-        (o) => o is RebaseConflict ? o.conflictedPaths : null,
-      );
+  Future<ActionResult> rebase(
+    RepoLocation repo,
+    String upstream,
+    HistoryState expected,
+  ) => _startRebase(
+    repo,
+    'Rebase onto ${upstream.replaceFirst(RegExp('^refs/[^/]+/'), '')}',
+    upstream,
+    expected,
+    (point, onEnded) async => _rebaseResult(
+      await _write.rebase(
+        repo,
+        upstream,
+        expected,
+        point: point,
+        onEnded: onEnded,
+      ),
+      'Rebase',
+    ),
+  );
 
   /// `git cherry-pick <sha>`.
   Future<ActionResult> cherryPick(RepoLocation repo, CommitSha sha) async =>
@@ -324,18 +650,46 @@ final class GitActionsService {
     RepoLocation repo,
     CommitSha to,
     ResetMode mode,
-  ) => _simple('Reset', _write.reset(repo, to, mode));
+    HistoryState expected,
+  ) async {
+    if (await _write.checkHistory(repo, expected) case GitFailure(
+      :final message,
+    )) {
+      return _refused(message);
+    }
+    return _simple(
+      'Reset',
+      _restorePoints.protect(
+        repo,
+        'Reset to ${to.short()}',
+        RestoreWriteSet.reset(to, mode),
+        () => _write.reset(repo, to, mode, expected),
+      ),
+    );
+  }
 
   /// `git rebase -i` driven by a scripted [plan] (no editor). Conflict-bearing,
   /// like [rebase].
   Future<ActionResult> interactiveRebase(
     RepoLocation repo,
-    CommitSha onto,
+    RebaseStart start,
     List<RebaseTodoEntry> plan,
-  ) async => _conflictable(
-    await _write.interactiveRebase(repo, onto, plan),
-    'Rebase',
-    (o) => o is RebaseConflict ? o.conflictedPaths : null,
+  ) => _startRebase(
+    repo,
+    'Rebase onto ${start.onto.short()}',
+    start.onto.value,
+    start.history,
+    (point, onEnded) async => _rebaseResult(
+      await _write.interactiveRebase(
+        repo,
+        start,
+        plan,
+        point: point,
+        onEnded: onEnded,
+      ),
+      'Rebase',
+    ),
+    typed: typedMessages(plan),
   );
 
   /// Rewrites [sha]'s commit message via a scripted `rebase -i` (reword).
@@ -344,17 +698,44 @@ final class GitActionsService {
     RepoLocation repo,
     CommitSha sha,
     String message,
-  ) async => _conflictable(
-    await _write.rewordCommit(repo, sha, message),
-    'Reword',
-    (o) => o is RebaseConflict ? o.conflictedPaths : null,
+    HistoryState expected,
+  ) => _startRebase(
+    repo,
+    'Reword ${sha.short()}',
+    '${sha.value}^',
+    expected,
+    (point, onEnded) async => _rebaseResult(
+      await _write.rewordCommit(
+        repo,
+        sha,
+        message,
+        expected,
+        point: point,
+        onEnded: onEnded,
+      ),
+      'Reword',
+    ),
+    typed: [UnappliedMessage(sha, message)],
   );
 
   /// Starts a rebase paused at [sha] so the user can amend it; the in-progress
   /// panel then offers Continue/Abort.
-  Future<ActionResult> editAtCommit(RepoLocation repo, CommitSha sha) async {
-    final result = await _write.editAtCommit(repo, sha);
-    return switch (result) {
+  Future<ActionResult> editAtCommit(
+    RepoLocation repo,
+    CommitSha sha,
+    HistoryState expected,
+  ) => _startRebase(
+    repo,
+    'Edit ${sha.short()}',
+    '${sha.value}^',
+    expected,
+    (point, onEnded) async => switch (await _write.editAtCommit(
+      repo,
+      sha,
+      expected,
+      point: point,
+      onEnded: onEnded,
+    )) {
       GitSuccess(value: RebaseStoppedForEdit()) => const ActionResult(
         ActionOutcome.success,
         message:
@@ -377,21 +758,224 @@ final class GitActionsService {
         message: 'Edit failed: $message',
         severity: MessageSeverity.error,
       ),
-    };
+    },
+  );
+
+  /// Runs [start] behind a restore point, which stays open while the rebase
+  /// is in progress. Nothing runs when the history is not the [expected] one,
+  /// and the [typed] messages come back.
+  Future<ActionResult> _startRebase(
+    RepoLocation repo,
+    String action,
+    String onto,
+    HistoryState expected,
+    Future<ActionResult> Function(String point, OnRebaseEnded onEnded) start, {
+    List<UnappliedMessage> typed = const [],
+  }) async {
+    final List<String> paths;
+    switch (await _write.rebasePaths(repo, onto, expected)) {
+      case GitFailure(:final message):
+        return _refused(message, typed);
+      case GitSuccess(:final value):
+        paths = value;
+    }
+    switch (await _restorePoints.captureConfirmed(
+      repo,
+      action,
+      RestoreWriteSet(
+        head: true,
+        index: RestoreScope.changed,
+        files: RestoreScope.changed,
+        target: onto,
+        paths: paths,
+      ),
+    )) {
+      case GitFailure(:final message):
+        return _refused(message, typed);
+      case GitSuccess(value: final point):
+        return _rebaseStep(repo, (onEnded) => start(point, onEnded));
+    }
   }
+
+  /// Runs a [step] of a rebase. When that ends the rebase, records what it
+  /// left in its restore point and returns the messages it did not use.
+  Future<ActionResult> _rebaseStep(
+    RepoLocation repo,
+    Future<ActionResult> Function(OnRebaseEnded onEnded) step,
+  ) async {
+    RebaseEnd? ended;
+    final result = await step((end) => ended = end);
+    if (ended?.point case final point?) {
+      await _restorePoints.complete(repo, point);
+    }
+    return ActionResult(
+      result.outcome,
+      message: result.message,
+      severity: result.severity,
+      unapplied: ended?.unapplied ?? const [],
+    );
+  }
+
+  ActionResult _refused(
+    String message, [
+    List<UnappliedMessage> unapplied = const [],
+  ]) => ActionResult(
+    ActionOutcome.failed,
+    message: message,
+    severity: MessageSeverity.error,
+    unapplied: unapplied,
+  );
+
+  ActionResult _rebaseResult(GitResult<RebaseOutcome> result, String label) =>
+      _conflictable(
+        result,
+        label,
+        (o) => o is RebaseConflict ? o.conflictedPaths : null,
+      );
 
   // ---- Ref / stash CRUD ---------------------------------------------------
   // Pure bookkeeping ops: success refreshes reads; failure surfaces the git
   // error (these call sites used to ignore it).
 
-  /// `git checkout <ref>`.
-  Future<ActionResult> checkout(RepoLocation repo, String ref) =>
-      _simple('Checkout', _write.checkout(repo, ref));
+  /// Switches branches or detaches at an explicit tag or commit, after
+  /// discarding the files in [discard].
+  Future<ActionResult> checkout(
+    RepoLocation repo,
+    String ref, {
+    bool detach = false,
+    DiscardSelection? discard,
+    Future<bool> Function(List<String> files)? confirmUncovered,
+  }) => _leaveFor(
+    repo,
+    'Checkout $ref',
+    detach ? ref : 'refs/heads/$ref',
+    () => _write.checkout(repo, ref, detach: detach),
+    discard: discard,
+    confirmUncovered: confirmUncovered,
+  );
 
   /// `git checkout --track <remoteRef>` — checks a remote branch out as a
-  /// new local tracking branch.
-  Future<ActionResult> checkoutTrack(RepoLocation repo, String remoteRef) =>
-      _simple('Checkout', _write.checkoutTrack(repo, remoteRef));
+  /// new local tracking branch, after discarding the files in [discard].
+  Future<ActionResult> checkoutTrack(
+    RepoLocation repo,
+    String remoteRef, {
+    DiscardSelection? discard,
+    Future<bool> Function(List<String> files)? confirmUncovered,
+  }) => _leaveFor(
+    repo,
+    'Checkout $remoteRef',
+    'refs/remotes/$remoteRef',
+    () => _write.checkoutTrack(repo, remoteRef),
+    discard: discard,
+    confirmUncovered: confirmUncovered,
+  );
+
+  /// The index lock [message] complains about, when a command the app stopped
+  /// left it.
+  String? leftLock(String message) => _write.leftLock(message);
+
+  /// Removes the lock [leftLock] found.
+  Future<ActionResult> removeLeftLock(String path) =>
+      _simple('Remove lock', _write.removeLeftLock(path));
+
+  /// Undoes what restore point [id] was taken for.
+  Future<ActionResult> restorePoint(RepoLocation repo, String id) =>
+      _simple('Restore', _restorePoints.restore(repo, id));
+
+  /// Copies what restore point [id] saved to the new [folder], new branches
+  /// and the stash list; the message says what was made.
+  Future<ActionResult> recoverPoint(
+    RepoLocation repo,
+    String id,
+    String folder,
+  ) async {
+    switch (await _restorePoints.recover(repo, id, folder)) {
+      case GitFailure(:final message):
+        return _refused('Copy failed: $message');
+      case GitSuccess(value: final made):
+        final branches = made.branches;
+        final branch = branches.length == 1 ? 'New branch' : 'New branches';
+        final stash = made.stashes == 1 ? 'stash' : 'stashes';
+        final lines = [
+          if (made.folder case final path?) 'New folder: $path',
+          if (branches.isNotEmpty) '$branch: ${branches.join(', ')}',
+          if (made.stashes > 0)
+            'Added to the stash list: ${made.stashes} $stash',
+        ];
+        return ActionResult(
+          ActionOutcome.success,
+          message: lines.isEmpty
+              ? 'Nothing was copied: what this restore point saved is still '
+                    'in the repository.'
+              : [
+                  ...lines,
+                  if (made.folder == null)
+                    'There were no files to copy, so no folder was made.',
+                ].join('\n'),
+          severity: MessageSeverity.success,
+        );
+    }
+  }
+
+  /// Discards [discard] and moves the worktree to [target] with [move], behind
+  /// one restore point. [move] never starts when the discard fails.
+  Future<ActionResult> _leaveFor(
+    RepoLocation repo,
+    String action,
+    String target,
+    Future<GitResult<void>> Function() move, {
+    Set<String> refs = const {},
+    DiscardSelection? discard,
+    Future<bool> Function(List<String> files)? confirmUncovered,
+  }) async {
+    final saved = await _restorePoints.captureConfirmed(
+      repo,
+      action,
+      RestoreWriteSet(
+        head: true,
+        index: RestoreScope.listed,
+        files: RestoreScope.listed,
+        target: target,
+        refs: refs,
+        paths: [...?discard?.restored.keys, ...?discard?.deleted.keys],
+      ),
+      confirmUncovered: confirmUncovered,
+    );
+    final String id;
+    switch (saved) {
+      case GitFailure(:final message):
+        return ActionResult(
+          ActionOutcome.failed,
+          message: message,
+          severity: MessageSeverity.error,
+        );
+      case GitSuccess(:final value):
+        id = value;
+    }
+    var discarded = false;
+    GitResult<void> result = const GitSuccess(null);
+    try {
+      if (discard != null) {
+        result = await _write.discardSelected(
+          repo,
+          discard,
+          onStart: () => discarded = true,
+        );
+      }
+      if (result is GitSuccess<void>) result = await move();
+    } finally {
+      await _restorePoints.complete(repo, id);
+    }
+    return switch (result) {
+      GitSuccess() => const ActionResult(ActionOutcome.success),
+      GitFailure(:final message) => ActionResult(
+        ActionOutcome.failed,
+        message: 'Checkout failed: $message',
+        severity: MessageSeverity.error,
+        restorePoint: discarded ? id : null,
+      ),
+    };
+  }
 
   /// `git branch <name>` (optionally at [at], optionally checked out).
   Future<ActionResult> createBranch(
@@ -410,13 +994,6 @@ final class GitActionsService {
     String oldName,
     String newName,
   ) => _simple('Rename branch', _write.renameBranch(repo, oldName, newName));
-
-  /// `git branch -d/-D <name>`.
-  Future<ActionResult> deleteBranch(
-    RepoLocation repo,
-    String name, {
-    bool force = false,
-  }) => _simple('Delete branch', _write.deleteBranch(repo, name, force: force));
 
   /// `git branch --set-upstream-to=<upstream> <branch>`.
   Future<ActionResult> setUpstream(
@@ -468,17 +1045,38 @@ final class GitActionsService {
     _write.stashPatch(repo, patches, message, worktreePatches: worktreePatches),
   );
 
-  /// `git stash apply stash@{index}`.
-  Future<ActionResult> stashApply(RepoLocation repo, int index) =>
-      _simple('Stash apply', _write.stashApply(repo, index));
+  /// Applies exactly [stash].
+  Future<ActionResult> stashApply(RepoLocation repo, Stash stash) => _simple(
+    'Stash apply',
+    _restorePoints.protect(
+      repo,
+      'Apply stash "${stash.message}"',
+      RestoreWriteSet.stashApply(stash.sha),
+      () => _write.stashApply(repo, stash),
+    ),
+  );
 
-  /// `git stash pop stash@{index}`.
-  Future<ActionResult> stashPop(RepoLocation repo, int index) =>
-      _simple('Stash pop', _write.stashPop(repo, index));
+  /// Applies [stash], then drops it.
+  Future<ActionResult> stashPop(RepoLocation repo, Stash stash) => _simple(
+    'Stash pop',
+    _restorePoints.protect(
+      repo,
+      'Pop stash "${stash.message}"',
+      RestoreWriteSet.stashApply(stash.sha),
+      () => _write.stashPop(repo, stash),
+    ),
+  );
 
-  /// `git stash drop stash@{index}`.
-  Future<ActionResult> stashDrop(RepoLocation repo, int index) =>
-      _simple('Stash drop', _write.stashDrop(repo, index));
+  /// Drops exactly [stash].
+  Future<ActionResult> stashDrop(RepoLocation repo, Stash stash) => _simple(
+    'Stash drop',
+    _restorePoints.protect(
+      repo,
+      'Drop stash "${stash.message}"',
+      const RestoreWriteSet.stashDrop(),
+      () => _write.stashDrop(repo, stash),
+    ),
+  );
 
   /// Resolves a conflicted file by taking one side wholesale.
   Future<ActionResult> takeConflictSide(
@@ -504,9 +1102,9 @@ final class GitActionsService {
       _simple('Abort merge', _write.mergeAbort(repo));
 
   /// `git merge --continue`.
-  Future<ActionResult> mergeContinue(RepoLocation repo) => _simple(
+  Future<ActionResult> mergeContinue(RepoLocation repo) async => _simple(
     'Continue merge',
-    _write.mergeContinue(repo),
+    _write.mergeContinue(repo, auth: await _accountToContinue(repo)),
   );
 
   /// `git cherry-pick --abort`.
@@ -534,15 +1132,36 @@ final class GitActionsService {
   );
 
   /// `git rebase --abort`.
-  Future<ActionResult> rebaseAbort(RepoLocation repo) => _simple(
-    'Abort rebase',
-    _write.rebaseAbort(repo),
+  Future<ActionResult> rebaseAbort(RepoLocation repo) => _rebaseStep(
+    repo,
+    (onEnded) =>
+        _simple('Abort rebase', _write.rebaseAbort(repo, onEnded: onEnded)),
   );
 
   /// `git rebase --continue`.
-  Future<ActionResult> rebaseContinue(RepoLocation repo) => _simple(
-    'Continue rebase',
-    _write.rebaseContinue(repo),
+  Future<ActionResult> rebaseContinue(RepoLocation repo) => _rebaseStep(
+    repo,
+    (onEnded) async => _simple(
+      'Continue rebase',
+      _write.rebaseContinue(
+        repo,
+        onEnded: onEnded,
+        auth: await _accountToContinue(repo),
+      ),
+    ),
+  );
+
+  /// `git rebase --skip`.
+  Future<ActionResult> rebaseSkip(RepoLocation repo) => _rebaseStep(
+    repo,
+    (onEnded) async => _simple(
+      'Skip commit',
+      _write.rebaseSkip(
+        repo,
+        onEnded: onEnded,
+        auth: await _accountToContinue(repo),
+      ),
+    ),
   );
 
   /// Maps a plain write result to an [ActionResult]: failure adds a
@@ -594,49 +1213,69 @@ final class GitActionsService {
 
   /// Drives a streaming git op through [progress], and on an auth-style failure
   /// prompts for an account and retries with the chosen credential. The user
-  /// cancelling the prompt ends the loop; a non-auth failure ends it too.
+  /// cancelling the prompt ends the loop; a non-auth failure ends it too. A
+  /// cancelled operation returns [stopped] once its git process has ended.
+  /// [others] are URLs it contacts besides [request], and [onAuth] gets the
+  /// accounts of each attempt.
   Future<ActionResult> _runStream(
     OpKind kind,
     String label,
-    RepoLocation repo,
+    RemoteRequest request,
     Stream<GitProgress> Function(AuthSpec? auth) streamFactory, {
     required AuthPrompt prompt,
     required ProgressSink progress,
-    AuthProfile? profile,
-    bool profileResolved = false,
+    RemoteAuth? auth,
+    bool authResolved = false,
+    bool cancelable = true,
+    List<String> others = const [],
+    ActionResult stopped = const ActionResult(ActionOutcome.failed),
+    void Function(RemoteAuth? auth)? onAuth,
   }) async {
     StreamSubscription<GitProgress>? sub;
     final done = Completer<void>();
     var cancelled = false;
+    // Set when git has ended: a cancel then comes too late.
+    var settled = false;
+    void stop() {
+      if (settled) return;
+      cancelled = true;
+      final active = sub;
+      if (active == null) {
+        if (!done.isCompleted) done.complete();
+      } else {
+        unawaited(
+          active.cancel().then((_) {
+            if (!done.isCompleted) done.complete();
+          }),
+        );
+      }
+    }
+
     // Register the operation BEFORE resolving auth so the overlay shows the
     // real label immediately (no generic "Working…" flash) and the cancel hook
     // is live during resolution. Cancelling the subscription tears down the git
-    // process stream (whose sync-writer finally kills the process), and we
+    // process stream (whose sync-writer waits for the process to end), and we
     // complete `done` so the await below returns.
     final id = progress.start(
       kind,
       label,
-      repo: repo,
-      onCancel: () {
-        cancelled = true;
-        final active = sub;
-        if (active == null) {
-          if (!done.isCompleted) done.complete();
-        } else {
-          unawaited(
-            active.cancel().then((_) {
-              if (!done.isCompleted) done.complete();
-            }),
-          );
-        }
-      },
+      repo: request.repo,
+      onCancel: cancelable ? stop : null,
     );
+    var resolved = auth;
     try {
-      final resolved = profileResolved ? profile : await _resolveProfile(repo);
-      // Cancelled while resolving auth — don't start the git stream.
-      if (cancelled) {
-        return const ActionResult(ActionOutcome.failed);
+      if (!authResolved) {
+        resolved = await _resolveProfile(request);
+        if (others.isNotEmpty) {
+          resolved = RemoteAuth({
+            ...?resolved?.accounts,
+            ...(await _savedAccounts(request.repo, others)).accounts,
+          });
+        }
       }
+      // Cancelled while resolving auth — don't start the git stream.
+      if (cancelled) return stopped;
+      onAuth?.call(resolved);
       sub = streamFactory(resolved?.spec).listen(
         (ev) => progress.progress(id, ev.fraction, ev.phase),
         onError: (Object e, StackTrace s) {
@@ -648,37 +1287,49 @@ final class GitActionsService {
         cancelOnError: true,
       );
       await done.future;
-      if (cancelled) {
-        return const ActionResult(ActionOutcome.failed);
-      }
+      if (cancelled) return stopped;
+      settled = true;
       // Deliberately NOT progress.success(id): git has exited, but the views
       // have not reloaded yet. The UI adapter finishes this record after its
       // refresh, so the toast cannot claim success too early.
       progress.progress(id, null, 'Updating views…');
       return const ActionResult(ActionOutcome.success).withOperation(id);
     } on Object catch (e) {
-      if (cancelled) return const ActionResult(ActionOutcome.failed);
+      if (cancelled) return stopped;
+      settled = true;
       // Classify ONLY git's stderr (via the injected extractor) — never the
       // full exception string, which embeds the argv and would false-positive.
-      final reason = _classifier.classify(_errorText(e));
+      final error = _errorText(e);
+      final reason = _classifier.classify(error);
       if (reason != null) {
+        if (resolved?.failedOnPlainHttp(error) ?? false) {
+          progress.failure(id, plainHttpMessage);
+          return const ActionResult(ActionOutcome.failed);
+        }
         progress.failure(
           id,
           reason == AuthFailureReason.wrongAccount
               ? 'Repository not visible to current account'
               : 'Authentication required',
         );
-        final chosen = await prompt.forAccount(repo, reason);
+        final chosen = await prompt.forAccount(
+          request.repo,
+          reason,
+          host: resolved?.failedHost(error),
+        );
         if (chosen == null) return const ActionResult(ActionOutcome.failed);
         return _runStream(
           kind,
           label,
-          repo,
+          request,
           streamFactory,
           prompt: prompt,
           progress: progress,
-          profile: chosen,
-          profileResolved: true,
+          auth: resolved?.withAccount(chosen),
+          authResolved: true,
+          cancelable: cancelable,
+          stopped: stopped,
+          onAuth: onAuth,
         );
       }
       _log?.w('git $label failed: $e');

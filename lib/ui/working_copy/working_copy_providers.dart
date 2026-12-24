@@ -25,6 +25,7 @@ final unstagedFileDiffProvider = FutureProvider.family
     .autoDispose<FileDiff?, (RepoLocation, String)>((ref, args) async {
       final (repo, filePath) = args;
       final git = ref.read(gitReadOperationsProvider);
+      await ref.watch(repoStatusProvider(repo).future);
       final result = await git.getDiffForFile(
         repo,
         const DiffSpecWorkingTreeVsIndex(),
@@ -39,6 +40,7 @@ final stagedFileDiffProvider = FutureProvider.family
     .autoDispose<FileDiff?, (RepoLocation, String)>((ref, args) async {
       final (repo, filePath) = args;
       final git = ref.read(gitReadOperationsProvider);
+      await ref.watch(repoStatusProvider(repo).future);
       final result = await git.getDiffForFile(
         repo,
         const DiffSpecIndexVsHead(),

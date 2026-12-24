@@ -1,39 +1,53 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:gitopen/application/auth/auth_spec.dart';
+import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/git/git_progress.dart';
+import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/credential_helper.dart';
+import 'package:gitopen/infrastructure/git/git_cli_ref_writer.dart';
+import 'package:gitopen/infrastructure/git/git_cli_worktree_writer.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_progress_parser.dart';
+import 'package:gitopen/infrastructure/git/git_result_runner.dart';
+import 'package:gitopen/infrastructure/git/scripted_rebase.dart';
+import 'package:gitopen/infrastructure/git/worktree_snapshot.dart';
 import 'package:gitopen/infrastructure/logging/app_logger.dart';
+import 'package:path/path.dart' as p;
 
-/// The remote-syncing streaming commands (fetch/pull/push/clone) with
-/// progress parsing and in-app credential injection.  Moved verbatim from
-/// `GitCliWriteOperations`.
+const _heads = 'refs/heads/';
+
+/// The effective git settings, by name as `git config --list` writes it.
+typedef _Config = Map<String, List<String>>;
+
+/// The remote-syncing commands (fetch/pull/push/clone) with progress parsing
+/// and in-app credential injection.
 final class GitCliSyncWriter {
   GitCliSyncWriter(this._runner);
   final GitProcessRunner _runner;
+  static final _random = Random();
+
+  GitResultRunner get _git => GitResultRunner(_runner);
+  WorktreeSnapshotReader get _reader => WorktreeSnapshotReader(_runner);
 
   Stream<GitProgress> fetch(
     RepoLocation r, {
     String? remote,
     bool all = false,
     AuthSpec? auth,
-  }) async* {
+  }) {
     final args = <String>['fetch', '--prune', '--progress'];
     if (all) {
       args.add('--all');
     } else if (remote != null) {
-      args.add(remote);
+      args.addAll(['--', remote]);
     }
-    await for (final p
-        in _runProgressStream(r.path, args, auth: auth, remoteName: remote)) {
-      yield p;
-    }
+    return _runProgressStream(r.path, () => args, auth: auth);
   }
 
   Stream<GitProgress> fetchRefspec(
@@ -41,41 +55,594 @@ final class GitCliSyncWriter {
     String remote,
     String refspec, {
     AuthSpec? auth,
-  }) async* {
-    final args = <String>['fetch', '--progress', remote, refspec];
-    await for (final p
-        in _runProgressStream(r.path, args, auth: auth, remoteName: remote)) {
-      yield p;
+  }) => _runProgressStream(
+    r.path,
+    () => ['fetch', '--progress', '--', remote, refspec],
+    auth: auth,
+  );
+
+  Future<GitResult<PullStart>> preparePull(RepoLocation r) =>
+      _git.guard(() async {
+        final head = await _reader.head(r.path);
+        final ref = head.branch;
+        if (ref == null || !ref.startsWith(_heads)) {
+          return const GitFailure(
+            GitErrorKind.other,
+            'You are not on a branch, so there is nothing to pull into.',
+          );
+        }
+        final branch = ref.substring(_heads.length);
+        final config = await _config(r);
+        final sources = config['branch.$branch.merge'] ?? const [];
+        if (sources.length != 1) {
+          return GitFailure(
+            GitErrorKind.other,
+            sources.isEmpty
+                ? '"$branch" does not follow a branch on a server. Set its '
+                      'upstream first.'
+                : '"$branch" follows several branches. Pull it from a '
+                      'terminal.',
+          );
+        }
+        final remote =
+            config['branch.$branch.remote']?.last ?? _defaultRemote(config);
+        final source = sources.single;
+        final tracking = remote == '.'
+            ? source
+            : _trackingRef(config, remote, source);
+        String? forkPoint;
+        if (tracking != null && head.sha != null) {
+          // Fails when nothing is known, like `git pull --rebase` ignores.
+          final result = await _git.capture(r.path, [
+            'merge-base',
+            '--fork-point',
+            tracking,
+            head.sha!,
+          ]);
+          if (result.exitCode == 0) {
+            forkPoint = (result.stdout as String).trim();
+          }
+        }
+        final recurse = config['submodule.recurse']?.last.toLowerCase();
+        final id =
+            '${DateTime.now().microsecondsSinceEpoch}-'
+            '${_random.nextInt(1 << 32).toRadixString(16)}';
+        return GitSuccess(
+          PullStart(
+            branch: branch,
+            head: head.sha,
+            remote: remote,
+            source: source,
+            fetched: 'refs/gitopen/pull/$id',
+            forkPoint: forkPoint,
+            submoduleUrls:
+                const {null, 'false', 'no', 'off', '0', ''}.contains(recurse)
+                ? const []
+                : {
+                    ..._urls([
+                      await _submoduleSettings(r, r'^remote\..*\.url$'),
+                    ]),
+                    // Git fetches one another branch has too.
+                    for (final MapEntry(:key, :value) in config.entries)
+                      if (key.startsWith('submodule.') &&
+                          key.endsWith('.url') &&
+                          remoteHost(value.last) != null)
+                        value.last,
+                  }.toList(),
+          ),
+        );
+      });
+
+  /// Fetches what a pull fetches, and the pulled branch once more into the
+  /// private ref: any other fetch can replace `FETCH_HEAD`.
+  Stream<GitProgress> fetchForPull(
+    RepoLocation r,
+    PullStart start, {
+    AuthSpec? auth,
+  }) => _runProgressStream(
+    r.path,
+    () async => [
+      'fetch',
+      '--progress',
+      '--',
+      start.remote,
+      ...?(await _config(r))['remote.${start.remote}.fetch'],
+      '+${start.source}:${start.fetched}',
+    ],
+    auth: auth,
+  );
+
+  /// Null when [start] is still where the worktree is.
+  Future<GitFailure<T>?> _moved<T>(RepoLocation r, PullStart start) async {
+    final now = await _reader.head(r.path);
+    if (now.branch == '$_heads${start.branch}' && now.sha == start.head) {
+      return null;
     }
+    return GitFailure(
+      GitErrorKind.other,
+      '"${start.branch}" was switched or changed during the fetch. Pull '
+      'again to integrate.',
+    );
   }
 
-  Stream<GitProgress> pull(
+  Future<GitResult<String?>> fetchedByPull(
+    RepoLocation r,
+    PullStart start,
+    PullStrategy strategy,
+  ) => _git.guard(() async {
+    if (await _moved<String?>(r, start) case final failure?) return failure;
+    final sha = (await _runner.run(r.path, [
+      'rev-parse',
+      '--verify',
+      '${start.fetched}^{commit}',
+    ])).trim();
+    final head = start.head;
+    final done =
+        head != null &&
+        await isAncestor(_git, r, sha, head) &&
+        !(strategy == PullStrategy.rebase && await _rewritten(r, start, sha));
+    return GitSuccess(done ? null : sha);
+  });
+
+  /// Whether the server dropped the commit the branch was started from.
+  Future<bool> _rewritten(RepoLocation r, PullStart start, String sha) async =>
+      start.forkPoint != null &&
+      !await isAncestor(_git, r, start.forkPoint!, sha);
+
+  Future<GitResult<PullStopped?>> integratePull(
+    RepoLocation r,
+    PullStart start,
+    String sha,
+    PullStrategy strategy, {
+    AuthSpec? auth,
+  }) => _git.guard(() async {
+    if (await _moved<PullStopped?>(r, start) case final failure?) {
+      return failure;
+    }
+    // Neither command keeps ignored files, and no restore point has them.
+    final ignored = await _ignoredInTheWay(r, start.head, sha, strategy);
+    if (ignored.isNotEmpty) {
+      return GitFailure(
+        GitErrorKind.dirtyWorkingTree,
+        'these ignored files could be overwritten: ${ignored.join(', ')}. '
+        'Move them away and pull again.',
+      );
+    }
+    final List<String> args;
+    // A branch without commits has nothing to replay.
+    if (strategy == PullStrategy.rebase && start.head != null) {
+      final rewritten = await _rewritten(r, start, sha);
+      if (await _recursesSubmodules(r) &&
+          await _recordsSubmodules(
+            r,
+            (rewritten ? start.forkPoint : sha)!,
+            start.head!,
+          )) {
+        return const GitFailure(
+          GitErrorKind.other,
+          'your own commits record new submodule commits, and with '
+          'submodule.recurse git does not rebase those. Pull with a merge.',
+        );
+      }
+      args = rewritten
+          ? ['rebase', '--onto', sha, start.forkPoint!]
+          : ['rebase', sha];
+    } else {
+      args = [
+        'merge',
+        '--no-overwrite-ignore',
+        ?await _fastForward(r, start, strategy),
+        if (start.head != null) ...['-m', await _mergeMessage(r, start, sha)],
+        '--',
+        sha,
+      ];
+    }
+    final result = await _git.capture(r.path, args, auth: auth);
+    if (result.exitCode == 0) return const GitSuccess(null);
+    final error = result.stderr as String;
+    final output = '${result.stdout}$error';
+    if ([
+      'CONFLICT',
+      'Automatic merge failed',
+      'could not apply',
+      'Resolve all conflicts',
+    ].any(output.contains)) {
+      return GitSuccess(PullStopped(await _git.listUnmergedPaths(r)));
+    }
+    throw GitProcessException(args, result.exitCode, error);
+  });
+
+  /// The option `git pull` gives its merge. A branch without commits can only
+  /// move forward, whatever the settings say.
+  Future<String?> _fastForward(
+    RepoLocation r,
+    PullStart start,
+    PullStrategy strategy,
+  ) async {
+    if (strategy == PullStrategy.ffOnly || start.head == null) {
+      return '--ff-only';
+    }
+    final setting = (await _config(r))['pull.ff']?.last;
+    if (setting == null) return null;
+    if (setting == 'only') return '--ff-only';
+    const read = ['config', '--type=bool', '--get', 'pull.ff'];
+    return (await _runner.run(r.path, read)).trim() == 'true'
+        ? '--ff'
+        : '--no-ff';
+  }
+
+  Future<bool> _recursesSubmodules(RepoLocation r) async {
+    const read = ['config', '--type=bool', '--get', 'submodule.recurse'];
+    final result = await _git.capture(r.path, read);
+    return (result.stdout as String).trim() == 'true';
+  }
+
+  /// Whether git refuses to rebase the commits of [head] that [base] lacks: one
+  /// of them, a merge included, adds or moves a submodule.
+  Future<bool> _recordsSubmodules(
+    RepoLocation r,
+    String base,
+    String head,
+  ) async {
+    // Git does not look when the branch has no submodules any more.
+    if ((await _submodulePaths(r, head)).isEmpty) return false;
+    final root = await _reader.root(r.path);
+    final changes = await _runner.runWithStdin(root, [
+      'diff-tree',
+      '--stdin',
+      '-r',
+      '-c',
+      '-z',
+      '--ignore-submodules=none',
+    ], await _runner.run(root, ['rev-list', '$base..$head', '--']));
+    // The new mode is the last one before the hashes.
+    final recorded = RegExp('^:+(?:[0-7]{6} )*160000 [0-9a-f]{40}');
+    final fields = changes.split('\x00');
+    var commit = head;
+    for (var i = 0; i < fields.length; i++) {
+      if (!fields[i].startsWith(':')) {
+        commit = fields[i];
+        continue;
+      }
+      final change = fields[i];
+      final path = fields[++i];
+      if (!recorded.hasMatch(change)) continue;
+      // A link that `.gitmodules` does not name counts only with a repository.
+      if (FileSystemEntity.typeSync(p.join(root, path, '.git')) !=
+              FileSystemEntityType.notFound ||
+          (await _submodulePaths(r, commit)).contains(path)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// The submodules `.gitmodules` names in [commit].
+  Future<Set<String>> _submodulePaths(RepoLocation r, String commit) async {
+    final result = await _git.capture(r.path, [
+      ...['config', '--blob', '$commit:.gitmodules', '-z'],
+      ...['--get-regexp', r'^submodule\..*\.path$'],
+    ]);
+    return {
+      for (final record in (result.stdout as String).split('\x00'))
+        if (record.isNotEmpty) record.substring(record.indexOf('\n') + 1),
+    };
+  }
+
+  Future<({String id, String? remote})?> openIntegration(RepoLocation r) async {
+    final gitDir = (await _reader.gitDirs(r.path)).own;
+    final rebase = rebaseFolder(gitDir);
+    // Git writes either file once, when it starts.
+    final started = File(
+      rebase == null
+          ? p.join(gitDir, 'MERGE_HEAD')
+          : p.join(rebase.path, 'head-name'),
+    );
+    if (!started.existsSync()) return null;
+    final branch = rebase == null ? '' : started.readAsStringSync().trim();
+    // Dart rounds lastModified to whole seconds on Linux, but not stat.
+    final since = started.statSync().modified.microsecondsSinceEpoch;
+    return (
+      id: '${started.path} $since',
+      remote: branch.startsWith(_heads)
+          ? (await _config(
+              r,
+            ))['branch.${branch.substring(_heads.length)}.remote']?.last
+          : null,
+    );
+  }
+
+  /// The settings that match [names] in every submodule that is here.
+  Future<ProcessResult> _submoduleSettings(RepoLocation r, String names) =>
+      _git.capture(r.path, [
+        ...['submodule', 'foreach', '--quiet', '--recursive'],
+        "git config -z --get-regexp '$names' || :",
+      ]);
+
+  /// The URLs that name a server in the output of `git config -z`.
+  List<String> _urls(List<ProcessResult> settings) => {
+    for (final result in settings)
+      for (final record in (result.stdout as String).split('\x00'))
+        record.substring(record.indexOf('\n') + 1),
+  }.where((url) => remoteHost(url) != null).toList();
+
+  Future<GitResult<SubmoduleUpdate?>> submodulesToUpdate(
+    RepoLocation r,
+    PullStart start,
+  ) => _git.guard(() async {
+    // Git leaves them alone when it pulls into a branch without commits.
+    if (start.head == null || !await _recursesSubmodules(r)) {
+      return const GitSuccess(null);
+    }
+    final status = await _git.capture(r.path, [
+      ...['submodule', 'status', '--recursive'],
+    ]);
+    final waiting = [
+      for (final line in const LineSplitter().convert(status.stdout as String))
+        if (!line.startsWith(' ')) line,
+    ];
+    // Without a full answer git decides.
+    if (status.exitCode == 0) {
+      // Git lists the files of the submodules in use, and only the path of the
+      // others.
+      final files = waiting.isEmpty
+          ? const <String>{}
+          : (await _runner.run(r.path, [
+              ...['ls-files', '-z', '--recurse-submodules'],
+            ])).split('\x00').toSet();
+      waiting.removeWhere(
+        (line) =>
+            line.startsWith('-') &&
+            files.contains(line.substring(line.indexOf(' ') + 1)),
+      );
+      if (waiting.isEmpty) return const GitSuccess(null);
+    }
+    const urls = r'^(submodule|remote)\..*\.url$';
+    // The settings of this repository and of the submodules it already has.
+    return GitSuccess((
+      urls: _urls([
+        await _git.capture(r.path, ['config', '-z', '--get-regexp', urls]),
+        await _submoduleSettings(r, urls),
+        await _git.capture(r.path, [
+          ...['config', '--file', '.gitmodules', '-z', '--get-regexp', urls],
+        ]),
+      ]),
+      missing: await _withoutRepository(r.path, [
+        for (final line in waiting)
+          if (line.startsWith('-'))
+            p.join(r.path, line.substring(line.indexOf(' ') + 1)),
+      ]),
+    ));
+  });
+
+  /// Those of the submodule folders [paths] in [root] git has to clone, by the
+  /// worktree they are in. Git keeps the repository of one that lost its files.
+  Future<Map<String, List<String>>> _withoutRepository(
+    String root,
+    List<String> paths,
+  ) async {
+    final found = <String, List<String>>{};
+    for (final path in paths) {
+      var folder = p.dirname(path);
+      while (p.isWithin(root, folder) &&
+          FileSystemEntity.typeSync(p.join(folder, '.git')) ==
+              FileSystemEntityType.notFound) {
+        folder = p.dirname(folder);
+      }
+      (found[folder] ??= []).add(
+        p.split(p.relative(path, from: folder)).join('/'),
+      );
+    }
+    for (final MapEntry(key: folder, value: inside) in found.entries) {
+      final modules = p.join((await _reader.gitDirs(folder)).own, 'modules');
+      final names = await _git.capture(folder, [
+        ...['config', '--file', '.gitmodules', '-z'],
+        ...['--get-regexp', r'^submodule\..*\.path$'],
+      ]);
+      for (final record in (names.stdout as String).split('\x00')) {
+        final end = record.indexOf('\n');
+        if (end < 0) continue;
+        final name = record.substring(
+          'submodule.'.length,
+          end - '.path'.length,
+        );
+        if (File(p.join(modules, name, 'HEAD')).existsSync()) {
+          inside.remove(record.substring(end + 1));
+        }
+      }
+    }
+    return found..removeWhere((_, inside) => inside.isEmpty);
+  }
+
+  Stream<GitProgress> cloneSubmodules(
+    String folder,
+    List<String> paths,
+    PullStrategy strategy, {
+    AuthSpec? auth,
+  }) {
+    late final Directory modules;
+    late final Set<String> known;
+    return _runProgressStream(
+      folder,
+      () async {
+        modules = Directory(
+          p.join((await _reader.gitDirs(folder)).own, 'modules'),
+        );
+        known = _repositoriesIn(modules).toSet();
+        return [
+          ..._updateSubmodules(strategy),
+          '--',
+          for (final path in paths) ':(literal)$path',
+        ];
+      },
+      auth: auth,
+      explain: _submodulesNotUpdated,
+      onStopped: () => _removeUnfinished(modules, known, [
+        for (final path in paths) p.join(folder, path),
+      ]),
+    );
+  }
+
+  Stream<GitProgress> updatePulledSubmodules(
     RepoLocation r,
     PullStrategy strategy, {
     AuthSpec? auth,
-  }) async* {
-    final args = <String>['pull', '--progress'];
-    switch (strategy) {
-      case PullStrategy.ffOnly:
-        args.add('--ff-only');
-      case PullStrategy.merge:
-        args.add('--no-rebase');
-      case PullStrategy.rebase:
-        args.add('--rebase');
-    }
-    await for (final p in _runProgressStream(r.path, args, auth: auth)) {
-      yield p;
+  }) => _runProgressStream(
+    r.path,
+    () => _updateSubmodules(strategy),
+    auth: auth,
+    explain: _submodulesNotUpdated,
+  );
+
+  static List<String> _updateSubmodules(PullStrategy strategy) => [
+    ...['submodule', 'update', '--progress', '--recursive'],
+    if (strategy == PullStrategy.rebase) '--rebase' else '--checkout',
+  ];
+
+  static String _submodulesNotUpdated(String error) =>
+      'Pulled, but the submodules were not updated: $error';
+
+  /// The repositories of submodules in [folder], those inside them included.
+  Iterable<String> _repositoriesIn(Directory folder) sync* {
+    if (!folder.existsSync()) return;
+    for (final child in folder.listSync(followLinks: false)) {
+      if (child is! Directory) continue;
+      if (File(p.join(child.path, 'HEAD')).existsSync()) {
+        yield p.normalize(child.path);
+        yield* _repositoriesIn(Directory(p.join(child.path, 'modules')));
+      } else {
+        yield* _repositoriesIn(child);
+      }
     }
   }
+
+  /// Removes the clones a stopped update left half done: git takes them for
+  /// good ones, and every later update fails. [known] are the repositories in
+  /// [modules] before it, [missing] the submodule folders without one.
+  void _removeUnfinished(
+    Directory modules,
+    Set<String> known,
+    List<String> missing,
+  ) {
+    // The index comes with the first checkout, the last step.
+    final unfinished = {
+      for (final path in _repositoriesIn(modules))
+        if (!known.contains(path) && !File(p.join(path, 'index')).existsSync())
+          path,
+    };
+    for (final path in missing) {
+      final link = File(p.join(path, '.git'));
+      if (!link.existsSync()) continue;
+      final target = link.readAsStringSync().replaceFirst('gitdir:', '').trim();
+      final repository = p.normalize(p.join(path, target));
+      if (known.contains(repository) ||
+          !unfinished.any(
+            (other) =>
+                p.equals(other, repository) || p.isWithin(repository, other),
+          )) {
+        continue;
+      }
+      unfinished.add(repository);
+      for (final child in Directory(path).listSync(followLinks: false)) {
+        child.deleteSync(recursive: true);
+      }
+    }
+    for (final path in unfinished) {
+      final repository = Directory(path);
+      if (repository.existsSync()) repository.deleteSync(recursive: true);
+    }
+  }
+
+  /// Ignored files in the place of files the pull of [sha] writes. A merge
+  /// writes what the server added or changed since the common commit; a rebase
+  /// starts from all of it, and then writes what each commit of the branch
+  /// does. A change to a file the other side deleted is written too.
+  Future<List<String>> _ignoredInTheWay(
+    RepoLocation r,
+    String? head,
+    String sha,
+    PullStrategy strategy,
+  ) async {
+    final root = await _reader.root(r.path);
+    var from = head;
+    if (head != null && strategy != PullStrategy.rebase) {
+      final base = await _git.capture(root, ['merge-base', head, sha]);
+      if (base.exitCode == 0) from = (base.stdout as String).trim();
+    }
+    final written = await _runner.run(root, [
+      if (from == null)
+        'ls-tree'
+      else ...[
+        'diff-tree',
+        '--no-renames',
+        '--diff-filter=d',
+      ],
+      '-r',
+      '--name-only',
+      '-z',
+      ?from,
+      sha,
+    ]);
+    final replayed = head == null || strategy != PullStrategy.rebase
+        ? ''
+        : await _runner.runWithStdin(root, [
+            'diff-tree',
+            '--stdin',
+            '--root',
+            '--no-commit-id',
+            '--no-renames',
+            '--diff-filter=d',
+            '-r',
+            '--name-only',
+            '-z',
+          ], await _runner.run(root, ['rev-list', '$sha..$head', '--']));
+    return ignoredInTheWay(
+      _runner,
+      root,
+      '$written$replayed'
+          .split('\x00')
+          .where((path) => path.isNotEmpty)
+          .toSet(),
+    );
+  }
+
+  /// The message `git pull` gives its merge.
+  Future<String> _mergeMessage(
+    RepoLocation r,
+    PullStart start,
+    String sha,
+  ) async {
+    final kind = start.source.startsWith(_heads) ? 'branch ' : '';
+    final name = start.source.replaceFirst(_heads, '');
+    var from = '';
+    if (start.remote != '.') {
+      final url = await _runner.run(r.path, [
+        'ls-remote',
+        '--get-url',
+        '--',
+        start.remote,
+      ]);
+      from = ' of ${redactSecrets(url.trim())}'.replaceFirst(
+        RegExp(r'/*(\.git)?/*$'),
+        '',
+      );
+    }
+    return _runner.runWithStdin(r.path, [
+      'fmt-merge-msg',
+      '--no-log',
+    ], "$sha\t\t$kind'$name'$from\n");
+  }
+
+  Future<void> finishPull(RepoLocation r, PullStart start) =>
+      _git.capture(r.path, ['update-ref', '-d', start.fetched]);
 
   Stream<GitProgress> push(
     RepoLocation r, {
     String? remote,
-    String? branch,
-    bool forceWithLease = false,
+    String? ref,
     bool pushTags = false,
     AuthSpec? auth,
-  }) async* {
+  }) {
     // `push.autoSetupRemote=true` makes a bare `git push` on a branch with
     // no upstream behave like `git push --set-upstream origin <branch>` —
     // it picks the default push remote, pushes to the same-name branch,
@@ -89,142 +656,418 @@ final class GitCliSyncWriter {
       'push',
       '--progress',
     ];
-    if (forceWithLease) args.add('--force-with-lease');
     if (pushTags) args.add('--tags');
     if (remote != null) {
-      args.add(remote);
-      if (branch != null) args.add(branch);
+      args.addAll(['--', remote]);
+      if (ref != null) args.add('$ref:$ref');
     }
-    await for (final p
-        in _runProgressStream(r.path, args, auth: auth, remoteName: remote)) {
-      yield p;
-    }
+    return _runProgressStream(r.path, () => args, auth: auth);
   }
+
+  Future<GitResult<ForcePushTarget>> resolveForcePush(
+    RepoLocation r,
+  ) => _git.guard(() async {
+    GitFailure<ForcePushTarget> refuse(String reason) =>
+        GitFailure(GitErrorKind.other, reason);
+    final head = await _reader.head(r.path);
+    final source = head.branch;
+    final sha = head.sha;
+    if (source == null || !source.startsWith(_heads) || sha == null) {
+      return refuse('You are not on a branch with commits.');
+    }
+    final branch = source.substring(_heads.length);
+    final config = await _config(r);
+    final upstreamRemote =
+        config['branch.$branch.remote']?.last ?? _defaultRemote(config);
+    final remote =
+        config['branch.$branch.pushremote']?.last ??
+        config['remote.pushdefault']?.last ??
+        upstreamRemote;
+    final upstream = config['branch.$branch.merge']?.last;
+    final String ref;
+    if (config.containsKey('remote.$remote.push')) {
+      // Only git knows where the configured refspecs send the branch.
+      ref = (await _runner.run(r.path, [
+        'for-each-ref',
+        '--format=%(push:remoteref)',
+        source,
+      ])).trim();
+      if (ref.isEmpty) {
+        return refuse('The push settings of "$remote" leave out "$branch".');
+      }
+    } else {
+      final sameRemote = remote == upstreamRemote;
+      switch (config['push.default']?.last) {
+        case 'nothing':
+          return refuse('push.default is "nothing", so git pushes nothing.');
+        case 'upstream' || 'tracking':
+          if (!sameRemote || upstream == null) {
+            return refuse('"$branch" has no upstream on "$remote".');
+          }
+          ref = upstream;
+        case 'current' || 'matching':
+          ref = source;
+        default:
+          if (sameRemote && upstream != null && upstream != source) {
+            return refuse(
+              '"$branch" follows "$upstream", which has another name. Set '
+              'push.default to choose where it goes.',
+            );
+          }
+          ref = source;
+      }
+    }
+    final known = config.containsKey('remote.$remote.url');
+    final tracking = _trackingRef(config, remote, ref);
+    String? expected;
+    if (tracking != null) {
+      final result = await _git.capture(r.path, [
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        '$tracking^{commit}',
+      ]);
+      if (result.exitCode == 0) expected = (result.stdout as String).trim();
+    }
+    return GitSuccess(
+      ForcePushTarget(
+        branch: branch,
+        sha: sha,
+        remote: remote,
+        urls: known
+            ? const LineSplitter().convert(
+                await _runner.run(r.path, [
+                  'remote',
+                  'get-url',
+                  '--push',
+                  '--all',
+                  remote,
+                ]),
+              )
+            : [remote],
+        ref: ref,
+        hasUpstream: upstream != null,
+        tracking: expected == null ? null : tracking,
+        expected: expected,
+      ),
+    );
+  });
+
+  Future<GitResult<UnknownCommits?>> checkForcePush(
+    RepoLocation r,
+    ForcePushTarget target,
+  ) => _git.guard(() async {
+    switch (await resolveForcePush(r)) {
+      case GitFailure(:final kind, :final message, :final rawOutput):
+        return GitFailure(kind, message, rawOutput);
+      case GitSuccess(:final value) when value != target:
+        return const GitFailure(
+          GitErrorKind.other,
+          'The branch or its push settings changed after you confirmed. '
+          'Nothing was pushed.',
+        );
+      case GitSuccess():
+        break;
+    }
+    final expected = target.expected;
+    if (expected == null) return const GitSuccess(null);
+    // What `--force-if-includes` checks; git ignores that option when the
+    // expected commit is given. The history of a branch goes away with it, so
+    // these commits can be the user's own.
+    final had = await _runner.run(r.path, [
+      'rev-list',
+      '--walk-reflogs',
+      '$_heads${target.branch}',
+      '--',
+    ]);
+    final unknown = const LineSplitter().convert(
+      await _runner.runWithStdin(
+        r.path,
+        [
+          'rev-list',
+          '--format=%h %s',
+          '--ignore-missing',
+          '--stdin',
+        ],
+        [
+          expected,
+          '^${target.sha}',
+          for (final sha in const LineSplitter().convert(had).toSet()) '^$sha',
+        ].map((line) => '$line\n').join(),
+      ),
+    );
+    if (unknown.isEmpty) return const GitSuccess(null);
+    // A line with the full id comes before each formatted one.
+    return GitSuccess(
+      UnknownCommits(unknown.length ~/ 2, [
+        for (final (i, line) in unknown.take(10).indexed)
+          if (i.isOdd) line,
+      ]),
+    );
+  });
+
+  Stream<GitProgress> forcePush(
+    RepoLocation r,
+    ForcePushTarget target, {
+    AuthSpec? auth,
+  }) => _runProgressStream(
+    r.path,
+    () => [
+      'push',
+      '--progress',
+      '--force-with-lease=${target.ref}:${target.expected ?? ''}',
+      '--',
+      target.remote,
+      '${target.sha}:${target.ref}',
+    ],
+    auth: auth,
+    onSuccess: () async {
+      if (target.hasUpstream) return;
+      try {
+        for (final (key, value) in [
+          ('remote', target.remote),
+          ('merge', target.ref),
+        ]) {
+          await _runner.run(r.path, [
+            'config',
+            '--local',
+            'branch.${target.branch}.$key',
+            value,
+          ]);
+        }
+      } on GitProcessException catch (error) {
+        // The push is done: it must not read as a failed one.
+        appLog.w('git: could not set the upstream: ${error.stderr}');
+      }
+    },
+    explain: (error) => error.contains('stale info')
+        ? '"${target.destination}" on "${target.remote}" is not where this '
+              'repository last saw it, so nothing was pushed. Fetch, look at '
+              'the new commits and try again.'
+        : error,
+  );
 
   Stream<GitProgress> clone(
     String url,
     String destination, {
     AuthSpec? auth,
-  }) async* {
-    final args = ['clone', '--progress', url, destination];
-    await for (final p
-        in _runProgressStream('.', args, auth: auth, remoteUrl: url)) {
-      yield p;
-    }
+  }) {
+    // A credential typed in the URL must reach neither the process list nor
+    // the new repository's configuration.
+    final (url: cleanUrl, auth: urlAuth) = splitUrlCredential(url);
+    return _runProgressStream(
+      '.',
+      () {
+        final args = [
+          // Names the process that holds the index lock of the new folder.
+          '-c',
+          'core.lockfilePid=true',
+          'clone',
+          '--progress',
+          '--',
+          cleanUrl,
+          destination,
+        ];
+        if (urlAuth != null && isPlainHttp(cleanUrl)) {
+          throw GitProcessException(args, 128, plainHttpMessage);
+        }
+        return args;
+      },
+      auth: urlAuth ?? auth,
+      url: cleanUrl,
+      repoDir: destination,
+    );
   }
 
   /// `git push <remote> --delete <branch>` with progress + in-app credential
   /// injection (deleting a remote branch is a push and needs auth). [remoteRef]
-  /// is `<remote>/<branch>` (e.g. "origin/feature").
+  /// is `<remote>/<branch>` (e.g. "origin/feature"). The server refuses when
+  /// the branch is no longer at [sha].
   Stream<GitProgress> deleteRemoteBranch(
     RepoLocation r,
     String remoteRef, {
+    required String sha,
     AuthSpec? auth,
-  }) async* {
-    final slash = remoteRef.indexOf('/');
-    final remoteName = slash < 0 ? remoteRef : remoteRef.substring(0, slash);
-    final branch = slash < 0 ? '' : remoteRef.substring(slash + 1);
-    final args = ['push', '--progress', remoteName, '--delete', branch];
-    await for (final p in _runProgressStream(
-      r.path,
-      args,
-      auth: auth,
-      remoteName: remoteName,
-    )) {
-      yield p;
+  }) => _pushBranch(r, remoteRef, from: '', expected: sha, auth: auth);
+
+  /// Creates [remoteRef] on the server again at [sha]. The server refuses when
+  /// a branch with that name is there.
+  Stream<GitProgress> restoreRemoteBranch(
+    RepoLocation r,
+    String remoteRef, {
+    required String sha,
+    AuthSpec? auth,
+  }) => _pushBranch(r, remoteRef, from: sha, expected: '', auth: auth);
+
+  /// Pushes [from], or a deletion when it is empty, over [expected].
+  Stream<GitProgress> _pushBranch(
+    RepoLocation r,
+    String remoteRef, {
+    required String from,
+    required String expected,
+    AuthSpec? auth,
+  }) => _runProgressStream(
+    r.path,
+    () async {
+      final target = await _git.remoteBranch(r, remoteRef);
+      final ref = '$_heads${target.branch}';
+      return [
+        'push',
+        '--progress',
+        '--force-with-lease=$ref:$expected',
+        '--',
+        target.remote,
+        '$from:$ref',
+      ];
+    },
+    auth: auth,
+  );
+
+  Future<_Config> _config(RepoLocation r) async {
+    final config = <String, List<String>>{};
+    final out = await _runner.run(r.path, ['config', '--list', '-z']);
+    for (final record in out.split('\x00')) {
+      if (record.isEmpty) continue;
+      final end = record.indexOf('\n');
+      // A name without a value stands for true.
+      final key = end < 0 ? record : record.substring(0, end);
+      config
+          .putIfAbsent(key, () => [])
+          .add(end < 0 ? 'true' : record.substring(end + 1));
     }
+    return config;
   }
 
+  /// The remote git uses when nothing names one.
+  String _defaultRemote(_Config config) {
+    final remotes = [
+      for (final key in config.keys)
+        if (key.startsWith('remote.') && key.endsWith('.url'))
+          key.substring('remote.'.length, key.length - '.url'.length),
+    ];
+    return remotes.length == 1 ? remotes.single : 'origin';
+  }
+
+  /// The local ref that follows [ref] of [remote], by its fetch settings.
+  String? _trackingRef(_Config config, String remote, String ref) {
+    for (final spec in config['remote.$remote.fetch'] ?? const <String>[]) {
+      if (spec.startsWith('^')) continue;
+      final parts = (spec.startsWith('+') ? spec.substring(1) : spec).split(
+        ':',
+      );
+      if (parts.length != 2 || parts[1].isEmpty) continue;
+      final [from, to] = parts;
+      final star = from.indexOf('*');
+      if (star < 0) {
+        if (from == ref) return to;
+        continue;
+      }
+      final before = from.substring(0, star);
+      final after = from.substring(star + 1);
+      if (ref.length >= before.length + after.length &&
+          ref.startsWith(before) &&
+          ref.endsWith(after)) {
+        return to.replaceFirst(
+          '*',
+          ref.substring(before.length, ref.length - after.length),
+        );
+      }
+    }
+    return null;
+  }
+
+  /// Runs the command [buildArgs] gives. Cancelling the subscription ends the
+  /// command with everything it started, and completes once they have ended
+  /// and [onStopped] has run.
   Stream<GitProgress> _runProgressStream(
     String cwd,
-    List<String> args, {
+    FutureOr<List<String>> Function() buildArgs, {
     AuthSpec? auth,
-    String? remoteName,
-    String? remoteUrl,
-  }) async* {
-    // Scope the injected auth header to the remote git will contact, so
-    // git-lfs does not leak it onto the S3 storage host (see CredentialHelper).
-    final url = remoteUrl ?? await _remoteUrlFor(cwd, auth, remoteName);
-    final helper = await CredentialHelper.setup(auth, remoteUrl: url);
-    // The helper-supplied `-c key=value` overrides must come BEFORE the
-    // git subcommand. They inject the Authorization header and reset
-    // inherited credential helpers (so GCM is bypassed).
-    final effectiveArgs = helper.extraArgs.isEmpty
-        ? args
-        : <String>[...helper.extraArgs, ...args];
-    // Log the effective argv with the Authorization secret redacted so we
-    // can see whether the helper actually injected the header (and which
-    // auth kind reached this layer) without leaking the token.
-    final redacted = effectiveArgs.map(redactExtraheaderArg).join(' ');
-    appLog.d(
-      'git[progress] auth=${auth?.runtimeType ?? 'none'} '
-      'env_keys=${helper.env.keys.toList()} '
-      'cmd: git $redacted',
-    );
-    final stderrBuf = StringBuffer();
-    Process? proc;
-    try {
-      proc = await Process.start(
-        _runner.executable,
-        effectiveArgs,
-        workingDirectory: cwd,
-        environment: buildGitEnvironment(helper.env),
+    String? url,
+    String? repoDir,
+    Future<void> Function()? onSuccess,
+    String Function(String error)? explain,
+    void Function()? onStopped,
+  }) {
+    final out = StreamController<GitProgress>();
+    Process? running;
+    Future<void>? finished;
+    var cancelled = false;
+
+    Future<void> run() async {
+      final args = await buildArgs();
+      final host = _runner.hostEnvironment;
+      final helper = CredentialHelper.setup(auth, url: url, host: host);
+      // The helper's `-c key=value` overrides must come before the subcommand.
+      final effectiveArgs = [...helper.extraArgs, ...args];
+      appLog.d(
+        'git[progress] auth=${auth?.runtimeType ?? 'none'} '
+        'env_keys=${helper.env.keys.toList()} '
+        'cmd: git ${redactSecrets(effectiveArgs.join(' '))}',
       );
-      // Drain stdout so the process never blocks on a full pipe; awaited
-      // before exitCode below so no output is lost to a race on exit.
-      final stdoutDrained = proc.stdout.drain<void>();
-      await for (final line
-          in proc.stderr
-              .transform(utf8.decoder)
-              .transform(const LineSplitter())) {
-        final parsed = GitProgressParser.parse(line);
-        if (parsed != null) {
-          yield parsed;
-        } else {
-          // Non-progress stderr lines — usually error messages. Keep them
-          // for the exception in case the process exits non-zero.
-          stderrBuf.writeln(line);
-        }
-      }
-      await stdoutDrained;
+      if (cancelled) return;
+      final proc = await _runner.start(
+        cwd,
+        effectiveArgs,
+        environment: helper.env,
+      );
+      running = proc;
+      if (cancelled) await _runner.stop(proc, repoDir: repoDir ?? cwd);
+      final stderrBuf = StringBuffer();
+      // Both pipes close only when every process that writes to them ended.
+      await (
+        proc.stdout.drain<void>(),
+        proc.stderr
+            .transform(gitOutputDecoder)
+            .transform(const LineSplitter())
+            .forEach((line) {
+              final parsed = GitProgressParser.parse(line);
+              if (parsed == null) {
+                // Usually error messages: kept for the exception in case the
+                // process exits non-zero.
+                stderrBuf.writeln(line);
+              } else if (!cancelled) {
+                out.add(parsed);
+              }
+            }),
+      ).wait;
       final exit = await proc.exitCode;
+      running = null;
+      if (cancelled) {
+        onStopped?.call();
+        return;
+      }
       if (exit != 0) {
-        final stderr = stderrBuf.toString().trim();
+        final stderr = redactSecrets(stderrBuf.toString().trim());
         appLog.w('git[progress] exit=$exit stderr=$stderr');
-        throw GitProcessException(effectiveArgs, exit, stderr);
+        throw GitProcessException(
+          effectiveArgs,
+          exit,
+          CredentialHelper.explainPassphrase(auth, stderr, host: host) ??
+              explain?.call(stderr) ??
+              stderr,
+        );
       }
       appLog.d('git[progress] exit=0');
-    } finally {
-      helper.dispose();
-      // If the consumer cancelled the stream mid-flight (the user hit Cancel),
-      // the process is still running — kill it. No-op if it already exited.
-      proc?.kill();
+      await onSuccess?.call();
     }
-  }
 
-  /// Reads the configured URL of the remote [remoteName] (default `origin`) so
-  /// the credential header can be scoped to its host. Only HTTPS-style specs
-  /// carry a header, so for anything else (null / SSH / system-default) the git
-  /// read is skipped. Returns null when the remote is unset or the read fails —
-  /// the caller then falls back to a global header rather than failing auth.
-  Future<String?> _remoteUrlFor(
-    String cwd,
-    AuthSpec? auth,
-    String? remoteName,
-  ) async {
-    final needsHeader = auth is AuthHttpsPat ||
-        auth is AuthHttpsBasic ||
-        auth is AuthGitHubOauth;
-    if (!needsHeader) return null;
-    try {
-      final out = await _runner.run(
-        cwd,
-        ['config', '--get', 'remote.${remoteName ?? 'origin'}.url'],
-      );
-      final url = out.trim();
-      return url.isEmpty ? null : url;
-    } on Object {
-      return null;
-    }
+    out
+      ..onListen = () {
+        finished = run()
+            .catchError((Object error, StackTrace stack) {
+              if (!cancelled) out.addError(error, stack);
+            })
+            .whenComplete(() => unawaited(out.close()));
+      }
+      ..onCancel = () async {
+        if (out.isClosed) return;
+        cancelled = true;
+        final proc = running;
+        if (proc != null) await _runner.stop(proc, repoDir: repoDir ?? cwd);
+        // A process that detached itself can keep the pipes open for good.
+        await finished?.timeout(const Duration(seconds: 10), onTimeout: () {});
+      };
+    return out.stream;
   }
 }

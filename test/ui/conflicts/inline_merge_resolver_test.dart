@@ -26,14 +26,17 @@ const _conflictText = '<<<<<<< HEAD\n'
 /// fake-async clock.
 class _FakeRead implements GitReadOperations {
   _FakeRead(this.content);
-  final String content;
+  String content;
+  GitReadException? error;
 
   @override
   Future<String> readWorkingFile(
     RepoLocation repo,
     String relativePath,
-  ) async =>
-      content;
+  ) async {
+    if (error case final GitReadException error) throw error;
+    return content;
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>
@@ -113,6 +116,48 @@ Future<void> _pumpUntil(
 }
 
 void main() {
+  testWidgets('a BOM before the first marker is kept on save', (tester) async {
+    final write = _FakeWrite();
+    await tester.pumpWidget(_host(_FakeRead('\uFEFF$_conflictText'), write));
+    await _pumpUntil(tester, find.text('Use ours'));
+    await tester.tap(find.text('Use ours'));
+    await tester.pump();
+    await tester.tap(find.text('Save resolution'));
+    await tester.pumpAndSettle();
+    expect(write.wroteContent, '\uFEFFours\n');
+  });
+
+  testWidgets('invalid UTF-8 offers the external editor without saving', (
+    tester,
+  ) async {
+    final read = _FakeRead(_conflictText)
+      ..error = const GitReadException(
+        GitErrorKind.invalidArgument,
+        'This file is not valid UTF-8.',
+      );
+    final write = _FakeWrite();
+    await tester.pumpWidget(_host(read, write));
+    await _pumpUntil(tester, find.text('Open external editor'));
+    expect(find.text('Open external editor'), findsOneWidget);
+    expect(find.text('Save resolution'), findsNothing);
+    expect(write.wroteContent, isNull);
+  });
+
+  testWidgets('saving checks that the file still matches the loaded conflict', (
+    tester,
+  ) async {
+    final read = _FakeRead(_conflictText);
+    final write = _FakeWrite();
+    await tester.pumpWidget(_host(read, write));
+    await _pumpUntil(tester, find.text('Use ours'));
+    await tester.tap(find.text('Use ours'));
+    await tester.pump();
+    read.content = 'new contents\n';
+    await tester.tap(find.text('Save resolution'));
+    await tester.pumpAndSettle();
+    expect(write.wroteContent, isNull);
+  });
+
   testWidgets('renders ours/theirs sides and choice buttons', (tester) async {
     await tester.pumpWidget(_host(_FakeRead(_conflictText), _FakeWrite()));
     await _pumpUntil(tester, find.text('Use ours'));

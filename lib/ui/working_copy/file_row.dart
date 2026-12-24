@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:gitopen/domain/diff/diff_hunk.dart';
+import 'package:gitopen/application/diff/build_patch_for_selection.dart';
+import 'package:gitopen/domain/diff/diff_line.dart';
+import 'package:gitopen/domain/diff/file_diff.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/common/app_animated_row.dart';
@@ -12,11 +14,6 @@ import 'package:gitopen/ui/working_copy/file_row_actions.dart';
 import 'package:gitopen/ui/working_copy/hunk_row.dart';
 import 'package:gitopen/ui/working_copy/state_badge.dart';
 import 'package:gitopen/ui/working_copy/working_copy_providers.dart';
-
-bool _canExpandHunks(WorkingFileEntry entry) {
-  return entry.workingTreeState != WorkingFileState.untracked &&
-      entry.workingTreeState != WorkingFileState.ignored;
-}
 
 String _workingStateLabel(WorkingFileState state) {
   return switch (state) {
@@ -64,6 +61,7 @@ class _FileRowState extends ConsumerState<FileRow> {
   bool _expanded = false;
   bool _hover = false;
   bool _acting = false;
+  FileDiff? _selectionDiff;
   final Set<int> _checkedHunks = {};
   final Map<int, Set<int>> _checkedLines = {};
   late final FileRowActions _actions = FileRowActions(ref);
@@ -74,18 +72,32 @@ class _FileRowState extends ConsumerState<FileRow> {
     try {
       await action();
     } finally {
-      if (mounted) setState(() => _acting = false);
+      if (mounted) {
+        setState(() {
+          _acting = false;
+          _clearSelection();
+        });
+      }
     }
   }
 
   bool get _hasCheckedLines =>
       _checkedLines.values.any((selected) => selected.isNotEmpty);
 
-  /// The current line selection as `(hunk, lines)` pairs for the action calls.
-  List<LineSelection> _lineSelections(List<DiffHunk> allHunks) => [
-    for (final e in _checkedLines.entries)
-      if (e.value.isNotEmpty) (hunk: allHunks[e.key], lines: e.value),
-  ];
+  void _clearSelection() {
+    _checkedHunks.clear();
+    _checkedLines.clear();
+  }
+
+  @override
+  void didUpdateWidget(FileRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.repo != oldWidget.repo ||
+        widget.entry.path != oldWidget.entry.path ||
+        widget.isStaged != oldWidget.isStaged) {
+      _clearSelection();
+    }
+  }
 
   void _toggleExpanded() {
     if (!_expanded) {
@@ -96,10 +108,7 @@ class _FileRowState extends ConsumerState<FileRow> {
     }
     setState(() {
       _expanded = !_expanded;
-      if (!_expanded) {
-        _checkedHunks.clear();
-        _checkedLines.clear();
-      }
+      if (!_expanded) _clearSelection();
     });
   }
 
@@ -175,7 +184,7 @@ class _FileRowState extends ConsumerState<FileRow> {
   Future<void> _toggleStage() => _runAction(() async {
     await _actions.toggleStage(
       widget.repo,
-      widget.entry.path,
+      widget.entry,
       isStaged: widget.isStaged,
     );
   });
@@ -184,188 +193,82 @@ class _FileRowState extends ConsumerState<FileRow> {
     () => _actions.stash(context, widget.repo, widget.entry),
   );
 
-  Future<void> _stageSelectedHunks(List<DiffHunk> allHunks) async {
-    await _runAction(() async {
-      final selected = _checkedHunks.toList()..sort();
-      final hunksToStage = selected.map((i) => allHunks[i]).toList();
-      final ok = await _actions.stageHunks(
-        widget.repo,
-        widget.entry.path,
-        hunksToStage,
-      );
-      if (ok && mounted) setState(_checkedHunks.clear);
-    });
-  }
-
-  Future<void> _stageSelectedLines(List<DiffHunk> allHunks) async {
-    await _runAction(() async {
-      final ok = await _actions.stageLines(
-        widget.repo,
-        widget.entry.path,
-        _lineSelections(allHunks),
-      );
-      if (ok && mounted) setState(_checkedLines.clear);
-    });
-  }
-
-  Future<void> _stashSelectedHunks(List<DiffHunk> allHunks) async {
-    await _runAction(() async {
-      final selected = _checkedHunks.toList()..sort();
-      final ok = await _actions.stashHunks(
-        widget.repo,
-        widget.entry.path,
-        selected.map((i) => allHunks[i]).toList(),
-      );
-      if (ok && mounted) setState(_checkedHunks.clear);
-    });
-  }
-
-  Future<void> _stashSelectedLines(List<DiffHunk> allHunks) async {
-    await _runAction(() async {
-      final ok = await _actions.stashLines(
-        widget.repo,
-        widget.entry.path,
-        _lineSelections(allHunks),
-      );
-      if (ok && mounted) setState(_checkedLines.clear);
-    });
-  }
-
-  Future<void> _stashHunk(DiffHunk hunk, int index) async {
-    await _runAction(() async {
-      final ok = await _actions.stashHunks(
-        widget.repo,
-        widget.entry.path,
-        [hunk],
-      );
-      if (ok && mounted) {
-        setState(() {
-          _checkedHunks.remove(index);
-          _checkedLines.remove(index);
-        });
-      }
-    });
-  }
-
-  Future<void> _discardHunk(DiffHunk hunk, int index) async {
-    await _runAction(() async {
-      final ok = await _actions.discardHunk(
+  Future<void> _applySelection(
+    FileDiff shown,
+    PatchAction action, {
+    int? hunkIndex,
+  }) {
+    if (shown != _selectionDiff) return Future.value();
+    final selected = <DiffLine>{
+      for (final i in hunkIndex == null ? _checkedHunks : {hunkIndex})
+        ...shown.hunks[i].lines.where(
+          (line) => line.kind != DiffLineKind.context,
+        ),
+      if (hunkIndex == null)
+        for (final entry in _checkedLines.entries)
+          for (final i in entry.value) shown.hunks[entry.key].lines[i],
+    };
+    return _runAction(
+      () => _actions.applySelection(
         context,
         widget.repo,
-        widget.entry.path,
-        hunk,
-      );
-      if (!ok || !mounted) return;
-      setState(() {
-        _checkedHunks.remove(index);
-        _checkedLines.remove(index);
-      });
-    });
+        shown,
+        selected,
+        action,
+        byLines: _hasCheckedLines,
+        inline: hunkIndex != null,
+      ),
+    );
   }
 
-  // --- Unstage (staged rows): non-destructive, no confirm. ---
+  WorkingFileState get _state => widget.isStaged
+      ? widget.entry.indexState
+      : widget.entry.workingTreeState;
 
-  Future<void> _unstageSelectedHunks(List<DiffHunk> allHunks) async {
-    final selected = _checkedHunks.toList()..sort();
-    final hunks = selected.map((i) => allHunks[i]).toList();
-    await _runAction(() async {
-      final ok = await _actions.unstageHunks(
-        widget.repo,
-        widget.entry.path,
-        hunks,
-      );
-      if (ok && mounted) setState(_checkedHunks.clear);
-    });
-  }
-
-  Future<void> _unstageSelectedLines(List<DiffHunk> allHunks) async {
-    await _runAction(() async {
-      final ok = await _actions.unstageLines(
-        widget.repo,
-        widget.entry.path,
-        _lineSelections(allHunks),
-      );
-      if (ok && mounted) setState(_checkedLines.clear);
-    });
-  }
-
-  Future<void> _unstageHunk(DiffHunk hunk, int index) async {
-    await _runAction(() async {
-      final ok = await _actions.unstageHunk(
-        widget.repo,
-        widget.entry.path,
-        hunk,
-      );
-      if (!ok || !mounted) return;
-      setState(() {
-        _checkedHunks.remove(index);
-        _checkedLines.remove(index);
-      });
-    });
-  }
-
-  // --- Discard selected lines/hunks (unstaged rows): confirm + progress. ---
-
-  Future<void> _discardSelectedHunks(List<DiffHunk> allHunks) async {
-    await _runAction(() async {
-      final selected = _checkedHunks.toList()..sort();
-      final hunks = selected.map((i) => allHunks[i]).toList();
-      final ok = await _actions.discardSelectedHunks(
-        context,
-        widget.repo,
-        widget.entry.path,
-        hunks,
-      );
-      if (ok && mounted) setState(_checkedHunks.clear);
-    });
-  }
-
-  Future<void> _discardSelectedLines(List<DiffHunk> allHunks) async {
-    await _runAction(() async {
-      final ok = await _actions.discardSelectedLines(
-        context,
-        widget.repo,
-        widget.entry.path,
-        _lineSelections(allHunks),
-      );
-      if (ok && mounted) setState(_checkedLines.clear);
-    });
-  }
-
-  /// Staged rows expand against the index-vs-HEAD diff (for unstaging);
-  /// unstaged rows against the working-tree-vs-index diff (for staging/
-  /// discarding). Untracked/ignored unstaged files have no hunks to show.
   bool get _canExpand => widget.isStaged
-      ? widget.entry.indexState != WorkingFileState.unmodified
-      : _canExpandHunks(widget.entry);
+      ? _state != WorkingFileState.unmodified
+      : _state != WorkingFileState.untracked &&
+            _state != WorkingFileState.ignored;
 
   @override
   Widget build(BuildContext context) {
+    final diff = _expanded && _canExpand
+        ? ref.watch(
+            widget.isStaged
+                ? stagedFileDiffProvider((widget.repo, widget.entry.path))
+                : unstagedFileDiffProvider((widget.repo, widget.entry.path)),
+          )
+        : null;
+    final shown =
+        _state == WorkingFileState.modified && !(diff?.hasError ?? false)
+        ? diff?.value
+        : null;
+    if (_selectionDiff != shown) {
+      _selectionDiff = shown;
+      _clearSelection();
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildFileRowHeader(),
-        if (_expanded && _canExpand) _buildHunkSection(),
+        _buildFileRowHeader(diff?.isLoading ?? false),
+        if (diff != null) _buildHunkSection(diff),
       ],
     );
   }
 
-  Widget _buildFileRowHeader() {
+  Widget _buildFileRowHeader(bool diffLoading) {
     final palette = AppPalette.of(context);
     final sel = ref.watch(selectedFileProvider);
     final isSelected =
         sel != null &&
         sel.path == widget.entry.path &&
         sel.staged == widget.isStaged;
-    final state = widget.isStaged
-        ? widget.entry.indexState
-        : widget.entry.workingTreeState;
     return Semantics(
       button: true,
       selected: isSelected,
       label:
           '${widget.isStaged ? 'Staged' : 'Unstaged'} '
-          '${_workingStateLabel(state)} file ${widget.entry.path}',
+          '${_workingStateLabel(_state)} file ${widget.entry.path}',
       child: MouseRegion(
         onEnter: (_) => setState(() => _hover = true),
         onExit: (_) => setState(() => _hover = false),
@@ -415,11 +318,7 @@ class _FileRowState extends ConsumerState<FileRow> {
                       iconSize: 14,
                     ),
                     const SizedBox(width: 6),
-                    StateBadge(
-                      state: widget.isStaged
-                          ? widget.entry.indexState
-                          : widget.entry.workingTreeState,
-                    ),
+                    StateBadge(state: _state),
                     const SizedBox(width: 8),
                     Expanded(
                       // Full path on hover — the row ellipsizes long names and
@@ -437,8 +336,9 @@ class _FileRowState extends ConsumerState<FileRow> {
                         ),
                       ),
                     ),
-                    if (_checkedHunks.isNotEmpty || _hasCheckedLines)
-                      _buildSelectionActions(),
+                    if ((_checkedHunks.isNotEmpty || _hasCheckedLines) &&
+                        _selectionDiff != null)
+                      _buildSelectionActions(_selectionDiff!, diffLoading),
                     if (!widget.isStaged &&
                         _hover &&
                         _checkedHunks.isEmpty &&
@@ -457,73 +357,29 @@ class _FileRowState extends ConsumerState<FileRow> {
     );
   }
 
-  Widget _buildSelectionActions() {
-    final diffAsync = ref.watch(
-      widget.isStaged
-          ? stagedFileDiffProvider((widget.repo, widget.entry.path))
-          : unstagedFileDiffProvider((widget.repo, widget.entry.path)),
-    );
-    return diffAsync.maybeWhen(
-      data: (fileDiff) {
-        if (fileDiff == null) return const SizedBox.shrink();
-        final hunks = fileDiff.hunks;
-        final byLines = _hasCheckedLines;
-        if (widget.isStaged) {
-          return _selectionButton(
-            label: byLines
-                ? 'Unstage selected lines'
-                : 'Unstage selected hunks',
-            onPressed: _acting
-                ? null
-                : byLines
-                ? () => _unstageSelectedLines(hunks)
-                : () => _unstageSelectedHunks(hunks),
-          );
-        }
-        return Flexible(
-          flex: 3,
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _selectionButton(
-                  label: byLines
-                      ? 'Stage selected lines'
-                      : 'Stage selected hunks',
-                  onPressed: _acting
-                      ? null
-                      : byLines
-                      ? () => _stageSelectedLines(hunks)
-                      : () => _stageSelectedHunks(hunks),
-                ),
-                _selectionButton(
-                  label: byLines
-                      ? 'Stash selected lines'
-                      : 'Stash selected hunks',
-                  onPressed: _acting
-                      ? null
-                      : byLines
-                      ? () => _stashSelectedLines(hunks)
-                      : () => _stashSelectedHunks(hunks),
-                ),
-                _selectionButton(
-                  label: byLines
-                      ? 'Discard selected lines'
-                      : 'Discard selected hunks',
-                  danger: true,
-                  onPressed: _acting
-                      ? null
-                      : byLines
-                      ? () => _discardSelectedLines(hunks)
-                      : () => _discardSelectedHunks(hunks),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-      orElse: () => const SizedBox.shrink(),
+  Widget _buildSelectionActions(FileDiff shown, bool loading) {
+    final selection = _hasCheckedLines ? 'lines' : 'hunks';
+    final actions = widget.isStaged
+        ? const [PatchAction.unstage]
+        : const [PatchAction.stage, PatchAction.stash, PatchAction.discard];
+    return Flexible(
+      flex: 3,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final action in actions)
+              _selectionButton(
+                label: '${action.label} selected $selection',
+                danger: action == PatchAction.discard,
+                onPressed: _acting || loading
+                    ? null
+                    : () => _applySelection(shown, action),
+              ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -543,12 +399,7 @@ class _FileRowState extends ConsumerState<FileRow> {
     );
   }
 
-  Widget _buildHunkSection() {
-    final diffAsync = ref.watch(
-      widget.isStaged
-          ? stagedFileDiffProvider((widget.repo, widget.entry.path))
-          : unstagedFileDiffProvider((widget.repo, widget.entry.path)),
-    );
+  Widget _buildHunkSection(AsyncValue<FileDiff?> diffAsync) {
     return diffAsync.when(
       loading: () => const Padding(
         padding: EdgeInsets.only(left: 32, top: 4, bottom: 4),
@@ -575,24 +426,32 @@ class _FileRowState extends ConsumerState<FileRow> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            for (var i = 0; i < fileDiff.hunks.length; i++)
+            for (final (i, hunk) in fileDiff.hunks.indexed)
               HunkRow(
-                hunk: fileDiff.hunks[i],
-                pending: _acting,
+                hunk: hunk,
+                pending: _acting || diffAsync.isLoading,
+                selectable:
+                    _state == WorkingFileState.modified &&
+                    canSelectPatch(fileDiff) &&
+                    canSelectHunk(hunk),
                 index: i,
                 staged: widget.isStaged,
                 isChecked: _checkedHunks.contains(i),
                 onToggle: () => _toggleHunk(i),
                 selectedLines: _checkedLines[i] ?? const <int>{},
                 onToggleLine: (lineIndex) => _toggleLine(i, lineIndex),
-                onAction: _acting
+                onAction: () => _applySelection(
+                  fileDiff,
+                  widget.isStaged ? PatchAction.unstage : PatchAction.discard,
+                  hunkIndex: i,
+                ),
+                onStash: widget.isStaged
                     ? null
-                    : () => widget.isStaged
-                          ? _unstageHunk(fileDiff.hunks[i], i)
-                          : _discardHunk(fileDiff.hunks[i], i),
-                onStash: _acting || widget.isStaged
-                    ? null
-                    : () => _stashHunk(fileDiff.hunks[i], i),
+                    : () => _applySelection(
+                        fileDiff,
+                        PatchAction.stash,
+                        hunkIndex: i,
+                      ),
               ),
           ],
         );

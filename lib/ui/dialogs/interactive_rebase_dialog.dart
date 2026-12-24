@@ -24,11 +24,25 @@ class _PlanRow {
   /// Lazily created when the action first becomes reword/squash; kept
   /// afterwards so switching away and back preserves the draft.
   TextEditingController? messageController;
-  bool messageLoaded = false;
+  String? originalMessage;
+
+  /// Whether the user wrote the text in [messageController], as opposed to
+  /// the original message it was filled with.
+  bool typed = false;
+  bool loadingMessage = false;
+  bool messageUnavailable = false;
+
+  bool get blocksReword =>
+      action == RebaseTodoAction.reword &&
+      (loadingMessage || messageUnavailable);
 
   bool get wantsMessage =>
       action == RebaseTodoAction.reword || action == RebaseTodoAction.squash;
 }
+
+/// The plan the user confirmed, in git's todo order (oldest-first), and the
+/// commits it was made on.
+typedef ConfirmedRebase = ({RebaseStart start, List<RebaseTodoEntry> entries});
 
 /// Lets the user reorder (drag or arrows), reword, squash, fixup or drop the
 /// commits on top of a base commit. Pure plan-builder: it returns the todo
@@ -45,15 +59,14 @@ class InteractiveRebaseDialog extends ConsumerStatefulWidget {
   final RepoLocation repo;
   final CommitSha onto;
 
-  /// Shows the dialog. Returns the confirmed plan in git's todo order
-  /// (oldest-first), or `null` if the user cancelled (or there was nothing
-  /// to rebase).
-  static Future<List<RebaseTodoEntry>?> show(
+  /// Shows the dialog. Returns the confirmed plan, or `null` if the user
+  /// cancelled (or there was nothing to rebase).
+  static Future<ConfirmedRebase?> show(
     BuildContext context, {
     required RepoLocation repo,
     required CommitSha onto,
   }) {
-    return showDialog<List<RebaseTodoEntry>>(
+    return showDialog<ConfirmedRebase>(
       context: context,
       builder: (_) => InteractiveRebaseDialog(repo: repo, onto: onto),
     );
@@ -68,6 +81,8 @@ class _InteractiveRebaseDialogState
     extends ConsumerState<InteractiveRebaseDialog> {
   late final Future<List<CommitInfo>> _commitsFuture;
   List<_PlanRow>? _plan;
+  late RebaseStart _start;
+  ({String upstream, int commits})? _published;
 
   @override
   void initState() {
@@ -84,20 +99,33 @@ class _InteractiveRebaseDialogState
   }
 
   /// Commits in `onto..HEAD`, newest-first (git's default log order).
-  Future<List<CommitInfo>> _loadCommits() {
+  Future<List<CommitInfo>> _loadCommits() async {
     final git = ref.read(gitReadOperationsProvider);
-    return git
+    final history = await git.getHistory(widget.repo);
+    final commits = await git
         .getCommits(
           widget.repo,
-          CommitQuery(refSpec: '${widget.onto.value}..HEAD'),
+          CommitQuery(
+            refSpec: '${widget.onto.value}..${history.head.value}',
+          ),
         )
         .toList();
-  }
-
-  void _ensurePlan(List<CommitInfo> commits) {
-    _plan ??= [
-      for (final c in commits) _PlanRow(c, RebaseTodoAction.pick),
-    ];
+    final published = await git.countPublished(
+      widget.repo,
+      widget.onto,
+      history,
+    );
+    if (!mounted) return commits;
+    setState(() {
+      _published = published;
+      _start = RebaseStart(
+        history: history,
+        onto: widget.onto,
+        commits: [for (final c in commits.reversed) c.sha],
+      );
+      _plan = [for (final c in commits) _PlanRow(c, RebaseTodoAction.pick)];
+    });
+    return commits;
   }
 
   void _move(int index, int delta) {
@@ -114,29 +142,66 @@ class _InteractiveRebaseDialogState
   /// Reword prefills with the commit's full message (fetched once);
   /// squash starts empty (= keep git's combined message).
   Future<void> _onActionChanged(_PlanRow row, RebaseTodoAction action) async {
-    setState(() => row.action = action);
-    if (!row.wantsMessage || row.messageLoaded) return;
+    setState(() {
+      row.action = action;
+      if (!row.typed) row.messageController?.clear();
+    });
+    if (!row.wantsMessage) return;
     row.messageController ??= TextEditingController();
-    row.messageLoaded = true;
-    if (action == RebaseTodoAction.reword) {
-      final original = await ref
+    if (action != RebaseTodoAction.reword || row.loadingMessage) return;
+    if (row.originalMessage case final original?) {
+      if (!row.typed) row.messageController!.text = original;
+      return;
+    }
+    setState(() {
+      row
+        ..loadingMessage = true
+        ..messageUnavailable = false;
+    });
+    String? original;
+    try {
+      original = await ref
           .read(gitReadOperationsProvider)
           .getCommitFullMessage(widget.repo, row.commit.sha);
-      if (!mounted) return;
-      setState(() => row.messageController!.text = original ?? '');
+    } on GitReadException {
+      // The validation below uses the same message for an unreadable commit.
     }
+    if (!mounted) return;
+    setState(() {
+      row
+        ..originalMessage = original
+        ..loadingMessage = false
+        ..messageUnavailable = original == null;
+      if (row.action == RebaseTodoAction.reword &&
+          !row.typed &&
+          original != null) {
+        row.messageController!.text = original;
+      }
+    });
+  }
+
+  String? _validationError(List<_PlanRow> plan) {
+    if (plan.any((row) => row.blocksReword && row.messageUnavailable)) {
+      return 'Could not read the original commit message as UTF-8.';
+    }
+    if (plan.any((row) => row.blocksReword && row.loadingMessage)) {
+      return 'Loading the original commit message…';
+    }
+    if (plan.any((row) => row.commit.parentShas.length > 1)) {
+      return 'These commits include a merge, which this rebase cannot replay.';
+    }
+    return validateRebasePlan(_entries());
   }
 
   /// Oldest-first entries as currently configured (dialog list is
-  /// newest-first). An empty message means `null` — keep git's proposal.
+  /// newest-first). A message the user did not type means `null` — keep git's
+  /// proposal.
   List<RebaseTodoEntry> _entries() => [
     for (final row in _plan!.reversed)
       RebaseTodoEntry(
         row.commit.sha,
         row.action,
-        message:
-            (row.wantsMessage &&
-                (row.messageController?.text.trim().isNotEmpty ?? false))
+        message: row.wantsMessage && row.typed
             ? row.messageController!.text.trim()
             : null,
       ),
@@ -145,7 +210,7 @@ class _InteractiveRebaseDialogState
   void _confirm() {
     final plan = _plan;
     if (plan == null || plan.isEmpty) return;
-    Navigator.pop(context, _entries());
+    Navigator.pop(context, (start: _start, entries: _entries()));
   }
 
   @override
@@ -189,12 +254,8 @@ class _InteractiveRebaseDialogState
               ),
             );
           }
-          _ensurePlan(commits);
           final plan = _plan!;
-          final validationError = validateRebasePlan([
-            for (final row in plan.reversed)
-              RebaseTodoEntry(row.commit.sha, row.action),
-          ]);
+          final validationError = _validationError(plan);
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
@@ -204,6 +265,13 @@ class _InteractiveRebaseDialogState
                 'squash/fixup fold a commit into the one below it.',
                 style: TextStyle(color: palette.fg2, fontSize: 11.5),
               ),
+              if (_published case (:final upstream, :final commits)) ...[
+                const SizedBox(height: 4),
+                Text(
+                  '$commits of ${plan.length} commits already on $upstream.',
+                  style: TextStyle(color: palette.fg2, fontSize: 11.5),
+                ),
+              ],
               const SizedBox(height: 10),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxHeight: 360),
@@ -225,6 +293,9 @@ class _InteractiveRebaseDialogState
                     isLast: i == plan.length - 1,
                     onActionChanged: (a) =>
                         unawaited(_onActionChanged(plan[i], a)),
+                    onMessageChanged: (text) => setState(
+                      () => plan[i].typed = text.trim().isNotEmpty,
+                    ),
                     onUp: () => _move(i, -1),
                     onDown: () => _move(i, 1),
                   ),
@@ -252,11 +323,7 @@ class _InteractiveRebaseDialogState
           onPressed:
               (_plan == null ||
                   _plan!.isEmpty ||
-                  validateRebasePlan([
-                        for (final row in _plan!.reversed)
-                          RebaseTodoEntry(row.commit.sha, row.action),
-                      ]) !=
-                      null)
+                  _validationError(_plan!) != null)
               ? null
               : _confirm,
         ),
@@ -273,6 +340,7 @@ class _PlanRowTile extends StatelessWidget {
     required this.isFirst,
     required this.isLast,
     required this.onActionChanged,
+    required this.onMessageChanged,
     required this.onUp,
     required this.onDown,
     super.key,
@@ -283,6 +351,7 @@ class _PlanRowTile extends StatelessWidget {
   final bool isFirst;
   final bool isLast;
   final ValueChanged<RebaseTodoAction> onActionChanged;
+  final ValueChanged<String> onMessageChanged;
   final VoidCallback onUp;
   final VoidCallback onDown;
 
@@ -387,6 +456,7 @@ class _PlanRowTile extends StatelessWidget {
               padding: const EdgeInsets.only(left: 22, top: 6),
               child: TextField(
                 controller: row.messageController,
+                onChanged: onMessageChanged,
                 maxLines: 4,
                 minLines: 2,
                 style: TextStyle(color: palette.fg0, fontSize: 12.5),

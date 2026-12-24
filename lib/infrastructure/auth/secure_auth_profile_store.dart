@@ -4,10 +4,11 @@ import 'dart:math';
 import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_profile_store.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
-import 'package:gitopen/infrastructure/auth/dpapi_storage.dart';
+import 'package:gitopen/application/auth/git_url.dart';
+import 'package:gitopen/infrastructure/auth/auth_storage.dart';
 import 'package:gitopen/infrastructure/logging/app_logger.dart';
 
-/// DPAPI-backed implementation of [AuthProfileStore].
+/// [AuthProfileStore] over the platform's [AuthStorage].
 ///
 /// Storage layout:
 ///   `gitopen:auth:profile:<id>`       — JSON `{host, username, spec}`
@@ -15,14 +16,18 @@ import 'package:gitopen/infrastructure/logging/app_logger.dart';
 ///   `gitopen:auth:migrated_v1`        — sentinel ("ok"), marks old → new
 ///                                       migration as done
 ///
+/// Profiles are secrets; every other key lives in the index storage.
+///
 /// Migration: on first access, any entries from the previous host-keyed
 /// scheme (`gitopen:auth:<host>` + `gitopen:auth:__index__`) are wrapped
 /// into profiles.  Old keys are left in place to avoid data loss in case
 /// of a roll-back.
 class SecureAuthProfileStore implements AuthProfileStore {
 
-  SecureAuthProfileStore({DpapiStorage? storage})
-      : _storage = storage ?? DpapiStorage.instance;
+  /// Without a separate [index], everything lives in [storage].
+  SecureAuthProfileStore({required AuthStorage storage, AuthStorage? index})
+      : _storage = storage,
+        _index = index ?? storage;
   static const _profilePrefix = 'gitopen:auth:profile:';
   static const _profileIndexKey = 'gitopen:auth:profile_index';
   static const _migrationMarker = 'gitopen:auth:migrated_v1';
@@ -31,7 +36,9 @@ class SecureAuthProfileStore implements AuthProfileStore {
   static const _legacyPrefix = 'gitopen:auth:';
   static const _legacyIndexKey = '${_legacyPrefix}__index__';
 
-  final DpapiStorage _storage;
+  final AuthStorage _storage;
+  final AuthStorage _index;
+  Future<void> _lastIndexUpdate = Future.value();
   bool _migrated = false;
 
   // ---------------------------------------------------------------------------
@@ -61,7 +68,9 @@ class SecureAuthProfileStore implements AuthProfileStore {
     final sw = Stopwatch()..start();
     appLog.d('authStore.forHost("$host") start');
     final all = await list();
-    final filtered = all.where((p) => p.host == host).toList(growable: false);
+    final filtered = all
+        .where((p) => sameHost(p.host, host))
+        .toList(growable: false);
     appLog.d('authStore.forHost("$host") done in ${sw.elapsedMilliseconds}ms '
         '(total=${all.length}, matching=${filtered.length})');
     return filtered;
@@ -85,7 +94,9 @@ class SecureAuthProfileStore implements AuthProfileStore {
       emails: emails,
     );
     await _storage.write(_profileKey(effectiveId), _encode(profile));
-    await _indexAdd(effectiveId);
+    await _updateIndex((ids) {
+      if (!ids.contains(effectiveId)) ids.add(effectiveId);
+    });
     return profile;
   }
 
@@ -93,7 +104,7 @@ class SecureAuthProfileStore implements AuthProfileStore {
   Future<void> delete(String id) async {
     await _ensureMigrated();
     await _storage.delete(_profileKey(id));
-    await _indexRemove(id);
+    await _updateIndex((ids) => ids.remove(id));
   }
 
   // ---------------------------------------------------------------------------
@@ -113,26 +124,24 @@ class SecureAuthProfileStore implements AuthProfileStore {
   }
 
   Future<List<String>> _readIndex() async {
-    final raw = await _storage.read(_profileIndexKey);
+    final raw = await _index.read(_profileIndexKey);
     if (raw == null) return <String>[];
     return (jsonDecode(raw) as List<dynamic>).cast<String>();
   }
 
-  Future<void> _writeIndex(List<String> ids) async {
-    await _storage.write(_profileIndexKey, jsonEncode(ids));
-  }
-
-  Future<void> _indexAdd(String id) async {
-    final ids = await _readIndex();
-    if (!ids.contains(id)) {
-      ids.add(id);
-      await _writeIndex(ids);
-    }
-  }
-
-  Future<void> _indexRemove(String id) async {
-    final ids = await _readIndex();
-    if (ids.remove(id)) await _writeIndex(ids);
+  /// Applies [change] after every earlier update, so concurrent saves do not
+  /// overwrite each other's entry.
+  Future<void> _updateIndex(void Function(List<String> ids) change) {
+    final update = _lastIndexUpdate.then((_) async {
+      final ids = await _readIndex();
+      final before = ids.length;
+      change(ids);
+      if (ids.length != before) {
+        await _index.write(_profileIndexKey, jsonEncode(ids));
+      }
+    });
+    _lastIndexUpdate = update.then((_) {}, onError: (_) {});
+    return update;
   }
 
   /// Idempotent one-shot migration from the legacy host-keyed scheme.
@@ -150,7 +159,7 @@ class SecureAuthProfileStore implements AuthProfileStore {
     if (_migrated) return;
     final sw = Stopwatch()..start();
     appLog.d('authStore.ensureMigrated start');
-    final marker = await _storage.read(_migrationMarker);
+    final marker = await _index.read(_migrationMarker);
     appLog.d('authStore.ensureMigrated marker="$marker" '
         '(${sw.elapsedMilliseconds}ms)');
     if (marker == 'ok') {
@@ -161,13 +170,13 @@ class SecureAuthProfileStore implements AuthProfileStore {
     _migrated = true;
     await _migrateLegacy();
     appLog.d('authStore.migrateLegacy done (${sw.elapsedMilliseconds}ms)');
-    await _storage.write(_migrationMarker, 'ok');
+    await _index.write(_migrationMarker, 'ok');
     appLog.d('authStore.ensureMigrated done '
         '(${sw.elapsedMilliseconds}ms)');
   }
 
   Future<void> _migrateLegacy() async {
-    final legacyIndexRaw = await _storage.read(_legacyIndexKey);
+    final legacyIndexRaw = await _index.read(_legacyIndexKey);
     if (legacyIndexRaw == null) return;
     final hosts = (jsonDecode(legacyIndexRaw) as List<dynamic>).cast<String>();
     for (final host in hosts) {

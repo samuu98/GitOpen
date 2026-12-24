@@ -1,5 +1,6 @@
 import 'package:gitopen/application/git/bisect_state.dart';
 import 'package:gitopen/application/git/git_result.dart';
+import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/domain/blame/blame_line.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -81,6 +82,28 @@ abstract interface class GitReadOperations {
   Future<RepoStatus> getStatus(RepoLocation repo);
   Stream<CommitInfo> getCommits(RepoLocation repo, CommitQuery query);
 
+  /// Where the worktree is now, for an action that rewrites its history.
+  Future<HistoryState> getHistory(RepoLocation repo);
+
+  /// Whether [sha] can be replayed on its parent with every commit after it:
+  /// it is in [history], and there is no merge from it on.
+  Future<bool> canReplay(
+    RepoLocation repo,
+    CommitSha sha,
+    HistoryState history,
+  );
+
+  /// How many commits in `onto..HEAD` of [history] the upstream of its branch
+  /// already has; null without an upstream.
+  Future<({String upstream, int commits})?> countPublished(
+    RepoLocation repo,
+    CommitSha onto,
+    HistoryState history,
+  );
+
+  /// Whether a full ref or commit ID resolves to a commit.
+  Future<bool> commitExists(RepoLocation repo, String ref);
+
   /// Returns the full commit message (subject + body) for a single sha.
   /// Bulk [getCommits] intentionally omits the body to keep the graph load
   /// linear in commit count; details views call this on demand.
@@ -108,8 +131,8 @@ abstract interface class GitReadOperations {
   Future<List<Remote>> getRemotes(RepoLocation repo);
   Future<List<Stash>> getStashes(RepoLocation repo);
 
-  /// Patch stored in `stash@{index}`, parsed through the normal diff model.
-  Future<DiffResult> getStashDiff(RepoLocation repo, int index);
+  /// Patch stored in the commit [stash], parsed through the normal diff model.
+  Future<DiffResult> getStashDiff(RepoLocation repo, CommitSha stash);
 
   /// HEAD's reflog, newest first (`git reflog`), capped at [limit] entries.
   /// An empty/unborn repository yields an empty list.

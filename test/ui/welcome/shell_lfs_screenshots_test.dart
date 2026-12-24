@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -126,17 +125,12 @@ Widget _lfs({
 void main() {
   setUpAll(() async {
     await loadAppFonts();
-    final root = Platform.environment['FLUTTER_ROOT'];
-    if (root != null) {
-      final file = File(
-        '$root/bin/cache/artifacts/material_fonts/roboto-regular.ttf',
-      );
-      if (file.existsSync()) {
-        final bytes = file.readAsBytesSync();
-        await (FontLoader(
-          'monospace',
-        )..addFont(Future.value(ByteData.view(bytes.buffer)))).load();
-      }
+    final file = materialFont('roboto-regular.ttf');
+    if (file != null) {
+      final bytes = file.readAsBytesSync();
+      await (FontLoader(
+        'monospace',
+      )..addFont(Future.value(ByteData.view(bytes.buffer)))).load();
     }
   });
 

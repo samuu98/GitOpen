@@ -1,14 +1,19 @@
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gitopen/application/diff/build_patch_for_lines.dart';
-import 'package:gitopen/application/git/build_stash_worktree_patch.dart';
+import 'package:gitopen/application/diff/build_patch_for_selection.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/domain/diff/diff_hunk.dart';
 import 'package:gitopen/domain/diff/diff_line.dart';
+import 'package:gitopen/domain/diff/diff_spec.dart';
+import 'package:gitopen/domain/diff/file_diff.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/infrastructure/git/git_cli_file_reader.dart';
+import 'package:gitopen/infrastructure/git/git_cli_read_operations.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
+import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:path/path.dart' as p;
+import '../../_helpers/git_sandbox.dart';
 import '../../_helpers/repo_fixture.dart';
 
 void main() {
@@ -27,7 +32,7 @@ void main() {
         workingDirectory: f.path,
       );
       expect(list.stdout.toString(), contains('my stash'));
-      final popped = await sut.stashPop(loc(f), 0);
+      final popped = await sut.stashPop(loc(f), await stashAt(f.path));
       expect(popped, isA<GitSuccess<void>>());
     } finally {
       await f.dispose();
@@ -102,20 +107,28 @@ void main() {
         ], workingDirectory: f.path);
         final untracked = File(p.join(f.path, 'untracked.txt'));
         await untracked.writeAsString('keep me\n');
-        final diff = await Process.run('git', [
-          'diff',
-          '-U3',
-          '--',
+        final shown = await GitCliReadOperations().getDiffForFile(
+          loc(f),
+          const DiffSpecWorkingTreeVsIndex(),
           'file_0.txt',
-        ], workingDirectory: f.path);
-        final parts = diff.stdout.toString().split(
-          RegExp('(?=^@@ )', multiLine: true),
         );
-        expect(parts, hasLength(3));
-        final patch = '${parts[0]}${parts[1]}';
-        final saved = await GitCliWriteOperations().stashPatch(loc(f), [
-          patch,
-        ], 'selected');
+        expect(shown.files.single.hunks, hasLength(2));
+        final whole = await GitCliFileReader(GitProcessRunner()).getPatchDiff(
+          loc(f),
+          'file_0.txt',
+          staged: false,
+        );
+        final selected = shown.files.single.hunks.first.lines
+            .where((line) => line.kind != DiffLineKind.context)
+            .toSet();
+        final saved = await GitCliWriteOperations().stashPatch(
+          loc(f),
+          [buildSelectionPatch(whole!, selected)],
+          'selected',
+          worktreePatches: [
+            buildSelectionPatch(whole, selected, reverse: true),
+          ],
+        );
         expect(saved, isA<GitSuccess<void>>());
         expect(
           (await file.readAsString()).replaceAll('\r\n', '\n'),
@@ -209,13 +222,22 @@ void main() {
           DiffLine(kind: DiffLineKind.addition, content: 'other'),
         ],
       );
-      final patch = buildPatchForLines('file_0.txt', hunk, {1});
+      const whole = FileDiff(
+        path: 'file_0.txt',
+        changeKind: FileChangeKind.modified,
+        isBinary: false,
+        linesAdded: 2,
+        linesDeleted: 0,
+        hunks: [hunk],
+      );
+      final selected = {hunk.lines[1]};
+      final patch = buildSelectionPatch(whole, selected);
       final result = await GitCliWriteOperations().stashPatch(
         loc(f),
         [patch],
         'one line',
         worktreePatches: [
-          buildStashWorktreePatch('file_0.txt', hunk, {1}),
+          buildSelectionPatch(whole, selected, reverse: true),
         ],
       );
       expect(

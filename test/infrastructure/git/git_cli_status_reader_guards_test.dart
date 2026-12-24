@@ -9,7 +9,7 @@ import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 
 /// Runner returning a canned porcelain-v2 payload, so malformed records can
 /// be fed straight into the parser.
-class _CannedRunner implements GitProcessRunner {
+class _CannedRunner extends GitProcessRunner {
   _CannedRunner(this.stdout);
   final String stdout;
 

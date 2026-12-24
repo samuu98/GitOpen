@@ -34,8 +34,12 @@ void main() {
         RepoChange.mergeState,
       );
     });
-    test('index and lock files -> null (noise)', () {
-      expect(classifyGitChange(g(['index'])), isNull);
+    test('index -> index, also when a branch has that name', () {
+      expect(classifyGitChange(g(['index'])), RepoChange.staged);
+      expect(classifyGitChange(g(['refs', 'heads', 'index'])), RepoChange.refs);
+      expect(classifyGitChange(g(['refs', 'heads', 'HEAD'])), RepoChange.refs);
+    });
+    test('lock files -> null (noise)', () {
       expect(classifyGitChange(g(['index.lock'])), isNull);
       expect(classifyGitChange(g(['HEAD.lock'])), isNull);
       expect(classifyGitChange(g(['packed-refs.lock'])), isNull);
@@ -53,6 +57,9 @@ void main() {
         RepoRefreshScope.refs,
         RepoRefreshScope.state,
       });
+    });
+    test('index refreshes the worktree only', () {
+      expect(scopesForChange({RepoChange.staged}), {RepoRefreshScope.worktree});
     });
     test('refs / fetch refresh refs + state (no worktree)', () {
       expect(

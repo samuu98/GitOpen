@@ -23,9 +23,12 @@ const _defaultBindings = <String, List<LogicalKeyboardKey>>{
 
 class AppSettingsNotifier extends StateNotifier<AppSettingsState> {
   AppSettingsNotifier(this._repo) : super(_defaults()) {
-    unawaited(_load());
+    loaded = _load();
   }
   final SettingsStore _repo;
+
+  /// Completes when the saved settings have replaced the defaults.
+  late final Future<void> loaded;
 
   static AppSettingsState _defaults() {
     final defaults = <String, LogicalKeySet>{};

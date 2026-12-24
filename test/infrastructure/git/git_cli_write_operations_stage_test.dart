@@ -12,6 +12,35 @@ void main() {
       RepoLocation(RepoId.newId(), f.path, 'test');
 
   group('stageFiles', () {
+    test(
+      'unstages both rename paths without changing the working tree',
+      () async {
+        final f = await RepoFixture.withLinearHistory(1);
+        addTearDown(f.dispose);
+        final rename = await Process.run(
+          'git',
+          ['mv', 'file_0.txt', 'renamed.txt'],
+          workingDirectory: f.path,
+        );
+        expect(rename.exitCode, 0, reason: '${rename.stderr}');
+        final sut = GitCliWriteOperations();
+        final result = await sut.unstageFiles(loc(f), [
+          'file_0.txt',
+          'renamed.txt',
+        ]);
+        expect(result, isA<GitSuccess<void>>());
+        final cached = await Process.run(
+          'git',
+          ['diff', '--cached', '--name-only'],
+          workingDirectory: f.path,
+        );
+        expect(cached.exitCode, 0, reason: '${cached.stderr}');
+        expect(cached.stdout, isEmpty);
+        expect(File(p.join(f.path, 'file_0.txt')).existsSync(), isFalse);
+        expect(File(p.join(f.path, 'renamed.txt')).existsSync(), isTrue);
+      },
+    );
+
     test('stages a modified file', () async {
       final f = await RepoFixture.withLinearHistory(1);
       try {

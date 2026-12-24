@@ -21,6 +21,10 @@ class _FakePort implements DeviceFlowPort {
 
   @override
   Future<DeviceFlowSession> requestDeviceCode() => session.future;
+
+  bool cancelled = false;
+  @override
+  void cancel() => cancelled = true;
 }
 
 void main() {
@@ -92,6 +96,7 @@ void main() {
     // Let the awaiting state land, then close the "dialog".
     await Future<void>.delayed(Duration.zero);
     c.cancel();
+    expect(port.cancelled, isTrue, reason: 'the transport stops too');
     session.token.complete('tok_late');
     await run;
     await Future<void>.delayed(Duration.zero);

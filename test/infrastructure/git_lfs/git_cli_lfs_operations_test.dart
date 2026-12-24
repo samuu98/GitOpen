@@ -8,6 +8,21 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git_lfs/git_cli_lfs_operations.dart';
 
 void main() {
+  test('LFS progress decodes split and malformed UTF-8 bytes', () async {
+    final process = _FakeProcess();
+    final sut = GitCliLfsOperations(
+      startProcess: (executable, args, cwd, environment) async => process,
+    );
+    final repo = RepoLocation(RepoId.newId(), 'unused', 'repo');
+    final lines = sut.fetch(repo).map((event) => event.rawLine).toList();
+    process.output
+      ..add([0x63, 0x61, 0x66, 0xC3])
+      ..add([0xA9, 0x0A, 0xFF, 0x0A]);
+    process.exit.complete(0);
+    await Future.wait([process.output.close(), process.errors.close()]);
+    expect(await lines, ['café', '\uFFFD']);
+  });
+
   test('cancelling LFS progress kills the process', () async {
     final process = _FakeProcess();
     addTearDown(process.dispose);

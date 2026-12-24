@@ -1,15 +1,37 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/application/git/rebase_plan.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/infrastructure/git/diff_parser.dart';
+import 'package:gitopen/infrastructure/git/git_cli_log_reader.dart';
+import 'package:gitopen/infrastructure/git/git_cli_ref_writer.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
-import 'package:gitopen/infrastructure/git/io_git_dir_probe.dart';
+import 'package:gitopen/infrastructure/git/scripted_rebase.dart';
+import 'package:gitopen/infrastructure/git/worktree_snapshot.dart';
 import 'package:path/path.dart' as p;
+
+/// Ends a rebase step before it runs anything.
+final class _Refused implements Exception {
+  const _Refused(this.failure);
+  _Refused.because(String message)
+    : failure = GitFailure(GitErrorKind.invalidArgument, message);
+  final GitFailure<Never> failure;
+}
+
+const _rebaseInProgress = GitFailure<Never>(
+  GitErrorKind.other,
+  'A rebase is already in progress. Continue or abort it first.',
+);
+
+/// Commits to replay on `onto`, oldest first, and the lines to replay them by.
+typedef _Plan = ({String onto, List<String> commits, List<String> todo});
 
 /// The conflict-bearing sequencing commands (merge, rebase, cherry-pick,
 /// revert) plus their abort/continue flow control and the merge preview.
@@ -24,7 +46,7 @@ final class GitCliSequencerWriter {
     RepoLocation r,
     String ref, {
     MergeStrategy strategy = MergeStrategy.defaultStrategy,
-  }) async {
+  }) => _git.guard(() async {
     final args = <String>['merge'];
     switch (strategy) {
       case MergeStrategy.defaultStrategy:
@@ -38,7 +60,7 @@ final class GitCliSequencerWriter {
       case MergeStrategy.noCommit:
         args.addAll(['--no-ff', '--no-commit']);
     }
-    args.add(ref);
+    args.addAll(['--', ref]);
     // Capture stdout+stderr so both can be inspected on failure.
     final result = await _git.capture(r.path, args);
     final out = result.stdout.toString();
@@ -65,7 +87,7 @@ final class GitCliSequencerWriter {
     }
     final exc = GitProcessException(args, result.exitCode, err);
     return GitFailure(_git.classify(exc), err, err);
-  }
+  });
 
   Future<GitResult<void>> mergeAbort(RepoLocation r) =>
       _git.runVoid(r, ['merge', '--abort']);
@@ -76,15 +98,14 @@ final class GitCliSequencerWriter {
   /// (which `cherry-pick`/`revert --continue` do accept) makes git bail out
   /// with "fatal: --continue expects no arguments", leaving the user stuck on
   /// the conflict panel. It does open the commit-message editor though, and
-  /// there is no terminal behind a desktop app, so the editor is neutralised
-  /// with `-c core.editor=true` — the same trick [rebaseContinue] uses.
-  Future<GitResult<CommitSha>> mergeContinue(RepoLocation r) =>
-      _git.runThenHead(r, ['-c', 'core.editor=true', 'merge', '--continue']);
+  /// the shared runner supplies a no-op editor.
+  Future<GitResult<CommitSha>> mergeContinue(RepoLocation r, AuthSpec? auth) =>
+      _git.runThenHead(r, ['merge', '--continue'], auth: auth);
 
   Future<GitResult<MergePreview>> previewMerge(
     RepoLocation r,
     String ref,
-  ) async {
+  ) => _git.guard(() async {
     // `git merge-tree --write-tree` is the modern (git 2.38+) dry-run form:
     // exits 0 on a clean merge, 1 on conflict, >1 on usage/error. With
     // `--name-only`, conflicted paths are printed after the tree OID and a
@@ -98,6 +119,7 @@ final class GitCliSequencerWriter {
         '--name-only',
         '-z',
         '--no-messages',
+        '--',
         head,
         ref,
       ],
@@ -114,186 +136,56 @@ final class GitCliSequencerWriter {
     final err = result.stderr.toString();
     final exc = GitProcessException(['merge-tree'], result.exitCode, err);
     return GitFailure(_git.classify(exc), err, err);
-  }
+  });
+
+  Future<GitResult<List<String>>> rebasePaths(
+    RepoLocation r,
+    String onto,
+    HistoryState expected,
+  ) => _guard(() async {
+    if (await readHistory(_git.runner, r) != expected) return historyChanged;
+    final commits = await _git.runner.run(r.path, [
+      'rev-list',
+      '--end-of-options',
+      '$onto..${expected.head.value}',
+      '--',
+    ]);
+    final out = await _git.runner.runWithStdin(r.path, [
+      'diff-tree',
+      '--stdin',
+      '-r',
+      '-z',
+      '--name-only',
+      '--no-renames',
+      '--no-commit-id',
+      '--root',
+    ], commits);
+    return GitSuccess(
+      out.split('\x00').where((path) => path.isNotEmpty).toSet().toList(),
+    );
+  });
 
   Future<GitResult<RebaseOutcome>> rebase(
     RepoLocation r,
     String upstream,
-  ) async {
-    final args = ['rebase', upstream];
-    final result = await _git.capture(r.path, args);
-    final out = result.stdout.toString();
-    final err = result.stderr.toString();
-    if (result.exitCode == 0) {
-      if (out.contains('is up to date') || out.contains('up to date')) {
-        return const GitSuccess(RebaseUpToDate());
-      }
-      final head = await _git.head(r);
-      return GitSuccess(RebaseApplied(CommitSha(head)));
-    }
-    final combined = out + err;
-    if (combined.contains('CONFLICT') ||
-        combined.contains('could not apply') ||
-        combined.contains('Resolve all conflicts')) {
-      return GitSuccess(RebaseConflict(await _git.listUnmergedPaths(r)));
-    }
-    final exc = GitProcessException(args, result.exitCode, err);
-    return GitFailure(_git.classify(exc), err, err);
-  }
-
-  Future<GitResult<RebaseOutcome>> interactiveRebase(
-    RepoLocation r,
-    CommitSha onto,
-    List<RebaseTodoEntry> plan,
-  ) {
-    // Build the todo text — one line per entry, oldest-first, exactly as git
-    // writes its own todo file. `drop` is emitted explicitly so the rebase is
-    // self-documenting (omitting the line would also drop the commit).
-    final todo = StringBuffer();
-    for (final e in plan) {
-      final verb = switch (e.action) {
-        RebaseTodoAction.pick => 'pick',
-        RebaseTodoAction.reword => 'reword',
-        RebaseTodoAction.squash => 'squash',
-        RebaseTodoAction.fixup => 'fixup',
-        RebaseTodoAction.drop => 'drop',
-      };
-      todo.writeln('$verb ${e.sha.value}');
-    }
-    return _scriptedRebase(
-      r,
-      onto.value,
-      todo.toString(),
-      editorMessages: plannedEditorMessages(plan),
-    );
-  }
-
-  Future<GitResult<RebaseOutcome>> rewordCommit(
-    RepoLocation r,
-    CommitSha sha,
-    String message,
-  ) async {
-    final List<String> later;
+    HistoryState expected,
+    String? point,
+    OnRebaseEnded? onEnded,
+  ) => _guard(() async {
+    var kept = false;
     try {
-      // Commits after the target, oldest-first — they are replayed as picks.
-      final raw = await _git.runner.run(r.path, [
-        'rev-list',
-        '--reverse',
-        '${sha.value}..HEAD',
-      ]);
-      // Probing `sha^` up front gives a clean failure for the root commit
-      // instead of a half-started rebase.
-      await _git.runner.run(r.path, ['rev-parse', '--verify', '${sha.value}^']);
-      later = raw.split('\n').where((l) => l.isNotEmpty).toList();
-    } on GitProcessException catch (e) {
-      return GitFailure(_git.classify(e), e.stderr, e.stderr);
-    }
-    final todo = StringBuffer()..writeln('reword ${sha.value}');
-    for (final c in later) {
-      todo.writeln('pick $c');
-    }
-    return _scriptedRebase(
-      r,
-      '${sha.value}^',
-      todo.toString(),
-      editorMessages: [message],
-    );
-  }
-
-  Future<GitResult<RebaseOutcome>> editAtCommit(
-    RepoLocation r,
-    CommitSha sha,
-  ) async {
-    final List<String> later;
-    try {
-      final raw = await _git.runner.run(r.path, [
-        'rev-list',
-        '--reverse',
-        '${sha.value}..HEAD',
-      ]);
-      await _git.runner.run(r.path, ['rev-parse', '--verify', '${sha.value}^']);
-      later = raw.split('\n').where((l) => l.isNotEmpty).toList();
-    } on GitProcessException catch (e) {
-      return GitFailure(_git.classify(e), e.stderr, e.stderr);
-    }
-    final todo = StringBuffer()..writeln('edit ${sha.value}');
-    for (final c in later) {
-      todo.writeln('pick $c');
-    }
-    return _scriptedRebase(r, '${sha.value}^', todo.toString());
-  }
-
-  /// Runs `git rebase -i <onto>` with a fully scripted todo list (no editor
-  /// prompts). [editorMessages] is the ordered list of commit-message stops
-  /// the todo raises (reword lines and squash groups, see
-  /// [plannedEditorMessages]); a `null` slot keeps the message git proposes
-  /// at that stop.
-  Future<GitResult<RebaseOutcome>> _scriptedRebase(
-    RepoLocation r,
-    String onto,
-    String todoText, {
-    List<String?> editorMessages = const [],
-  }) async {
-    // Write the scripted todo to a temp file. Git invokes
-    //   sh -c "$GIT_SEQUENCE_EDITOR <git-todo-path>"
-    // so we set GIT_SEQUENCE_EDITOR to a `cp` that overwrites git's todo file
-    // with ours. Forward-slash paths keep Git-for-Windows' bundled `sh` happy.
-    final tmpDir = Directory.systemTemp.createTempSync('gitopen-irebase-');
-    final todoFile = File(p.join(tmpDir.path, 'todo'))
-      ..writeAsStringSync(todoText);
-    final todoPosix = todoFile.path.replaceAll(r'\', '/');
-
-    // Editor strategy: git invokes `sh -c "$GIT_EDITOR <msg-path>"` once per
-    // message stop, in todo order. A generated script pops numbered message
-    // files (msg-0, msg-1, …) driven by a counter file; a missing file keeps
-    // git's proposed message (the `null` slots). With no stops at all a
-    // no-op `true` editor suffices. (GIT_EDITOR wins over core.editor.)
-    var editor = 'true';
-    if (editorMessages.isNotEmpty) {
-      final dirPosix = tmpDir.path.replaceAll(r'\', '/');
-      for (var i = 0; i < editorMessages.length; i++) {
-        final message = editorMessages[i];
-        if (message == null) continue;
-        File(p.join(tmpDir.path, 'msg-$i')).writeAsStringSync(
-          message.endsWith('\n') ? message : '$message\n',
-        );
-      }
-      File(p.join(tmpDir.path, 'counter')).writeAsStringSync('0');
-      File(p.join(tmpDir.path, 'editor.sh')).writeAsStringSync(
-        '#!/bin/sh\n'
-        "n=\$(cat '$dirPosix/counter')\n"
-        "echo \$((n+1)) > '$dirPosix/counter'\n"
-        'if [ -f "$dirPosix/msg-\$n" ]; then cp "$dirPosix/msg-\$n" "\$1"; fi\n',
-      );
-      editor = "sh '$dirPosix/editor.sh'";
-    }
-
-    final args = <String>[
-      // `core.editor=true` is a no-op editor for any commit-message prompt
-      // squash would otherwise raise (we keep messages as-is).
-      '-c', 'core.editor=true',
-      'rebase', '-i', onto,
-    ];
-
-    final env = buildGitEnvironment({
-      // The trailing space lets git append the todo path as a second argument:
-      //   cp "<ourtodo>" <git-todo-path>
-      'GIT_SEQUENCE_EDITOR': "cp '$todoPosix' ",
-      'GIT_EDITOR': editor,
-    });
-
-    try {
-      final result = await _git.capture(r.path, args, environment: env);
+      final gitDir = await _gitDir(r);
+      if (rebaseFolder(gitDir) != null) return _rebaseInProgress;
+      if (await readHistory(_git.runner, r) != expected) return historyChanged;
+      final args = ['rebase', '--', upstream];
+      final result = await _git.capture(r.path, args);
       final out = result.stdout.toString();
       final err = result.stderr.toString();
+      if (rebaseFolder(gitDir) case final folder?) {
+        kept = true;
+        if (point != null) RebaseNotes.keepPoint(folder, point);
+      }
       if (result.exitCode == 0) {
-        // A todo with an `edit` line exits 0 while the rebase is still in
-        // progress, stopped at that commit.
-        const probe = IoGitDirProbe();
-        if (probe.dirExists(r, 'rebase-merge') ||
-            probe.dirExists(r, 'rebase-apply')) {
-          return const GitSuccess(RebaseStoppedForEdit());
-        }
         if (out.contains('is up to date') || out.contains('up to date')) {
           return const GitSuccess(RebaseUpToDate());
         }
@@ -309,27 +201,434 @@ final class GitCliSequencerWriter {
       final exc = GitProcessException(args, result.exitCode, err);
       return GitFailure(_git.classify(exc), err, err);
     } finally {
-      try {
-        tmpDir.deleteSync(recursive: true);
-      } on Object {
-        // Best-effort cleanup; ignore failures (e.g. locked files on Windows).
+      if (!kept) onEnded?.call(RebaseEnd(point: point));
+    }
+  });
+
+  Future<GitResult<RebaseOutcome>> interactiveRebase(
+    RepoLocation r,
+    RebaseStart start,
+    List<RebaseTodoEntry> plan,
+    String? point,
+    OnRebaseEnded? onEnded,
+  ) => _scriptedRebase(
+    r,
+    start.history,
+    point,
+    onEnded,
+    messages: plannedMessages(plan),
+    plan: () async {
+      if (validateRebasePlan(plan) case final error?) {
+        throw _Refused.because(error);
       }
+      final commits = await _linearRange(r, start.onto.value);
+      if (commits.join(' ') != start.commits.map((c) => c.value).join(' ')) {
+        throw const _Refused(historyChanged);
+      }
+      final planned = [for (final entry in plan) entry.sha.value]..sort();
+      if (planned.join(' ') != ([...commits]..sort()).join(' ')) {
+        throw _Refused.because('The plan must list every commit exactly once.');
+      }
+      for (final entry in plan) {
+        if (entry.action == RebaseTodoAction.reword) {
+          await _checkReadable(r, entry.sha);
+        }
+      }
+      return (
+        onto: start.onto.value,
+        commits: commits,
+        // Oldest-first, as git writes its own list. A drop is spelled out, so
+        // `rebase.missingCommitsCheck` has nothing to object to.
+        todo: [
+          for (final entry in plan) '${entry.action.name} ${entry.sha.value}',
+        ],
+      );
+    },
+  );
+
+  Future<GitResult<RebaseOutcome>> rewordCommit(
+    RepoLocation r,
+    CommitSha sha,
+    String message,
+    HistoryState expected,
+    String? point,
+    OnRebaseEnded? onEnded,
+  ) => _scriptedRebase(
+    r,
+    expected,
+    point,
+    onEnded,
+    messages: [PlannedMessage(sha, message)],
+    plan: () async {
+      await _checkReadable(r, sha);
+      return _from(r, sha, 'reword');
+    },
+  );
+
+  Future<GitResult<RebaseOutcome>> editAtCommit(
+    RepoLocation r,
+    CommitSha sha,
+    HistoryState expected,
+    String? point,
+    OnRebaseEnded? onEnded,
+  ) => _scriptedRebase(
+    r,
+    expected,
+    point,
+    onEnded,
+    messages: const [],
+    plan: () => _from(r, sha, 'edit'),
+  );
+
+  /// Runs [verb] on [sha] and picks every commit after it.
+  Future<_Plan> _from(RepoLocation r, CommitSha sha, String verb) async {
+    final [_, ...parents] = (await _git.runner.run(r.path, [
+      'rev-list',
+      '--parents',
+      '--max-count=1',
+      sha.value,
+    ])).trim().split(' ');
+    if (parents.length != 1) {
+      throw _Refused.because(
+        parents.isEmpty
+            ? '${sha.short()} is the first commit, so there is nothing to '
+                  'replay it on.'
+            : '${sha.short()} is a merge, and replaying it would undo the '
+                  'merge.',
+      );
+    }
+    final commits = await _linearRange(r, parents.single);
+    if (commits.firstOrNull != sha.value) {
+      throw _Refused.because(
+        '${sha.short()} is not in the history of the current branch.',
+      );
+    }
+    return (
+      onto: parents.single,
+      commits: commits,
+      todo: [
+        '$verb ${sha.value}',
+        for (final commit in commits.skip(1)) 'pick $commit',
+      ],
+    );
+  }
+
+  /// The commits in `onto..HEAD`, oldest first. A merge cannot be replayed.
+  Future<List<String>> _linearRange(RepoLocation r, String onto) async {
+    final lines = const LineSplitter().convert(
+      await _git.runner.run(r.path, [
+        'rev-list',
+        '--reverse',
+        '--parents',
+        '$onto..HEAD',
+        '--',
+      ]),
+    );
+    final commits = <String>[];
+    for (final line in lines) {
+      final [commit, ...parents] = line.split(' ');
+      if (parents.length > 1) {
+        throw _Refused.because(
+          'The merge ${CommitSha(commit).short()} is among the commits to '
+          'replay, and replaying it would undo the merge.',
+        );
+      }
+      commits.add(commit);
+    }
+    return commits;
+  }
+
+  Future<void> _checkReadable(RepoLocation r, CommitSha sha) async {
+    try {
+      await readEditableCommitMessage(_git.runner, r, sha);
+    } on FormatException {
+      throw _Refused.because(
+        'Could not read the original commit message as UTF-8.',
+      );
     }
   }
 
-  Future<GitResult<void>> rebaseAbort(RepoLocation r) =>
-      _git.runVoid(r, ['rebase', '--abort']);
+  /// Runs an interactive rebase with the todo list of [plan] in the place of
+  /// the one git generates, and [messages] in the place of the ones it
+  /// proposes.
+  Future<GitResult<RebaseOutcome>> _scriptedRebase(
+    RepoLocation r,
+    HistoryState expected,
+    String? point,
+    OnRebaseEnded? onEnded, {
+    required List<PlannedMessage> messages,
+    required Future<_Plan> Function() plan,
+  }) => _guard(() async {
+    final folder = await Directory.systemTemp.createTemp('gitopen-rebase-');
+    final stage = RebaseStage(folder);
+    var kept = false;
+    try {
+      final gitDir = await _gitDir(r);
+      if (rebaseFolder(gitDir) != null) return _rebaseInProgress;
+      final (:onto, :commits, :todo) = await plan();
+      final comment = commentCharFor([
+        await _git.runner.run(r.path, [
+          'log',
+          '--encoding=UTF-8',
+          '--format=%B',
+          '$onto..HEAD',
+          '--',
+        ]),
+        for (final message in messages) message.text,
+      ]);
+      if (comment == null) {
+        throw _Refused.because(
+          'These messages use every character Git could mark comments with.',
+        );
+      }
+      final cleanup = await _git.capture(r.path, [
+        'config',
+        '--get',
+        'commit.cleanup',
+      ]);
+      stage.write(
+        gitDir: gitDir,
+        branch: expected.branch,
+        commits: commits,
+        todo: todo.map((line) => '$line\n').join(),
+        comment: comment,
+        ownCleanup: cleanup.exitCode == 0,
+        messages: messages,
+        point: point,
+      );
+      if (await readHistory(_git.runner, r) != expected) return historyChanged;
 
-  Future<GitResult<CommitSha>> rebaseContinue(RepoLocation r) =>
-      _git.runThenHead(r, ['-c', 'core.editor=true', 'rebase', '--continue']);
+      final args = [
+        ...stage.config,
+        // `--no-update-refs` needs git 2.38, which brought this setting.
+        '-c',
+        'rebase.updateRefs=false',
+        'rebase',
+        '-i',
+        // None of the user's settings may add, drop or move a commit, or
+        // another branch.
+        '--no-fork-point',
+        '--no-autosquash',
+        '--no-autostash',
+        '--no-rebase-merges',
+        '--reapply-cherry-picks',
+        '--keep-empty',
+        '--',
+        onto,
+      ];
+      final result = await _git.capture(
+        r.path,
+        args,
+        environment: stage.environment,
+      );
+      final out = result.stdout.toString();
+      final err = result.stderr.toString();
+      if (stage.refused) return historyChanged;
+      final exc = GitProcessException(args, result.exitCode, err);
+      final rebase = stage.accepted ? rebaseFolder(gitDir) : null;
+      if (rebase != null && nothingDone(rebase)) {
+        final aborted = await _git.capture(r.path, ['rebase', '--abort']);
+        kept = rebaseFolder(gitDir) != null;
+        final back = await readHistory(_git.runner, r) == expected;
+        return GitFailure(
+          _git.classify(exc),
+          back
+              ? exc.stderr
+              : '${exc.stderr}\nThe branch could not be put back where it '
+                    'was: ${aborted.stderr}',
+          err,
+        );
+      }
+      if (rebase != null) {
+        kept = true;
+        await _settle(r, gitDir);
+        if (result.exitCode == 0) {
+          return const GitSuccess(RebaseStoppedForEdit());
+        }
+        final unmerged = await _git.listUnmergedPaths(r);
+        if (unmerged.isNotEmpty) return GitSuccess(RebaseConflict(unmerged));
+        return GitFailure(
+          _git.classify(exc),
+          'The rebase stopped before the end. Continue it when this is '
+          'solved, or abort it.\n${exc.stderr}',
+          err,
+        );
+      }
+      if (result.exitCode != 0) {
+        return GitFailure(_git.classify(exc), exc.stderr, err);
+      }
+      if (out.contains('up to date')) {
+        return const GitSuccess(RebaseUpToDate());
+      }
+      return GitSuccess(RebaseApplied(CommitSha(await _git.head(r))));
+    } finally {
+      if (!kept) {
+        onEnded?.call(
+          RebaseEnd(
+            point: point,
+            unapplied: [
+              for (final PlannedMessage(:commit, :text) in messages)
+                if (!stage.applied(commit)) UnappliedMessage(commit, text),
+            ],
+          ),
+        );
+      }
+      await _discard(folder);
+    }
+  });
 
-  Future<GitResult<void>> rebaseSkip(RepoLocation r) =>
-      _git.runVoid(r, ['rebase', '--skip']);
+  Future<GitResult<void>> rebaseAbort(
+    RepoLocation r,
+    OnRebaseEnded? onEnded,
+  ) => _nextStep(r, 'abort', onEnded);
+
+  Future<GitResult<CommitSha>> rebaseContinue(
+    RepoLocation r,
+    OnRebaseEnded? onEnded,
+    AuthSpec? auth,
+  ) => _guard(() async {
+    if (await _losesFoldTarget(r)) {
+      // Git skips a commit without changes on its own.
+      final args = ['diff-index', '--cached', '--quiet', 'HEAD', '--'];
+      if ((await _git.capture(r.path, args)).exitCode == 0) {
+        throw _Refused.because(
+          'This commit has no changes left, and later commits are squashed '
+          'into it. Git would squash them into the commit before it. Keep one '
+          'of its changes, or abort the rebase.',
+        );
+      }
+    }
+    return switch (await _nextStep(r, 'continue', onEnded, auth)) {
+      GitFailure(:final kind, :final message, :final rawOutput) => GitFailure(
+        kind,
+        message,
+        rawOutput,
+      ),
+      GitSuccess() => GitSuccess(CommitSha(await _git.head(r))),
+    };
+  });
+
+  Future<GitResult<void>> rebaseSkip(
+    RepoLocation r,
+    OnRebaseEnded? onEnded,
+    AuthSpec? auth,
+  ) => _guard(() async {
+    if (await _losesFoldTarget(r)) {
+      throw _Refused.because(
+        'Later commits are squashed into this one. Without it, Git would '
+        'squash them into the commit before it. Resolve it and continue, or '
+        'abort the rebase.',
+      );
+    }
+    return _nextStep(r, 'skip', onEnded, auth);
+  });
+
+  /// Whether the rebase waits for a commit that is not made yet, and folds the
+  /// next one into it.
+  Future<bool> _losesFoldTarget(RepoLocation r) async {
+    final gitDir = await _gitDir(r);
+    final folder = rebaseFolder(gitDir);
+    return folder != null &&
+        nextFoldsIntoCurrent(folder) &&
+        // Git keeps the message here until it is committed, by whoever does.
+        File(p.join(gitDir, 'MERGE_MSG')).existsSync() &&
+        !File(p.join(folder.path, 'amend')).existsSync();
+  }
+
+  /// Runs one more [step] of the rebase in progress. A rebase the app scripted
+  /// goes on with its messages and settings.
+  Future<GitResult<void>> _nextStep(
+    RepoLocation r,
+    String step,
+    OnRebaseEnded? onEnded, [
+    AuthSpec? auth,
+  ]) => _guard(() async {
+    final gitDir = await _gitDir(r);
+    final notes = RebaseNotes.of(gitDir);
+    final point = notes?.point;
+    final unapplied = notes?.unapplied ?? const [];
+    final marks = await Directory.systemTemp.createTemp('gitopen-rebase-');
+    try {
+      final (:config, :environment) =
+          notes?.step(marks) ??
+          (config: const <String>[], environment: const <String, String>{});
+      final args = [...config, 'rebase', '--$step'];
+      final result = await _git.capture(
+        r.path,
+        args,
+        environment: environment,
+        auth: auth,
+      );
+      if (rebaseFolder(gitDir) != null) {
+        await _settle(r, gitDir);
+      } else {
+        onEnded?.call(
+          RebaseEnd(
+            point: point,
+            unapplied: [
+              for (final message in unapplied)
+                if (!File(
+                  p.join(marks.path, message.commit.value),
+                ).existsSync())
+                  message,
+            ],
+          ),
+        );
+      }
+      if (result.exitCode != 0) {
+        throw GitProcessException(
+          args,
+          result.exitCode,
+          result.stderr as String,
+        );
+      }
+      return const GitSuccess(null);
+    } finally {
+      await _discard(marks);
+    }
+  });
+
+  /// Checks the messages noted as applied after the rebase stopped.
+  Future<void> _settle(RepoLocation r, String gitDir) async {
+    final notes = RebaseNotes.of(gitDir);
+    if (notes == null) return;
+    final head = await _git.head(r);
+    notes.settle(
+      head,
+      await _git.runner.run(r.path, ['log', '-1', '--format=%B', head, '--']),
+    );
+  }
+
+  Future<String> _gitDir(RepoLocation r) async =>
+      (await WorktreeSnapshotReader(_git.runner).gitDirs(r.path)).own;
+
+  Future<void> _discard(Directory folder) async {
+    try {
+      await folder.delete(recursive: true);
+    } on FileSystemException {
+      // Another program can hold a temporary file open.
+    }
+  }
+
+  Future<GitResult<T>> _guard<T>(Future<GitResult<T>> Function() action) =>
+      _git.guard(() async {
+        try {
+          return await action();
+        } on _Refused catch (refusal) {
+          return refusal.failure;
+        } on FileSystemException catch (error) {
+          return GitFailure(
+            GitErrorKind.other,
+            '${error.message}: ${error.path ?? ''}',
+            '$error',
+          );
+        }
+      });
 
   Future<GitResult<CherryPickOutcome>> cherryPick(
     RepoLocation r,
     CommitSha sha,
-  ) async {
+  ) => _git.guard(() async {
     // Capture stdout for conflict detection (git may write CONFLICT to
     // stdout).
     final result = await _git.capture(r.path, ['cherry-pick', sha.value]);
@@ -350,7 +649,7 @@ final class GitCliSequencerWriter {
       err,
     );
     return GitFailure(_git.classify(exc), err, err);
-  }
+  });
 
   Future<GitResult<void>> cherryPickAbort(RepoLocation r) =>
       _git.runVoid(r, ['cherry-pick', '--abort']);
@@ -361,7 +660,7 @@ final class GitCliSequencerWriter {
   Future<GitResult<RevertOutcome>> revert(
     RepoLocation r,
     CommitSha sha,
-  ) async {
+  ) => _git.guard(() async {
     final result = await _git.capture(r.path, [
       'revert',
       '--no-edit',
@@ -375,7 +674,14 @@ final class GitCliSequencerWriter {
     if (combined.contains('CONFLICT')) {
       final status = await _git.runner.run(
         r.path,
-        ['diff', '--name-only', '--diff-filter=U', '-z'],
+        [
+          ...gitDiffConfig,
+          'diff',
+          ...gitDiffOptions,
+          '--name-only',
+          '--diff-filter=U',
+          '-z',
+        ],
       );
       return GitSuccess(
         RevertConflict(
@@ -394,7 +700,7 @@ final class GitCliSequencerWriter {
       result.stderr.toString(),
       combined,
     );
-  }
+  });
 
   Future<GitResult<void>> revertAbort(RepoLocation r) =>
       _git.runVoid(r, ['revert', '--abort']);

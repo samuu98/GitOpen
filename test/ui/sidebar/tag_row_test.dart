@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
+import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/operations/busy_notifier.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -26,6 +27,10 @@ const _repo = RepoLocation(RepoId('tags'), 'unused', 't');
 
 class _Read implements GitReadOperations {
   @override
+  Future<bool> commitExists(RepoLocation repo, String ref) async =>
+      ref == _tag.fullName;
+
+  @override
   Future<RepoStatus> getStatus(RepoLocation repo) async =>
       const RepoStatus(isDetached: false, isBare: false, entries: []);
 
@@ -37,7 +42,14 @@ class _Controller implements GitActionsController {
   final List<String> checkouts = [];
 
   @override
-  Future<ActionResult> checkout(RepoLocation repo, String ref) async {
+  Future<ActionResult> checkout(
+    RepoLocation repo,
+    String ref, {
+    bool detach = false,
+    DiscardSelection? discard,
+    Future<bool> Function(List<String> files)? confirmUncovered,
+  }) async {
+    expect(detach, isTrue);
     checkouts.add(ref);
     return const ActionResult(ActionOutcome.success);
   }
@@ -94,7 +106,7 @@ void main() {
     );
     await _doubleTap(tester);
     await tester.pumpAndSettle();
-    expect(controller.checkouts, ['v1.2.3']);
+    expect(controller.checkouts, ['refs/tags/v1.2.3']);
   });
 
   testWidgets('double click is ignored while an action runs', (tester) async {

@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:gitopen/application/watch/repo_change.dart';
 import 'package:gitopen/application/watch/repo_watcher.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -9,66 +11,41 @@ import 'package:path/path.dart' as p;
 
 /// [RepoWatcher] over `dart:io` [Directory.watch].
 ///
-/// Watches `<gitdir>` and `<gitdir>/logs` NON-recursively (recursive watching
-/// is unsupported on Linux). Direct children of those two dirs cover every
-/// external operation worth refreshing for: HEAD (checkout), index (stage/
-/// commit), FETCH_HEAD/ORIG_HEAD/MERGE_HEAD (fetch/pull/merge), packed-refs,
-/// and logs/HEAD — the reflog touched by every HEAD-moving op. Loose-ref-only
-/// changes (e.g. `git branch x` with no checkout) are picked up by the
-/// focus-refresh instead. The changed path is classified into a [RepoChange]
-/// (see [classifyGitChange]); unclassified paths (index, *.lock, config) are
-/// dropped.
+/// Watches the direct children of the git directory (HEAD, index, packed-refs,
+/// the merge and rebase files), its `logs` and the whole `refs` tree — both of
+/// the worktree's own git directory and, in a linked worktree, of the common
+/// one that holds the shared refs. Each changed path is classified (see
+/// [classifyGitChange]) and reported only when its content really differs, so
+/// a file that git rewrites unchanged while the app reads never leads to
+/// another refresh.
 class IoRepoWatcher implements RepoWatcher {
+  /// [recursive] tells whether one watch covers a whole tree. Linux has no
+  /// such watch, so every folder under `refs` gets its own there. Elsewhere
+  /// one watch on `refs` is needed: on Windows a watched folder cannot be
+  /// replaced, and git deletes the empty ones.
+  IoRepoWatcher({bool? recursive})
+    : _recursive = recursive ?? !Platform.isLinux;
+
+  final bool _recursive;
+
   @override
   Stream<RepoChange> changes(RepoLocation repo) {
     final controller = StreamController<RepoChange>();
-    final subs = <StreamSubscription<FileSystemEvent>>[];
-
+    _GitDirWatch? watch;
     controller
-      ..onCancel = () async {
-        for (final s in subs) {
-          await s.cancel();
-        }
-      }
       ..onListen = () {
         final gitDir = _resolveGitDir(repo.path);
         if (gitDir == null) {
           unawaited(controller.close());
           return;
         }
-        final targets = [
-          Directory(gitDir),
-          Directory(p.join(gitDir, 'logs')),
-        ].where((d) => d.existsSync()).toList();
-        if (targets.isEmpty) {
-          unawaited(controller.close());
-          return;
-        }
-        var open = targets.length;
-        for (final t in targets) {
-          subs.add(
-            t.watch().listen(
-              (event) {
-                // Classify the changed path; index/lock churn (our own
-                // `git status` rewrites the index) and irrelevant files
-                // classify to null and are dropped.
-                final kind = classifyGitChange(event.path);
-                if (kind == null) return;
-                if (!controller.isClosed) controller.add(kind);
-              },
-              onError: (Object e) {
-                appLog.w('repo watcher error on ${t.path}: $e');
-              },
-              onDone: () {
-                open--;
-                if (open == 0 && !controller.isClosed) {
-                  unawaited(controller.close());
-                }
-              },
-            ),
-          );
-        }
-      };
+        watch = _GitDirWatch(
+          {gitDir, _commonDir(gitDir)},
+          controller,
+          recursive: _recursive,
+        )..start();
+      }
+      ..onCancel = () => watch?.stop();
     return controller.stream;
   }
 
@@ -76,7 +53,7 @@ class IoRepoWatcher implements RepoWatcher {
   /// pointer file in linked worktrees/submodules.
   String? _resolveGitDir(String repoPath) {
     final dotGit = p.join(repoPath, '.git');
-    if (Directory(dotGit).existsSync()) return dotGit;
+    if (Directory(dotGit).existsSync()) return p.normalize(dotGit);
     final f = File(dotGit);
     if (!f.existsSync()) return null;
     try {
@@ -86,10 +63,209 @@ class IoRepoWatcher implements RepoWatcher {
       );
       if (line.isEmpty) return null;
       final target = line.substring('gitdir:'.length).trim();
-      return p.isAbsolute(target)
-          ? target
-          : p.normalize(p.join(repoPath, target));
+      return p.normalize(p.join(repoPath, target));
     } on Object {
+      return null;
+    }
+  }
+
+  /// The directory with the shared refs: a linked worktree names it in its
+  /// `commondir` file; otherwise it is [gitDir] itself.
+  String _commonDir(String gitDir) {
+    try {
+      final target = File(p.join(gitDir, 'commondir')).readAsStringSync();
+      return p.normalize(p.join(gitDir, target.trim()));
+    } on FileSystemException {
+      return gitDir;
+    }
+  }
+}
+
+/// The live watches behind one subscription.
+class _GitDirWatch {
+  _GitDirWatch(this._gitDirs, this._out, {required bool recursive})
+    : _recursive = recursive;
+
+  final Set<String> _gitDirs;
+  final StreamController<RepoChange> _out;
+  final bool _recursive;
+
+  final _subs = <String, StreamSubscription<FileSystemEvent>>{};
+
+  /// The last known content of every path seen so far.
+  final _stamps = <String, String>{};
+  final _changed = <String, RepoChange>{};
+  final _failures = <String, int>{};
+  Timer? _batch;
+  Future<void> _reported = Future.value();
+  bool _stopped = false;
+
+  void start() {
+    for (final gitDir in _gitDirs) {
+      _watch(gitDir, gitDir);
+      _watch(p.join(gitDir, 'logs'), gitDir);
+      _watchRefs(p.join(gitDir, 'refs'), gitDir);
+    }
+    if (_subs.isEmpty) {
+      unawaited(_out.close());
+      return;
+    }
+    _reported = _remember();
+  }
+
+  Future<void> stop() async {
+    _stopped = true;
+    _batch?.cancel();
+    await Future.wait([for (final sub in _subs.values.toList()) sub.cancel()]);
+  }
+
+  /// Notes what the git directories hold now, to tell a later rewrite from a
+  /// change. Refs are left out: there may be thousands.
+  Future<void> _remember() async {
+    for (final gitDir in _gitDirs) {
+      final paths = [p.join(gitDir, 'logs', 'HEAD')];
+      try {
+        await for (final entry in Directory(gitDir).list()) {
+          paths.add(entry.path);
+        }
+      } on FileSystemException {
+        continue;
+      }
+      for (final path in paths) {
+        if (classifyGitChange(p.relative(path, from: gitDir)) == null) continue;
+        final stamp = await _stampOf(path);
+        // A change that arrived meanwhile is reported, not remembered.
+        if (stamp != null && !_changed.containsKey(path)) _stamps[path] = stamp;
+      }
+    }
+  }
+
+  void _watch(String dir, String gitDir, {bool recursive = false}) {
+    if (_stopped || _subs.containsKey(dir)) return;
+    if (!Directory(dir).existsSync()) return;
+    _subs[dir] = Directory(dir)
+        .watch(recursive: recursive)
+        .listen(
+          (event) => _onEvent(event, gitDir),
+          onError: (Object e) {
+            appLog.w('repo watcher error on $dir: $e');
+            // Events may be lost, so everything may have changed.
+            _emit(RepoChange.head);
+          },
+          onDone: () {
+            _subs.remove(dir);
+            if (_stopped) return;
+            if (Directory(dir).existsSync()) {
+              // Longer each time: a folder that can never be watched must not
+              // keep the views refreshing.
+              final failures = _failures[dir] = (_failures[dir] ?? 0) + 1;
+              Timer(
+                Duration(seconds: 1 << min(failures, 8)),
+                () => _watch(dir, gitDir, recursive: recursive),
+              );
+            } else if (_subs.isEmpty) {
+              unawaited(_out.close());
+            }
+          },
+        );
+  }
+
+  void _watchRefs(String dir, String gitDir) {
+    if (_recursive) return _watch(dir, gitDir, recursive: true);
+    if (!Directory(dir).existsSync()) return;
+    _watch(dir, gitDir);
+    try {
+      for (final entry in Directory(dir).listSync()) {
+        if (entry is Directory) _watchRefs(entry.path, gitDir);
+      }
+    } on FileSystemException {
+      // Removed again meanwhile.
+    }
+  }
+
+  void _onEvent(FileSystemEvent event, String gitDir) {
+    // Git writes `x.lock` and renames it, so the file that matters is often
+    // only the destination of a move.
+    final destination = event is FileSystemMoveEvent ? event.destination : null;
+    for (final path in [event.path, ?destination]) {
+      _onPath(path, gitDir, maybeNew: event is! FileSystemModifyEvent);
+    }
+  }
+
+  void _onPath(String path, String gitDir, {required bool maybeNew}) {
+    final relative = p.relative(path, from: gitDir);
+    final kind = classifyGitChange(relative);
+    if (kind == null) return;
+    if (maybeNew) _followFolder(path, relative, gitDir);
+    _changed[path] = kind;
+    _batch ??= Timer(const Duration(milliseconds: 50), () {
+      _batch = null;
+      _reported = _reported.then((_) => _report());
+    });
+  }
+
+  /// Watches a folder that appeared after the start, or forgets one that went.
+  void _followFolder(String path, String relative, String gitDir) {
+    final inRefs = p.split(relative).first == 'refs';
+    if (relative != 'logs' && !inRefs) return;
+    if (!Directory(path).existsSync()) {
+      unawaited(_subs.remove(path)?.cancel());
+      return;
+    }
+    if (relative == 'logs') return _watch(path, gitDir);
+    if (_recursive && relative != 'refs') return;
+    // Refs written before the watch began have no event of their own.
+    _stamps.remove(path);
+    _watchRefs(path, gitDir);
+  }
+
+  /// Emits each kind of change once for the paths whose content differs.
+  Future<void> _report() async {
+    final batch = Map.of(_changed);
+    _changed.clear();
+    final emitted = <RepoChange>{};
+    for (final MapEntry(key: path, value: kind) in batch.entries) {
+      if (emitted.contains(kind)) {
+        _stamps.remove(path);
+        continue;
+      }
+      final stamp = await _stampOf(path);
+      if (stamp != null && stamp == _stamps[path]) continue;
+      if (stamp == null) {
+        _stamps.remove(path);
+      } else {
+        _stamps[path] = stamp;
+      }
+      emitted.add(kind);
+      _emit(kind);
+    }
+  }
+
+  void _emit(RepoChange change) {
+    if (!_stopped && !_out.isClosed) _out.add(change);
+  }
+
+  /// Identifies the content at [path]; null when it cannot be read now.
+  static Future<String?> _stampOf(String path) async {
+    try {
+      final type = FileSystemEntity.typeSync(path);
+      if (type == FileSystemEntityType.notFound) return 'absent';
+      if (type == FileSystemEntityType.directory) return 'directory';
+      final file = File(path);
+      final isIndex = p.basename(path) == 'index';
+      if (!isIndex && p.basename(p.dirname(path)) != 'logs') {
+        return '${sha1.convert(await file.readAsBytes())}';
+      }
+      // A log only grows and the index ends with its own checksum, so for
+      // these large files the end tells enough.
+      final length = await file.length();
+      final tail = [
+        await for (final chunk in file.openRead(max(0, length - 20))) ...chunk,
+      ];
+      final unsigned = tail.every((byte) => byte == 0); // index.skipHash
+      final date = unsigned ? file.statSync().modified : null;
+      return '$length $tail $date';
+    } on FileSystemException {
       return null;
     }
   }

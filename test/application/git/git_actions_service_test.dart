@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
+import 'package:gitopen/application/auth/git_url.dart';
+import 'package:gitopen/application/auth/remote_auth.dart';
 import 'package:gitopen/application/git/auth_failure_classifier.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
@@ -12,12 +14,8 @@ import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 
-const _initial = AuthProfile(
-  id: 'init',
-  host: 'github.com',
-  username: 'a',
-  spec: AuthSystemDefault(),
-);
+import '../../_helpers/restore_points.dart';
+
 const _chosen = AuthProfile(
   id: 'chosen',
   host: 'github.com',
@@ -40,9 +38,8 @@ class _FakeWrite implements GitWriteOperations {
   int calls = 0;
   String? lastFetchRemote;
   String? lastPushRemote;
-  String? lastPushBranch;
+  String? lastPushRef;
   bool? lastPushTags;
-  bool? lastPushForce;
   String? lastDeleteRemoteRef;
 
   Stream<GitProgress> _next() {
@@ -66,15 +63,13 @@ class _FakeWrite implements GitWriteOperations {
   Stream<GitProgress> push(
     RepoLocation r, {
     String? remote,
-    String? branch,
-    bool forceWithLease = false,
+    String? ref,
     bool pushTags = false,
     AuthSpec? auth,
   }) {
     lastPushRemote = remote;
-    lastPushBranch = branch;
+    lastPushRef = ref;
     lastPushTags = pushTags;
-    lastPushForce = forceWithLease;
     return _next();
   }
 
@@ -82,6 +77,7 @@ class _FakeWrite implements GitWriteOperations {
   Stream<GitProgress> deleteRemoteBranch(
     RepoLocation r,
     String remoteRef, {
+    required String sha,
     AuthSpec? auth,
   }) {
     lastDeleteRemoteRef = remoteRef;
@@ -98,20 +94,24 @@ class _FakePrompt implements AuthPrompt {
   final AuthProfile? result;
   int calls = 0;
   AuthFailureReason? lastReason;
+  String? lastHost;
 
   @override
   Future<AuthProfile?> forAccount(
     RepoLocation repo,
-    AuthFailureReason reason,
-  ) async {
+    AuthFailureReason reason, {
+    required String? host,
+  }) async {
     calls++;
     lastReason = reason;
+    lastHost = host;
     return result;
   }
 }
 
 class _FakeProgress implements ProgressSink {
   final List<String> events = [];
+  String? lastFailure;
   int _n = 0;
 
   @override
@@ -132,7 +132,10 @@ class _FakeProgress implements ProgressSink {
   @override
   void success(String id) => events.add('success:$id');
   @override
-  void failure(String id, String message) => events.add('failure:$id');
+  void failure(String id, String message) {
+    events.add('failure:$id');
+    lastFailure = message;
+  }
 }
 
 void main() {
@@ -140,11 +143,12 @@ void main() {
 
   GitActionsService service(
     _FakeWrite write, {
-    AuthProfile? initial = _initial,
+    String url = 'https://github.com/o/r.git',
   }) {
     return GitActionsService(
       write: write,
-      resolveProfile: (_) async => initial,
+      restorePoints: FakeRestorePoints(),
+      resolveProfile: (_) async => RemoteAuth({url: null}),
       errorText: (e) => e.toString(),
     );
   }
@@ -171,9 +175,10 @@ void main() {
     final write = _FakeWrite([_ok]);
     final progress = _FakeProgress();
     final resolveEntered = Completer<void>();
-    final allowResolve = Completer<AuthProfile?>();
+    final allowResolve = Completer<RemoteAuth?>();
     final svc = GitActionsService(
       write: write,
+      restorePoints: FakeRestorePoints(),
       resolveProfile: (_) {
         resolveEntered.complete();
         return allowResolve.future;
@@ -204,6 +209,7 @@ void main() {
     final progress = _FakeProgress();
     final result = await GitActionsService(
       write: _FakeWrite([_ok]),
+      restorePoints: FakeRestorePoints(),
       resolveProfile: (_) async => throw StateError('store unavailable'),
       errorText: (e) => e.toString(),
     ).fetch(repo, prompt: _FakePrompt(null), progress: progress);
@@ -224,7 +230,23 @@ void main() {
     expect(result.outcome, ActionOutcome.success);
     expect(prompt.calls, 1);
     expect(prompt.lastReason, AuthFailureReason.authRequired);
+    expect(prompt.lastHost, 'github.com');
     expect(write.calls, 2); // initial + retry
+  });
+
+  test('auth failure on plain HTTP explains itself, no prompt', () async {
+    final write = _FakeWrite([() => _err('fatal: Authentication failed')]);
+    final prompt = _FakePrompt(_chosen);
+    final progress = _FakeProgress();
+
+    final result = await service(
+      write,
+      url: 'http://git.lan:3000/o/r.git',
+    ).fetch(repo, prompt: prompt, progress: progress);
+
+    expect(result.outcome, ActionOutcome.failed);
+    expect(prompt.calls, 0);
+    expect(progress.lastFailure, plainHttpMessage);
   });
 
   test('auth failure → user cancels prompt → failed, no retry', () async {
@@ -270,6 +292,7 @@ void main() {
     final result = await service(write).deleteRemoteBranch(
       repo,
       'origin/feature',
+      sha: 'abcd1234',
       prompt: _FakePrompt(null),
       progress: _FakeProgress(),
     );
@@ -285,6 +308,7 @@ void main() {
     final result = await service(write).deleteRemoteBranch(
       repo,
       'origin/feature',
+      sha: 'abcd1234',
       prompt: prompt,
       progress: _FakeProgress(),
     );
@@ -305,7 +329,7 @@ void main() {
 
     expect(result.outcome, ActionOutcome.success);
     expect(write.lastPushRemote, 'origin');
-    expect(write.lastPushBranch, 'v1.2.3');
+    expect(write.lastPushRef, 'refs/tags/v1.2.3');
     expect(write.lastPushTags, isFalse); // --tags would push EVERY tag
     expect(prompt.calls, 0);
   });
@@ -325,7 +349,7 @@ void main() {
     expect(write.calls, 2); // initial + retry
   });
 
-  test('push forwards forceWithLease / branch / remote', () async {
+  test('push forwards branch / remote', () async {
     final write = _FakeWrite([_ok]);
     final prompt = _FakePrompt(null);
     final progress = _FakeProgress();
@@ -334,15 +358,13 @@ void main() {
       repo,
       remote: 'origin',
       branch: 'feature/x',
-      forceWithLease: true,
       prompt: prompt,
       progress: progress,
     );
 
     expect(result.outcome, ActionOutcome.success);
     expect(write.lastPushRemote, 'origin');
-    expect(write.lastPushBranch, 'feature/x');
-    expect(write.lastPushForce, isTrue);
+    expect(write.lastPushRef, 'refs/heads/feature/x');
     expect(write.lastPushTags, isFalse);
   });
 
@@ -356,6 +378,6 @@ void main() {
     ).push(repo, pushTags: true, prompt: prompt, progress: progress);
 
     expect(write.lastPushTags, isTrue);
-    expect(write.lastPushBranch, isNull);
+    expect(write.lastPushRef, isNull);
   });
 }

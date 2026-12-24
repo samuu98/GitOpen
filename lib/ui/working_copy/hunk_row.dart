@@ -18,6 +18,7 @@ class HunkRow extends StatelessWidget {
     required this.onAction,
     this.onStash,
     this.pending = false,
+    this.selectable = true,
     super.key,
   });
   final DiffHunk hunk;
@@ -35,6 +36,7 @@ class HunkRow extends StatelessWidget {
   final VoidCallback? onAction;
   final VoidCallback? onStash;
   final bool pending;
+  final bool selectable;
 
   @override
   Widget build(BuildContext context) {
@@ -45,15 +47,15 @@ class HunkRow extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Semantics(
-            button: true,
-            selected: isChecked,
+            button: selectable,
+            selected: selectable ? isChecked : null,
             label:
-                '${isChecked ? 'Selected' : 'Unselected'} '
+                '${selectable ? (isChecked ? 'Selected ' : 'Unselected ') : ''}'
                 'hunk ${index + 1}, ${hunk.header}',
             child: AppAnimatedRow(
               selected: isChecked,
-              onTap: pending ? null : onToggle,
-              tooltip: 'Select hunk ${index + 1}',
+              onTap: pending || !selectable ? null : onToggle,
+              tooltip: selectable ? 'Select hunk ${index + 1}' : null,
               padding: EdgeInsets.zero,
               child: Padding(
                 padding: const EdgeInsets.only(
@@ -64,12 +66,17 @@ class HunkRow extends StatelessWidget {
                 ),
                 child: Row(
                   children: [
-                    Icon(
-                      isChecked
-                          ? Icons.check_box
-                          : Icons.check_box_outline_blank,
-                      size: 13,
-                      color: palette.fg2,
+                    SizedBox(
+                      width: 13,
+                      child: selectable
+                          ? Icon(
+                              isChecked
+                                  ? Icons.check_box
+                                  : Icons.check_box_outline_blank,
+                              size: 13,
+                              color: palette.fg2,
+                            )
+                          : null,
                     ),
                     const SizedBox(width: 8),
                     Expanded(
@@ -83,7 +90,7 @@ class HunkRow extends StatelessWidget {
                         ),
                       ),
                     ),
-                    if (!staged)
+                    if (selectable && !staged)
                       AppIconButton(
                         onPressed: pending ? null : onStash,
                         icon: Icons.inventory_outlined,
@@ -91,16 +98,17 @@ class HunkRow extends StatelessWidget {
                         size: 24,
                         iconSize: 13,
                       ),
-                    AppIconButton(
-                      icon: staged ? Icons.remove_circle_outline : Icons.undo,
-                      tooltip: staged
-                          ? 'Unstage hunk ${index + 1}'
-                          : 'Discard hunk ${index + 1}',
-                      onPressed: pending ? null : onAction,
-                      danger: !staged,
-                      size: 24,
-                      iconSize: 13,
-                    ),
+                    if (selectable)
+                      AppIconButton(
+                        icon: staged ? Icons.remove_circle_outline : Icons.undo,
+                        tooltip: staged
+                            ? 'Unstage hunk ${index + 1}'
+                            : 'Discard hunk ${index + 1}',
+                        onPressed: pending ? null : onAction,
+                        danger: !staged,
+                        size: 24,
+                        iconSize: 13,
+                      ),
                   ],
                 ),
               ),
@@ -114,6 +122,8 @@ class HunkRow extends StatelessWidget {
                   for (final (lineIndex, line) in hunk.lines.indexed)
                     _HunkLineRow(
                       line: line,
+                      selectable:
+                          selectable && line.kind != DiffLineKind.context,
                       isChecked: selectedLines.contains(lineIndex),
                       onToggle: pending ? null : () => onToggleLine(lineIndex),
                     ),
@@ -132,15 +142,16 @@ class _HunkLineRow extends StatelessWidget {
     required this.line,
     required this.isChecked,
     required this.onToggle,
+    required this.selectable,
   });
   final DiffLine line;
   final bool isChecked;
   final VoidCallback? onToggle;
+  final bool selectable;
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final selectable = line.kind != DiffLineKind.context;
     final (prefix, bg) = switch (line.kind) {
       DiffLineKind.addition => (
         '+',
@@ -160,10 +171,12 @@ class _HunkLineRow extends StatelessWidget {
       child: Semantics(
         button: selectable,
         selected: selectable ? isChecked : null,
-        label: selectable
-            ? '${isChecked ? 'Selected' : 'Unselected'} $changeLabel '
-                  'line ${line.content}'
-            : 'Context line ${line.content}',
+        label: switch (line.kind) {
+          DiffLineKind.context => 'Context line ${line.content}',
+          _ =>
+            '${selectable ? (isChecked ? 'Selected ' : 'Unselected ') : ''}'
+                '$changeLabel line ${line.content}',
+        },
         child: Container(
           color: bg,
           padding: const EdgeInsets.only(

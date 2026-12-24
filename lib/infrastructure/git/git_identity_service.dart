@@ -15,14 +15,12 @@ class GitIdentityService {
     return (name: name, email: email);
   }
 
-  /// Returns the effective identity git would use for a commit in this repo:
-  /// local overrides global, global overrides nothing.
+  /// Returns the effective identity git would use for a commit in this repo,
+  /// with every configuration scope and conditional include applied.
   Future<({String? name, String? email})> readEffective(
       RepoLocation repo) async {
-    final name = await _readKey(repo, 'user.name') ??
-        await _readKey(repo, 'user.name', global: true);
-    final email = await _readKey(repo, 'user.email') ??
-        await _readKey(repo, 'user.email', global: true);
+    final name = await _readKey(repo, 'user.name', local: false);
+    final email = await _readKey(repo, 'user.email', local: false);
     return (name: name, email: email);
   }
 
@@ -33,11 +31,11 @@ class GitIdentityService {
   }
 
   Future<String?> _readKey(RepoLocation repo, String key,
-      {bool global = false}) async {
+      {bool local = true}) async {
     try {
       final out = await _runner.run(
         repo.path,
-        ['config', if (global) '--global' else '--local', '--get', key],
+        ['config', if (local) '--local', '--get', key],
       );
       final trimmed = out.trim();
       return trimmed.isEmpty ? null : trimmed;

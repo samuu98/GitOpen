@@ -26,6 +26,7 @@ import 'package:gitopen/ui/working_copy/commit_compose.dart';
 import 'package:gitopen/ui/working_copy/discard_changes.dart';
 
 import '../../_helpers/operations.dart';
+import '../../_helpers/restore_points.dart';
 import '../../_helpers/screenshot.dart';
 import 'working_copy_screenshot_fonts.dart';
 
@@ -127,6 +128,7 @@ void main() {
                   _TemplateReader(),
                 ),
                 gitWriteOperationsProvider.overrideWithValue(write),
+                restorePointsProvider.overrideWithValue(FakeRestorePoints()),
                 gitIdentityServiceProvider.overrideWithValue(
                   GitIdentityService(runner: _ConfigRunner()),
                 ),
@@ -242,6 +244,7 @@ void main() {
       ProviderScope(
         overrides: [
           gitWriteOperationsProvider.overrideWithValue(write),
+          restorePointsProvider.overrideWithValue(FakeRestorePoints()),
           repoStatusProvider(repo).overrideWith((ref) {
             loads++;
             return loads == 1 ? Future.value(_status) : statusGate.future;
@@ -290,6 +293,7 @@ void main() {
           ),
           gitCommitTemplateReaderProvider.overrideWithValue(_TemplateReader()),
           gitWriteOperationsProvider.overrideWithValue(write),
+          restorePointsProvider.overrideWithValue(FakeRestorePoints()),
           gitIdentityServiceProvider.overrideWithValue(
             GitIdentityService(runner: _ConfigRunner()),
           ),

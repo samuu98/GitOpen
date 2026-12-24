@@ -10,6 +10,10 @@ class GitOpenPaths {
     return p.join(dir.path, 'state.db');
   }
 
+  /// Where the update helper leaves the reason of a failed installation.
+  static Future<String> updateFailurePath() async =>
+      p.join(p.dirname(await stateDbPath()), 'update-failed.txt');
+
   static Future<String> logDirectory() async {
     final supportDir = await getApplicationSupportDirectory();
     final dir = Directory(p.join(supportDir.path, 'GitOpen', 'logs'));

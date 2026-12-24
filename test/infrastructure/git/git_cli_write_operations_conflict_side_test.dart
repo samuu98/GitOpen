@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gitopen/application/diff/build_patch_for_lines.dart';
+import 'package:gitopen/application/diff/build_patch_for_selection.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/domain/diff/diff_spec.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
@@ -121,12 +121,11 @@ void main() {
           loc(f),
           const DiffSpecWorkingTreeVsIndex(),
         );
-        final hunk = diff.files.single.hunks.single;
-        final selected = <int>{
-          for (final (i, line) in hunk.lines.indexed)
-            if (line.content == 'a' || line.content == 'A') i,
-        };
-        final patch = buildPatchForLines('file.txt', hunk, selected);
+        final fileDiff = diff.files.single;
+        final selected = changedLines(
+          fileDiff,
+        ).where((line) => line.content == 'a' || line.content == 'A').toSet();
+        final patch = buildSelectionPatch(fileDiff, selected);
 
         final write = GitCliWriteOperations();
         final res = await write.stagePatch(loc(f), patch);

@@ -1,12 +1,111 @@
 import 'dart:io';
 
+import 'package:gitopen/application/diff/build_patch_for_selection.dart';
 import 'package:gitopen/application/git/commit_request.dart';
 import 'package:gitopen/application/git/git_result.dart';
+import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/infrastructure/git/diff_parser.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
+import 'package:gitopen/infrastructure/git/worktree_snapshot.dart';
 import 'package:path/path.dart' as p;
+
+const patchApplyOptions = ['--whitespace=nowarn', '--no-ignore-whitespace'];
+
+GitFailure<void> patchApplyFailure(GitErrorKind kind, String stderr) {
+  final mismatch =
+      stderr.contains('patch failed:') ||
+      stderr.contains('patch does not apply') ||
+      stderr.contains('does not match index') ||
+      stderr.contains('does not exist in index') ||
+      stderr.contains('No such file or directory') ||
+      stderr.contains('already exists in');
+  return GitFailure(kind, mismatch ? patchReviewMessage : stderr, stderr);
+}
+
+// Compare the worktree after Git's normal clean filters and EOL conversion,
+// using the repository's own blob format for both sides.
+Future<bool> matchesWorktreePreimage(
+  GitProcessRunner runner,
+  RepoLocation repo,
+  String path,
+  String preimage,
+) async {
+  final type = FileSystemEntity.typeSync(
+    p.join(repo.path, path),
+    followLinks: false,
+  );
+  if (type != FileSystemEntityType.file) return false;
+  final actual = await runner.run(repo.path, [
+    'hash-object',
+    '--path=$path',
+    '--',
+    path,
+  ]);
+  return actual == await _blobId(runner, repo, preimage);
+}
+
+/// Whether [object] (`:0:path`, `HEAD:path`) holds exactly [preimage].
+/// Compared by id: decoding the blob would drop a leading byte-order mark.
+Future<bool> matchesBlobPreimage(
+  GitProcessRunner runner,
+  RepoLocation repo,
+  String object,
+  String preimage,
+) async {
+  final actual = await runner.run(repo.path, ['rev-parse', '--verify', object]);
+  return actual == await _blobId(runner, repo, preimage);
+}
+
+Future<String> _blobId(
+  GitProcessRunner runner,
+  RepoLocation repo,
+  String content,
+) => runner.runWithStdin(repo.path, ['hash-object', '--stdin'], content);
+
+/// Ignored files git would delete or replace while writing [paths] at [root]:
+/// at the path itself, inside a folder there, or in place of a parent folder.
+Future<List<String>> ignoredInTheWay(
+  GitProcessRunner runner,
+  String root,
+  Iterable<String> paths,
+) async {
+  final occupied = <String>{};
+  for (final path in paths) {
+    final parts = path.split('/');
+    for (var i = 1; i <= parts.length; i++) {
+      final part = parts.take(i).join('/');
+      final type = FileSystemEntity.typeSync(
+        p.join(root, part),
+        followLinks: false,
+      );
+      if (type == FileSystemEntityType.notFound) break;
+      if (type != FileSystemEntityType.directory || i == parts.length) {
+        occupied.add(part);
+        break;
+      }
+    }
+  }
+  if (occupied.isEmpty) return const [];
+  const args = [
+    '--literal-pathspecs',
+    'ls-files',
+    '--others',
+    '--ignored',
+    '--exclude-standard',
+    '-z',
+    '--',
+  ];
+  return [
+    for (final batch in pathBatches(args, occupied.toList()))
+      ...(await runner.run(root, [
+        ...args,
+        ...batch,
+      ])).split('\x00').where((path) => path.isNotEmpty),
+  ];
+}
 
 /// Working-tree and index mutations (write/stage/unstage/discard/commit) for
 /// the write-operations facade.  Moved verbatim from `GitCliWriteOperations`.
@@ -19,13 +118,16 @@ final class GitCliWorktreeWriter {
     String path, {
     String? newBranch,
     String? ref,
-  }) {
+  }) => _git.guard(() async {
     final args = <String>['worktree', 'add'];
-    if (newBranch != null) args.addAll(['-b', newBranch]);
-    args.add(path);
+    if (newBranch != null) {
+      await _git.checkBranchName(r, newBranch);
+      args.addAll(['-b', newBranch]);
+    }
+    args.addAll(['--', path]);
     if (newBranch == null && ref != null) args.add(ref);
     return _git.runVoid(r, args);
-  }
+  });
 
   Future<GitResult<void>> removeWorktree(
     RepoLocation r,
@@ -34,7 +136,7 @@ final class GitCliWorktreeWriter {
   }) {
     final args = <String>['worktree', 'remove'];
     if (force) args.add('--force');
-    args.add(path);
+    args.addAll(['--', path]);
     return _git.runVoid(r, args);
   }
 
@@ -42,7 +144,11 @@ final class GitCliWorktreeWriter {
     try {
       // Run from the system temp dir: the target may not exist yet (git
       // creates it), but Process.start needs an existing working directory.
-      await _git.runner.run(Directory.systemTemp.path, ['init', directory]);
+      await _git.runner.run(Directory.systemTemp.path, [
+        'init',
+        '--',
+        directory,
+      ]);
       return const GitSuccess(null);
     } on GitProcessException catch (e) {
       return GitFailure(_git.classify(e), e.stderr, e.stderr);
@@ -54,6 +160,7 @@ final class GitCliWorktreeWriter {
     String relativePath,
     String content,
   ) async {
+    if (invalidPaths([relativePath])) return invalidPathFailure;
     try {
       final file = File(p.join(r.path, relativePath));
       // Write the bytes verbatim (UTF-8) so the caller's chosen line endings
@@ -69,28 +176,19 @@ final class GitCliWorktreeWriter {
   Future<GitResult<void>> stageFiles(
     RepoLocation r,
     List<String> paths,
-  ) async {
-    if (paths.isEmpty) return const GitSuccess(null);
-    return _git.runVoid(r, ['add', '--', ...paths]);
-  }
+  ) => _git.runPaths(r, ['add'], paths);
 
+  // Path-based reset uses the empty tree on an unborn branch.
   Future<GitResult<void>> unstageFiles(
     RepoLocation r,
     List<String> paths,
-  ) async {
-    if (paths.isEmpty) return const GitSuccess(null);
-    return _git.runVoid(r, ['restore', '--staged', '--', ...paths]);
-  }
+  ) => _git.runPaths(r, ['reset', '-q'], paths);
 
   Future<GitResult<void>> stagePatch(RepoLocation r, String unifiedDiff) =>
-      _applyPatch(r, ['apply', '--cached', '--whitespace=nowarn', '-'],
-          unifiedDiff);
+      _applyPatch(r, unifiedDiff, index: true);
 
   Future<GitResult<void>> unstagePatch(RepoLocation r, String unifiedDiff) =>
-      _applyPatch(
-          r,
-          ['apply', '--cached', '--reverse', '--whitespace=nowarn', '-'],
-          unifiedDiff);
+      _applyPatch(r, unifiedDiff, index: true, reverse: true);
 
   Future<GitResult<void>> takeConflictSide(
     RepoLocation r,
@@ -98,7 +196,7 @@ final class GitCliWorktreeWriter {
     required bool ours,
   }) async {
     final side = ours ? '--ours' : '--theirs';
-    final checkout = await _git.runVoid(r, ['checkout', side, '--', path]);
+    final checkout = await _git.runPaths(r, ['checkout', side], [path]);
     if (checkout is GitFailure<void>) return checkout;
     return stageFiles(r, [path]);
   }
@@ -106,44 +204,260 @@ final class GitCliWorktreeWriter {
   Future<GitResult<void>> discardPatch(
     RepoLocation r,
     String unifiedDiff,
-  ) =>
-      _applyPatch(
-        r,
-        ['apply', '--reverse', '--whitespace=nowarn', '-'],
-        unifiedDiff,
-      );
+  ) => _applyPatch(r, unifiedDiff, reverse: true);
 
   /// Pipes [unifiedDiff] into `git apply` via stdin, mapping a failure to a
   /// classified [GitFailure] like [GitResultRunner.runVoid] does.
   Future<GitResult<void>> _applyPatch(
     RepoLocation r,
-    List<String> args,
-    String unifiedDiff,
-  ) async {
+    String unifiedDiff, {
+    bool index = false,
+    bool reverse = false,
+  }) async {
+    final files = DiffParser(unifiedDiff).parse().files;
+    if (files.length != 1) {
+      return const GitFailure(GitErrorKind.invalidArgument, patchReviewMessage);
+    }
+    final file = files.single;
+    final preimage = wholeFilePatchPreimage(
+      file,
+      reverse: reverse,
+    );
+    if (preimage == null) {
+      return const GitFailure(GitErrorKind.invalidArgument, patchReviewMessage);
+    }
+
+    // Git can apply a hunk at the start of a file with extra lines at the
+    // end. Check the entire target before asking Git to apply the patch.
     try {
-      await _git.runner.runWithStdin(r.path, args, unifiedDiff);
+      final matches = index
+          ? await matchesBlobPreimage(
+              _git.runner,
+              r,
+              ':0:${file.path}',
+              preimage,
+            )
+          : await matchesWorktreePreimage(_git.runner, r, file.path, preimage);
+      if (!matches) {
+        return const GitFailure(
+          GitErrorKind.invalidArgument,
+          patchReviewMessage,
+        );
+      }
+    } on GitProcessException catch (error) {
+      return GitFailure(GitErrorKind.other, patchReviewMessage, error.stderr);
+    } on FormatException {
+      return const GitFailure(GitErrorKind.invalidArgument, patchReviewMessage);
+    } on FileSystemException catch (error) {
+      return GitFailure(GitErrorKind.other, patchReviewMessage, error.message);
+    }
+    try {
+      await _git.runner.runWithStdin(r.path, [
+        'apply',
+        if (index) '--cached',
+        if (reverse) '--reverse',
+        ...patchApplyOptions,
+        '-',
+      ], unifiedDiff);
       return const GitSuccess(null);
     } on GitProcessException catch (e) {
-      return GitFailure(_git.classify(e), e.stderr, e.stderr);
+      return patchApplyFailure(_git.classify(e), e.stderr);
     }
   }
 
   Future<GitResult<void>> discardChanges(
     RepoLocation r,
     List<String> paths,
-  ) async {
-    if (paths.isEmpty) return const GitSuccess(null);
-    return _git.runVoid(r, ['checkout', '--', ...paths]);
-  }
+  ) => _git.runPaths(r, ['checkout'], paths);
 
   Future<GitResult<void>> cleanUntracked(
     RepoLocation r,
     List<String> paths,
   ) async {
     if (paths.isEmpty) return const GitSuccess(null);
-    // `--` separates paths so leading dashes can't be mistaken for flags.
-    return _git.runVoid(r, ['clean', '-f', '--', ...paths]);
+    if (invalidPaths(paths)) return invalidPathFailure;
+    const args = ['--literal-pathspecs', 'clean', '-f', '--'];
+    for (final batch in pathBatches(args, paths)) {
+      final result = await _git.runVoid(r, [...args, ...batch]);
+      if (result is GitFailure<void>) return result;
+    }
+    return const GitSuccess(null);
   }
+
+  WorktreeSnapshotReader get _reader => WorktreeSnapshotReader(_git.runner);
+
+  Future<GitResult<List<String>>> undiscardablePaths(RepoLocation r) =>
+      _guardFiles(() async {
+        final root = await _reader.root(r.path);
+        return GitSuccess(_undiscardable(await _reader.status(root, null)));
+      });
+
+  List<String> _undiscardable(Map<String, PathStatus> status) => [
+    for (final MapEntry(key: path, value: state) in status.entries)
+      if (state.submodule || path.endsWith('/') || invalidPaths([path])) path,
+  ]..sort();
+
+  Future<GitResult<DiscardSelection>> selectDiscard(RepoLocation r) =>
+      _guardFiles(() async {
+        final read = await _readDiscard(await _reader.root(r.path));
+        return switch (read) {
+          GitSuccess(:final value) => GitSuccess(value.selection),
+          GitFailure(:final kind, :final message, :final rawOutput) =>
+            GitFailure(kind, message, rawOutput),
+        };
+      });
+
+  /// The changes at [root] now, and which of them are in the index.
+  Future<GitResult<({DiscardSelection selection, Set<String> staged})>>
+  _readDiscard(String root) async {
+    final status = await _reader.status(root, null);
+    final blocked = _undiscardable(status);
+    if (blocked.isNotEmpty) {
+      return GitFailure(
+        GitErrorKind.other,
+        'Changed submodules and nested repositories cannot be discarded: '
+        '${blocked.join(', ')}.',
+      );
+    }
+    final paths = status.keys.toSet();
+    final now = await _reader.read(
+      root,
+      (index: paths, files: paths, status: status),
+    );
+    if (now.rebasing || now.operation.keys.any((f) => f.endsWith('_HEAD'))) {
+      return const GitFailure(
+        GitErrorKind.other,
+        'A merge, rebase, cherry-pick or revert is in progress. Finish or '
+        'abort it before switching.',
+      );
+    }
+    final committed = now.sha == null
+        ? const <String>{}
+        : (await _git.runner.run(root, [
+            'ls-tree',
+            '-r',
+            '-z',
+            '--name-only',
+            now.sha!,
+          ])).split('\x00').toSet();
+    final tracked = paths.where(committed.contains).toList();
+    final ignored = await ignoredInTheWay(_git.runner, root, tracked);
+    final lost = ignored.where((path) => !paths.contains(path)).toList();
+    if (lost.isNotEmpty) {
+      return GitFailure(
+        GitErrorKind.other,
+        'Discarding would also delete ignored files that are where the last '
+        'commit has other files: ${lost.join(', ')}.',
+      );
+    }
+    String held(String path) => '${now.index[path]}${now.files[path]}';
+    return GitSuccess((
+      selection: DiscardSelection(
+        head: '${now.branch} ${now.sha}',
+        restored: {for (final path in tracked) path: held(path)},
+        deleted: {
+          for (final path in paths)
+            if (!committed.contains(path)) path: held(path),
+        },
+      ),
+      staged: {
+        for (final path in paths)
+          if (now.index[path]!.isNotEmpty) path,
+      },
+    ));
+  }
+
+  Future<GitResult<void>> discardSelected(
+    RepoLocation r,
+    DiscardSelection selection, {
+    required void Function() onStart,
+  }) => _guardFiles(() async {
+    final root = await _reader.root(r.path);
+    final Set<String> staged;
+    switch (await _readDiscard(root)) {
+      case GitFailure(:final kind, :final message, :final rawOutput):
+        return GitFailure(kind, message, rawOutput);
+      case GitSuccess(:final value):
+        if (value.selection != selection) {
+          return const GitFailure(
+            GitErrorKind.other,
+            'The files changed after they were listed. Nothing was discarded; '
+            'look at the new list first.',
+          );
+        }
+        staged = value.staged;
+    }
+    onStart();
+    final added = selection.deleted.keys.where(staged.contains).toList();
+    if (added.isNotEmpty) {
+      await _git.runner.runWithStdin(root, [
+        'update-index',
+        '--force-remove',
+        '-z',
+        '--stdin',
+      ], added.map((path) => '$path\x00').join());
+      for (final path in added) {
+        _deleteFile(root, path);
+      }
+    }
+    final restored = await _git.runPaths(
+      RepoLocation(r.id, root, r.displayName),
+      ['restore', '--source=HEAD', '--staged', '--worktree'],
+      selection.restored.keys.toList(),
+    );
+    if (restored is GitFailure<void>) return restored;
+    for (final path in selection.deleted.keys) {
+      if (!staged.contains(path)) _deleteFile(root, path);
+    }
+
+    final paths = {...selection.restored.keys, ...selection.deleted.keys};
+    final left = (await _reader.status(
+      root,
+      paths,
+    )).keys.where(paths.contains).toList();
+    if (left.isEmpty) return const GitSuccess(null);
+    return GitFailure(
+      GitErrorKind.other,
+      'These changes are still there: ${left.join(', ')}.',
+    );
+  });
+
+  /// Deletes a file or link. A folder there now is not what was listed: it
+  /// holds files of the last commit, or files that have their own entry.
+  void _deleteFile(String root, String path) {
+    final full = p.join(root, path);
+    final type = FileSystemEntity.typeSync(full, followLinks: false);
+    if (type == FileSystemEntityType.link) {
+      Link(full).deleteSync();
+    } else if (type != FileSystemEntityType.notFound &&
+        type != FileSystemEntityType.directory) {
+      File(full).deleteSync();
+    }
+  }
+
+  Future<GitResult<void>> removeLeftLock(String path) => _guardFiles(
+    () async => _git.runner.removeLeftLock(path)
+        ? const GitSuccess(null)
+        : GitFailure(
+            GitErrorKind.other,
+            'The lock file $path is not the one the stopped command left, so '
+            'it was not removed.',
+          ),
+  );
+
+  Future<GitResult<T>> _guardFiles<T>(
+    Future<GitResult<T>> Function() action,
+  ) => _git.guard(() async {
+    try {
+      return await action();
+    } on FileSystemException catch (error) {
+      return GitFailure(
+        GitErrorKind.other,
+        '${error.message}: ${error.path ?? ''}',
+        '$error',
+      );
+    }
+  });
 
   Future<GitResult<CommitSha>> commit(RepoLocation r, CommitRequest req) {
     final args = <String>['commit', '-m', req.message];

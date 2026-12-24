@@ -329,6 +329,7 @@ void main() {
           _slug,
           7,
           const MergePullRequestRequest(
+            sha: 'abc',
             method: PullRequestMergeMethod.squash,
           ),
           token: 'tok',
@@ -339,6 +340,36 @@ void main() {
             'kind',
             GitHubApiErrorKind.mergeBlocked,
           ),
+        ),
+      );
+    });
+
+    test('mergePullRequest sends the sha and explains a moved head', () async {
+      final client = MockClient((request) async {
+        expect(jsonDecode(request.body), {
+          'sha': 'abc',
+          'merge_method': 'squash',
+        });
+        return http.Response(
+          jsonEncode({'message': 'Head branch was modified.'}),
+          409,
+        );
+      });
+
+      await expectLater(
+        _api(client).mergePullRequest(
+          _slug,
+          7,
+          const MergePullRequestRequest(
+            sha: 'abc',
+            method: PullRequestMergeMethod.squash,
+          ),
+          token: 'tok',
+        ),
+        throwsA(
+          isA<GitHubApiException>()
+              .having((e) => e.kind, 'kind', GitHubApiErrorKind.conflict)
+              .having((e) => e.message, 'message', contains('not merged')),
         ),
       );
     });

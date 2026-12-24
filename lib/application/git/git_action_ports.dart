@@ -8,10 +8,15 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 /// Lets the pure `GitActionsService` ask the user to pick or add an account
 /// mid-operation without depending on Flutter.
 abstract interface class AuthPrompt { // ignore: one_member_abstracts
-  /// After an auth / wrong-account failure on [repo], asks the user to choose
-  /// or add an account. Implementations bind the chosen profile to the repo
-  /// before returning it; returns `null` if the user cancelled (no retry).
-  Future<AuthProfile?> forAccount(RepoLocation repo, AuthFailureReason reason);
+  /// After an auth / wrong-account failure of [repo] on [host], asks the user
+  /// to choose or add an account for that host. Implementations bind the
+  /// chosen profile to the repo when [host] is its default remote's; returns
+  /// `null` if the user cancelled or [host] is unknown (no retry).
+  Future<AuthProfile?> forAccount(
+    RepoLocation repo,
+    AuthFailureReason reason, {
+    required String? host,
+  });
 }
 
 /// Sink for an operation's lifecycle + progress, implemented over the

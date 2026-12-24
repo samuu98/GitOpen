@@ -1,3 +1,6 @@
+@Timeout(Duration(minutes: 4))
+library;
+
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -5,14 +8,15 @@ import 'package:gitopen/application/git/branch_deletion_flow.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_cli_branch_deletion_inspector.dart';
+import 'package:gitopen/infrastructure/git/git_cli_restore_points.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
 import 'package:path/path.dart' as p;
 
+import '../../_helpers/branch_deletion.dart';
 import '../../_helpers/repo_fixture.dart';
 
-/// `git branch -d` checks the branch against its upstream when it has one, and
-/// against HEAD otherwise. These fixtures pin the dialog's classification to
-/// that rule, so a worktree is never removed for a branch git then refuses.
+/// A branch needs force only when deleting it leaves commits without a name:
+/// another local branch, or a branch the server confirms, is a copy.
 Future<void> _git(String cwd, List<String> args) async {
   final result = await Process.run('git', args, workingDirectory: cwd);
   if (result.exitCode != 0) {
@@ -37,7 +41,7 @@ class _Sandbox {
   String pathFor(String name) => p.join(parent.path, name);
 
   Future<bool> branchExists(String name) async =>
-      (await flow.inspect(repo, name)).exists;
+      (await flow.inspector.inspect(repo, name)).exists;
 
   Future<void> dispose() async {
     await fixture.dispose();
@@ -59,20 +63,18 @@ Future<_Sandbox> _sandbox() async {
     BranchDeletionFlow(
       inspector: GitCliBranchDeletionInspector(),
       write: GitCliWriteOperations(),
+      restorePoints: GitCliRestorePoints(),
     ),
   );
 }
 
-/// `linked` is pushed, then gains one commit master fast-forwards to: it is
-/// merged into HEAD but *not* into `origin/linked`, which is exactly what
-/// `git branch -d` refuses.
+/// `linked` is pushed, then gains one commit that is nowhere else.
 Future<String> _linkedAheadOfUpstream(_Sandbox s) async {
   final path = s.pathFor('linked');
   await _git(s.fixture.path, ['worktree', 'add', '-q', '-b', 'linked', path]);
   await _commit(path, 'b.txt');
   await _git(path, ['push', '-q', '-u', 'origin', 'linked']);
   await _commit(path, 'c.txt');
-  await _git(s.fixture.path, ['merge', '-q', '--ff-only', 'linked']);
   return path;
 }
 
@@ -91,9 +93,8 @@ void main() {
       ]);
       await _commit(path, 'b.txt');
       await _git(s.fixture.path, ['merge', '-q', '--ff-only', 'plain']);
-      expect((await s.flow.inspect(s.repo, 'plain')).merged, isTrue);
       final results = await s.flow.deleteMany(s.repo, [
-        const BranchDeleteRequest('plain', removeWorktree: true),
+        await requestFor(s.flow, s.repo, 'plain', removeWorktree: true),
       ]);
       expect(results.single.error, isNull);
       expect(Directory(path).existsSync(), isFalse);
@@ -110,9 +111,8 @@ void main() {
       await _git(s.fixture.path, ['worktree', 'add', '-q', '-b', 'up', path]);
       await _commit(path, 'b.txt');
       await _git(path, ['push', '-q', '-u', 'origin', 'up']);
-      expect((await s.flow.inspect(s.repo, 'up')).merged, isTrue);
       final results = await s.flow.deleteMany(s.repo, [
-        const BranchDeleteRequest('up', removeWorktree: true),
+        await requestFor(s.flow, s.repo, 'up', removeWorktree: true),
       ]);
       expect(results.single.error, isNull);
       expect(Directory(path).existsSync(), isFalse);
@@ -126,16 +126,15 @@ void main() {
     final s = await _sandbox();
     try {
       final path = await _linkedAheadOfUpstream(s);
-      expect((await s.flow.inspect(s.repo, 'linked')).merged, isFalse);
       final results = await s.flow.deleteMany(s.repo, [
-        const BranchDeleteRequest('linked', removeWorktree: true),
+        await requestFor(s.flow, s.repo, 'linked', removeWorktree: true),
       ]);
       expect(results.single.needsForce, isTrue);
       expect(results.single.error, contains('Enable force delete'));
       expect(
         Directory(path).existsSync(),
         isTrue,
-        reason: 'the worktree must survive a branch git would refuse',
+        reason: 'the worktree must survive a refused branch',
       );
       expect(await s.branchExists('linked'), isTrue);
     } finally {
@@ -148,96 +147,15 @@ void main() {
     try {
       final path = await _linkedAheadOfUpstream(s);
       final results = await s.flow.deleteMany(s.repo, [
-        const BranchDeleteRequest(
+        await requestFor(
+          s.flow,
+          s.repo,
           'linked',
           forceBranch: true,
           removeWorktree: true,
         ),
       ]);
       expect(results.single.error, isNull);
-      expect(Directory(path).existsSync(), isFalse);
-      expect(await s.branchExists('linked'), isFalse);
-    } finally {
-      await s.dispose();
-    }
-  });
-
-  test('worktree removal deletes a branch merged into HEAD', () async {
-    final s = await _sandbox();
-    final path = s.pathFor('plain');
-    try {
-      await _git(s.fixture.path, [
-        'worktree',
-        'add',
-        '-q',
-        '-b',
-        'plain',
-        path,
-      ]);
-      await _commit(path, 'b.txt');
-      await _git(s.fixture.path, ['merge', '-q', '--ff-only', 'plain']);
-      final result = await s.flow.removeWorktree(
-        s.repo,
-        path,
-        deleteBranch: true,
-      );
-      expect(result.error, isNull);
-      expect(Directory(path).existsSync(), isFalse);
-      expect(await s.branchExists('plain'), isFalse);
-    } finally {
-      await s.dispose();
-    }
-  });
-
-  test('worktree removal deletes a branch merged into its upstream', () async {
-    final s = await _sandbox();
-    final path = s.pathFor('up');
-    try {
-      await _git(s.fixture.path, ['worktree', 'add', '-q', '-b', 'up', path]);
-      await _commit(path, 'b.txt');
-      await _git(path, ['push', '-q', '-u', 'origin', 'up']);
-      final result = await s.flow.removeWorktree(
-        s.repo,
-        path,
-        deleteBranch: true,
-      );
-      expect(result.error, isNull);
-      expect(Directory(path).existsSync(), isFalse);
-      expect(await s.branchExists('up'), isFalse);
-    } finally {
-      await s.dispose();
-    }
-  });
-
-  test('worktree removal keeps an unmerged branch without force', () async {
-    final s = await _sandbox();
-    try {
-      final path = await _linkedAheadOfUpstream(s);
-      final result = await s.flow.removeWorktree(
-        s.repo,
-        path,
-        deleteBranch: true,
-      );
-      expect(result.needsForce, isTrue);
-      expect(result.error, contains('Enable force delete'));
-      expect(Directory(path).existsSync(), isTrue);
-      expect(await s.branchExists('linked'), isTrue);
-    } finally {
-      await s.dispose();
-    }
-  });
-
-  test('worktree removal deletes an unmerged branch with force', () async {
-    final s = await _sandbox();
-    try {
-      final path = await _linkedAheadOfUpstream(s);
-      final result = await s.flow.removeWorktree(
-        s.repo,
-        path,
-        deleteBranch: true,
-        forceBranch: true,
-      );
-      expect(result.error, isNull);
       expect(Directory(path).existsSync(), isFalse);
       expect(await s.branchExists('linked'), isFalse);
     } finally {

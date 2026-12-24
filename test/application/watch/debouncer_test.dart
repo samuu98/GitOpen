@@ -21,6 +21,25 @@ void main() {
     });
   });
 
+  test('a stream of triggers cannot postpone it for ever', () {
+    fakeAsync((async) {
+      final fired = <Duration>[];
+      final d = Debouncer(
+        const Duration(milliseconds: 400),
+        () => fired.add(async.elapsed),
+        maxWait: const Duration(seconds: 2),
+      );
+      for (var i = 0; i < 50; i++) {
+        d.trigger();
+        async.elapse(const Duration(milliseconds: 100));
+      }
+      expect(fired, const [Duration(seconds: 2), Duration(seconds: 4)]);
+      async.elapse(const Duration(seconds: 5));
+      expect(fired, hasLength(3));
+      d.dispose();
+    });
+  });
+
   test('dispose cancels a pending fire', () {
     fakeAsync((async) {
       var fired = 0;

@@ -1,16 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
+import 'package:gitopen/application/git/git_result.dart';
+import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/dialogs/checkout_changes_dialog.dart';
+import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
-
-/// `origin/feat/x` → `feat/x`. Git remote names cannot contain `/`, so
-/// stripping the first path segment is always exactly the remote prefix.
-String localBranchNameFor(String remoteBranchName) =>
-    remoteBranchName.split('/').skip(1).join('/');
+import 'package:gitopen/ui/git/restore_point_prompt.dart';
+import 'package:gitopen/ui/operations/action_feedback.dart';
 
 /// Checks out [name] — a local branch, tag, or remote branch — after handling
 /// any uncommitted local changes. Remote branches ([isRemote] true) check out
@@ -24,18 +26,38 @@ Future<bool> checkoutRef({
   required RepoLocation repo,
   required String name,
   bool isRemote = false,
+  bool isTag = false,
 }) async {
-  var targetRef = name;
+  var targetRef = isTag ? 'refs/tags/$name' : name;
   var trackRemote = false;
   if (isRemote) {
-    final localName = localBranchNameFor(name);
-    final branches =
-        await ref.read(gitReadOperationsProvider).getBranches(repo);
-    final localExists = branches.any((b) => !b.isRemote && b.name == localName);
-    if (localExists) {
-      targetRef = localName;
-    } else {
-      trackRemote = true;
+    trackRemote = true;
+    final read = ref.read(gitReadOperationsProvider);
+    if (!await _checkoutTargetExists(
+      context,
+      ref,
+      repo,
+      'refs/remotes/$name',
+      name,
+    )) {
+      return false;
+    }
+    if (!context.mounted) return false;
+    try {
+      final remotes = await read.getRemotes(repo);
+      final remote = remoteNameForBranch(name, remotes.map((r) => r.name));
+      if (remote != null) {
+        final localName = name.substring(remote.length + 1);
+        if (await read.commitExists(repo, 'refs/heads/$localName')) {
+          targetRef = localName;
+          trackRemote = false;
+        }
+      }
+    } on GitReadException catch (error) {
+      if (context.mounted) {
+        ref.read(actionFeedbackProvider).showActionFailure(error.message);
+      }
+      return false;
     }
   }
   if (!context.mounted) return false;
@@ -45,6 +67,7 @@ Future<bool> checkoutRef({
     repo: repo,
     targetRef: targetRef,
     trackRemote: trackRemote,
+    detach: isTag,
   );
 }
 
@@ -62,33 +85,198 @@ Future<bool> safeCheckout({
   required RepoLocation repo,
   required String targetRef,
   bool trackRemote = false,
+  bool detach = false,
 }) async {
-  final read = ref.read(gitReadOperationsProvider);
-  final status = await read.getStatus(repo);
-  final hasChanges = status.entries.any((e) =>
-      e.workingTreeState != WorkingFileState.unmodified ||
-      e.indexState != WorkingFileState.unmodified);
+  final exactRef = trackRemote
+      ? 'refs/remotes/$targetRef'
+      : detach
+      ? targetRef
+      : 'refs/heads/$targetRef';
+  final label = targetRef.startsWith('refs/tags/') && detach
+      ? targetRef.substring('refs/tags/'.length)
+      : targetRef;
+  if (!await _checkoutTargetExists(context, ref, repo, exactRef, label)) {
+    return false;
+  }
+  if (!context.mounted) return false;
+  final controller = ref.read(gitActionsControllerProvider);
+  return _leaveCurrent(
+    context: context,
+    ref: ref,
+    repo: repo,
+    label: label,
+    targetExists: () =>
+        _checkoutTargetExists(context, ref, repo, exactRef, label),
+    checkout: (discard) => trackRemote
+        ? controller.checkoutTrack(
+            repo,
+            targetRef,
+            discard: discard,
+            confirmUncovered: (files) => confirmUncoveredFiles(context, files),
+          )
+        : controller.checkout(
+            repo,
+            targetRef,
+            detach: detach,
+            discard: discard,
+            confirmUncovered: (files) => confirmUncoveredFiles(context, files),
+          ),
+  );
+}
+
+/// Fetches GitHub PR [number] and checks it out as `pr/<number>`, which only
+/// ever moves forward. When that would leave commits behind, offers a new
+/// branch instead.
+///
+/// Returns true when the pull request is checked out.
+Future<bool> checkoutPullRequest({
+  required BuildContext context,
+  required WidgetRef ref,
+  required RepoLocation repo,
+  required int number,
+}) async {
+  final controller = ref.read(gitActionsControllerProvider);
+  final feedback = ref.read(actionFeedbackProvider);
+  final fetched = await controller.fetchPullRequest(context, repo, number);
+  if (fetched.outcome != ActionOutcome.success || !context.mounted) {
+    return false;
+  }
+  var request = await _valueOrReport(
+    ref,
+    ref.read(gitActionsServiceProvider).resolvePullRequest(repo, number),
+  );
+  if (request == null || !context.mounted) return false;
+  if (request.worktree case final path?) {
+    feedback.showActionFailure(
+      '"${request.branch}" is checked out in the worktree $path. Nothing was '
+      'changed. Open that folder to update it.',
+    );
+    return false;
+  }
+  if (request.ownCommits) {
+    final confirmed = await ConfirmDialog.show(
+      context,
+      title: 'Check out as "${request.freeName}"?',
+      body:
+          '"${request.branch}" has commits that are not in pull request '
+          '#$number now. It stays as it is, and the pull request gets the '
+          'new branch "${request.freeName}".',
+      confirmLabel: 'Create branch',
+    );
+    if (!confirmed || !context.mounted) return false;
+    request = request.onNewBranch();
+  }
+  if (request.isCurrent) {
+    if (request.tip == request.sha) {
+      feedback.showActionSuccess('${request.branch} is up to date');
+      return true;
+    }
+    final result = await controller.checkoutPullRequest(repo, request);
+    return result.outcome == ActionOutcome.success;
+  }
+  final chosen = request;
+  return _leaveCurrent(
+    context: context,
+    ref: ref,
+    repo: repo,
+    label: chosen.branch,
+    targetExists: () async => true,
+    checkout: (discard) => controller.checkoutPullRequest(
+      repo,
+      chosen,
+      discard: discard,
+      confirmUncovered: (files) => confirmUncoveredFiles(context, files),
+    ),
+  );
+}
+
+/// The value of [read], or null after showing why there is none.
+Future<T?> _valueOrReport<T>(WidgetRef ref, Future<GitResult<T>> read) async {
+  final feedback = ref.read(actionFeedbackProvider);
+  switch (await read) {
+    case GitFailure(:final message):
+      feedback.showActionFailure(message);
+      return null;
+    case GitSuccess(:final value):
+      return value;
+  }
+}
+
+/// Settles the uncommitted changes with the user, then runs [checkout].
+Future<bool> _leaveCurrent({
+  required BuildContext context,
+  required WidgetRef ref,
+  required RepoLocation repo,
+  required String label,
+  required Future<bool> Function() targetExists,
+  required Future<ActionResult> Function(DiscardSelection? discard) checkout,
+}) async {
+  final RepoStatus status;
+  try {
+    status = await ref.read(gitReadOperationsProvider).getStatus(repo);
+  } on GitReadException catch (error) {
+    if (context.mounted) {
+      ref.read(actionFeedbackProvider).showActionFailure(error.message);
+    }
+    return false;
+  }
+  final hasChanges = status.entries.any(
+    (e) =>
+        e.workingTreeState != WorkingFileState.unmodified ||
+        e.indexState != WorkingFileState.unmodified,
+  );
 
   CheckoutAction? action;
   if (hasChanges) {
     if (!context.mounted) return false;
-    action = await CheckoutChangesDialog.show(context, targetRef);
+    final undiscardable = await _valueOrReport(
+      ref,
+      ref.read(gitWriteOperationsProvider).undiscardablePaths(repo),
+    );
+    if (undiscardable == null || !context.mounted) return false;
+    action = await CheckoutChangesDialog.show(
+      context,
+      label,
+      undiscardable: undiscardable,
+    );
     if (action == null) return false;
   }
 
+  if (!context.mounted) return false;
   final controller = ref.read(gitActionsControllerProvider);
 
+  if (action == CheckoutAction.discard || action == CheckoutAction.stash) {
+    if (!await targetExists()) return false;
+    if (!context.mounted) return false;
+  }
+
+  DiscardSelection? discard;
   switch (action) {
     case CheckoutAction.discard:
-      final paths = status.entries.map((e) => e.path).toList();
-      if (paths.isNotEmpty) {
-        await ref.read(gitWriteOperationsProvider).discardChanges(repo, paths);
-      }
+      discard = await _valueOrReport(
+        ref,
+        ref.read(gitWriteOperationsProvider).selectDiscard(repo),
+      );
+      if (discard == null || !context.mounted) return false;
+      final confirmed = await ConfirmDialog.show(
+        context,
+        title: 'Discard and switch to "$label"?',
+        body: [
+          if (discard.restored.isNotEmpty)
+            'Back to the last commit:\n${discard.restored.keys.join('\n')}',
+          if (discard.deleted.isNotEmpty)
+            'Deleted:\n${discard.deleted.keys.join('\n')}',
+          restorePointNote,
+        ].join('\n\n'),
+        confirmLabel: 'Discard and switch',
+        dangerous: true,
+      );
+      if (!confirmed) return false;
     case CheckoutAction.stash:
       if (!context.mounted) return false;
       final stashRes = await controller.stashSave(
         repo,
-        'Auto-stash before checkout to $targetRef',
+        'Auto-stash before checkout to $label',
         includeUntracked: true,
       );
       if (stashRes.outcome != ActionOutcome.success) return false;
@@ -98,8 +286,41 @@ Future<bool> safeCheckout({
   }
 
   if (!context.mounted) return false;
-  final result = trackRemote
-      ? await controller.checkoutTrack(repo, targetRef)
-      : await controller.checkout(repo, targetRef);
+  final result = await checkout(discard);
+  if (result.restorePoint case final id? when context.mounted) {
+    final restore = await ConfirmDialog.show(
+      context,
+      title: 'Restore the discarded changes?',
+      body:
+          'The switch to "$label" did not happen, but changes were already '
+          'discarded. Restoring brings them back as they were.',
+      confirmLabel: 'Restore',
+    );
+    if (restore) await controller.restorePoint(repo, id);
+  }
   return result.outcome == ActionOutcome.success;
+}
+
+Future<bool> _checkoutTargetExists(
+  BuildContext context,
+  WidgetRef ref,
+  RepoLocation repo,
+  String exactRef,
+  String label,
+) async {
+  String message;
+  try {
+    if (await ref
+        .read(gitReadOperationsProvider)
+        .commitExists(repo, exactRef)) {
+      return true;
+    }
+    message = 'Checkout target "$label" no longer exists or is not a commit.';
+  } on GitReadException catch (error) {
+    message = error.message;
+  }
+  if (context.mounted) {
+    ref.read(actionFeedbackProvider).showActionFailure(message);
+  }
+  return false;
 }

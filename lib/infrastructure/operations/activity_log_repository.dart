@@ -7,11 +7,18 @@ class ActivityLogRepository implements ActivityLogStore {
   ActivityLogRepository(this._db);
   final AppDatabase _db;
 
+  Future<void> _last = Future.value();
+
+  /// Runs every access in call order: an operation that ends while its start
+  /// is still being saved must find that row.
+  Future<T> _serial<T>(Future<T> Function() access) {
+    final result = _last.then((_) => access());
+    _last = result.then<void>((_) {}, onError: (_) {});
+    return result;
+  }
+
   @override
-  Future<void> upsert(RunningOperation op) async {
-    final existing = await (_db.select(_db.activityLog)
-          ..where((t) => t.opId.equals(op.id)))
-        .getSingleOrNull();
+  Future<void> upsert(RunningOperation op) => _serial(() async {
     final companion = ActivityLogCompanion(
       opId: Value(op.id),
       kind: Value(op.kind.name),
@@ -23,30 +30,34 @@ class ActivityLogRepository implements ActivityLogStore {
       stderr: Value(op.stderrTail.isEmpty ? null : op.stderrTail.join('\n')),
       errorMessage: Value(op.errorMessage),
     );
-    if (existing == null) {
-      await _db.into(_db.activityLog).insert(companion);
-    } else {
-      await (_db.update(_db.activityLog)
-            ..where((t) => t.opId.equals(op.id)))
-          .write(companion);
-    }
-  }
+    final updated = await (_db.update(_db.activityLog)
+          ..where((t) => t.opId.equals(op.id)))
+        .write(companion);
+    if (updated == 0) await _db.into(_db.activityLog).insert(companion);
+  });
 
   @override
-  Future<List<RunningOperation>> recent({int limit = 50}) async {
-    final rows = await (_db.select(_db.activityLog)
-          ..orderBy([(t) => OrderingTerm.desc(t.startedAt)])
-          ..limit(limit))
-        .get();
-    return rows.map(_toOp).toList();
-  }
+  Future<List<RunningOperation>> recent({int limit = 50}) =>
+      _serial(() async {
+        final rows = await (_db.select(_db.activityLog)
+              ..orderBy([
+                (t) => OrderingTerm.desc(t.startedAt),
+                (t) => OrderingTerm.desc(t.id),
+              ])
+              ..limit(limit))
+            .get();
+        // Earlier versions could save an operation twice; the later row holds
+        // its final state.
+        final seen = <String>{};
+        return rows.where((row) => seen.add(row.opId)).map(_toOp).toList();
+      });
 
   @override
-  Future<void> clearCompleted() async {
-    await (_db.delete(_db.activityLog)
+  Future<void> clearCompleted() => _serial(
+    () => (_db.delete(_db.activityLog)
           ..where((t) => t.status.isNotIn(['running', 'pending'])))
-        .go();
-  }
+        .go(),
+  );
 
   RunningOperation _toOp(ActivityLogData row) {
     return RunningOperation(

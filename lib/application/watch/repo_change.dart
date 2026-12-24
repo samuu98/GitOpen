@@ -1,39 +1,42 @@
 import 'package:path/path.dart' as p;
 
 /// What kind of git bookkeeping changed on disk. Drives scoped auto-refresh.
-enum RepoChange { head, refs, fetch, mergeState }
+enum RepoChange { head, staged, refs, fetch, mergeState }
 
 /// A coarse refresh scope. Each maps to a set of providers in
 /// `RepoAutoRefreshScope`.
 enum RepoRefreshScope { worktree, refs, state }
 
 /// Classifies a changed path under `.git` into a [RepoChange], or null when it
-/// is transient noise (`index`, `*.lock`) or irrelevant. Pure.
+/// is transient noise (`*.lock`) or irrelevant. Pure.
 RepoChange? classifyGitChange(String path) {
   final name = p.basename(path);
-  if (name == 'index' || name.endsWith('.lock')) return null;
+  if (name.endsWith('.lock')) return null;
+  final segments = p.split(path);
+  if (segments.contains('logs')) return RepoChange.head; // reflog
+  // Before the names below: a branch may be called `index` or `HEAD`.
+  if (segments.contains('refs')) return RepoChange.refs;
+  if (name == 'index') return RepoChange.staged;
 
   const mergeNames = {
     'MERGE_HEAD',
     'CHERRY_PICK_HEAD',
     'REVERT_HEAD',
     'MERGE_MSG',
+    'BISECT_LOG',
   };
   if (mergeNames.contains(name)) return RepoChange.mergeState;
 
-  final segments = p.split(path);
   if (segments.contains('rebase-merge') ||
-      segments.contains('rebase-apply')) {
+      segments.contains('rebase-apply') ||
+      segments.contains('sequencer')) {
     return RepoChange.mergeState;
   }
 
   if (name == 'FETCH_HEAD' || name == 'ORIG_HEAD') return RepoChange.fetch;
 
   if (name == 'HEAD') return RepoChange.head;
-  if (segments.contains('logs')) return RepoChange.head; // reflog
-
   if (name == 'packed-refs') return RepoChange.refs;
-  if (segments.contains('refs')) return RepoChange.refs;
 
   return null;
 }
@@ -48,6 +51,8 @@ Set<RepoRefreshScope> scopesForChange(Set<RepoChange> changes) {
           ..add(RepoRefreshScope.worktree)
           ..add(RepoRefreshScope.refs)
           ..add(RepoRefreshScope.state);
+      case RepoChange.staged:
+        scopes.add(RepoRefreshScope.worktree);
       case RepoChange.refs:
       case RepoChange.fetch:
         scopes

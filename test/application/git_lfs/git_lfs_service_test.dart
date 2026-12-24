@@ -234,8 +234,9 @@ final class _NoopAuthPrompt implements AuthPrompt {
   @override
   Future<AuthProfile?> forAccount(
     RepoLocation repo,
-    AuthFailureReason reason,
-  ) async => null;
+    AuthFailureReason reason, {
+    required String? host,
+  }) async => null;
 }
 
 final class _RecordingAuthPrompt implements AuthPrompt {
@@ -244,8 +245,9 @@ final class _RecordingAuthPrompt implements AuthPrompt {
   @override
   Future<AuthProfile?> forAccount(
     RepoLocation repo,
-    AuthFailureReason reason,
-  ) async {
+    AuthFailureReason reason, {
+    required String? host,
+  }) async {
     askedReason = reason;
     return _chosen;
   }

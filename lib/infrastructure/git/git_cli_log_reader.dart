@@ -58,6 +58,7 @@ final class GitCliLogReader {
     final args = <String>[
       'log',
       '-z',
+      '--encoding=UTF-8',
       '--topo-order',
       '--date-order',
       '--format=${commitLogFormat(verifySignature: query.verifySignature)}',
@@ -87,15 +88,21 @@ final class GitCliLogReader {
       args.add('-S$touchingContent');
     }
 
-    if (query.refs != null && query.refs!.isNotEmpty) {
-      args.addAll(query.refs!);
+    final refs = query.refs;
+    if (refs != null && refs.isNotEmpty) {
+      final invalidRef = RegExp(r'^-|[\r\n\x00\uFFFD]');
+      if (refs.any((ref) => ref.isEmpty || invalidRef.hasMatch(ref))) {
+        throw GitProcessException(args, -1, 'Invalid Git log reference');
+      }
+      args.add('--stdin');
     } else if (query.refSpec != null) {
-      args.add(query.refSpec!);
+      args.addAll(['--end-of-options', query.refSpec!, '--']);
     } else {
       // Without explicit refs, include all commits reachable from any ref so
       // that commits only referenced by tags (not by a branch HEAD) still
-      // appear in the graph and their tag decorations show correctly.
-      args.add('--all');
+      // appear in the graph and their tag decorations show correctly. The refs
+      // that hold the restore points are the app's own.
+      args.addAll(['--exclude=refs/gitopen/*', '--all']);
     }
 
     // Stream the output instead of buffering the whole stdout via
@@ -109,13 +116,11 @@ final class GitCliLogReader {
     final sw = Stopwatch()..start();
     appLog.d('git[$tag] start (streaming)');
 
-    final proc = await Process.start(
-      _runner.executable,
-      args,
-      workingDirectory: repo.path,
-    );
-    final stderrBuf = StringBuffer();
-    unawaited(proc.stderr.transform(utf8.decoder).forEach(stderrBuf.write));
+    final proc = await _runner.start(repo.path, args);
+    final stderr = proc.stderr.transform(gitOutputDecoder).join();
+    final input = refs == null || refs.isEmpty
+        ? Future<IOException?>.value()
+        : writeGitInput(proc, utf8.encode('${refs.join('\n')}\n'));
 
     final pending = Queue<String>();
     var remainder = '';
@@ -123,7 +128,7 @@ final class GitCliLogReader {
     var completedNormally = false;
 
     try {
-      await for (final chunk in proc.stdout.transform(utf8.decoder)) {
+      await for (final chunk in proc.stdout.transform(gitOutputDecoder)) {
         final combined = remainder + chunk;
         final parts = combined.split('\x00');
         // Last part is the unterminated tail (or empty if the chunk ended
@@ -161,6 +166,8 @@ final class GitCliLogReader {
       }
 
       final exit = await proc.exitCode;
+      final err = await stderr;
+      final inputError = await input;
       appLog.d(
         'git[$tag] done in ${sw.elapsedMilliseconds}ms '
         '(exit=$exit, commits=$emitted)',
@@ -168,7 +175,6 @@ final class GitCliLogReader {
       completedNormally = true;
 
       if (exit != 0) {
-        final err = stderrBuf.toString();
         // Empty repo: 'fatal: your current branch ... does not have any
         // commits yet' or 'unknown revision'. Treat both as empty.
         if (err.contains('does not have any commits yet') ||
@@ -178,11 +184,20 @@ final class GitCliLogReader {
         }
         throw GitProcessException(args, exit, err);
       }
+      if (inputError != null) {
+        throw GitProcessException(
+          args,
+          -1,
+          'Could not send Git log refs: $inputError',
+        );
+      }
     } finally {
       if (!completedNormally) {
         // Caller bailed out (timeout, cancel, error) — terminate the
         // subprocess so we don't leak a wedged git.exe.
         proc.kill();
+        unawaited(stderr.catchError((_) => ''));
+        unawaited(input.then<void>((_) {}, onError: (Object _) {}));
       }
     }
   }
@@ -211,12 +226,10 @@ final class GitCliLogReader {
     CommitSha sha,
   ) async {
     try {
-      final out = await _runner.run(
-        repo.path,
-        ['log', '-1', '--format=%B', sha.value],
-      );
-      return out.trimRight();
+      return await readEditableCommitMessage(_runner, repo, sha);
     } on GitProcessException {
+      return null;
+    } on FormatException {
       return null;
     }
   }
@@ -250,9 +263,11 @@ final class GitCliLogReader {
     // treating the path as a revision. The file-history list does not show
     // signature status, so verification (%G?) is omitted.
     final args = <String>[
+      '--literal-pathspecs',
       'log',
       '--follow',
       '-z',
+      '--encoding=UTF-8',
       '--format=${commitLogFormat(verifySignature: false)}',
     ];
     if (take != null) args.add('--max-count=$take');
@@ -287,4 +302,21 @@ final class GitCliLogReader {
     }
     return commits;
   }
+}
+
+Future<String> readEditableCommitMessage(
+  GitProcessRunner runner,
+  RepoLocation repo,
+  CommitSha sha,
+) async {
+  final bytes = await runner.runBytes(repo.path, [
+    'log',
+    '-1',
+    '--encoding=UTF-8',
+    '--format=%B',
+    '--end-of-options',
+    sha.value,
+    '--',
+  ]);
+  return utf8.decode(bytes).trimRight();
 }

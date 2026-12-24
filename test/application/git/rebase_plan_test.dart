@@ -42,75 +42,78 @@ void main() {
         contains('fold'),
       );
     });
+
+    test('rejects two different messages for commits that fold together', () {
+      expect(
+        validateRebasePlan([
+          e('a', RebaseTodoAction.pick),
+          e('b', RebaseTodoAction.squash, 'one'),
+          e('c', RebaseTodoAction.drop, 'ignored'),
+          e('d', RebaseTodoAction.squash, 'two'),
+        ]),
+        contains('only one message'),
+      );
+      expect(
+        validateRebasePlan([
+          e('a', RebaseTodoAction.reword, 'one'),
+          e('b', RebaseTodoAction.squash, 'two'),
+        ]),
+        contains('only one message'),
+      );
+      expect(
+        validateRebasePlan([
+          e('a', RebaseTodoAction.pick),
+          e('b', RebaseTodoAction.squash, 'one'),
+          e('c', RebaseTodoAction.reword, 'two'),
+        ]),
+        isNull,
+      );
+    });
   });
 
-  group('plannedEditorMessages', () {
-    test('no editor stops for pick/fixup/drop-only plans', () {
+  group('plannedMessages', () {
+    /// Each as `commit text folds`.
+    List<String> planned(List<RebaseTodoEntry> plan) => [
+      for (final PlannedMessage(:commit, :text, :folds) in plannedMessages(
+        plan,
+      ))
+        '${commit.value[0]} $text ${folds.map((f) => f.value[0]).join()}',
+    ];
+
+    test('nothing for a plan without a typed message', () {
       expect(
-        plannedEditorMessages([
-          e('a', RebaseTodoAction.pick),
-          e('b', RebaseTodoAction.fixup),
-          e('c', RebaseTodoAction.drop),
+        planned([
+          e('a', RebaseTodoAction.reword),
+          e('b', RebaseTodoAction.squash),
+          e('c', RebaseTodoAction.fixup),
+          e('d', RebaseTodoAction.drop),
         ]),
         isEmpty,
       );
     });
 
-    test('one stop per reword, in todo order', () {
+    test('a reword is keyed by its commit', () {
       expect(
-        plannedEditorMessages([
+        planned([
           e('a', RebaseTodoAction.reword, 'new a'),
           e('b', RebaseTodoAction.pick),
-          e('c', RebaseTodoAction.reword), // keep original
+          e('c', RebaseTodoAction.reword, 'new c'),
         ]),
-        equals(['new a', null]),
+        ['a new a ', 'c new c '],
       );
     });
 
-    test('one stop per fold group containing a squash', () {
+    test('a squash message covers the whole group, across a drop', () {
       expect(
-        plannedEditorMessages([
+        planned([
           e('a', RebaseTodoAction.pick),
-          e('b', RebaseTodoAction.squash, 'combined'),
-          e('c', RebaseTodoAction.fixup),
-          e('d', RebaseTodoAction.pick),
-          e('f', RebaseTodoAction.fixup), // fixup-only group: no stop
-        ]),
-        equals(['combined']),
-      );
-    });
-
-    test('a drop splits a fold run into two groups', () {
-      expect(
-        plannedEditorMessages([
-          e('a', RebaseTodoAction.pick),
-          e('b', RebaseTodoAction.squash, 'first'),
+          e('b', RebaseTodoAction.squash),
           e('c', RebaseTodoAction.drop),
-          e('d', RebaseTodoAction.squash, 'second'),
+          e('d', RebaseTodoAction.squash, 'combined'),
+          e('e', RebaseTodoAction.fixup),
+          e('f', RebaseTodoAction.pick),
         ]),
-        equals(['first', 'second']),
-      );
-    });
-
-    test('reword closes a pending fold group before its own stop', () {
-      expect(
-        plannedEditorMessages([
-          e('a', RebaseTodoAction.pick),
-          e('b', RebaseTodoAction.squash), // default combined message
-          e('c', RebaseTodoAction.reword, 'r'),
-        ]),
-        equals([null, 'r']),
-      );
-    });
-
-    test('last non-null squash message in a group wins', () {
-      expect(
-        plannedEditorMessages([
-          e('a', RebaseTodoAction.pick),
-          e('b', RebaseTodoAction.squash, 'one'),
-          e('c', RebaseTodoAction.squash, 'two'),
-        ]),
-        equals(['two']),
+        ['d combined bde'],
       );
     });
   });

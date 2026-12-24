@@ -42,6 +42,21 @@ void main() {
       await db.close();
     });
 
+    test('two inverse moves at the same time cannot create a cycle', () async {
+      final db = newInMemoryDb();
+      final store = DriftRepoTreeStore(db);
+      final a = await store.createFolder(name: 'A');
+      final b = await store.createFolder(name: 'B');
+      await Future.wait([
+        store.moveFolder(a.id, toParent: b.id, atIndex: 0),
+        store.moveFolder(b.id, toParent: a.id, atIndex: 0),
+      ]);
+      final folders = await store.loadFolders();
+      expect(folders.firstWhere((f) => f.id == a.id).parentId, b.id);
+      expect(folders.firstWhere((f) => f.id == b.id).parentId, isNull);
+      await db.close();
+    });
+
     test('moveFolder reparents and resequences destination', () async {
       final db = newInMemoryDb();
       final store = DriftRepoTreeStore(db);
