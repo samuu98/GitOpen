@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
+import 'package:path/path.dart' as p;
 
 /// Shared app shell for every screenshot gallery: turns the debug banner off
 /// so it never shows up in a captured PNG (the GitHub gallery leaked it into
@@ -45,11 +46,6 @@ Future<void> loadAppFonts() async {
       family,
     )..addFont(Future.value(ByteData.view(bytes.buffer)))).load();
   }
-  final flutterRoot = Platform.environment['FLUTTER_ROOT'];
-  if (flutterRoot == null) return;
-  final fontDir = Directory(
-    '$flutterRoot/bin/cache/artifacts/material_fonts',
-  );
   for (final (family, files) in [
     ('Roboto', ['roboto-regular.ttf', 'roboto-medium.ttf']),
     ('MaterialIcons', ['materialicons-regular.otf']),
@@ -57,14 +53,28 @@ Future<void> loadAppFonts() async {
     final loader = FontLoader(family);
     var added = false;
     for (final name in files) {
-      final file = File('${fontDir.path}/$name');
-      if (!file.existsSync()) continue;
+      final file = materialFont(name);
+      if (file == null) continue;
       final bytes = file.readAsBytesSync();
       loader.addFont(Future.value(ByteData.view(bytes.buffer)));
       added = true;
     }
     if (added) await loader.load();
   }
+}
+
+/// A font of the Flutter SDK by its lower-case file name: the real name has
+/// capitals, which matter on Linux.
+File? materialFont(String name) {
+  final root = Platform.environment['FLUTTER_ROOT'];
+  if (root == null) return null;
+  final folder = Directory('$root/bin/cache/artifacts/material_fonts');
+  if (!folder.existsSync()) return null;
+  return folder
+      .listSync()
+      .whereType<File>()
+      .where((file) => p.basename(file.path).toLowerCase() == name)
+      .firstOrNull;
 }
 
 /// Golden comparator that writes every rendered image under

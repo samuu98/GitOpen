@@ -210,6 +210,7 @@ void main() {
     expect(ok(await ops.undiscardablePaths(repo)), isEmpty);
     write(dir, 'sub/file_0.txt', 'changed inside\n');
     await git(dir, ['init', '-q', 'nested']);
+    await identify(p.join(dir, 'nested'));
     await commit(p.join(dir, 'nested'), {'a.txt': 'a\n'});
     expect(ok(await ops.undiscardablePaths(repo)), ['nested/', 'sub']);
     final message = refusal(await ops.selectDiscard(repo));

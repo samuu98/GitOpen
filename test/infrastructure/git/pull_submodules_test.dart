@@ -93,6 +93,7 @@ void main() {
     final work = p.join(root, 'work');
     await git(root, ['init', '-q', '--bare', '-b', 'master', 'l']);
     await git(root, ['clone', '-q', 'l', 'work']);
+    await identify(p.join(root, 'work'));
     await git(work, ['config', 'core.autocrlf', 'false']);
     oldLib = await commit(work, {'lib.txt': '1\n'}, 'old');
     await git(work, ['push', '-q', 'origin', 'HEAD:refs/heads/master']);
@@ -117,6 +118,7 @@ void main() {
       0,
     );
     await git(lib(box.dir), ['config', 'core.autocrlf', 'false']);
+    await identify(lib(box.dir));
     await git(box.dir, ['commit', '-q', '-m', 'add lib']);
     await git(box.dir, ['config', 'submodule.recurse', 'true']);
     base = await sha(box.dir, 'HEAD');

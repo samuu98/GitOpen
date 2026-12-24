@@ -506,7 +506,7 @@ void main() {
         '-w',
         raw.path,
       ])).trim();
-      await git(repo, ['reset', '--hard', id]);
+      await git(repo, ['reset', '-q', '--hard', id]);
       final sha = CommitSha(id);
       expect(await read.getCommitFullMessage(repo, sha), isNull);
       expect(

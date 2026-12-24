@@ -263,7 +263,7 @@ class _GitDirWatch {
         await for (final chunk in file.openRead(max(0, length - 20))) ...chunk,
       ];
       final unsigned = tail.every((byte) => byte == 0); // index.skipHash
-      final date = unsigned ? file.lastModifiedSync() : null;
+      final date = unsigned ? file.statSync().modified : null;
       return '$length $tail $date';
     } on FileSystemException {
       return null;

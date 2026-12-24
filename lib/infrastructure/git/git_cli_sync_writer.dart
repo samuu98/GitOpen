@@ -340,7 +340,8 @@ final class GitCliSyncWriter {
     );
     if (!started.existsSync()) return null;
     final branch = rebase == null ? '' : started.readAsStringSync().trim();
-    final since = started.lastModifiedSync().microsecondsSinceEpoch;
+    // Dart rounds lastModified to whole seconds on Linux, but not stat.
+    final since = started.statSync().modified.microsecondsSinceEpoch;
     return (
       id: '${started.path} $since',
       remote: branch.startsWith(_heads)
