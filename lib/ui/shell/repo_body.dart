@@ -7,6 +7,8 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_panel.dart';
 import 'package:gitopen/ui/commit_graph/detached_head_banner.dart';
 import 'package:gitopen/ui/conflicts/conflict_resolution_panel.dart';
+import 'package:gitopen/ui/file_history/file_history_navigation.dart';
+import 'package:gitopen/ui/file_history/file_history_view.dart';
 import 'package:gitopen/ui/github/github_panel.dart';
 import 'package:gitopen/ui/lfs/lfs_panel.dart';
 import 'package:gitopen/ui/operations/activity_panel.dart';
@@ -22,7 +24,11 @@ class RepoBody extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final view = ref.watch(mainViewProvider);
+    final view = ref.watch(mainSectionProvider);
+    final request = ref.watch(mainViewProvider) == MainView.fileHistory
+        ? ref.watch(fileHistoryRequestProvider)
+        : null;
+    final history = request?.repo == repo ? request : null;
     final inProgressOp = ref.watch(repoStateProvider(repo)).value;
     // Every in-progress sequencer op (merge, cherry-pick, revert AND rebase)
     // routes to the conflict panel — a paused `git rebase` previously left
@@ -38,23 +44,40 @@ class RepoBody extends ConsumerWidget {
       children: [
         DetachedHeadBanner(repo: repo),
         Expanded(
-          child: switch (view) {
-            MainView.changes when hasConflict => ConflictResolutionPanel(
-              repo: repo,
-            ),
-            // A search must show its results, whatever is in progress.
-            MainView.graph when hasConflict && !searching =>
-              ConflictResolutionPanel(repo: repo),
-            MainView.changes => WorkingCopyPanel(repo: repo),
-            MainView.github => GitHubPanel(repo: repo),
-            MainView.lfs => LfsPanel(repo: repo),
-            MainView.activity => const ActivityPanel(),
-            MainView.repositories => const RepositoriesPage(),
-            MainView.graph => CommitGraphPanel(
-              key: ValueKey(repo.id),
-              repo: repo,
-            ),
-          },
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              // The section stays as it was, for when the history closes. No
+              // TickerMode around it: that pauses its providers, and actions
+              // read them again meanwhile.
+              Offstage(
+                offstage: history != null,
+                child: ExcludeFocus(
+                  excluding: history != null,
+                  child: switch (view) {
+                    MainView.changes when hasConflict =>
+                      ConflictResolutionPanel(
+                        repo: repo,
+                      ),
+                    // A search must show its results, whatever is in
+                    // progress.
+                    MainView.graph when hasConflict && !searching =>
+                      ConflictResolutionPanel(repo: repo),
+                    MainView.changes => WorkingCopyPanel(repo: repo),
+                    MainView.github => GitHubPanel(repo: repo),
+                    MainView.lfs => LfsPanel(repo: repo),
+                    MainView.activity => const ActivityPanel(),
+                    MainView.repositories => const RepositoriesPage(),
+                    MainView.graph || MainView.fileHistory => CommitGraphPanel(
+                      key: ValueKey(repo.id),
+                      repo: repo,
+                    ),
+                  },
+                ),
+              ),
+              if (history != null) FileHistoryView(request: history),
+            ],
+          ),
         ),
       ],
     );

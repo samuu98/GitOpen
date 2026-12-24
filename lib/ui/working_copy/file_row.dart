@@ -9,6 +9,7 @@ import 'package:gitopen/ui/common/app_animated_row.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/file_history/file_history_navigation.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/working_copy/file_row_actions.dart';
 import 'package:gitopen/ui/working_copy/hunk_row.dart';
@@ -137,6 +138,11 @@ class _FileRowState extends ConsumerState<FileRow> {
           label: 'Stash file…',
           icon: Icons.inventory_outlined,
         ),
+        const AppMenuItem(
+          value: 'history',
+          label: 'File history',
+          icon: Icons.history,
+        ),
         if (!isStaged) ...[
           const AppMenuDivider<String>(),
           AppMenuItem(
@@ -154,6 +160,13 @@ class _FileRowState extends ConsumerState<FileRow> {
         await _toggleStage();
       case 'stash_file':
         await _stashFile();
+      case 'history':
+        openFileHistory(
+          ref,
+          widget.repo,
+          entry.path,
+          committedPath: entry.oldPath,
+        );
       case 'discard':
         await _discard();
     }

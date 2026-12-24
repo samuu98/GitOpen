@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:gitopen/application/diff/build_patch_for_selection.dart';
@@ -172,6 +173,62 @@ final class GitCliWorktreeWriter {
       return GitFailure(GitErrorKind.other, e.message, '$e');
     }
   }
+
+  Future<GitResult<void>> writeFileVersion(
+    RepoLocation r,
+    String path, {
+    required String blob,
+    required bool executable,
+  }) => _guardFiles(() async {
+    if (invalidPaths([path])) return invalidPathFailure;
+    final root = await _reader.root(r.path);
+    // Git would remove whatever is in the way of the file.
+    final parts = path.split('/');
+    for (var i = 1; i <= parts.length; i++) {
+      final part = parts.take(i).join('/');
+      final type = FileSystemEntity.typeSync(
+        p.join(root, part),
+        followLinks: false,
+      );
+      if (type == FileSystemEntityType.notFound) break;
+      final isFile = i == parts.length;
+      if (type ==
+          (isFile
+              ? FileSystemEntityType.file
+              : FileSystemEntityType.directory)) {
+        continue;
+      }
+      return GitFailure(
+        GitErrorKind.other,
+        type == FileSystemEntityType.link
+            ? '$part is a link now, and what it leads to is not in this '
+                  'history.'
+            : isFile
+            ? '$part is a folder now.'
+            : '$part is a file now, not a folder.',
+      );
+    }
+    final temp = await Directory.systemTemp.createTemp('gitopen-version-');
+    try {
+      // An index of its own, with this file only.
+      final environment = {'GIT_INDEX_FILE': p.join(temp.path, 'index')};
+      await _git.runner.runWithInput(
+        root,
+        ['update-index', '-z', '--index-info'],
+        utf8.encode('${executable ? '100755' : '100644'} $blob 0\t$path\x00'),
+        environment: environment,
+      );
+      await _git.runner.runWithInput(
+        root,
+        ['checkout-index', '-q', '-a', '-f'],
+        const [],
+        environment: environment,
+      );
+      return const GitSuccess(null);
+    } finally {
+      await temp.delete(recursive: true);
+    }
+  });
 
   Future<GitResult<void>> stageFiles(
     RepoLocation r,

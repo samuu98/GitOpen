@@ -16,6 +16,7 @@ import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/common/diff_prefs.dart';
 import 'package:gitopen/ui/common/file_list_mode_toggle.dart';
 import 'package:gitopen/ui/common/line_icon.dart';
+import 'package:gitopen/ui/file_history/version_ruler.dart';
 import 'package:gitopen/ui/sidebar/sidebar.dart';
 
 import '../_helpers/app_window.dart';
@@ -187,7 +188,7 @@ Future<void> _fileHistory(AppWindow app, DemoRepo? repo) async {
   await _graphFiles(app, repo);
   await app.rightClick(find.text('CHANGELOG.md'));
   await app.tap(find.text('File history'));
-  await app.waitFor(find.text('Start the 2.3 changelog'));
+  await app.waitFor(find.byType(VersionRuler));
 }
 
 Future<void> _githubSignedOut(AppWindow app, DemoRepo? repo) async {

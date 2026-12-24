@@ -6,7 +6,6 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/files/file_tree_entry.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
-import 'package:gitopen/ui/bottom_panel/file_history_dialog.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
@@ -14,6 +13,7 @@ import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/common/file_list_mode_toggle.dart';
 import 'package:gitopen/ui/common/skeleton.dart';
 import 'package:gitopen/ui/common/skeleton_handoff.dart';
+import 'package:gitopen/ui/file_history/file_history_navigation.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -153,6 +153,7 @@ class _FileTreeViewWidgetState extends ConsumerState<FileTreeViewWidget> {
       return _FileRow(
         key: ValueKey(node.path),
         repo: widget.repo,
+        sha: widget.sha,
         entry: item,
         label: node.name,
         indent: depth * 14.0,
@@ -227,31 +228,34 @@ class _FolderRow extends StatelessWidget {
 
 /// A single file row (blob/symlink/submodule — the recursive listing has no
 /// tree rows). Exposes a "File history" affordance (hover icon +
-/// right-click menu) that opens [FileHistoryDialog].
-class _FileRow extends StatefulWidget {
+/// right-click menu).
+class _FileRow extends ConsumerStatefulWidget {
   const _FileRow({
     required this.repo,
+    required this.sha,
     required this.entry,
     required this.label,
     this.indent = 0,
     super.key,
   });
   final RepoLocation repo;
+  final CommitSha sha;
   final FileTreeEntry entry;
   final String label;
   final double indent;
 
   @override
-  State<_FileRow> createState() => _FileRowState();
+  ConsumerState<_FileRow> createState() => _FileRowState();
 }
 
-class _FileRowState extends State<_FileRow> {
+class _FileRowState extends ConsumerState<_FileRow> {
   bool _hover = false;
 
-  Future<void> _openHistory() => FileHistoryDialog.show(
-    context,
-    repo: widget.repo,
-    path: widget.entry.fullPath,
+  void _openHistory() => openFileHistory(
+    ref,
+    widget.repo,
+    widget.entry.fullPath,
+    at: widget.sha,
   );
 
   Future<void> _showMenu(Offset globalPosition) async {
@@ -266,7 +270,7 @@ class _FileRowState extends State<_FileRow> {
         ),
       ],
     );
-    if (selected == 'history') await _openHistory();
+    if (selected == 'history' && mounted) _openHistory();
   }
 
   @override

@@ -12,6 +12,7 @@ import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/gliding_marker.dart';
 import 'package:gitopen/ui/common/line_icon.dart';
 import 'package:gitopen/ui/common/shortcut_label.dart';
+import 'package:gitopen/ui/file_history/file_history_navigation.dart';
 import 'package:gitopen/ui/github/github_providers.dart';
 import 'package:gitopen/ui/shell/branch_drawer.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
@@ -109,7 +110,7 @@ class _SideRailState extends ConsumerState<SideRail> {
   List<_Item> _items() {
     final repo = widget.repo;
     final settingsOpen = ref.watch(settingsOpenProvider);
-    final view = ref.watch(mainViewProvider);
+    final view = ref.watch(mainSectionProvider);
     final running = ref.watch(
       operationsProvider.select(
         (ops) => ops.where((o) => o.status == OperationStatus.running).length,

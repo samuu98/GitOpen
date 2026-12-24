@@ -93,6 +93,14 @@ final class GitCliWriteOperations implements GitWriteOperations {
   ) => _worktree.writeWorkingFile(r, relativePath, content);
 
   @override
+  Future<GitResult<void>> writeFileVersion(
+    RepoLocation r,
+    String path, {
+    required String blob,
+    required bool executable,
+  }) => _worktree.writeFileVersion(r, path, blob: blob, executable: executable);
+
+  @override
   Future<GitResult<void>> stageFiles(RepoLocation r, List<String> paths) =>
       _worktree.stageFiles(r, paths);
 

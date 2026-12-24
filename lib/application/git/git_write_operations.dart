@@ -306,6 +306,16 @@ abstract interface class GitWriteOperations {
     String content,
   );
 
+  /// Writes [blob] to the file at [path] as a checkout would: with the filters,
+  /// line endings and permissions it has now. The index stays as it is, and
+  /// nothing else on disk gives way to the file.
+  Future<GitResult<void>> writeFileVersion(
+    RepoLocation r,
+    String path, {
+    required String blob,
+    required bool executable,
+  });
+
   Future<GitResult<void>> stageFiles(RepoLocation r, List<String> paths);
   Future<GitResult<void>> unstageFiles(RepoLocation r, List<String> paths);
 
