@@ -78,10 +78,8 @@ Future<void> _changes(AppWindow app, DemoRepo? repo) async {
   await app.waitFor(find.textContaining('STALE_AFTER_MINUTES'));
 }
 
-Future<void> _conflict(AppWindow app, DemoRepo? repo) async {
-  await app.tap(find.textContaining('thresholds.ts'));
-  await app.waitFor(find.textContaining('windGust'));
-}
+Future<void> _conflict(AppWindow app, DemoRepo? repo) =>
+    app.waitFor(find.textContaining('windGust'));
 
 /// Loads the graph first: the drawer covers its left side.
 Future<void> _drawer(AppWindow app, DemoRepo? repo) async {

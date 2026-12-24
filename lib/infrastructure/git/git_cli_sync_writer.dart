@@ -237,19 +237,27 @@ final class GitCliSyncWriter {
         sha,
       ];
     }
+    final before = await openIntegration(r);
     final result = await _git.capture(r.path, args, auth: auth);
     if (result.exitCode == 0) return const GitSuccess(null);
-    final error = result.stderr as String;
-    final output = '${result.stdout}$error';
-    if ([
-      'CONFLICT',
-      'Automatic merge failed',
-      'could not apply',
-      'Resolve all conflicts',
-    ].any(output.contains)) {
-      return GitSuccess(PullStopped(await _git.listUnmergedPaths(r)));
+    final open = await openIntegration(r);
+    // Over a merge that was open before, git did nothing.
+    if (open != null && open.id != before?.id) {
+      final unmerged = await _git.listUnmergedPaths(r);
+      final output = '${result.stdout}${result.stderr}';
+      // A recorded resolution can leave no file in conflict. Without these
+      // words something else stopped it, a hook for one, and git says what.
+      if (unmerged.isNotEmpty ||
+          [
+            'CONFLICT',
+            'Automatic merge failed',
+            'could not apply',
+            'Resolve all conflicts',
+          ].any(output.contains)) {
+        return GitSuccess(PullStopped(unmerged));
+      }
     }
-    throw GitProcessException(args, result.exitCode, error);
+    throw GitProcessException(args, result.exitCode, result.stderr as String);
   });
 
   /// The option `git pull` gives its merge. A branch without commits can only

@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/git/commit_request.dart';
 import 'package:gitopen/application/git/git_progress.dart';
@@ -86,11 +88,17 @@ final class GitCliWriteOperations implements GitWriteOperations {
   }) => _worktree.removeWorktree(r, path, force: force);
 
   @override
-  Future<GitResult<void>> writeWorkingFile(
+  Future<GitResult<bool>> writeWorkingFile(
     RepoLocation r,
     String relativePath,
-    String content,
-  ) => _worktree.writeWorkingFile(r, relativePath, content);
+    Uint8List content, {
+    required Uint8List? expected,
+  }) => _worktree.writeWorkingFile(
+    r,
+    relativePath,
+    content,
+    expected: expected,
+  );
 
   @override
   Future<GitResult<void>> writeFileVersion(
@@ -145,6 +153,10 @@ final class GitCliWriteOperations implements GitWriteOperations {
     String path, {
     required bool ours,
   }) => _worktree.takeConflictSide(r, path, ours: ours);
+
+  @override
+  Future<GitResult<void>> keepConflictedFile(RepoLocation r, String path) =>
+      _worktree.keepConflictedFile(r, path);
 
   @override
   Future<GitResult<void>> discardPatch(
@@ -362,14 +374,14 @@ final class GitCliWriteOperations implements GitWriteOperations {
   }) => _sequencer.rebaseAbort(r, onEnded);
 
   @override
-  Future<GitResult<CommitSha>> rebaseContinue(
+  Future<GitResult<List<String>?>> rebaseContinue(
     RepoLocation r, {
     OnRebaseEnded? onEnded,
     AuthSpec? auth,
   }) => _sequencer.rebaseContinue(r, onEnded, auth);
 
   @override
-  Future<GitResult<void>> rebaseSkip(
+  Future<GitResult<List<String>?>> rebaseSkip(
     RepoLocation r, {
     OnRebaseEnded? onEnded,
     AuthSpec? auth,
@@ -405,8 +417,12 @@ final class GitCliWriteOperations implements GitWriteOperations {
       _sequencer.cherryPickAbort(r);
 
   @override
-  Future<GitResult<CommitSha>> cherryPickContinue(RepoLocation r) =>
+  Future<GitResult<List<String>?>> cherryPickContinue(RepoLocation r) =>
       _sequencer.cherryPickContinue(r);
+
+  @override
+  Future<GitResult<List<String>?>> cherryPickSkip(RepoLocation r) =>
+      _sequencer.cherryPickSkip(r);
 
   @override
   Future<GitResult<RevertOutcome>> revert(RepoLocation r, CommitSha sha) =>
@@ -417,8 +433,19 @@ final class GitCliWriteOperations implements GitWriteOperations {
       _sequencer.revertAbort(r);
 
   @override
-  Future<GitResult<CommitSha>> revertContinue(RepoLocation r) =>
+  Future<GitResult<List<String>?>> revertContinue(RepoLocation r) =>
       _sequencer.revertContinue(r);
+
+  @override
+  Future<GitResult<List<String>?>> revertSkip(RepoLocation r) =>
+      _sequencer.revertSkip(r);
+
+  @override
+  Future<GitResult<List<String>?>> commitEmpty(
+    RepoLocation r, {
+    OnRebaseEnded? onEnded,
+    AuthSpec? auth,
+  }) => _sequencer.commitEmpty(r, onEnded, auth);
 
   // ---- Remote sync (streaming) --------------------------------------------
 

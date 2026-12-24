@@ -139,6 +139,20 @@ void main() {
     await box.onServer(_master, second, {'a.txt': 'theirs\n'});
     final conflict = await pull(PullStrategy.merge);
     expect(conflict.outcome, ActionOutcome.conflict);
+    expect(conflict.message, contains('Pull conflict in 1 file(s).'));
+    expect(conflict.message, isNot(contains('git ')));
+
+    // With the resolution on record, git stops with no file in conflict.
+    await git(box.dir, ['merge', '--abort']);
+    await git(box.dir, ['config', 'rerere.enabled', 'true']);
+    await git(box.dir, ['config', 'rerere.autoUpdate', 'true']);
+    await pull(PullStrategy.merge);
+    write(box.dir, 'a.txt', 'both\n');
+    await git(box.dir, ['commit', '-qam', 'merged']);
+    await git(box.dir, ['reset', '-q', '--hard', 'HEAD~1']);
+    final recorded = await pull(PullStrategy.merge);
+    expect(recorded.outcome, ActionOutcome.conflict);
+    expect(recorded.message, contains('already resolved'));
   });
 
   test('a rebase keeps an ignored folder its commits would replace', () async {

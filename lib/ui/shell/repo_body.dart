@@ -3,10 +3,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/commit_search_provider.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/application/main_view_provider.dart';
+import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_panel.dart';
 import 'package:gitopen/ui/commit_graph/detached_head_banner.dart';
 import 'package:gitopen/ui/conflicts/conflict_resolution_panel.dart';
+import 'package:gitopen/ui/conflicts/operation_banner.dart';
 import 'package:gitopen/ui/file_history/file_history_navigation.dart';
 import 'package:gitopen/ui/file_history/file_history_view.dart';
 import 'package:gitopen/ui/github/github_panel.dart';
@@ -29,20 +31,18 @@ class RepoBody extends ConsumerWidget {
         ? ref.watch(fileHistoryRequestProvider)
         : null;
     final history = request?.repo == repo ? request : null;
-    final inProgressOp = ref.watch(repoStateProvider(repo)).value;
-    // Every in-progress sequencer op (merge, cherry-pick, revert AND rebase)
-    // routes to the conflict panel — a paused `git rebase` previously left
-    // the user with no continue/abort UI at all.
-    // A bisect is not a conflict: it keeps the normal views, and the graph
-    // shows its banner.
+    // The conflict panel takes over while a file is in conflict, whatever
+    // left it there. An operation without conflicts keeps the normal views,
+    // under a banner.
     final hasConflict =
-        inProgressOp != null &&
-        inProgressOp != InProgressOp.none &&
-        inProgressOp != InProgressOp.bisect;
+        ref.watch(repoStatusProvider(repo)).value?.hasConflicts ?? false;
     final searching = !ref.watch(commitSearchProvider(repo.id)).isEmpty;
     return Column(
       children: [
-        DetachedHeadBanner(repo: repo),
+        // A rebase detaches HEAD by itself, and puts the branch back.
+        if (ref.watch(repoStateProvider(repo)).value != InProgressOp.rebase)
+          DetachedHeadBanner(repo: repo),
+        OperationBanner(repo: repo),
         Expanded(
           child: Stack(
             fit: StackFit.expand,

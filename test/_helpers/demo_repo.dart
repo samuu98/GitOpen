@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 /// A throwaway "meridian" git repository (a TypeScript weather-station
 /// dashboard) with a fixed history, for screenshot galleries.
@@ -33,6 +34,26 @@ class DemoRepo {
   /// The history, branches and stashes of the approved mockup, on top of
   /// enough older commits to reach its count.
   static DemoRepo asInTheMockup() => _create((repo) => repo._buildMockup());
+
+  /// Stopped in the conflicts of the approved mockup: `main` merged into
+  /// `feature/wind-rose`, or with [rebase] the other way round.
+  static DemoRepo inConflict({bool rebase = false}) => _create((repo) {
+    repo
+      .._startUnits()
+      .._changeUnits();
+    rebase
+        ? repo._git(['rebase', 'main'], allowFailure: true)
+        : repo._git(['merge', 'main'], allowFailure: true);
+  });
+
+  /// Stopped in a merge of files without two texts to put together: an image
+  /// both sides changed, a link, and a file one side deleted.
+  static DemoRepo inConflictWithoutTexts() => _create((repo) {
+    repo
+      .._startUnits()
+      .._changeOthers()
+      .._git(['merge', 'main'], allowFailure: true);
+  });
 
   static DemoRepo _create(void Function(DemoRepo repo) build) {
     final repo = DemoRepo._(
@@ -514,6 +535,160 @@ export function scheduleRefresh(refresh: Refresh): number {
       env: _stamp('ada'),
       allowFailure: true,
     );
+  }
+
+  void _commitAll(String name, int hoursAgo, String message) {
+    final date = DateTime.now()
+        .toUtc()
+        .subtract(Duration(hours: hoursAgo, minutes: 5))
+        .toIso8601String();
+    _git(['add', '-A']);
+    _git(
+      ['commit', '-q', '-m', message],
+      env: {
+        for (final role in ['AUTHOR', 'COMMITTER']) ...{
+          'GIT_${role}_NAME': name,
+          'GIT_${role}_EMAIL':
+              '${name.split(' ').first.toLowerCase()}@meridian.dev',
+          'GIT_${role}_DATE': date,
+        },
+      },
+    );
+  }
+
+  static const _nora = 'Nora Lindqvist';
+  static const _tomas = 'Tomas Reyes';
+
+  /// The commit both branches of the conflicts start from.
+  void _startUnits() {
+    Directory(path).createSync();
+    _git(['init', '-q', '-b', 'main']);
+    for (final entry in {
+      'user.name': _nora,
+      'user.email': 'nora@meridian.dev',
+      'core.autocrlf': 'false',
+      'core.symlinks': 'false',
+      'commit.gpgsign': 'false',
+    }.entries) {
+      _git(['config', entry.key, entry.value]);
+    }
+    _write('src/units.ts', _units);
+    _write('src/wind.ts', 'export const SECTORS = 8;\n');
+    _commitAll(_tomas, 30, 'Convert the wind speed');
+    _git(['branch', 'feature/wind-rose']);
+  }
+
+  static final _units = [
+    "import type { Unit } from './types';",
+    '',
+    'export const CALM = 0.5;',
+    '',
+    for (final name in ['Speed', 'Pressure', 'Rainfall']) ...[
+      'export function format$name(value: number, unit: Unit): string {',
+      '  const rounded = Math.round(value * 10) / 10;',
+      r'  return `${rounded} ${unit}`;',
+      '}',
+      '',
+    ],
+    'export const GUST = 14;',
+    '',
+  ].join('\n');
+
+  void _changeUnits() {
+    const calm = 'export const CALM = 0.5;\n';
+    _edit(
+      'src/units.ts',
+      calm,
+      '${calm}export const toKmh = (ms) => ms * 3.6;\n',
+    );
+    _edit('src/units.ts', 'GUST = 14', 'GUST = 17');
+    _edit('src/wind.ts', '8', '12');
+    _commitAll(_tomas, 2, 'Show the speed in km/h');
+    _switch('feature/wind-rose');
+    _edit(
+      'src/units.ts',
+      calm,
+      '${calm}export const toKnots = (ms) => ms * 1.94384;\n',
+    );
+    _edit('src/units.ts', 'GUST = 14', 'GUST = 21');
+    _edit('src/wind.ts', '8', '16');
+    _commitAll(_nora, 3, 'Draw the wind rose in knots');
+    _write('src/rose.ts', 'export const RINGS = 4;\n');
+    _commitAll(_nora, 3, 'Add the rings of the rose');
+  }
+
+  void _changeOthers() {
+    // Links by their mode in the index: Windows may not let a test make one.
+    void change(int colour, String link, String legacy) {
+      File('$path/assets/station.png')
+        ..parent.createSync(recursive: true)
+        ..writeAsBytesSync(_badge(colour));
+      _write('docs/latest', link);
+      _write('src/legacy.ts', legacy);
+      _git(['add', '-A']);
+      final id = _git(['hash-object', '-w', 'docs/latest']).trim();
+      _git([
+        'update-index',
+        '--add',
+        '--cacheinfo',
+        '120000,$id,docs/latest',
+      ]);
+    }
+
+    _switch('main');
+    change(0x7a7a7a, 'releases/2.3', 'export const LEGACY = true;\n');
+    _commitAll(_tomas, 28, 'Add the station badge');
+    _git(['branch', '-q', '-f', 'feature/wind-rose', 'main']);
+    change(0xc8502a, 'releases/2.4', 'export const LEGACY = true;\n');
+    _git(['rm', '-q', '-f', 'src/legacy.ts']);
+    _commitAll(_tomas, 2, 'Drop the legacy units');
+    _switch('feature/wind-rose');
+    change(
+      0x2a7ac8,
+      'releases/next',
+      'export const LEGACY = true;\nexport const KNOTS = 1.94384;\n',
+    );
+    _commitAll(_nora, 3, 'Teach the legacy units knots');
+  }
+
+  /// A PNG of a disc of [colour].
+  static List<int> _badge(int colour) {
+    const size = 160;
+    final pixels = BytesBuilder();
+    for (var y = 0; y < size; y++) {
+      pixels.addByte(0);
+      for (var x = 0; x < size; x++) {
+        final (dx, dy) = (x - size / 2, y - size / 2);
+        final inside = dx * dx + dy * dy < size * size / 5;
+        pixels.add([
+          colour >> 16,
+          colour >> 8 & 0xff,
+          colour & 0xff,
+          if (inside) 0xff else 0,
+        ]);
+      }
+    }
+    List<int> number(int value) => [
+      for (final shift in [24, 16, 8, 0]) value >> shift & 0xff,
+    ];
+    List<int> chunk(String type, List<int> data) {
+      final body = [...ascii.encode(type), ...data];
+      var crc = 0xffffffff;
+      for (final byte in body) {
+        crc ^= byte;
+        for (var bit = 0; bit < 8; bit++) {
+          crc = crc.isOdd ? crc >> 1 ^ 0xedb88320 : crc >> 1;
+        }
+      }
+      return [...number(data.length), ...body, ...number(crc ^ 0xffffffff)];
+    }
+
+    return [
+      ...[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+      ...chunk('IHDR', [...number(size), ...number(size), 8, 6, 0, 0, 0]),
+      ...chunk('IDAT', zlib.encode(pixels.takeBytes())),
+      ...chunk('IEND', const []),
+    ];
   }
 
   void _buildMockup() {

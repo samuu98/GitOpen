@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -20,7 +21,7 @@ void main() {
         File(p.join(f.path, 'note.txt')).writeAsStringSync(body);
         final sut = GitCliReadOperations();
         final read = await sut.readWorkingFile(loc(f), 'note.txt');
-        expect(read, body);
+        expect(utf8.decode(read!), body);
       } finally {
         await f.dispose();
       }
@@ -39,7 +40,7 @@ void main() {
         File(p.join(f.path, 'c.txt')).writeAsStringSync(conflicted);
         final sut = GitCliReadOperations();
         final read = await sut.readWorkingFile(loc(f), 'c.txt');
-        expect(read, conflicted);
+        expect(utf8.decode(read!), conflicted);
       } finally {
         await f.dispose();
       }
@@ -52,7 +53,7 @@ void main() {
         File(p.join(f.path, 'crlf.txt')).writeAsStringSync(body);
         final sut = GitCliReadOperations();
         final read = await sut.readWorkingFile(loc(f), 'crlf.txt');
-        expect(read, body);
+        expect(utf8.decode(read!), body);
       } finally {
         await f.dispose();
       }

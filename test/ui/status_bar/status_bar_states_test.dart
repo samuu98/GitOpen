@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/commit_graph/commit_node.dart';
 import 'package:gitopen/application/git/repo_overview_reader.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
+import 'package:gitopen/application/git/stopped_operation.dart'
+    show StoppedOperation;
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -33,8 +35,10 @@ Future<ProviderContainer> _pump(
   bool detached = false,
   bool unborn = false,
   int changed = 0,
+  int conflicted = 0,
   InProgressOp operation = InProgressOp.none,
   OperationStep? step,
+  StoppedOperation? stopped,
   DateTime? fetchedAt,
 }) async {
   final signature = CommitSignature('Ada', 'ada@meridian.dev', DateTime(2026));
@@ -55,6 +59,12 @@ Future<ProviderContainer> _pump(
                 indexState: WorkingFileState.unmodified,
                 workingTreeState: WorkingFileState.modified,
               ),
+            for (var i = 0; i < conflicted; i++)
+              WorkingFileEntry(
+                path: 'c$i.txt',
+                indexState: WorkingFileState.unmodified,
+                workingTreeState: WorkingFileState.conflicted,
+              ),
           ],
         ),
       ),
@@ -74,6 +84,7 @@ Future<ProviderContainer> _pump(
       ),
       localBranchesProvider(_repo).overrideWith((_) async => []),
       repoStateProvider(_repo).overrideWith((_) async => operation),
+      stoppedOperationProvider(_repo).overrideWith((_) async => stopped),
       repoOverviewReaderProvider.overrideWithValue(
         FakeRepoOverviewReader(fetchedAt: fetchedAt, step: step),
       ),
@@ -169,6 +180,49 @@ void main() {
     await _pump(tester, ahead: 1, operation: InProgressOp.merge);
     expect(find.text('Merging'), findsOneWidget);
     expect(find.text('main'), findsOneWidget);
+  });
+
+  testWidgets('an operation counts the files solved, a merge with its branch', (
+    tester,
+  ) async {
+    for (final (stopped, step, conflicted, words) in [
+      (
+        const StoppedOperation(
+          op: InProgressOp.merge,
+          name: 'wind-rose',
+          resolved: ['a.txt'],
+        ),
+        null,
+        1,
+        'Merging wind-rose, 1 of 2 files solved',
+      ),
+      (
+        const StoppedOperation(
+          op: InProgressOp.merge,
+          name: 'wind-rose',
+          resolved: ['a.txt', 'b.txt'],
+        ),
+        null,
+        0,
+        'Merging wind-rose',
+      ),
+      (
+        const StoppedOperation(op: InProgressOp.rebase, name: 'wind-rose'),
+        (current: 2, total: 5),
+        2,
+        'Rebasing, step 2 of 5, 0 of 2 files solved',
+      ),
+    ]) {
+      await _pump(
+        tester,
+        operation: stopped.op,
+        stopped: stopped,
+        step: step,
+        conflicted: conflicted,
+      );
+      expect(find.text(words), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    }
   });
 
   testWidgets('the right says what is saved and when git last fetched', (

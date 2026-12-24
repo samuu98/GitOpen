@@ -10,6 +10,7 @@ import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/application/git/rebase_plan.dart';
 import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/git/stash_safety_operations.dart';
+import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -698,14 +699,43 @@ class GitActionsController {
     RepoLocation repo,
     String path, {
     required bool ours,
+    required bool edited,
+    required bool submodule,
+    Future<bool> Function(List<String> files)? confirmUncovered,
   }) => _runLocal(
     repo,
-    key: 'conflict-side:$path',
+    key: 'conflict:$path',
     scopes: _worktreeScopes,
     () => _ref
         .read(gitActionsServiceProvider)
-        .takeConflictSide(repo, path, ours: ours),
+        .takeConflictSide(
+          repo,
+          path,
+          ours: ours,
+          edited: edited,
+          submodule: submodule,
+          confirmUncovered: confirmUncovered,
+        ),
   );
+
+  /// Resolves a conflicted file by keeping it although a side deleted it.
+  Future<ActionResult> keepConflictedFile(RepoLocation repo, String path) =>
+      _runLocal(
+        repo,
+        key: 'conflict:$path',
+        scopes: _worktreeScopes,
+        () =>
+            _ref.read(gitActionsServiceProvider).keepConflictedFile(repo, path),
+      );
+
+  /// Resolves a conflicted file with what it holds on disk.
+  Future<ActionResult> markResolved(RepoLocation repo, String path) =>
+      _runLocal(
+        repo,
+        key: 'conflict:$path',
+        scopes: _worktreeScopes,
+        () => _ref.read(gitActionsServiceProvider).markResolved(repo, path),
+      );
 
   /// Discards a unified-diff patch from the working tree.
   Future<ActionResult> discardHunk(
@@ -742,68 +772,24 @@ class GitActionsController {
         ),
   );
 
-  /// `git merge --abort`.
-  Future<ActionResult> mergeAbort(RepoLocation repo) => _runLocal(
+  /// Runs [step] of the merge, rebase, cherry-pick or revert in progress.
+  Future<ActionResult> operationStep(
+    RepoLocation repo,
+    StoppedOperation stopped,
+    OperationStep step, {
+    Future<bool> Function(List<String> files)? confirmUncovered,
+  }) => _runLocal(
     repo,
-    key: 'merge-abort',
+    key: 'operation-step',
     scopes: _fullScopes,
-    () => _ref.read(gitActionsServiceProvider).mergeAbort(repo),
-  );
-
-  /// `git merge --continue`.
-  Future<ActionResult> mergeContinue(RepoLocation repo) => _runLocal(
-    repo,
-    key: 'merge-continue',
-    scopes: _fullScopes,
-    () => _ref.read(gitActionsServiceProvider).mergeContinue(repo),
-  );
-
-  /// `git cherry-pick --abort`.
-  Future<ActionResult> cherryPickAbort(RepoLocation repo) => _runLocal(
-    repo,
-    key: 'cherry-pick-abort',
-    scopes: _fullScopes,
-    () => _ref.read(gitActionsServiceProvider).cherryPickAbort(repo),
-  );
-
-  /// `git cherry-pick --continue`.
-  Future<ActionResult> cherryPickContinue(RepoLocation repo) => _runLocal(
-    repo,
-    key: 'cherry-pick-continue',
-    scopes: _fullScopes,
-    () => _ref.read(gitActionsServiceProvider).cherryPickContinue(repo),
-  );
-
-  /// `git revert --abort`.
-  Future<ActionResult> revertAbort(RepoLocation repo) => _runLocal(
-    repo,
-    key: 'revert-abort',
-    scopes: _fullScopes,
-    () => _ref.read(gitActionsServiceProvider).revertAbort(repo),
-  );
-
-  /// `git revert --continue`.
-  Future<ActionResult> revertContinue(RepoLocation repo) => _runLocal(
-    repo,
-    key: 'revert-continue',
-    scopes: _fullScopes,
-    () => _ref.read(gitActionsServiceProvider).revertContinue(repo),
-  );
-
-  /// `git rebase --abort`.
-  Future<ActionResult> rebaseAbort(RepoLocation repo) => _runLocal(
-    repo,
-    key: 'rebase-abort',
-    scopes: _fullScopes,
-    () => _ref.read(gitActionsServiceProvider).rebaseAbort(repo),
-  );
-
-  /// `git rebase --continue`.
-  Future<ActionResult> rebaseContinue(RepoLocation repo) => _runLocal(
-    repo,
-    key: 'rebase-continue',
-    scopes: _fullScopes,
-    () => _ref.read(gitActionsServiceProvider).rebaseContinue(repo),
+    () => _ref
+        .read(gitActionsServiceProvider)
+        .operationStep(
+          repo,
+          stopped,
+          step,
+          confirmUncovered: confirmUncovered,
+        ),
   );
 
   /// Streamed network action: the progress record it starts stays running

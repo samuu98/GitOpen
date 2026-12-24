@@ -7,6 +7,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/common/app_animated_row.dart';
 import 'package:gitopen/ui/common/file_list_mode_toggle.dart';
+import 'package:gitopen/ui/conflicts/conflict_questions.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
@@ -43,6 +44,18 @@ class _FileListState extends ConsumerState<FileList> {
     setState(() => _writing = true);
     try {
       final repo = widget.repo;
+      final unstaged = widget.unstaged;
+      if (stage &&
+          !await confirmMarkersLeft(
+            context,
+            ref.read(gitReadOperationsProvider),
+            repo,
+            unstaged,
+            confirmLabel: 'Stage anyway',
+          )) {
+        return;
+      }
+      if (!mounted) return;
       final write = ref.read(gitWriteOperationsProvider);
       final run = await ref
           .read(actionRunnerProvider)
@@ -55,7 +68,7 @@ class _FileListState extends ConsumerState<FileList> {
             action: () => stage
                 ? write.stageFiles(
                     repo,
-                    widget.unstaged.map((e) => e.path).toList(),
+                    unstaged.map((e) => e.path).toList(),
                   )
                 : write.unstageFiles(
                     repo,
