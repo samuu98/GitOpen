@@ -161,6 +161,41 @@ abstract interface class GitHubApi {
     String body, {
     required String token,
   });
+
+  /// The review threads of a pull request with their comments. When GitHub
+  /// limits the requests half way, the threads read so far, with the gap named.
+  Future<ReviewThreads> listReviewThreads(
+    RepoSlug slug,
+    int number, {
+    required String token,
+  });
+
+  Future<void> replyToReviewThread(
+    String threadId,
+    String body, {
+    required String token,
+  });
+
+  Future<void> setReviewThreadResolved(
+    String threadId, {
+    required bool resolved,
+    required String token,
+  });
+
+  /// Opens a thread on [anchor] in the diff of [commitSha], or on the whole
+  /// file without one.
+  Future<void> createReviewComment(
+    RepoSlug slug,
+    int number,
+    String body, {
+    required String commitSha,
+    required String path,
+    required DiffAnchor? anchor,
+    required String token,
+  });
+
+  /// How many pull requests of [slug] are open, in one request.
+  Future<int> countOpenPullRequests(RepoSlug slug, {required String token});
 }
 
 /// The token usable for the GitHub REST API carried by [spec], or null when
