@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:gitopen/application/github/github_models.dart';
+import 'package:gitopen/ui/common/segmented_choice.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 
 final class PullRequestCreateFormResult {
   const PullRequestCreateFormResult(this.request);
@@ -84,24 +86,27 @@ class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog> {
           TextField(
             key: const Key('create-pr-title'),
             controller: _title,
-            decoration: const InputDecoration(labelText: 'Title'),
+            decoration: appInputDecoration(context, label: 'Title'),
           ),
+          const _Gap(),
           TextField(
             key: const Key('create-pr-body'),
             controller: _body,
             minLines: 2,
             maxLines: 5,
-            decoration: const InputDecoration(labelText: 'Body'),
+            decoration: appInputDecoration(context, label: 'Body'),
           ),
+          const _Gap(),
           TextField(
             key: const Key('create-pr-base'),
             controller: _base,
-            decoration: const InputDecoration(labelText: 'Base branch'),
+            decoration: appInputDecoration(context, label: 'Base branch'),
           ),
+          const _Gap(),
           TextField(
             key: const Key('create-pr-head'),
             controller: _head,
-            decoration: const InputDecoration(labelText: 'Head branch'),
+            decoration: appInputDecoration(context, label: 'Head branch'),
           ),
           CheckboxListTile(
             value: _draft,
@@ -186,17 +191,19 @@ class _EditPullRequestDialogState extends State<_EditPullRequestDialog> {
         children: [
           TextField(
             controller: _title,
-            decoration: const InputDecoration(labelText: 'Title'),
+            decoration: appInputDecoration(context, label: 'Title'),
           ),
+          const _Gap(),
           TextField(
             controller: _body,
             minLines: 2,
             maxLines: 5,
-            decoration: const InputDecoration(labelText: 'Body'),
+            decoration: appInputDecoration(context, label: 'Body'),
           ),
+          const _Gap(),
           TextField(
             controller: _base,
-            decoration: const InputDecoration(labelText: 'Base branch'),
+            decoration: appInputDecoration(context, label: 'Base branch'),
           ),
           if (_error != null)
             Align(
@@ -271,38 +278,30 @@ class _MergePullRequestDialogState extends State<_MergePullRequestDialog> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            spacing: 8,
-            children: [
-              ChoiceChip(
-                label: const Text('Merge'),
-                selected: _method == PullRequestMergeMethod.merge,
-                onSelected: (_) =>
-                    setState(() => _method = PullRequestMergeMethod.merge),
-              ),
-              ChoiceChip(
-                label: const Text('Squash'),
-                selected: _method == PullRequestMergeMethod.squash,
-                onSelected: (_) =>
-                    setState(() => _method = PullRequestMergeMethod.squash),
-              ),
-              ChoiceChip(
-                label: const Text('Rebase'),
-                selected: _method == PullRequestMergeMethod.rebase,
-                onSelected: (_) =>
-                    setState(() => _method = PullRequestMergeMethod.rebase),
-              ),
-            ],
+          Align(
+            alignment: Alignment.centerLeft,
+            child: SegmentedChoice<PullRequestMergeMethod>(
+              label: 'How to merge',
+              options: const {
+                PullRequestMergeMethod.merge: 'Merge',
+                PullRequestMergeMethod.squash: 'Squash',
+                PullRequestMergeMethod.rebase: 'Rebase',
+              },
+              value: _method,
+              onChanged: (method) => setState(() => _method = method),
+            ),
           ),
+          const _Gap(),
           TextField(
             controller: _title,
-            decoration: const InputDecoration(labelText: 'Commit title'),
+            decoration: appInputDecoration(context, label: 'Commit title'),
           ),
+          const _Gap(),
           TextField(
             controller: _message,
             minLines: 2,
             maxLines: 5,
-            decoration: const InputDecoration(labelText: 'Commit message'),
+            decoration: appInputDecoration(context, label: 'Commit message'),
           ),
         ],
       ),
@@ -327,4 +326,13 @@ class _MergePullRequestDialogState extends State<_MergePullRequestDialog> {
       ],
     );
   }
+}
+
+/// Between two fields.
+class _Gap extends StatelessWidget {
+  const _Gap();
+
+  @override
+  Widget build(BuildContext context) =>
+      SizedBox(height: AppSpacing.of(context).md);
 }

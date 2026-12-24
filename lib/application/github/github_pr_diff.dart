@@ -1,55 +1,56 @@
-final class GitHubPatchLine {
-  const GitHubPatchLine({
-    required this.content,
-    required this.oldLine,
-    required this.newLine,
-  });
+import 'package:gitopen/domain/diff/diff_hunk.dart';
+import 'package:gitopen/domain/diff/diff_line.dart';
 
-  final String content;
-  final int? oldLine;
-  final int? newLine;
+final _hunkHeader = RegExp(
+  r'^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@',
+);
 
-  bool get isAddition => content.startsWith('+');
-  bool get isDeletion => content.startsWith('-');
-  bool get isContext => content.startsWith(' ');
-  bool get isCommentable => isAddition || isDeletion || isContext;
-  String get side => isDeletion ? 'LEFT' : 'RIGHT';
-  int? get commentLine => isDeletion ? oldLine : newLine;
-}
-
-final _hunkHeader = RegExp(r'^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@');
-
-List<GitHubPatchLine> parseGitHubPatch(String patch) {
-  final result = <GitHubPatchLine>[];
+/// The hunks of a file's patch, or of the hunk GitHub keeps with a comment.
+List<DiffHunk> parseGitHubPatch(String patch) {
+  final hunks = <DiffHunk>[];
+  var lines = <DiffLine>[];
   var oldLine = 0;
   var newLine = 0;
   for (final raw in patch.split('\n')) {
-    final hunk = _hunkHeader.firstMatch(raw);
-    if (hunk != null) {
-      oldLine = int.parse(hunk.group(1)!);
-      newLine = int.parse(hunk.group(2)!);
-      continue;
-    }
-    if (raw.isEmpty || raw.startsWith(r'\')) continue;
-    if (raw.startsWith('+')) {
-      result.add(
-        GitHubPatchLine(content: raw, oldLine: null, newLine: newLine),
+    if (_hunkHeader.firstMatch(raw) case final hunk?) {
+      oldLine = int.parse(hunk[1]!);
+      newLine = int.parse(hunk[3]!);
+      lines = [];
+      hunks.add(
+        DiffHunk(
+          oldStart: oldLine,
+          oldCount: int.parse(hunk[2] ?? '1'),
+          newStart: newLine,
+          newCount: int.parse(hunk[4] ?? '1'),
+          header: raw.trimRight(),
+          lines: lines,
+        ),
       );
-      newLine++;
       continue;
     }
-    if (raw.startsWith('-')) {
-      result.add(
-        GitHubPatchLine(content: raw, oldLine: oldLine, newLine: null),
-      );
-      oldLine++;
-      continue;
-    }
-    result.add(
-      GitHubPatchLine(content: raw, oldLine: oldLine, newLine: newLine),
+    if (hunks.isEmpty || raw.isEmpty || raw.startsWith(r'\')) continue;
+    final content = raw.substring(
+      1,
+      raw.length > 1 && raw.endsWith('\r') ? raw.length - 1 : null,
     );
-    oldLine++;
-    newLine++;
+    lines.add(switch (raw[0]) {
+      '+' => DiffLine(
+        kind: DiffLineKind.addition,
+        content: content,
+        newLine: newLine++,
+      ),
+      '-' => DiffLine(
+        kind: DiffLineKind.deletion,
+        content: content,
+        oldLine: oldLine++,
+      ),
+      _ => DiffLine(
+        kind: DiffLineKind.context,
+        content: content,
+        oldLine: oldLine++,
+        newLine: newLine++,
+      ),
+    });
   }
-  return result;
+  return hunks;
 }

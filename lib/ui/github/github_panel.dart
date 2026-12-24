@@ -3,11 +3,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/github/github_api.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/common/app_empty_state.dart';
+import 'package:gitopen/ui/common/skeleton.dart';
+import 'package:gitopen/ui/common/skeleton_handoff.dart';
 import 'package:gitopen/ui/github/actions_tab.dart';
 import 'package:gitopen/ui/github/github_api_state.dart';
 import 'package:gitopen/ui/github/github_tabs_bar.dart';
 import 'package:gitopen/ui/github/pull_requests_tab.dart';
-import 'package:gitopen/ui/theme/app_palette.dart';
 
 class GitHubPanel extends ConsumerStatefulWidget {
   const GitHubPanel({required this.repo, super.key});
@@ -23,23 +25,16 @@ class _GitHubPanelState extends ConsumerState<GitHubPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
     final slug = ref.watch(githubSlugProvider(widget.repo)).value;
     if (slug == null) {
-      return Center(
-        child: Text(
-          'Not a GitHub repository',
-          style: TextStyle(
-            color: palette.fg2,
-            fontSize: 12.5,
-            fontStyle: FontStyle.italic,
-          ),
-        ),
+      return const AppEmptyState(
+        icon: Icons.cloud_off_outlined,
+        title: 'Not a GitHub repository',
       );
     }
     final profileAsync = ref.watch(repoActiveProfileProvider(widget.repo));
     if (profileAsync.isLoading) {
-      return const Center(child: CircularProgressIndicator());
+      return const SkeletonHandoff(skeleton: SkeletonList(), child: null);
     }
     final token = githubTokenOf(profileAsync.value?.spec);
     if (token == null) return GitHubSignInCta(repo: widget.repo);

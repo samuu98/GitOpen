@@ -8,16 +8,18 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_animated_row.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
-import 'package:gitopen/ui/common/app_panel_state.dart';
+import 'package:gitopen/ui/common/skeleton.dart';
+import 'package:gitopen/ui/common/skeleton_handoff.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
+import 'package:gitopen/ui/github/comment_body.dart';
 import 'package:gitopen/ui/github/github_api_state.dart';
 import 'package:gitopen/ui/github/github_mutation.dart';
 import 'package:gitopen/ui/github/github_providers.dart';
+import 'package:gitopen/ui/github/github_state.dart';
 import 'package:gitopen/ui/github/workflow_run_detail_view.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 typedef _RunsKey = ({RepoSlug slug, String token, String? branch});
 
@@ -66,9 +68,9 @@ class _GitHubActionsTabState extends ConsumerState<GitHubActionsTab> {
         ?.currentBranch;
     final key = (slug: widget.slug, token: widget.token, branch: branch);
     final async = ref.watch(githubWorkflowRunsProvider(key));
-    return async.when(
+    final child = async.when<Widget?>(
       skipLoadingOnReload: true,
-      loading: () => const AppLoadingState.list(),
+      loading: () => null,
       error: (e, _) => GitHubApiErrorView(
         error: e,
         onRetry: () => ref.invalidate(githubWorkflowRunsProvider(key)),
@@ -109,7 +111,6 @@ class _GitHubActionsTabState extends ConsumerState<GitHubActionsTab> {
           );
         }
         return ListView.builder(
-          padding: const EdgeInsets.all(8),
           itemCount: runs.length,
           itemBuilder: (_, i) => _RunRow(
             repo: widget.repo,
@@ -121,6 +122,10 @@ class _GitHubActionsTabState extends ConsumerState<GitHubActionsTab> {
           ),
         );
       },
+    );
+    return SkeletonHandoff(
+      skeleton: const SkeletonList(rowHeight: 14, gap: 44),
+      child: child,
     );
   }
 }
@@ -179,52 +184,63 @@ class _RunRow extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = AppPalette.of(context);
-    final (icon, color) = workflowStatusVisual(
-      run.status,
-      run.conclusion,
-      palette,
-    );
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     final api = ref.read(gitHubApiProvider);
     final pending = githubMutationPending(ref, repo, 'run/${run.id}');
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
+    return HairlineRow(
       child: AppAnimatedRow(
         selected: false,
-        height: AppSpacing.of(context).regularControlHeight,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
+        borderRadius: BorderRadius.zero,
+        padding: EdgeInsets.fromLTRB(
+          spacing.md,
+          spacing.sm,
+          spacing.sm,
+          spacing.sm,
+        ),
         onTap: onOpen,
         child: Row(
           children: [
-            Icon(icon, size: 15, color: color),
-            if (pending) ...[
-              const SizedBox(width: 6),
-              const SizedBox(
-                width: 14,
-                height: 14,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-            ],
-            const SizedBox(width: 10),
             Expanded(
-              child: Text(
-                run.name,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: palette.fg0, fontSize: 12.5),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    run.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: typography.bodyStrong.copyWith(color: palette.fg0),
+                  ),
+                  SizedBox(height: spacing.xxs),
+                  Wrap(
+                    spacing: spacing.sm,
+                    runSpacing: spacing.xxs,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      GitHubStateLabel(
+                        workflowState(run.status, run.conclusion, palette),
+                      ),
+                      Text(
+                        run.headBranch,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: typography.meta.copyWith(color: palette.fg2),
+                      ),
+                      if (run.isCompleted)
+                        Text(
+                          runDuration(run.duration),
+                          style: typography.meta.copyWith(color: palette.fg2),
+                        ),
+                    ],
+                  ),
+                ],
               ),
             ),
-            const SizedBox(width: 8),
-            Text(
-              run.headBranch,
-              style: TextStyle(color: palette.accentRemote, fontSize: 11),
-            ),
-            if (run.isCompleted) ...[
-              const SizedBox(width: 10),
-              Text(
-                '${run.duration.inMinutes}m ${run.duration.inSeconds % 60}s',
-                style: TextStyle(color: palette.fg2, fontSize: 11),
-              ),
+            SizedBox(width: spacing.sm),
+            if (pending) ...[
+              const PendingMark(),
+              SizedBox(width: spacing.sm),
             ],
-            const SizedBox(width: 6),
             if (!run.isCompleted)
               AppIconButton(
                 icon: Icons.cancel_outlined,
@@ -267,10 +283,7 @@ class _RunRow extends ConsumerWidget {
             AppIconButton(
               icon: Icons.open_in_new,
               tooltip: 'Open on GitHub',
-              onPressed: () => launchUrl(
-                Uri.parse(run.htmlUrl),
-                mode: LaunchMode.externalApplication,
-              ),
+              onPressed: () => unawaited(openOnTheWeb(Uri.parse(run.htmlUrl))),
             ),
           ],
         ),

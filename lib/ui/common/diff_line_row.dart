@@ -167,6 +167,34 @@ typedef HunkPlace = ({
   (int, int) key,
 });
 
+/// What stands under a line of a [HunkLines], as wide as the view.
+typedef LineSlot = ({double height, Widget child});
+
+/// How wide the old half of the side-by-side lines around a [LineSlot] is, of
+/// how much they take in [all]; wider than the view, they scroll sideways.
+class SplitSides extends InheritedWidget {
+  const SplitSides({
+    required this.old,
+    required this.all,
+    required super.child,
+    super.key,
+  });
+
+  final double old;
+  final double all;
+
+  static SplitSides? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<SplitSides>();
+
+  @override
+  bool updateShouldNotify(SplitSides oldWidget) =>
+      old != oldWidget.old || all != oldWidget.all;
+}
+
+/// Draws around a line; [old] on the left of the side-by-side view.
+typedef LineWrapper =
+    Widget Function(DiffLine line, Widget child, {required bool old});
+
 /// Renders a hunk's lines, with intraline highlights for paired
 /// removed/added lines when the word-diff preference is on. Shared by both
 /// diff views so the pairing logic lives in one place.
@@ -182,6 +210,8 @@ class HunkLines extends ConsumerStatefulWidget {
     this.place,
     this.rows,
     this.onShowInFull,
+    this.under = const {},
+    this.wrapLine,
   });
   final List<DiffLine> lines;
   final String? language;
@@ -193,6 +223,26 @@ class HunkLines extends ConsumerStatefulWidget {
   /// keeps the lines to show in full, asked for with [onShowInFull].
   final DiffRows? rows;
   final ValueChanged<List<DiffLine>>? onShowInFull;
+
+  /// By line, the very same object as in [lines].
+  final Map<DiffLine, LineSlot> under;
+  final LineWrapper? wrapLine;
+
+  /// The slots right under [row], the old line's first.
+  static List<LineSlot> slotsUnder(DiffRow row, Map<DiffLine, LineSlot> under) {
+    if (under.isEmpty) return const [];
+    final lines = row.clipped.isNotEmpty
+        ? row.clipped
+        : [
+            for (final piece in {?row.left, ?row.right})
+              // A clipped line has a row of its own below.
+              if (!piece.clipped && piece.end == piece.line.content.length)
+                piece.line,
+          ];
+    return [
+      for (final line in Set<DiffLine>.identity()..addAll(lines)) ?under[line],
+    ];
+  }
 
   @override
   ConsumerState<HunkLines> createState() => _HunkLinesState();
@@ -247,12 +297,12 @@ class _HunkLinesState extends ConsumerState<HunkLines> {
     final selection = place?.selection ?? own;
     final (file, hunk) = place?.key ?? (0, 0);
     final count = rows.rows.length;
+    final oldWidth = _sideWidth(rows.leftCells, metrics);
+    final splitWidth = oldWidth + _sideWidth(rows.rightCells, metrics) + 1;
     return DiffHorizontalScroll(
       child: SizedBox(
         width: rows.split
-            ? _sideWidth(rows.leftCells, metrics) +
-                  _sideWidth(rows.rightCells, metrics) +
-                  1
+            ? splitWidth
             : 24 +
                   widget.gutterWidth * 2 +
                   widget.prefixWidth +
@@ -262,7 +312,14 @@ class _HunkLinesState extends ConsumerState<HunkLines> {
           top: place?.top,
           extents: [
             for (var from = 0; from < count; from += _group)
-              math.min(_group, count - from) * metrics.lineHeight,
+              rows.rows
+                  .skip(from)
+                  .take(_group)
+                  .expand((row) => HunkLines.slotsUnder(row, widget.under))
+                  .fold(
+                    math.min(_group, count - from) * metrics.lineHeight,
+                    (sum, slot) => sum + slot.height,
+                  ),
           ],
           selectionOf: selection == null
               ? null
@@ -274,11 +331,26 @@ class _HunkLinesState extends ConsumerState<HunkLines> {
           itemBuilder: (context, group) => Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              for (final row in rows.rows.skip(group * _group).take(_group))
+              for (final row
+                  in rows.rows.skip(group * _group).take(_group)) ...[
                 SizedBox(
                   height: metrics.lineHeight,
                   child: _row(context, row, metrics),
                 ),
+                for (final slot in HunkLines.slotsUnder(row, widget.under))
+                  SelectionContainer.disabled(
+                    key: slot.child.key,
+                    child: PinnedToView(
+                      child: rows.split
+                          ? SplitSides(
+                              old: oldWidth,
+                              all: splitWidth,
+                              child: slot.child,
+                            )
+                          : slot.child,
+                    ),
+                  ),
+              ],
             ],
           ),
         ),
@@ -297,21 +369,33 @@ class _HunkLinesState extends ConsumerState<HunkLines> {
         onTap: () => _showInFull(row.clipped),
       );
     }
+    Widget wrapped(DiffPiece? piece, Widget child, {required bool old}) =>
+        piece == null
+        ? child
+        : widget.wrapLine?.call(piece.line, child, old: old) ?? child;
     if (!_rows.split) {
-      return DiffLineRow(
-        piece: row.left!,
-        language: widget.language,
-        gutterWidth: widget.gutterWidth,
-        prefixWidth: widget.prefixWidth,
+      return wrapped(
+        row.left,
+        DiffLineRow(
+          piece: row.left!,
+          language: widget.language,
+          gutterWidth: widget.gutterWidth,
+          prefixWidth: widget.prefixWidth,
+        ),
+        old: false,
       );
     }
     Widget side(DiffPiece? piece, int cells, {required bool old}) => Expanded(
       flex: _sideWidth(cells, metrics).round(),
-      child: _SplitCell(
-        piece: piece,
+      child: wrapped(
+        piece,
+        _SplitCell(
+          piece: piece,
+          old: old,
+          language: widget.language,
+          gutterWidth: widget.gutterWidth,
+        ),
         old: old,
-        language: widget.language,
-        gutterWidth: widget.gutterWidth,
       ),
     );
     return Row(
