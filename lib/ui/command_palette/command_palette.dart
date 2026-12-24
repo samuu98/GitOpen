@@ -16,6 +16,7 @@ import 'package:gitopen/ui/common/shortcut_label.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/file_history/file_history_navigation.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/undo_actions.dart';
 import 'package:gitopen/ui/merge_preview/open_preview.dart';
 import 'package:gitopen/ui/shell/branch_drawer.dart';
 import 'package:gitopen/ui/shell/repo_selector.dart';
@@ -238,6 +239,22 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
       run: (ctx, ref) async =>
           ref.read(triggerCommitAndPushProvider.notifier).state++,
     ),
+    if (ref.read(operationsProvider.notifier).undoable(repo) case final op?)
+      PaletteCommand(
+        label: 'Undo: ${op.title}',
+        category: 'Git',
+        icon: Icons.undo,
+        shortcut: 'undo',
+        run: (ctx, ref) => ref.read(undoActionsProvider).undo(ctx, op),
+      ),
+    if (ref.read(operationsProvider.notifier).redoable(repo) case final op?)
+      PaletteCommand(
+        label: 'Redo: ${op.label.substring('Undo '.length)}',
+        category: 'Git',
+        icon: Icons.redo,
+        shortcut: 'redo',
+        run: (ctx, ref) => ref.read(undoActionsProvider).undo(ctx, op),
+      ),
     PaletteCommand(
       label: 'Refresh',
       category: 'Git',
@@ -340,6 +357,12 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
       Icons.alt_route,
       'toggleBranches',
       toggleBranchDrawer,
+    ),
+    PaletteCommand(
+      label: 'Recover lost work',
+      category: 'View',
+      icon: Icons.settings_backup_restore,
+      run: (ctx, ref) async => showView(ref, MainView.recover),
     ),
     view(
       'Stashes',

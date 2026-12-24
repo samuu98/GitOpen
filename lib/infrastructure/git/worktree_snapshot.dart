@@ -50,7 +50,8 @@ abstract final class SavedFile {
   /// Too large to save, or not saveable; accepted by the user.
   static const uncovered = 'uncovered';
 
-  /// `file <blob>` and `exec <blob>`: the raw bytes.
+  /// `file <blob>` and `exec <blob>`: the raw bytes. Outside Windows the
+  /// permissions follow, in octal; points of 1.15.0 do not have them.
   static const file = 'file';
   static const executable = 'exec';
 
@@ -63,6 +64,15 @@ abstract final class SavedFile {
 
   /// `clean <mode> <blob>`: git writes it again from that index entry.
   static const clean = 'clean';
+
+  /// Whether [now] is what [saved] says, as far as [saved] says it.
+  static bool isStill(String? saved, String? now) =>
+      saved == now ||
+      saved != null &&
+          now != null &&
+          saved.split(' ').length == 2 &&
+          (saved.startsWith('$file ') || saved.startsWith('$executable ')) &&
+          now.startsWith('$saved ');
 }
 
 /// The state of one worktree, limited to the paths an action can write.
@@ -211,6 +221,37 @@ final class WorktreeSnapshotReader {
     return (
       common: p.normalize(p.join(dir, common)),
       own: p.normalize(p.join(dir, own)),
+    );
+  }
+
+  /// The folders of the worktree at [dir] and where its HEAD is, in one
+  /// command; null when HEAD has no commit yet.
+  Future<
+    ({String common, String own, String root, String? branch, String sha})?
+  >
+  place(String dir) async {
+    final result = await _runner.capture(dir, [
+      ...gitArgs,
+      'rev-parse',
+      '--path-format=absolute',
+      '--git-common-dir',
+      '--git-dir',
+      '--show-toplevel',
+      'HEAD^{commit}',
+      '--symbolic-full-name',
+      'HEAD',
+    ]);
+    if (result.exitCode != 0) return null;
+    final lines = const LineSplitter().convert(result.stdout as String);
+    if (lines.length < 5) return null;
+    // As in [gitDirs], an old git prints the option it does not know.
+    final [common, own, root, sha, branch] = lines.sublist(lines.length - 5);
+    return (
+      common: p.normalize(p.join(dir, common)),
+      own: p.normalize(p.join(dir, own)),
+      root: root,
+      branch: branch == 'HEAD' ? null : branch,
+      sha: sha,
     );
   }
 
@@ -452,8 +493,13 @@ final class WorktreeSnapshotReader {
     Set<String> uncovered = const {},
     RestorePointStore? store,
   }) async {
-    final dirs = await gitDirs(dir);
-    final current = await head(dir);
+    final place = await this.place(dir);
+    final dirs = place == null
+        ? await gitDirs(dir)
+        : (common: place.common, own: place.own);
+    final current = place == null
+        ? await head(dir)
+        : (branch: place.branch, sha: place.sha);
     final index = await _index(dir, paths.index);
     final entries = store == null
         ? const <String, String>{}
@@ -576,9 +622,12 @@ final class WorktreeSnapshotReader {
         }
       }
       final executable = !Platform.isWindows && stat.mode & 0x49 != 0;
+      final mode = Platform.isWindows
+          ? ''
+          : ' ${(stat.mode & 0x1FF).toRadixString(8)}';
       result[path] =
           '${executable ? SavedFile.executable : SavedFile.file} '
-          '${shas[i++]}';
+          '${shas[i++]}$mode';
     }
     return result;
   }
@@ -774,6 +823,29 @@ final class WorktreeSnapshotReader {
     return {
       for (final [change, path] in records.slices(2))
         path: change.split(' ')[1],
+    };
+  }
+
+  /// Paths that differ between two commits, with their `<mode> <blob>` in
+  /// [from], or null where it does not have them.
+  Future<Map<String, String?>> moved(
+    String dir,
+    String from,
+    String to,
+  ) async {
+    final records = await _names(dir, [
+      'diff-tree',
+      '--no-renames',
+      '--no-abbrev',
+      '-r',
+      '-z',
+      from,
+      to,
+    ]);
+    return {
+      for (final [change, path] in records.slices(2))
+        if (change.substring(1).split(' ') case [final mode, _, final sha, ...])
+          path: mode == _noMode ? null : '$mode $sha',
     };
   }
 

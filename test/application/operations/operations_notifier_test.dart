@@ -1,9 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/operations/action_record.dart';
 import 'package:gitopen/application/operations/activity_log_store.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
+import 'package:gitopen/domain/repositories/repo_id.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/operations/activity_log_repository.dart';
 import '../../_helpers/in_memory_db.dart';
 
@@ -257,5 +260,75 @@ void main() {
     }
     expect(notifier.state, hasLength(2));
     await db.close();
+  });
+
+  group('undo and redo', () {
+    const here = RepoLocation(RepoId('here'), 'C:/here', 'here');
+    const there = RepoLocation(RepoId('there'), 'C:/there', 'there');
+    late OperationsNotifier notifier;
+
+    setUp(() async {
+      final db = newInMemoryDb();
+      notifier = OperationsNotifier(ActivityLogRepository(db));
+      await ActivityLogRepository(db).recent();
+      await Future<void>.delayed(Duration.zero);
+      addTearDown(db.close);
+      addTearDown(notifier.dispose);
+    });
+
+    String done(String label, {String? point, RepoLocation repo = here}) {
+      final record = ActionRecord()..point = point;
+      record.started(const ['branch'], repo.path)(0);
+      return notifier.add(
+        label,
+        record,
+        repo: repo,
+        startedAt: DateTime.now(),
+        quiet: false,
+      );
+    }
+
+    test('take the latest action of the repository with a point', () {
+      final first = done('Create branch a', point: '1');
+      done('Create branch b', point: '2', repo: there);
+      expect(notifier.undoable(here)?.id, first);
+      expect(notifier.isFollowed(notifier.undoable(here)!), isFalse);
+      expect(notifier.redoable(here), isNull);
+      done('Push');
+      expect(notifier.undoable(here)?.id, first);
+      expect(notifier.isFollowed(notifier.undoable(here)!), isTrue);
+    });
+
+    test('go back through the actions and forth again', () {
+      final first = done('Create branch a', point: '1');
+      final second = done('Create branch b', point: '2');
+      expect(notifier.undoable(here)?.id, second);
+      notifier.markUndone(second);
+      final undone = done('Undo Create branch b', point: '3');
+      expect(notifier.undoable(here)?.id, first);
+      expect(notifier.isFollowed(notifier.undoable(here)!), isFalse);
+      expect(notifier.redoable(here)?.id, undone);
+      notifier.markUndone(undone);
+      final again = done('Redo Create branch b', point: '4');
+      expect(notifier.undoable(here)?.id, again);
+      expect(notifier.redoable(here), isNull);
+    });
+
+    test('an action after an undo leaves nothing to redo', () {
+      notifier.markUndone(done('Create branch a', point: '1'));
+      done('Undo Create branch a', point: '2');
+      expect(notifier.redoable(here), isNotNull);
+      done('Create branch c', point: '3');
+      expect(notifier.redoable(here), isNull);
+    });
+
+    test('an entry cleared from the list can still be undone', () async {
+      final first = done('Create branch a', point: '1');
+      await notifier.clearCompleted();
+      expect(notifier.state, isEmpty);
+      expect(notifier.undoable(here)?.id, first);
+      notifier.markUndone(first);
+      expect(notifier.undoable(here), isNull);
+    });
   });
 }

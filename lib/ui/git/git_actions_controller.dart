@@ -6,6 +6,7 @@ import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
+import 'package:gitopen/application/git/lost_work.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/application/git/rebase_plan.dart';
 import 'package:gitopen/application/git/restore_points.dart';
@@ -18,7 +19,6 @@ import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
-import 'package:gitopen/ui/dialogs/restore_point_list_provider.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_action_bridges.dart';
 import 'package:gitopen/ui/git/restore_point_prompt.dart';
@@ -383,7 +383,7 @@ class GitActionsController {
     String id, {
     bool Function()? shownByCaller,
   }) async {
-    final result = await _runLocal(
+    return _runLocal(
       repo,
       key: restorePointActionKey,
       scopes: _fullScopes,
@@ -391,8 +391,6 @@ class GitActionsController {
       busyLabel: 'Restoring…',
       shownByCaller: shownByCaller,
     );
-    _ref.invalidate(restorePointListProvider(repo));
-    return result;
   }
 
   /// Copies what restore point [id] saved to the new [folder] and to new
@@ -400,20 +398,85 @@ class GitActionsController {
   Future<ActionResult> recoverPoint(
     RepoLocation repo,
     String id,
-    String folder, {
-    bool Function()? shownByCaller,
-  }) async {
-    final result = await _runLocal(
-      repo,
-      key: restorePointActionKey,
-      scopes: _refScopes,
-      () => _ref.read(gitActionsServiceProvider).recoverPoint(repo, id, folder),
-      busyLabel: 'Copying…',
-      shownByCaller: shownByCaller,
-    );
-    _ref.invalidate(restorePointListProvider(repo));
-    return result;
-  }
+    String folder,
+  ) => _runLocal(
+    repo,
+    key: restorePointActionKey,
+    scopes: _refScopes,
+    () => _ref.read(gitActionsServiceProvider).recoverPoint(repo, id, folder),
+    busyLabel: 'Copying…',
+  );
+
+  /// Puts the lost [work] back next to what is there: a stash on top of the
+  /// list, anything else on a new branch.
+  Future<ActionResult> bringBack(RepoLocation repo, LostWork work) => _runLocal(
+    repo,
+    key: 'bring-back-lost:${work.sha!.value}',
+    scopes: work.kind == LostKind.stash ? _stashScopes : _refScopes,
+    () async {
+      final lost = _ref.read(lostWorkOperationsProvider);
+      if (work.kind == LostKind.stash) {
+        final stored = await _ref
+            .read(restorePointsProvider)
+            .offerUndo(
+              repo,
+              'Bring back stash "${work.title}"',
+              const RestoreWriteSet.stashDrop(),
+              () => lost.storeStash(repo, work),
+            );
+        return switch (stored) {
+          GitSuccess() => const ActionResult(
+            ActionOutcome.success,
+            message: 'Brought back at the top of the stashes',
+            severity: MessageSeverity.success,
+          ),
+          GitFailure(:final message) => ActionResult(
+            ActionOutcome.failed,
+            message: 'Could not bring back the stash: $message',
+            severity: MessageSeverity.error,
+          ),
+        };
+      }
+      final name = freeBranchName(
+        work.kind == LostKind.branch
+            ? work.branch!
+            : 'recovered-${work.sha!.short()}',
+        await lost.branchNames(repo),
+      );
+      final made = await _ref
+          .read(gitActionsServiceProvider)
+          .createBranch(repo, name, at: work.sha);
+      return made.outcome == ActionOutcome.success
+          ? ActionResult(
+              ActionOutcome.success,
+              message: 'Brought back as the branch "$name"',
+              severity: MessageSeverity.success,
+            )
+          : made;
+    },
+  );
+
+  /// Pushes the commit [sha] back as the removed server branch [remoteRef].
+  Future<ActionResult> restoreRemoteBranch(
+    BuildContext context,
+    RepoLocation repo,
+    String remoteRef,
+    String sha,
+  ) => _run(
+    context,
+    repo,
+    key: 'push:$remoteRef',
+    scopes: _refScopes,
+    (prompt, progress) => _ref
+        .read(gitActionsServiceProvider)
+        .restoreRemoteBranch(
+          repo,
+          remoteRef,
+          sha: sha,
+          prompt: prompt,
+          progress: progress,
+        ),
+  );
 
   /// `git branch <name>` (optionally at [at], optionally checked out).
   Future<ActionResult> createBranch(
@@ -705,6 +768,7 @@ class GitActionsController {
   }) => _runLocal(
     repo,
     key: 'conflict:$path',
+    title: 'Resolve $path',
     scopes: _worktreeScopes,
     () => _ref
         .read(gitActionsServiceProvider)
@@ -723,6 +787,7 @@ class GitActionsController {
       _runLocal(
         repo,
         key: 'conflict:$path',
+        title: 'Resolve $path',
         scopes: _worktreeScopes,
         () =>
             _ref.read(gitActionsServiceProvider).keepConflictedFile(repo, path),
@@ -733,6 +798,7 @@ class GitActionsController {
       _runLocal(
         repo,
         key: 'conflict:$path',
+        title: 'Resolve $path',
         scopes: _worktreeScopes,
         () => _ref.read(gitActionsServiceProvider).markResolved(repo, path),
       );
@@ -781,6 +847,12 @@ class GitActionsController {
   }) => _runLocal(
     repo,
     key: 'operation-step',
+    title: switch (step) {
+      OperationStep.resume ||
+      OperationStep.commitEmpty => 'Continue ${stopped.label.toLowerCase()}',
+      OperationStep.skip => 'Skip ${stopped.commitLabel}',
+      OperationStep.abort => 'Abort ${stopped.label.toLowerCase()}',
+    },
     scopes: _fullScopes,
     () => _ref
         .read(gitActionsServiceProvider)
@@ -839,12 +911,19 @@ class GitActionsController {
     required String key,
     required Set<RefreshScope> scopes,
     String? busyLabel,
+    String? title,
     bool Function()? shownByCaller,
   }) async {
     return _finish(
       shownByCaller: shownByCaller,
-      again: () =>
-          _runLocal(repo, op, key: key, scopes: scopes, busyLabel: busyLabel),
+      again: () => _runLocal(
+        repo,
+        op,
+        key: key,
+        scopes: scopes,
+        busyLabel: busyLabel,
+        title: title,
+      ),
       await _ref
           .read(actionRunnerProvider)
           .runAndRefresh<ActionResult>(
@@ -852,6 +931,7 @@ class GitActionsController {
             repo: repo,
             scopes: scopes,
             label: busyLabel,
+            title: title,
             action: op,
             failed: (result) => result.outcome == ActionOutcome.failed,
           ),
@@ -939,11 +1019,11 @@ class GitActionsController {
           );
         }
       } else if (!shown) {
-        feedback.showActionSuccess(message);
+        feedback.showActionSuccess(message, operation: run.operationId);
       }
     }
     _showUnapplied(result.unapplied);
-    return result;
+    return result.withOperation(run.operationId);
   }
 }
 

@@ -18,6 +18,7 @@ import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_dir_probe.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
+import 'package:gitopen/application/git/lost_work.dart';
 import 'package:gitopen/application/git/repo_overview_reader.dart';
 import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/git/stash_safety_operations.dart';
@@ -60,6 +61,7 @@ import 'package:gitopen/infrastructure/git/git_cli_branch_preview_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_commit_template_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_file_history_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_file_reader.dart';
+import 'package:gitopen/infrastructure/git/git_cli_lost_work.dart';
 import 'package:gitopen/infrastructure/git/git_cli_read_operations.dart';
 import 'package:gitopen/infrastructure/git/git_cli_repo_glance_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_repo_overview_reader.dart';
@@ -119,6 +121,10 @@ final branchDeletionFlowProvider = Provider<BranchDeletionFlow>((ref) {
 
 final restorePointsProvider = Provider<RestorePoints>((ref) {
   return GitCliRestorePoints(runner: ref.watch(gitProcessRunnerProvider));
+});
+
+final lostWorkOperationsProvider = Provider<LostWorkOperations>((ref) {
+  return GitCliLostWork(runner: ref.watch(gitProcessRunnerProvider));
 });
 
 final stashSafetyOperationsProvider = Provider<StashSafetyOperations>((ref) {
@@ -213,7 +219,10 @@ final gitDirProbeProvider = Provider<GitDirProbe>(
 final repoWatcherProvider = Provider<RepoWatcher>((ref) => IoRepoWatcher());
 
 final gitWriteOperationsProvider = Provider<GitWriteOperations>((ref) {
-  return GitCliWriteOperations(runner: ref.watch(gitProcessRunnerProvider));
+  return GitCliWriteOperations(
+    runner: ref.watch(gitProcessRunnerProvider),
+    points: ref.watch(restorePointsProvider),
+  );
 });
 
 final gitLfsOperationsProvider = Provider<GitLfsOperations>((ref) {

@@ -6,6 +6,7 @@ import 'package:gitopen/application/git/git_progress.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
+import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -28,7 +29,8 @@ import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 /// (fetch/pull/push/clone).  Every interface method is a one-line delegation,
 /// so behaviour lives in exactly one collaborator.
 final class GitCliWriteOperations implements GitWriteOperations {
-  GitCliWriteOperations({GitProcessRunner? runner}) {
+  GitCliWriteOperations({GitProcessRunner? runner, RestorePoints? points})
+    : _points = points {
     final r = _runner = runner ?? GitProcessRunner();
     final git = GitResultRunner(r);
     _worktree = GitCliWorktreeWriter(git);
@@ -39,6 +41,8 @@ final class GitCliWriteOperations implements GitWriteOperations {
     _bisect = GitCliBisect(r);
   }
 
+  /// Takes the restore points of the commits, which many places make.
+  final RestorePoints? _points;
   late final GitProcessRunner _runner;
   late final GitCliWorktreeWriter _worktree;
   late final GitCliRefWriter _refs;
@@ -165,8 +169,19 @@ final class GitCliWriteOperations implements GitWriteOperations {
   ) => _worktree.discardPatch(r, unifiedDiff);
 
   @override
-  Future<GitResult<CommitSha>> commit(RepoLocation r, CommitRequest req) =>
-      _worktree.commit(r, req);
+  Future<GitResult<CommitSha>> commit(RepoLocation r, CommitRequest req) {
+    Future<GitResult<CommitSha>> commit() => _worktree.commit(r, req);
+    final points = _points;
+    if (points == null) return commit();
+    final subject = req.message.split('\n').first;
+    final verb = req.amend ? 'Amend' : 'Commit';
+    return points.offerUndo(
+      r,
+      subject.isEmpty ? '$verb without a message' : '$verb "$subject"',
+      const RestoreWriteSet(head: true),
+      commit,
+    );
+  }
 
   // ---- Ref / stash CRUD ---------------------------------------------------
 

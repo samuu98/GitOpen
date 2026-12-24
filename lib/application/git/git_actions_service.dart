@@ -281,7 +281,7 @@ final class GitActionsService {
       case GitSuccess(value: null):
         return const GitSuccess(null);
       case GitSuccess(value: final sha?):
-        return _restorePoints.protect(
+        return _restorePoints.offerUndo(
           repo,
           'Pull ${start.branch}',
           RestoreWriteSet(
@@ -594,10 +594,26 @@ final class GitActionsService {
     RepoLocation repo,
     String ref,
     MergeStrategy strategy,
-  ) async => _conflictable(
-    await _write.merge(repo, ref, strategy: strategy),
-    'Merge',
-    (o) => o is MergeConflict ? o.conflictedPaths : null,
+  ) => _restorePoints.offerUndo(
+    repo,
+    'Merge ${_shortName(ref)}',
+    _moveTo(ref),
+    () async => _conflictable(
+      await _write.merge(repo, ref, strategy: strategy),
+      'Merge',
+      (o) => o is MergeConflict ? o.conflictedPaths : null,
+    ),
+  );
+
+  static String _shortName(String ref) =>
+      ref.replaceFirst(RegExp('^refs/[^/]+/'), '');
+
+  /// HEAD moves, and only the paths in which it differs from [target] change.
+  static RestoreWriteSet _moveTo(String? target) => RestoreWriteSet(
+    head: true,
+    index: RestoreScope.listed,
+    files: RestoreScope.listed,
+    target: target,
   );
 
   /// `git rebase <upstream>`.
@@ -607,7 +623,7 @@ final class GitActionsService {
     HistoryState expected,
   ) => _startRebase(
     repo,
-    'Rebase onto ${upstream.replaceFirst(RegExp('^refs/[^/]+/'), '')}',
+    'Rebase onto ${_shortName(upstream)}',
     upstream,
     expected,
     (point, onEnded) async => _rebaseResult(
@@ -623,19 +639,30 @@ final class GitActionsService {
   );
 
   /// `git cherry-pick <sha>`.
-  Future<ActionResult> cherryPick(RepoLocation repo, CommitSha sha) async =>
-      _conflictable(
-        await _write.cherryPick(repo, sha),
-        'Cherry-pick',
-        (o) => o is CherryPickConflict ? o.conflictedPaths : null,
+  Future<ActionResult> cherryPick(RepoLocation repo, CommitSha sha) =>
+      _restorePoints.offerUndo(
+        repo,
+        'Cherry-pick ${sha.short()}',
+        _moveTo(sha.value),
+        () async => _conflictable(
+          await _write.cherryPick(repo, sha),
+          'Cherry-pick',
+          (o) => o is CherryPickConflict ? o.conflictedPaths : null,
+        ),
       );
 
   /// `git revert <sha>`.
-  Future<ActionResult> revert(RepoLocation repo, CommitSha sha) async =>
-      _conflictable(
-        await _write.revert(repo, sha),
-        'Revert',
-        (o) => o is RevertConflict ? o.conflictedPaths : null,
+  Future<ActionResult> revert(RepoLocation repo, CommitSha sha) =>
+      _restorePoints.offerUndo(
+        repo,
+        'Revert ${sha.short()}',
+        // A revert brings back what was there before the commit.
+        _moveTo('${sha.value}^'),
+        () async => _conflictable(
+          await _write.revert(repo, sha),
+          'Revert',
+          (o) => o is RevertConflict ? o.conflictedPaths : null,
+        ),
       );
 
   /// `git reset --<mode>` to [to].
@@ -871,9 +898,16 @@ final class GitActionsService {
   Future<ActionResult> removeLeftLock(String path) =>
       _simple('Remove lock', _write.removeLeftLock(path));
 
+  /// What undoing the action of restore point [id] would mean now.
+  Future<GitResult<UndoPlan>> undoPlan(RepoLocation repo, String id) =>
+      _restorePoints.plan(repo, id);
+
   /// Undoes what restore point [id] was taken for.
-  Future<ActionResult> restorePoint(RepoLocation repo, String id) =>
-      _simple('Restore', _restorePoints.restore(repo, id));
+  Future<ActionResult> restorePoint(RepoLocation repo, String id) async =>
+      switch (await _restorePoints.restore(repo, id)) {
+        GitSuccess() => const ActionResult(ActionOutcome.success),
+        GitFailure(:final message) => _refused(message),
+      };
 
   /// Copies what restore point [id] saved to the new [folder], new branches
   /// and the stash list; the message says what was made.
@@ -911,7 +945,8 @@ final class GitActionsService {
   }
 
   /// Discards [discard] and moves the worktree to [target] with [move], behind
-  /// one restore point. [move] never starts when the discard fails.
+  /// one restore point. [move] never starts when the discard fails. Without a
+  /// discard nothing can be lost, so it does not need the point.
   Future<ActionResult> _leaveFor(
     RepoLocation repo,
     String action,
@@ -921,17 +956,24 @@ final class GitActionsService {
     DiscardSelection? discard,
     Future<bool> Function(List<String> files)? confirmUncovered,
   }) async {
+    final writes = RestoreWriteSet(
+      head: true,
+      index: RestoreScope.listed,
+      files: RestoreScope.listed,
+      target: target,
+      refs: refs,
+      paths: [...?discard?.restored.keys, ...?discard?.deleted.keys],
+    );
+    if (discard == null) {
+      return _simple(
+        'Checkout',
+        _restorePoints.offerUndo(repo, action, writes, move),
+      );
+    }
     final saved = await _restorePoints.captureConfirmed(
       repo,
       action,
-      RestoreWriteSet(
-        head: true,
-        index: RestoreScope.listed,
-        files: RestoreScope.listed,
-        target: target,
-        refs: refs,
-        paths: [...?discard?.restored.keys, ...?discard?.deleted.keys],
-      ),
+      writes,
       confirmUncovered: confirmUncovered,
     );
     final String id;
@@ -948,13 +990,11 @@ final class GitActionsService {
     var discarded = false;
     GitResult<void> result = const GitSuccess(null);
     try {
-      if (discard != null) {
-        result = await _write.discardSelected(
-          repo,
-          discard,
-          onStart: () => discarded = true,
-        );
-      }
+      result = await _write.discardSelected(
+        repo,
+        discard,
+        onStart: () => discarded = true,
+      );
       if (result is GitSuccess<void>) result = await move();
     } finally {
       await _restorePoints.complete(repo, id);
@@ -978,7 +1018,18 @@ final class GitActionsService {
     bool checkout = false,
   }) => _simple(
     'Create branch',
-    _write.createBranch(repo, name, at: at, checkout: checkout),
+    _restorePoints.offerUndo(
+      repo,
+      'Create branch $name',
+      RestoreWriteSet(
+        head: checkout,
+        index: checkout && at != null ? RestoreScope.listed : RestoreScope.none,
+        files: checkout && at != null ? RestoreScope.listed : RestoreScope.none,
+        target: checkout ? at?.value : null,
+        refs: {'refs/heads/$name'},
+      ),
+      () => _write.createBranch(repo, name, at: at, checkout: checkout),
+    ),
   );
 
   /// `git branch -m <old> <new>`.
@@ -986,14 +1037,34 @@ final class GitActionsService {
     RepoLocation repo,
     String oldName,
     String newName,
-  ) => _simple('Rename branch', _write.renameBranch(repo, oldName, newName));
+  ) => _simple(
+    'Rename branch',
+    _restorePoints.offerUndo(
+      repo,
+      'Rename $oldName to $newName',
+      // HEAD goes with the branch when it is on it.
+      RestoreWriteSet(
+        headOnRefs: true,
+        refs: {'refs/heads/$oldName', 'refs/heads/$newName'},
+      ),
+      () => _write.renameBranch(repo, oldName, newName),
+    ),
+  );
 
   /// `git branch --set-upstream-to=<upstream> <branch>`.
   Future<ActionResult> setUpstream(
     RepoLocation repo,
     String branch,
     String upstream,
-  ) => _simple('Set upstream', _write.setUpstream(repo, branch, upstream));
+  ) => _simple(
+    'Set upstream',
+    _restorePoints.offerUndo(
+      repo,
+      'Set upstream of $branch to $upstream',
+      RestoreWriteSet(refs: {'refs/heads/$branch'}),
+      () => _write.setUpstream(repo, branch, upstream),
+    ),
+  );
 
   /// `git tag <name>` (optionally annotated, optionally at [at]).
   Future<ActionResult> createTag(
@@ -1003,12 +1074,24 @@ final class GitActionsService {
     String? message,
   }) => _simple(
     'Create tag',
-    _write.createTag(repo, name, at: at, message: message),
+    _restorePoints.offerUndo(
+      repo,
+      'Create tag $name',
+      RestoreWriteSet(refs: {'refs/tags/$name'}),
+      () => _write.createTag(repo, name, at: at, message: message),
+    ),
   );
 
   /// `git tag -d <name>`.
-  Future<ActionResult> deleteTag(RepoLocation repo, String name) =>
-      _simple('Delete tag', _write.deleteTag(repo, name));
+  Future<ActionResult> deleteTag(RepoLocation repo, String name) => _simple(
+    'Delete tag',
+    _restorePoints.protect(
+      repo,
+      'Delete tag $name',
+      RestoreWriteSet(refs: {'refs/tags/$name'}),
+      () => _write.deleteTag(repo, name),
+    ),
+  );
 
   /// `git stash push`.
   Future<ActionResult> stashSave(
@@ -1019,12 +1102,26 @@ final class GitActionsService {
     List<String> paths = const [],
   }) => _simple(
     'Stash',
-    _write.stashSave(
+    _restorePoints.offerUndo(
       repo,
-      message,
-      includeUntracked: includeUntracked,
-      stagedOnly: stagedOnly,
-      paths: paths,
+      message.isEmpty ? 'Stash changes' : 'Stash "$message"',
+      RestoreWriteSet(
+        index: paths.isEmpty ? RestoreScope.changed : RestoreScope.listed,
+        files: paths.isNotEmpty
+            ? RestoreScope.listed
+            : includeUntracked
+            ? RestoreScope.everything
+            : RestoreScope.changed,
+        paths: paths,
+        stashList: true,
+      ),
+      () => _write.stashSave(
+        repo,
+        message,
+        includeUntracked: includeUntracked,
+        stagedOnly: stagedOnly,
+        paths: paths,
+      ),
     ),
   );
 
@@ -1188,7 +1285,16 @@ final class GitActionsService {
       (OperationStep.abort, _) => rebaseAbort,
     };
     if (step == OperationStep.resume || step == OperationStep.commitEmpty) {
-      return run(repo);
+      // A rebase has the point of its start. The list of the commits to come is
+      // not in a point, so one inside a sequence could not be undone whole.
+      return stopped.op == InProgressOp.rebase || stopped.sequence
+          ? run(repo)
+          : _restorePoints.offerUndo(
+              repo,
+              'Continue ${stopped.label.toLowerCase()}',
+              const RestoreWriteSet(head: true),
+              () => run(repo),
+            );
     }
     final skip = step == OperationStep.skip;
     switch (await _restorePoints.captureConfirmed(

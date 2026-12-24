@@ -15,6 +15,12 @@ const _defaultBindings = <String, List<LogicalKeyboardKey>>{
     LogicalKeyboardKey.shiftLeft,
     LogicalKeyboardKey.enter,
   ],
+  'undo': [LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyZ],
+  'redo': [
+    LogicalKeyboardKey.controlLeft,
+    LogicalKeyboardKey.shiftLeft,
+    LogicalKeyboardKey.keyZ,
+  ],
   'fetch': [LogicalKeyboardKey.f5],
   'refresh': [LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyR],
   'openRepoSelector': [LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyT],

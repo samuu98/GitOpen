@@ -1,0 +1,381 @@
+// Each test runs some thirty git processes.
+@Timeout(Duration(minutes: 4))
+library;
+
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/auth/auth_profile.dart';
+import 'package:gitopen/application/git/auth_failure_classifier.dart';
+import 'package:gitopen/application/git/commit_request.dart';
+import 'package:gitopen/application/git/git_action_ports.dart';
+import 'package:gitopen/application/git/git_actions_service.dart';
+import 'package:gitopen/application/git/git_result.dart';
+import 'package:gitopen/application/git/git_write_operations.dart';
+import 'package:gitopen/application/git/merge_outcome.dart';
+import 'package:gitopen/application/git/restore_points.dart';
+import 'package:gitopen/application/git/stopped_operation.dart';
+import 'package:gitopen/application/operations/action_record.dart';
+import 'package:gitopen/application/operations/running_operation.dart';
+import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/domain/repositories/repo_id.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/infrastructure/git/git_cli_restore_points.dart';
+import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
+import 'package:path/path.dart' as p;
+
+import '../../_helpers/git_sandbox.dart';
+
+final class _NoPrompt implements AuthPrompt {
+  @override
+  Future<AuthProfile?> forAccount(
+    RepoLocation repo,
+    AuthFailureReason reason, {
+    required String? host,
+  }) async => null;
+}
+
+final class _NullSink implements ProgressSink {
+  @override
+  String start(
+    OpKind kind,
+    String label, {
+    RepoLocation? repo,
+    void Function()? onCancel,
+  }) => 'op';
+
+  @override
+  void progress(String id, double? fraction, String phase) {}
+
+  @override
+  void success(String id) {}
+
+  @override
+  void failure(String id, String message) {}
+}
+
+/// Cannot save anything.
+final class _FullDisk implements RestorePoints {
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
+
+  @override
+  Future<GitResult<RestoreCapture>> capture(
+    RepoLocation repo,
+    String action,
+    RestoreWriteSet writes, {
+    List<String> acceptUncovered = const [],
+  }) async => const GitFailure(GitErrorKind.other, 'No space left on device');
+}
+
+GitActionsService _app(RestorePoints points) => GitActionsService(
+  write: GitCliWriteOperations(points: points),
+  restorePoints: points,
+  resolveProfile: (_) async => null,
+  errorText: (e) => '$e',
+);
+
+void main() {
+  late Directory root;
+  late String dir;
+  late RepoLocation repo;
+  late GitCliRestorePoints points;
+  late GitActionsService app;
+
+  Future<void> commit(String path, String content, [String? message]) async {
+    write(dir, path, content);
+    await git(dir, ['add', '-A']);
+    await git(dir, ['commit', '-qm', message ?? 'Change $path']);
+  }
+
+  setUp(() async {
+    root = Directory(
+      Directory.systemTemp
+          .createTempSync('gitopen-undo-')
+          .resolveSymbolicLinksSync(),
+    );
+    dir = p.join(root.path, 'work');
+    Directory(dir).createSync();
+    await git(dir, ['init', '-q', '-b', 'main']);
+    await identify(dir);
+    await git(dir, ['config', 'core.autocrlf', 'false']);
+    await git(dir, ['config', 'commit.gpgsign', 'false']);
+    await commit('a.txt', 'one\n');
+    await git(dir, ['switch', '-qc', 'feature']);
+    await commit('b.txt', 'theirs\n');
+    await git(dir, ['switch', '-q', 'main']);
+    repo = RepoLocation(const RepoId('work'), dir, 'work');
+    points = GitCliRestorePoints();
+    app = _app(points);
+  });
+  tearDown(() => root.deleteSync(recursive: true));
+
+  /// Everything the user has, without what the app keeps for itself.
+  Future<String> state() async {
+    final refs = await git(dir, [
+      'for-each-ref',
+      '--exclude=refs/gitopen/',
+      '--format=%(refname) %(objectname) %(upstream)',
+    ]);
+    final head = File(p.join(dir, '.git', 'HEAD')).readAsStringSync();
+    final merging = File(p.join(dir, '.git', 'MERGE_HEAD')).existsSync();
+    final status = await git(dir, ['status', '--porcelain', '-uall']);
+    final stashes = await git(dir, ['stash', 'list', '--format=%H %gs']);
+    return [refs, head, 'merging $merging', status, stashes].join('---\n');
+  }
+
+  /// Runs [action], undoes it by its own point and does it again.
+  Future<UndoPlan> undoAndRedo(
+    Future<Object?> Function() action, {
+    String? named,
+  }) async {
+    final before = await state();
+    final record = ActionRecord();
+    await record.record(action);
+    final after = await state();
+    expect(after, isNot(before), reason: 'the action did nothing');
+    expect(record.point, isNotNull, reason: 'no restore point');
+    if (named != null) expect(record.action, named);
+    final plan = switch (await app.undoPlan(repo, record.point!)) {
+      GitSuccess(:final value) => value,
+      GitFailure(:final message) => throw TestFailure(message),
+    };
+
+    final undo = ActionRecord();
+    final undone = await undo.record(
+      () => app.restorePoint(repo, record.point!),
+    );
+    expect(undone.message, isNull);
+    expect(await state(), before);
+    expect(undo.action, 'Undo ${record.action}');
+
+    final redo = ActionRecord();
+    final again = await redo.record(() => app.restorePoint(repo, undo.point!));
+    expect(again.message, isNull);
+    expect(await state(), after);
+    expect(redo.action, 'Redo ${record.action}');
+    return plan;
+  }
+
+  group('can be undone and done again:', () {
+    test('a fast-forward merge', () async {
+      await undoAndRedo(
+        () => app.merge(repo, 'feature', MergeStrategy.defaultStrategy),
+        named: 'Merge feature',
+      );
+    });
+
+    for (final strategy in [
+      MergeStrategy.noFF,
+      MergeStrategy.squash,
+      MergeStrategy.noCommit,
+    ]) {
+      test('a merge with ${strategy.name}', () async {
+        await commit('c.txt', 'ours\n');
+        write(dir, 'mine.txt', 'not committed\n');
+        await undoAndRedo(() => app.merge(repo, 'feature', strategy));
+      });
+    }
+
+    test('a merge that stopped at a conflict', () async {
+      await commit('b.txt', 'ours\n');
+      await undoAndRedo(
+        () => app.merge(repo, 'feature', MergeStrategy.defaultStrategy),
+      );
+    });
+
+    test('the end and the abort of a merge', () async {
+      await commit('b.txt', 'ours\n');
+      await app.merge(repo, 'feature', MergeStrategy.defaultStrategy);
+      const stopped = StoppedOperation(op: InProgressOp.merge);
+      await undoAndRedo(
+        () => app.operationStep(repo, stopped, OperationStep.abort),
+        named: 'Abort merge',
+      );
+      await app.merge(repo, 'feature', MergeStrategy.defaultStrategy);
+      write(dir, 'b.txt', 'both\n');
+      await git(dir, ['add', 'b.txt']);
+      await undoAndRedo(
+        () => app.operationStep(repo, stopped, OperationStep.resume),
+        named: 'Continue merge',
+      );
+    });
+
+    test('a cherry-pick and a revert', () async {
+      await commit('c.txt', 'ours\n');
+      final theirs = CommitSha(await sha(dir, 'feature'));
+      await undoAndRedo(() => app.cherryPick(repo, theirs));
+      await undoAndRedo(() => app.revert(repo, theirs));
+    });
+
+    test('a commit, whose changes are staged again', () async {
+      write(dir, 'new.txt', 'new\n');
+      write(dir, 'a.txt', 'two\n');
+      await git(dir, ['add', 'new.txt', 'a.txt']);
+      write(dir, 'a.txt', 'three\n');
+      final plan = await undoAndRedo(
+        () => GitCliWriteOperations(points: points).commit(
+          repo,
+          const CommitRequest(message: 'Add new\n\nWith a body'),
+        ),
+        named: 'Commit "Add new"',
+      );
+      expect(plan.message, 'Add new\n\nWith a body');
+      expect(plan.sentTo, isNull);
+    });
+
+    test('an amend', () async {
+      await undoAndRedo(
+        () => GitCliWriteOperations(points: points).commit(
+          repo,
+          const CommitRequest(message: 'Said better', amend: true),
+        ),
+        named: 'Amend "Said better"',
+      );
+    });
+
+    test('a switch, with changes that stay', () async {
+      write(dir, 'a.txt', 'changed\n');
+      await undoAndRedo(() => app.checkout(repo, 'feature'));
+    });
+
+    test('what is done to branches and tags', () async {
+      await undoAndRedo(() => app.createBranch(repo, 'next'));
+      await undoAndRedo(() => app.createBranch(repo, 'now', checkout: true));
+      await undoAndRedo(() => app.renameBranch(repo, 'now', 'later'));
+      await undoAndRedo(() => app.renameBranch(repo, 'next', 'next/one'));
+      await undoAndRedo(() => app.setUpstream(repo, 'later', 'main'));
+      await undoAndRedo(() => app.createTag(repo, 'light'));
+      await undoAndRedo(() => app.createTag(repo, 'noted', message: 'Why'));
+      await undoAndRedo(() => app.deleteTag(repo, 'noted'));
+    });
+
+    test('a saved stash', () async {
+      write(dir, 'a.txt', 'changed\n');
+      write(dir, 'new.txt', 'untracked\n');
+      await undoAndRedo(
+        () => app.stashSave(repo, 'later', includeUntracked: true),
+        named: 'Stash "later"',
+      );
+    });
+
+    test('a pull', () async {
+      final server = p.join(root.path, 'server.git');
+      await git(root.path, ['clone', '-q', '--bare', dir, server]);
+      await git(dir, ['remote', 'add', 'origin', server]);
+      await git(dir, ['fetch', '-q']);
+      await git(dir, ['branch', '-qu', 'origin/main']);
+      final other = p.join(root.path, 'other');
+      await git(root.path, ['clone', '-q', server, other]);
+      await identify(other);
+      write(other, 'c.txt', 'pushed\n');
+      await git(other, ['add', '-A']);
+      await git(other, ['commit', '-qm', 'Pushed']);
+      await git(other, ['push', '-q']);
+      final record = ActionRecord();
+      await record.record(
+        () => app.pull(
+          repo,
+          PullStrategy.ffOnly,
+          prompt: _NoPrompt(),
+          progress: _NullSink(),
+        ),
+      );
+      expect(File(p.join(dir, 'c.txt')).existsSync(), isTrue);
+      expect(record.point, isNotNull);
+      // What came from the server is not an action of the user on it.
+      final plan = await app.undoPlan(repo, record.point!);
+      expect((plan as GitSuccess<UndoPlan>).value.sentTo, isNull);
+      final undone = await app.restorePoint(repo, record.point!);
+      expect(undone.message, isNull);
+      expect(File(p.join(dir, 'c.txt')).existsSync(), isFalse);
+      expect(await sha(dir, 'main'), isNot(await sha(dir, 'origin/main')));
+    });
+  });
+
+  test('an action that changes nothing takes no point', () async {
+    await app.merge(repo, 'feature', MergeStrategy.defaultStrategy);
+    final record = ActionRecord();
+    await record.record(
+      () => app.merge(repo, 'feature', MergeStrategy.defaultStrategy),
+    );
+    expect(record.point, isNull);
+  });
+
+  test('without a point, what loses nothing runs anyway', () async {
+    app = _app(_FullDisk());
+    final record = ActionRecord();
+    final result = await record.record(() => app.createBranch(repo, 'next'));
+    expect(result.outcome, ActionOutcome.success);
+    expect(await sha(dir, 'next'), await sha(dir, 'main'));
+    expect(record.point, isNull);
+  });
+
+  test('names what changed since, and touches nothing', () async {
+    final record = ActionRecord();
+    await record.record(() => app.createBranch(repo, 'next'));
+    await git(dir, ['branch', '-qf', 'next', 'feature']);
+    final before = await state();
+    final result = await app.restorePoint(repo, record.point!);
+    expect(result.outcome, ActionOutcome.failed);
+    expect(result.message, contains('next'));
+    expect(await state(), before);
+  });
+
+  test('says where a commit was sent, and how to take it back', () async {
+    final server = p.join(root.path, 'server.git');
+    await git(root.path, ['init', '-q', '--bare', server]);
+    await git(dir, ['remote', 'add', 'origin', server]);
+    await git(dir, ['push', '-qu', 'origin', 'main']);
+    write(dir, 'a.txt', 'two\n');
+    await git(dir, ['add', '-A']);
+    final record = ActionRecord();
+    await record.record(
+      () => GitCliWriteOperations(
+        points: points,
+      ).commit(repo, const CommitRequest(message: 'Sent')),
+    );
+    final made = await sha(dir, 'main');
+    Future<UndoPlan> plan() async =>
+        (await app.undoPlan(repo, record.point!) as GitSuccess<UndoPlan>).value;
+    expect((await plan()).sentTo, isNull);
+    // A second has to pass for git to date the push after the point.
+    await git(dir, ['push', '-q']);
+    final sent = await plan();
+    expect(sent.sentTo, 'origin/main');
+    expect(sent.revertable, CommitSha(made));
+  });
+
+  test('records the commands of the action, not those of its point', () async {
+    final record = ActionRecord();
+    await record.record(() => app.createBranch(repo, 'next'));
+    expect(
+      [for (final command in record.commands) command.arguments],
+      everyElement(contains('next')),
+    );
+    expect(record.commands, isNotEmpty);
+    expect(record.commands.map((command) => command.exitCode), everyElement(0));
+  });
+
+  group('permissions of an untracked file', () {
+    final skip = Platform.isWindows ? 'Windows has no such permissions' : null;
+
+    test('come back, and nobody else could read it meanwhile', () async {
+      write(dir, 'secret.txt', 'mine\n');
+      final path = p.join(dir, 'secret.txt');
+      await Process.run('chmod', ['600', path]);
+      final capture = await points.capture(
+        repo,
+        'Discard',
+        const RestoreWriteSet.files(['secret.txt']),
+      );
+      final id = (capture as GitSuccess<RestoreCapture>).value.id!;
+      File(path).deleteSync();
+      await points.complete(repo, id);
+      expect((await app.restorePoint(repo, id)).message, isNull);
+      expect(FileStat.statSync(path).mode & 0x1FF, 0x180);
+      expect(File(path).readAsStringSync(), 'mine\n');
+    }, skip: skip);
+  });
+}

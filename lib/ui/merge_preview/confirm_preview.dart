@@ -5,7 +5,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/git/branch_preview.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
-import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -30,7 +29,6 @@ Future<void> confirmPreview(
   final reads = ref.read(gitReadOperationsProvider);
   final actions = ref.read(gitActionsControllerProvider);
   final feedback = ref.read(actionFeedbackProvider);
-  final points = ref.read(restorePointsProvider);
   final request = shown.request;
   final tips = shown.tips!;
 
@@ -87,7 +85,6 @@ Future<void> confirmPreview(
       return;
     }
 
-    final started = DateTime.now();
     final result = await switch (request.action) {
       PreviewAction.merge => actions.merge(
         repo,
@@ -103,27 +100,9 @@ Future<void> confirmPreview(
     };
     previews.close();
     if (result.outcome != ActionOutcome.success) return;
-    final point = request.action == PreviewAction.rebase
-        ? switch (await points.list(repo)) {
-            GitSuccess(:final value) =>
-              value
-                  .where(
-                    (p) =>
-                        p.complete &&
-                        p.action.startsWith('Rebase onto') &&
-                        !p.createdAt.isBefore(
-                          started.subtract(const Duration(seconds: 1)),
-                        ),
-                  )
-                  .firstOrNull,
-            GitFailure() => null,
-          }
-        : null;
     feedback.showActionSuccess(
       doneWords(shown),
-      undo: point == null
-          ? null
-          : () => unawaited(actions.restorePoint(repo, point.id)),
+      operation: result.operationId,
     );
   } on Object {
     previews.close();
