@@ -106,13 +106,20 @@ class SheetActions {
       if (selected.isEmpty || selected.length != chosen.length) {
         return sayGone(action.label);
       }
+      final whole = now.whole(
+        now.changes.firstWhere((line) => chosen.contains(line.line)),
+      );
+      final isLine =
+          chosen.length == 1 ||
+          chosen.length == whole.length &&
+              whole.every((side) => chosen.contains(side.line));
       await _actions.applySelection(
         context,
         _repo,
         now.unstaged!,
         selected,
         action,
-        what: block ? 'block' : (selected.length == 1 ? 'line' : 'lines'),
+        what: block ? 'block' : (isLine ? 'line' : 'lines'),
       );
     });
   }

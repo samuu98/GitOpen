@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
@@ -51,6 +52,16 @@ class _ToastOverlayState extends ConsumerState<ToastOverlay> {
   @override
   Widget build(BuildContext context) {
     final ops = ref.watch(operationsProvider);
+    // An error is about what was on screen when it came.
+    ref.listen(activeWorkspaceIdProvider, (_, now) {
+      _dismissed.addAll([
+        for (final op in ref.read(operationsProvider))
+          if (op.status == OperationStatus.failed &&
+              (op.repo == null || op.repo!.id != now))
+            op.id,
+      ]);
+      setState(() {});
+    });
     // What a button of the bar already tells.
     final told = ref.watch(syncOperationsProvider).told;
     final now = DateTime.now();
@@ -168,7 +179,7 @@ class _ToastItem extends ConsumerWidget {
                           SizedBox(width: spacing.sm),
                           _TextAction(
                             label: op.isUndo ? 'Redo' : 'Undo',
-                            about: op.label,
+                            about: UndoActions.actionOf(op),
                             style: typography.bodyStrong,
                             onTap: () {
                               onDismiss();

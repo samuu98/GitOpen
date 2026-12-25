@@ -13,7 +13,18 @@ import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/ref_name_field.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/git/repo_on_screen.dart';
-import 'package:gitopen/ui/theme/app_design_tokens.dart';
+
+/// The one of [locals] a new sign starts from: the current one, or the one at
+/// the commit [at] when there is no doubt which.
+Branch? branchAt(List<Branch> locals, CommitSha? at) {
+  final here = [
+    for (final branch in locals)
+      if (at == null ? branch.isCurrent : branch.tipSha == at) branch,
+  ];
+  return here.length == 1
+      ? here.single
+      : here.where((branch) => branch.isCurrent).firstOrNull;
+}
 
 class BranchCreateDialog extends ConsumerStatefulWidget {
   const BranchCreateDialog({required this.repo, super.key, this.at, this.on});
@@ -52,76 +63,58 @@ class _State extends ConsumerState<BranchCreateDialog> {
     super.dispose();
   }
 
-  /// The local branch the new one starts from: the current one, or the one at
-  /// the commit when there is no doubt which.
-  String? get _parent {
-    if (widget.on != null) return widget.on;
-    final locals =
-        ref.watch(localBranchesProvider(widget.repo)).value ?? const [];
-    final here = [
-      for (final branch in locals)
-        if (widget.at == null ? branch.isCurrent : branch.tipSha == widget.at)
-          branch,
-    ];
-    return here.length == 1
-        ? here.single.name
-        : here.where((branch) => branch.isCurrent).firstOrNull?.name;
-  }
-
   @override
   Widget build(BuildContext context) {
-    final parent = _parent;
-    final spacing = AppSpacing.of(context);
-    final taken = {
-      for (final branch
-          in ref.watch(localBranchesProvider(widget.repo)).value ??
-              const <Branch>[])
-        branch.name,
-    };
+    final locals =
+        ref.watch(localBranchesProvider(widget.repo)).value ?? const <Branch>[];
+    final parent = widget.on ?? branchAt(locals, widget.at)?.name;
+    final taken = {for (final branch in locals) branch.name};
     final name = _ctl.text.trim();
     final ready =
         !_busy && name.isNotEmpty && refNameProblem(name, taken: taken) == null;
-    return AppDialog(
-      title: 'New branch',
-      subtitle: switch ((widget.at?.short(), parent)) {
-        (final at?, final parent?) => 'From $at, on top of $parent',
-        (final at?, null) => 'From $at',
-        (null, final parent?) => 'On top of $parent',
-        (null, null) => null,
-      },
-      width: AppDialog.narrow,
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          RefNameField(
-            controller: _ctl,
-            label: 'Branch name',
-            taken: taken,
-            onChanged: () => setState(() => _error = null),
-            onSubmitted: () {
-              if (ready) unawaited(_create(name, parent));
-            },
+    return KeepsTyped(
+      typed: name.isNotEmpty,
+      child: AppDialog(
+        title: 'New branch',
+        subtitle: switch ((widget.at?.short(), parent)) {
+          (final at?, final parent?) => 'From $at, on top of $parent',
+          (final at?, null) => 'From $at',
+          (null, final parent?) => 'On top of $parent',
+          (null, null) => null,
+        },
+        width: AppDialog.narrow,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            RefNameField(
+              controller: _ctl,
+              label: 'Branch name',
+              taken: taken,
+              error: _error,
+              onChanged: () => setState(() => _error = null),
+              onSubmitted: () {
+                if (ready) unawaited(_create(name, parent));
+              },
+            ),
+            AppCheckRow(
+              label: 'Switch to this branch',
+              value: _checkout,
+              onChanged: (v) => setState(() => _checkout = v),
+            ),
+          ],
+        ),
+        actions: [
+          AppButton.secondary(
+            label: 'Cancel',
+            onPressed: () => Navigator.pop(context, false),
           ),
-          SizedBox(height: spacing.md),
-          AppCheckRow(
-            label: 'Switch to this branch',
-            value: _checkout,
-            onChanged: (v) => setState(() => _checkout = v),
+          AppButton.primary(
+            label: 'Create',
+            onPressed: ready ? () => _create(name, parent) : null,
           ),
-          if (_error case final error?) AppDialogError(error),
         ],
       ),
-      actions: [
-        AppButton.secondary(
-          label: 'Cancel',
-          onPressed: () => Navigator.pop(context, false),
-        ),
-        AppButton.primary(
-          label: 'Create',
-          onPressed: ready ? () => _create(name, parent) : null,
-        ),
-      ],
     );
   }
 

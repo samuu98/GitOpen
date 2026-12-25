@@ -1108,7 +1108,8 @@ class GitActionsController {
   /// surface. A refresh failure is reported by the runner instead, so it can
   /// never read as a failed command. When a lock the app itself left is in the
   /// way, Retry removes it and runs the action [again]. Any other message is
-  /// left to the caller when [shownByCaller] says it shows it.
+  /// left to the caller when [shownByCaller] says it shows it, and so are the
+  /// changes in the way of a switch: the caller asks what to do with them.
   ActionResult _finish(
     ActionRun<ActionResult> run, {
     required Future<ActionResult> Function() again,
@@ -1128,7 +1129,7 @@ class GitActionsController {
     };
     if (message != null && run.status != ActionRunStatus.stale) {
       final feedback = _ref.read(actionFeedbackProvider);
-      final shown = shownByCaller?.call() ?? false;
+      final shown = result.inTheWay != null || (shownByCaller?.call() ?? false);
       if (result.severity == MessageSeverity.error) {
         final service = _ref.read(gitActionsServiceProvider);
         final lock = message.contains('index.lock')

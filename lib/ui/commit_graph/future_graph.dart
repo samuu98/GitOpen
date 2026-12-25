@@ -156,28 +156,33 @@ FutureGraph? futureGraph(GraphData now, BranchPreview preview, {int rows = 0}) {
   }
   final tip = made.lastOrNull?.sha ?? other;
 
-  // The sign goes along when its commit goes away or nothing else would show;
-  // on a new commit it arrives with the commit itself.
-  final moves =
-      preview.result == PreviewResult.rewritten ||
-      preview.result == PreviewResult.fastForward;
-  final refs = moves
-      ? _takenAlong(
-          _moved(now.refsBySha, name, from: changed.value, to: tip.value),
-          now,
-          preview.moving,
-          {for (final MapEntry(:key, :value) in origins.entries) value: key},
-          other,
-        )
-      : now.refsBySha;
+  // The signs stay where they are until it happens. Where one would go, a
+  // forecast of it stands.
+  final forecasts = <String, List<RefDecoration>>{};
+  for (final (branch, sha) in [
+    (name, tip.value),
+    ..._takenAlong(now, preview.moving, {
+      for (final MapEntry(:key, :value) in origins.entries) value: key,
+    }, other),
+  ]) {
+    (forecasts[sha] ??= []).add(
+      RefDecoration(
+        name: branch,
+        isRemote: false,
+        isTag: false,
+        isCurrent: false,
+        isForecast: true,
+      ),
+    );
+  }
+  final refs = {
+    ...now.refsBySha,
+    for (final MapEntry(key: sha, value: signs) in forecasts.entries)
+      sha: [...signs, ...?now.refsBySha[sha]],
+  };
   final commits = [
     ...made.reversed,
-    ..._reachable(now.nodes.take(rows + _rowsBelow), {
-      ...refs.keys,
-      for (final commit in made)
-        for (final parent in commit.parentShas) parent.value,
-      if (tips.branch == null && !request.changed.isHead) tips.head.value,
-    }, all: !moves),
+    for (final node in now.nodes.take(rows + _rowsBelow)) node.commit,
   ];
   final (:nodes, :end) = const DefaultCommitGraphLayout().computeFrom(
     const CommitGraphState(),
@@ -192,94 +197,39 @@ FutureGraph? futureGraph(GraphData now, BranchPreview preview, {int rows = 0}) {
       cut ? math.max(end.maxLane, now.maxLane) : end.maxLane,
       hasMore: now.hasMore || cut,
       headSha: tip,
+      isDetached: now.isDetached,
     ),
     ghosts: GraphGhosts(nodes, {for (final commit in made) commit.sha}),
     origins: origins,
   );
 }
 
-/// The commits that some branch or tag still leads to.
-Iterable<CommitInfo> _reachable(
-  Iterable<CommitNode> nodes,
-  Set<String> from, {
-  required bool all,
-}) sync* {
-  for (final CommitNode(:commit) in nodes) {
-    if (!all && !from.contains(commit.sha.value)) continue;
-    from.addAll([for (final parent in commit.parentShas) parent.value]);
-    yield commit;
-  }
-}
-
-/// The signs once the branches [moving] are on the commits in [made], by the
-/// one they were made from. A commit that is not made again leaves its branch
-/// on the one before, down to [onto].
-Map<String, List<RefDecoration>> _takenAlong(
-  Map<String, List<RefDecoration>> refs,
+/// Where the branches [moving] would go: to the commits in [made], by the one
+/// they were made from. A commit that is not made again leaves its branch on
+/// the one before, down to [onto].
+Iterable<(String, String)> _takenAlong(
   GraphData now,
   List<String> moving,
   Map<CommitSha, CommitSha> made,
   CommitSha onto,
-) {
-  if (moving.isEmpty) return refs;
+) sync* {
+  if (moving.isEmpty) return;
   final byName = {
     for (final MapEntry(key: sha, value: signs) in now.refsBySha.entries)
       for (final sign in signs)
-        if (!sign.isRemote && !sign.isTag) sign.name: sha,
+        if (sign.isBranchHere) sign.name: sha,
   };
   final parents = {
     for (final CommitNode(:commit) in now.nodes)
       commit.sha: commit.parentShas.firstOrNull,
   };
-  return moving.fold(refs, (refs, name) {
+  for (final name in moving) {
     final from = byName[name];
-    if (from == null) return refs;
+    if (from == null) continue;
     CommitSha? at = CommitSha(from);
     while (at != null && !made.containsKey(at)) {
       at = parents[at];
     }
-    final to = made[at] ?? onto;
-    return _moved(refs, name, from: from, to: to.value, isCurrent: false);
-  });
-}
-
-/// The signs once the local branch [name] is on another commit.
-Map<String, List<RefDecoration>> _moved(
-  Map<String, List<RefDecoration>> refs,
-  String name, {
-  required String from,
-  required String to,
-  bool isCurrent = true,
-}) {
-  final there = refs[to] ?? const <RefDecoration>[];
-  bool isIts(RefDecoration r) =>
-      r.isRemote && r.name.substring(r.name.indexOf('/') + 1) == name;
-  final left = <RefDecoration>[
-    for (final ref in refs[from] ?? const <RefDecoration>[])
-      if (!ref.isLocal(name))
-        ref
-      else
-        for (final server in ref.syncedRemotes)
-          RefDecoration(
-            name: server,
-            isRemote: true,
-            isTag: false,
-            isCurrent: false,
-          ),
-  ];
-  return {
-    ...refs,
-    from: left,
-    to: [
-      RefDecoration(
-        name: name,
-        isRemote: false,
-        isTag: false,
-        isCurrent: isCurrent,
-        syncedRemotes: [for (final ref in there.where(isIts)) ref.name],
-      ),
-      for (final ref in there)
-        if (!isIts(ref)) ref,
-    ]..sort(compareDecorations),
-  }..removeWhere((_, signs) => signs.isEmpty);
+    yield (name, (made[at] ?? onto).value);
+  }
 }

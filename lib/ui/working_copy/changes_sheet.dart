@@ -196,7 +196,21 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
     final cursor = _layout.cursor;
     if (cursor == null || keys.isAltPressed) return KeyEventResult.ignored;
     final shift = keys.isShiftPressed;
+    void menu({bool oneSide = false}) {
+      final rect = _rectOf(cursor);
+      final box = context.findRenderObject()! as RenderBox;
+      final at = box.localToGlobal(rect.bottomLeft + const Offset(48, 0));
+      unawaited(_menu(cursor, at, oneSide: oneSide));
+    }
+
+    final isMenu =
+        event.logicalKey == LogicalKeyboardKey.contextMenu ||
+        event.logicalKey == LogicalKeyboardKey.f10 && shift;
     if (keys.isControlPressed || keys.isMetaPressed) {
+      if (isMenu) {
+        menu(oneSide: true);
+        return KeyEventResult.handled;
+      }
       if (event.logicalKey != LogicalKeyboardKey.space ||
           shift ||
           cursor.line == null) {
@@ -257,12 +271,8 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
       case LogicalKeyboardKey.escape when _taking.marked != null:
         _taking.unmark();
         _redraw();
-      case LogicalKeyboardKey.contextMenu:
-      case LogicalKeyboardKey.f10 when shift:
-        final rect = _rectOf(cursor);
-        final box = context.findRenderObject()! as RenderBox;
-        final at = box.localToGlobal(rect.bottomLeft + const Offset(48, 0));
-        unawaited(_menu(cursor, at));
+      case _ when isMenu:
+        menu();
       default:
         return KeyEventResult.ignored;
     }
@@ -322,7 +332,7 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
     final keys = HardwareKeyboard.instance;
     if (keys.isControlPressed || keys.isMetaPressed) {
       _moveCursor(stop);
-      if (stop.block!.whole(stop.line!).length > 1) {
+      if (stop.item.file!.whole(stop.line!).length > 1) {
         return _taking.toggle(context, stop, oneSide: true);
       }
       return _taking.mark(stop);
@@ -370,10 +380,10 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
     ));
   }
 
-  Future<void> _menu(SheetStop stop, Offset at) async {
+  Future<void> _menu(SheetStop stop, Offset at, {required bool oneSide}) async {
     if (stop.item.file == null) return;
     _moveCursor(stop);
-    await _menus.open(context, stop, at);
+    await _menus.open(context, stop, at, oneSide: oneSide);
   }
 
   Future<void> _sheetMenu(BuildContext anchor, {required bool tight}) async {
@@ -505,7 +515,16 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
                 onSetOpen: _setOpen,
                 onGo: _goTo,
                 onLine: _onLine,
-                onMenu: (stop, at) => unawaited(_menu(stop, at)),
+                onMenu: (stop, at) {
+                  final keys = HardwareKeyboard.instance;
+                  unawaited(
+                    _menu(
+                      stop,
+                      at,
+                      oneSide: keys.isControlPressed || keys.isMetaPressed,
+                    ),
+                  );
+                },
                 onChanged: _redraw,
               );
               return SingleChildScrollView(

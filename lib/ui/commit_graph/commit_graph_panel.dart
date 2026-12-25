@@ -899,7 +899,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
                                       repo,
                                     ).select((s) => s.value?.headSha),
                                   )
-                                : data.headSha,
+                                : (future == null ? data : now).headSha,
                             hasMore: data.hasMore,
                             rowBuilder: (context, i, layout) {
                               final node = data.nodes[i];

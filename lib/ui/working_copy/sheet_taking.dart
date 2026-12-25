@@ -37,12 +37,17 @@ class SheetTaking {
   Staging get _queue => _ref.read(stagingProvider(_repo).notifier);
 
   /// Marks the line of [stop], or unmarks it if it was marked and not [on].
+  /// Both sides of a replaced line go together.
   void mark(SheetStop stop, {bool? on}) {
-    final line = stop.line?.line;
-    if (line == null || !stop.item.file!.byLine) return;
+    final line = stop.line;
+    final file = stop.item.file!;
+    if (line == null || !file.byLine) return;
     final path = stop.item.path;
     final lines = _marked?.path == path ? {..._marked!.lines} : <DiffLine>{};
-    on ?? !lines.contains(line) ? lines.add(line) : lines.remove(line);
+    final whole = file.whole(line).map((side) => side.line);
+    on ?? !lines.contains(line.line)
+        ? lines.addAll(whole)
+        : lines.removeAll(whole);
     _marked = lines.isEmpty ? null : (path: path, lines: lines);
   }
 
@@ -55,26 +60,27 @@ class SheetTaking {
   bool isMarked(SheetFile file, SheetLine line) =>
       _marked?.path == file.path && _marked!.lines.contains(line.line);
 
-  /// The marked lines when [line] is one of them, or else only that one.
-  List<SheetLine> together(SheetFile file, SheetLine line) =>
-      isMarked(file, line)
+  /// What goes with [line]: the marked lines when it is one of them, or else
+  /// both sides of a replaced line, unless it is only [oneSide].
+  List<SheetLine> together(
+    SheetFile file,
+    SheetLine line, {
+    bool oneSide = false,
+  }) => oneSide
+      ? [line]
+      : isMarked(file, line)
       ? [
           for (final other in file.changes)
             if (isMarked(file, other)) other,
         ]
-      : [line];
+      : file.whole(line);
 
-  /// Takes what is at [stop], or brings it back: both sides of a replaced line
-  /// unless it is only [oneSide].
+  /// Takes what is [together] at [stop], or brings it back.
   void toggle(BuildContext context, SheetStop stop, {bool oneSide = false}) {
     final file = stop.item.file!;
     final line = stop.line;
     if (line == null || !file.byLine) return toggleFiles(context, [file]);
-    final lines = oneSide
-        ? [line]
-        : isMarked(file, line)
-        ? together(file, line)
-        : stop.block!.whole(line);
+    final lines = together(file, line, oneSide: oneSide);
     unmark();
     takeLines(file, lines, take: !_staging.isTaken(file, line));
   }

@@ -149,7 +149,7 @@ class GraphLinesPainter extends CustomPainter {
       final color = _color(line.color);
       if (line.dashed && opening > 0) {
         canvas.drawPath(
-          _dashes(line.path, _dash, _gap * opening, from: -line.phase),
+          dashes(line.path, _dash, _gap * opening, from: -line.phase),
           paint
             ..color = color.withValues(
               alpha: (1 - 0.2 * opening) * _presence,
@@ -164,19 +164,19 @@ class GraphLinesPainter extends CustomPainter {
   // Dash and gap of a line, then of a stop.
   static const _dash = 5.0;
   static const _gap = 6.0;
-  static const _stopDash = 3.0;
+  static const stopDash = 3.0;
 
-  static Path _dashes(Path path, double dash, double gap, {double from = 0}) {
-    final dashes = Path();
+  static Path dashes(Path path, double dash, double gap, {double from = 0}) {
+    final cut = Path();
     for (final metric in path.computeMetrics()) {
       for (var at = from; at < metric.length; at += dash + gap) {
-        dashes.addPath(
+        cut.addPath(
           metric.extractPath(math.max(0, at), at + dash),
           Offset.zero,
         );
       }
     }
-    return dashes;
+    return cut;
   }
 
   // Shape of a turn, in rows: it takes 36 of the 42 px between two stops.
@@ -227,7 +227,7 @@ class GraphLinesPainter extends CustomPainter {
       canvas
         ..drawCircle(center, radius + stroke / 2, Paint()..color = stopFill)
         ..drawPath(
-          _dashes(ring, _stopDash, _stopDash * open),
+          dashes(ring, stopDash, stopDash * open),
           Paint()
             ..style = PaintingStyle.stroke
             ..strokeWidth = stroke

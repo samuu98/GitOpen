@@ -137,6 +137,58 @@ void main() {
     await app.close();
   });
 
+  testWidgets('after a commit the keys undo what was typed since, then the '
+      'commit', (tester) async {
+    File(p.join(dir, 'tide.txt')).writeAsStringSync('Second tide\n');
+    git(['add', '-A']);
+    final before = git(['rev-parse', 'main']);
+    await open(tester);
+    app.container.read(mainViewProvider.notifier).state = MainView.changes;
+    await app.waitFor(box);
+    for (final text in ['Second', 'Second tide']) {
+      await tester.enterText(box, text);
+      await tester.pump(const Duration(seconds: 1));
+    }
+    await app.press(LogicalKeyboardKey.enter, control: true);
+    await until(tester, () => git(['rev-parse', 'main']) != before, 'commit');
+    final made = git(['rev-parse', 'main']);
+    await until(tester, () => typed(tester).isEmpty, 'the empty box');
+    await until(
+      tester,
+      () => !app.container.read(busyProvider).isBusy,
+      'the end of the refresh',
+    );
+    // A clean repository has no list of changes, but still the message.
+    expect(
+      tester.widget<EditableText>(box).focusNode.hasPrimaryFocus,
+      isTrue,
+    );
+    await tester.pump(const Duration(seconds: 1));
+
+    // Typed with the keyboard: enterText would take the focus again.
+    tester.testTextInput.enterText('draft');
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(typed(tester), 'draft');
+    await app.press(LogicalKeyboardKey.keyZ, control: true);
+    expect(typed(tester), isEmpty);
+    await app.settle();
+    expect(git(['rev-parse', 'main']), made);
+
+    await app.press(LogicalKeyboardKey.keyZ, control: true);
+    await until(tester, () => git(['rev-parse', 'main']) == before, 'undo');
+    await until(tester, () => typed(tester) == 'Second tide', 'the message');
+    await until(
+      tester,
+      () => !app.container.read(busyProvider).isBusy,
+      'the end of the refresh',
+    );
+
+    await app.press(LogicalKeyboardKey.keyZ, control: true, shift: true);
+    await until(tester, () => git(['rev-parse', 'main']) == made, 'redo');
+    await until(tester, () => typed(tester).isEmpty, 'the empty box again');
+    await app.close();
+  });
+
   testWidgets('the undo of an earlier action is asked first', (tester) async {
     await open(tester);
     await app.waitFor(find.text('First tide'));

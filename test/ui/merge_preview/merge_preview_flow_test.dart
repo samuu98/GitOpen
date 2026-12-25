@@ -20,8 +20,13 @@ void main() {
 
   setUpAll(loadAppFonts);
 
-  Finder sign(String name) =>
-      find.byWidgetPredicate((w) => w is RefSign && w.decoration.name == name);
+  Finder sign(String name) => find.byWidgetPredicate(
+    (w) =>
+        w is RefSign && w.decoration.name == name && !w.decoration.isForecast,
+  );
+  Finder forecast(String name) => find.byWidgetPredicate(
+    (w) => w is RefSign && w.decoration.name == name && w.decoration.isForecast,
+  );
   final card = find.byType(PreviewCard);
   Finder inCard(String text) =>
       find.descendant(of: card, matching: find.textContaining(text));
@@ -81,8 +86,16 @@ void main() {
     expect(inCard('Merge into main'), findsOneWidget);
     expect(inCard('Adds 1 commit, keeps the 3 you made'), findsOneWidget);
     expect(inCard('git merge'), findsOneWidget);
+    expect(inCard('Nothing has moved yet'), findsOneWidget);
     expect(find.text('preview'), findsOneWidget);
     expect(find.text('Merge feature/wind-rose'), findsOneWidget);
+    expect(forecast('main'), findsOneWidget);
+    // The one that is there stays there, and so does the current commit.
+    expect(sign('main'), findsWidgets);
+    expect(
+      tester.widget<GraphMap>(find.byType(GraphMap)).headSha!.value,
+      repo.sha('HEAD'),
+    );
 
     await app.tap(find.descendant(of: card, matching: find.text('Rebase')));
     await app.waitFor(inCard('1 conflict expected in src/units.ts'));
@@ -91,6 +104,10 @@ void main() {
     expect(inCard('At “${PreviewRepo.first}”'), findsOneWidget);
     expect(inCard('Switches to feature/wind-rose first'), findsOneWidget);
     expect(find.text('preview'), findsNWidgets(3));
+    expect(inCard('Nothing has moved yet'), findsOneWidget);
+    expect(forecast('main'), findsNothing);
+    expect(forecast(PreviewRepo.wind), findsOneWidget);
+    expect(sign(PreviewRepo.wind), findsOneWidget);
 
     await app.press(LogicalKeyboardKey.escape);
     expect(card, findsNothing);

@@ -59,7 +59,7 @@ class UndoActions {
     final UndoPlan plan;
     switch (await service.undoPlan(repo, point)) {
       case GitFailure(:final message):
-        return _failed(context, repo, point, message);
+        return _failed(context, op, message);
       case GitSuccess(:final value):
         plan = value;
     }
@@ -75,16 +75,18 @@ class UndoActions {
       putBack = choice == _Choice.server;
     } else if (_elsewhere(op) != null ||
         _ref.read(operationsProvider.notifier).isFollowed(op)) {
+      final changes = op.isUndo
+          ? 'What the undo took back is put there again.'
+          : 'What it changed goes back to how it was before it.';
       final confirmed = await ConfirmDialog.show(
         context,
-        title: op.isUndo ? 'Do this again?' : 'Undo this action?',
+        title: op.isUndo ? 'Redo this action?' : 'Undo this action?',
         body:
-            '${op.isUndo ? op.label.substring('Undo '.length) : op.label}'
-            '${_where(op)}\n'
+            '${actionOf(op)}${_where(op)}\n'
             '${DateFormat('yyyy-MM-dd HH:mm').format(op.startedAt.toLocal())}'
             '\n\n'
-            'It may not be the last thing done here. What it changed goes back '
-            'to how it was before it. If any of that has changed since, '
+            'It may not be the last thing done here. '
+            '$changes If any of that has changed since, '
             'nothing is touched.',
         confirmLabel: op.isUndo ? 'Redo' : 'Undo',
       );
@@ -97,7 +99,7 @@ class UndoActions {
     if (result.outcome != ActionOutcome.success) {
       final message = result.message;
       if (message != null && context.mounted) {
-        _failed(context, repo, point, message);
+        _failed(context, op, message);
       }
       return;
     }
@@ -114,6 +116,11 @@ class UndoActions {
           .restoreRemoteBranch(context, repo, branch, sha);
     }
   }
+
+  /// What [op] is about: the undo of a redo undoes the action itself, and the
+  /// undo of an undo does it again.
+  static String actionOf(RunningOperation op) =>
+      op.isUndo || op.isRedo ? op.label.substring('Undo '.length) : op.label;
 
   String? _elsewhere(RunningOperation op) =>
       _ref.read(otherRepoNameProvider(op.repo!));
@@ -180,10 +187,11 @@ class UndoActions {
     String server,
   ) => _ask(
     context,
-    title: 'Already on the server',
+    title: op.isUndo ? 'Already undone on the server' : 'Already on the server',
     body:
-        '${op.label}${_where(op)}\n\n'
-        '$server has it, and an undo changes only this computer. '
+        '${actionOf(op)}${_where(op)}\n\n'
+        '$server has ${op.isUndo ? 'the undo, and a redo' : 'it, and an undo'} '
+        'changes only this computer. '
         '${plan.replaced != null
             ? 'The commits the push replaced can come back here on a new '
                   'branch, for you to compare or push.'
@@ -192,7 +200,7 @@ class UndoActions {
             : 'Others may have built on it, so the server keeps it until you '
                   'push something else.'}',
     choices: [
-      ('Undo on this computer only', _Choice.here),
+      ('${op.isUndo ? 'Redo' : 'Undo'} on this computer only', _Choice.here),
       if (plan.replaced != null)
         ('Put the old commits on a new branch', _Choice.newCommit)
       else if (plan.revertable != null)
@@ -210,7 +218,7 @@ class UndoActions {
       context,
       title: 'Also removed on the server',
       body:
-          '${op.label}${_where(op)}\n\n'
+          '${actionOf(op)}${_where(op)}\n\n'
           'An undo changes only this computer. Putting $branches back on the '
           'server is a push.',
       choices: const [
@@ -257,15 +265,14 @@ class UndoActions {
 
   void _failed(
     BuildContext context,
-    RepoLocation repo,
-    String point,
+    RunningOperation op,
     String message,
   ) => _ref
       .read(actionFeedbackProvider)
       .showActionFailure(
         message,
-        label: 'Nothing was undone',
-        retry: () => recover(repo, point),
+        label: op.isUndo ? 'Nothing was done again' : 'Nothing was undone',
+        retry: () => recover(op.repo!, op.point!),
         retryLabel: 'Recover to a new place…',
       );
 
@@ -296,6 +303,19 @@ class UndoActions {
 
 enum _Choice { here, server, newCommit }
 
+/// The history of a text field that leaves the undo keys to the window when it
+/// has nothing of its own to take back.
+class FieldHistory extends UndoHistoryController {
+  FieldHistory(this._text) : _start = _text.text;
+  final TextEditingController _text;
+  final String _start;
+
+  /// Whether the field uses the key of an undo, or of a redo. What was just
+  /// typed is not in [value] yet.
+  bool uses({required bool redo}) =>
+      value.canUndo || (redo ? value.canRedo : _text.text != _start);
+}
+
 /// The keys of [keys], left to a text field that has the focus, to what is over
 /// the window and to the next press when they are held down.
 class UndoActivator extends ShortcutActivator {
@@ -311,7 +331,15 @@ class UndoActivator extends ShortcutActivator {
     if (event is KeyRepeatEvent || !keys.accepts(event, state)) return false;
     final field = FocusManager.instance.primaryFocus?.context
         ?.findAncestorWidgetOfExactType<EditableText>();
-    return (field == null || field.readOnly) && enabled();
+    final isFree = switch (field?.undoController) {
+      final FieldHistory history => !history.uses(
+        redo:
+            event.logicalKey == LogicalKeyboardKey.keyY ||
+            event.logicalKey == LogicalKeyboardKey.keyZ && state.isShiftPressed,
+      ),
+      _ => field == null || field.readOnly,
+    };
+    return isFree && enabled();
   }
 
   @override

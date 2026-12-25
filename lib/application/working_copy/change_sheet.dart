@@ -61,14 +61,6 @@ final class SheetBlock {
           (removed: line, added: added[i]),
     ];
   }
-
-  /// [line] with the one it replaced or that replaced it, if there is one.
-  List<SheetLine> whole(SheetLine line) {
-    for (final (:removed, :added) in replaced) {
-      if (line == removed || line == added) return [removed, added];
-    }
-    return [line];
-  }
 }
 
 /// A changed file with all its changes, in the next commit or not.
@@ -162,6 +154,18 @@ final class SheetFile {
       byLine && unstaged != null && canSelectPatch(unstaged!);
 
   late final List<SheetLine> changes = [for (final b in blocks) ...b.changes];
+
+  late final Map<SheetLine, List<SheetLine>> _replaced = {
+    for (final block in blocks)
+      for (final (:removed, :added) in block.replaced) ...{
+        removed: [removed, added],
+        added: [removed, added],
+      },
+  };
+
+  /// [line] with the one it replaced or that replaced it, if there is one.
+  List<SheetLine> whole(SheetLine line) => _replaced[line] ?? [line];
+
   late final int takenLines = isRead
       ? changes.where((l) => l.taken).length
       : counted?.staged ?? 0;
@@ -436,6 +440,41 @@ List<IndexLine> _besideWhatTheyReplace(List<IndexLine> run) {
       ).equals(inIndex(run), inIndex(beside))
       ? beside
       : run;
+}
+
+/// The whole [unstaged] diff with each added line right after the one it
+/// replaced, so that a patch with only some of them leaves the others in their
+/// place. Null when [staged] is of another index.
+FileDiff? besideWhatIsReplaced(FileDiff? staged, FileDiff unstaged) {
+  final lines = composeIndex(staged, unstaged);
+  if (lines == null) return null;
+  final hunk = unstaged.hunks.single;
+  return FileDiff(
+    path: unstaged.path,
+    changeKind: unstaged.changeKind,
+    isBinary: unstaged.isBinary,
+    linesAdded: unstaged.linesAdded,
+    linesDeleted: unstaged.linesDeleted,
+    hunks: [
+      DiffHunk(
+        oldStart: hunk.oldStart,
+        oldCount: hunk.oldCount,
+        newStart: hunk.newStart,
+        newCount: hunk.newCount,
+        header: hunk.header,
+        lines: [
+          for (final line in lines)
+            if (line.inIndex || line.onDisk)
+              line.source ??
+                  DiffLine(
+                    kind: DiffLineKind.context,
+                    content: line.content,
+                    noNewlineAtEof: line.noNewlineAtEof,
+                  ),
+        ],
+      ),
+    ],
+  );
 }
 
 /// Each change with three lines before and after.

@@ -15,6 +15,7 @@ class RefDecoration {
     required this.isCurrent,
     this.syncedRemotes = const [],
     this.stack,
+    this.isForecast = false,
   });
   final String name;
   final bool isRemote;
@@ -25,9 +26,12 @@ class RefDecoration {
   /// Its place on the branch it stands on, if any.
   final StackMark? stack;
 
+  /// Where the branch would go: a preview draws it, and it is not there.
+  final bool isForecast;
+
   bool get isSynced => syncedRemotes.isNotEmpty;
 
-  bool get isBranchHere => !isRemote && !isTag;
+  bool get isBranchHere => !isRemote && !isTag && !isForecast;
 
   /// Whether this is the local branch [name].
   bool isLocal(String name) => isBranchHere && this.name == name;
@@ -39,6 +43,7 @@ class RefDecoration {
     isCurrent: isCurrent,
     syncedRemotes: syncedRemotes,
     stack: stack,
+    isForecast: isForecast,
   );
 }
 
