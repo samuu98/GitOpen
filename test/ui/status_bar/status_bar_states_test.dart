@@ -21,7 +21,9 @@ import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/status_bar/status_bar.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/ui/toolbar/git_toolbar.dart';
 
+import '../../_helpers/changes_window.dart';
 import '../../_helpers/fake_repo_overview_reader.dart';
 
 const _repo = RepoLocation(RepoId('repo'), 'D:/work/meridian', 'meridian');
@@ -157,6 +159,54 @@ void main() {
     await _pump(tester, detached: true);
     expect(find.text('Detached at 9d41e07'), findsOneWidget);
     expect(find.text('main'), findsNothing);
+  });
+
+  testWidgets('says that the upstream is gone, as git reports it', (
+    tester,
+  ) async {
+    final repo = await throwawayRepo(tester, {'rose.ts': 'one\n'});
+    final window = ChangesWindow.open(tester);
+    final server = '${repo.path}/.git/server.git';
+    await window.git(repo, ['init', '-q', '--bare', server]);
+    await window.git(repo, ['remote', 'add', 'origin', server]);
+    await window.git(repo, ['switch', '-q', '-c', 'side']);
+    await window.git(repo, ['push', '-q', '-u', 'origin', 'side']);
+    await window.git(repo, ['push', '-q', 'origin', ':side']);
+    await window.git(repo, ['commit', '-q', '--allow-empty', '-m', 'Mine']);
+    expect(
+      await window.git(repo, [
+        'for-each-ref',
+        '--format=%(upstream) %(upstream:track)',
+        'refs/heads/side',
+      ]),
+      'refs/remotes/origin/side [gone]\n',
+    );
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: window.container,
+        child: MaterialApp(
+          theme: ThemeData(extensions: [AppPalette.dark()]),
+          home: Scaffold(
+            body: Column(
+              children: [
+                GitToolbar(repo: repo),
+                StatusBar(repo: repo),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await window.untilShown(find.text('side'));
+    await window.until(
+      () => window.container.read(branchesProvider(repo)).hasValue,
+      'the branches',
+    );
+    expect(find.text('Upstream gone'), findsOneWidget);
+    expect(find.text('Nothing to push or pull'), findsNothing);
+    expect(find.bySemanticsLabel('Push'), findsOneWidget);
+    await window.close();
   });
 
   testWidgets('an operation in progress takes the left, with its step', (

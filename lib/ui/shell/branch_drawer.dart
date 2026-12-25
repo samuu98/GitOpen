@@ -45,10 +45,7 @@ class _BranchDrawerState extends ConsumerState<BranchDrawer>
     with SingleTickerProviderStateMixin {
   static const double _width = 280;
 
-  late final AnimationController _slide = AnimationController(
-    vsync: this,
-    value: ref.read(branchDrawerOpenProvider) ? 1 : 0,
-  );
+  late final AnimationController _slide;
 
   // The content and the panel keep their state when the pin moves them.
   final GlobalKey _contentKey = GlobalKey();
@@ -63,6 +60,15 @@ class _BranchDrawerState extends ConsumerState<BranchDrawer>
   /// Had the focus before the drawer took it.
   FocusNode? _before;
   double? _pinnedWidth;
+
+  @override
+  void initState() {
+    super.initState();
+    _slide = AnimationController(
+      vsync: this,
+      value: ref.read(branchDrawerOpenProvider) ? 1 : 0,
+    );
+  }
 
   @override
   void dispose() {

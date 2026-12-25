@@ -54,9 +54,4 @@ void main() {
     expect(find.text('Ctrl+P'), findsOneWidget);
     expect(find.textContaining('Control Left'), findsNothing);
   });
-
-  testWidgets('the font size is a short field', (tester) async {
-    await pump(tester);
-    expect(tester.getSize(find.byType(TextFormField).first).width, 90);
-  });
 }

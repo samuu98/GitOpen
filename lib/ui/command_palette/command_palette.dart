@@ -30,6 +30,7 @@ import 'package:gitopen/ui/toolbar/git_toolbar.dart';
 import 'package:gitopen/ui/toolbar/open_dropdown.dart';
 import 'package:gitopen/ui/toolbar/repo_action.dart';
 import 'package:gitopen/ui/toolbar/stash_dropdown.dart';
+import 'package:gitopen/ui/working_copy/commit_box.dart';
 import 'package:gitopen/ui/working_copy/working_copy_providers.dart';
 
 /// A single command-palette entry. [run] is executed by the caller with a
@@ -202,7 +203,7 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
       label: 'Pull',
       category: 'Git',
       icon: Icons.south,
-      run: (ctx, ref) => ref.read(gitActionsControllerProvider).pull(ctx, repo),
+      run: (ctx, ref) => SyncActions(ctx, ref).pull(repo),
     ),
     ..._menu(
       'Git',
@@ -215,7 +216,7 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
       label: 'Push',
       category: 'Git',
       icon: Icons.north,
-      run: (ctx, ref) => ref.read(gitActionsControllerProvider).push(ctx, repo),
+      run: (ctx, ref) => SyncActions(ctx, ref).push(repo),
     ),
     ..._menu('Git', pushActions(repo)),
     PaletteCommand(
@@ -229,15 +230,14 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
       category: 'Git',
       icon: Icons.check,
       shortcut: 'commit',
-      run: (ctx, ref) async => ref.read(triggerCommitProvider.notifier).state++,
+      run: (ctx, ref) async => askToCommit(ref, repo),
     ),
     PaletteCommand(
       label: 'Commit and push',
       category: 'Git',
       icon: Icons.done_all,
       shortcut: 'commitAndPush',
-      run: (ctx, ref) async =>
-          ref.read(triggerCommitAndPushProvider.notifier).state++,
+      run: (ctx, ref) async => askToCommit(ref, repo, thenPush: true),
     ),
     if (ref.read(operationsProvider.notifier).undoable(repo) case final op?)
       PaletteCommand(

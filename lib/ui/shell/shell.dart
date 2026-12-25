@@ -30,6 +30,7 @@ import 'package:gitopen/ui/shell/top_bar.dart';
 import 'package:gitopen/ui/status_bar/status_bar.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/welcome/welcome_screen.dart';
+import 'package:gitopen/ui/working_copy/commit_box.dart';
 
 /// The window: bar, rail, content and foot, with the shortcuts of the app.
 class Shell extends ConsumerStatefulWidget {
@@ -81,9 +82,8 @@ class _ShellState extends ConsumerState<Shell> {
           ref.read(undoActionsProvider).redoLatest(context, repo),
         ),
       },
-      'commit': () => ref.read(triggerCommitProvider.notifier).state++,
-      'commitAndPush': () =>
-          ref.read(triggerCommitAndPushProvider.notifier).state++,
+      'commit': () => askToCommit(ref, repo),
+      'commitAndPush': () => askToCommit(ref, repo, thenPush: true),
       // Through the shared git-actions controller, so it gets the same
       // progress + auth-retry as the menu's Fetch.
       'fetch': () => unawaited(

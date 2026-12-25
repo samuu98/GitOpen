@@ -4,14 +4,18 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/settings/settings_open_provider.dart';
 import 'package:gitopen/application/working_copy/commit_draft.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/magnetic.dart';
+import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/working_copy/commit_action.dart';
@@ -30,6 +34,34 @@ final _headSubjectProvider = FutureProvider.autoDispose
           .getCommitFullMessage(repo, head);
       return message?.trim().split('\n').first;
     });
+
+/// Whether the message must take the focus. The box consumes it.
+final _messageRequestProvider = StateProvider<bool>((_) => false);
+
+/// Commits, from the shortcut or the palette. From another view it goes to the
+/// message in Changes instead: what is committed must be in sight.
+void askToCommit(WidgetRef ref, RepoLocation repo, {bool thenPush = false}) {
+  final inConflict =
+      ref.read(repoStatusProvider(repo)).value?.hasConflicts ?? false;
+  if (ref.read(settingsOpenProvider) ||
+      ref.read(mainViewProvider) != MainView.changes) {
+    showView(ref, MainView.changes);
+    // A conflict takes the place of the box.
+    if (!inConflict) ref.read(_messageRequestProvider.notifier).state = true;
+  } else if (inConflict) {
+    ref
+        .read(actionFeedbackProvider)
+        .showActionFailure(
+          'Solve the files in conflict before committing.',
+          label: 'Commit',
+        );
+  } else {
+    final trigger = thenPush
+        ? triggerCommitAndPushProvider
+        : triggerCommitProvider;
+    ref.read(trigger.notifier).state++;
+  }
+}
 
 /// The next commit as it is being built: its message, the lines it takes and
 /// the way to make it.
@@ -72,6 +104,17 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
       ..text = _shown
       ..addListener(_onText);
     _focus.addListener(() => setState(() {}));
+    ref.listenManual(_messageRequestProvider, fireImmediately: true, (
+      _,
+      asked,
+    ) {
+      if (!asked) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        ref.read(_messageRequestProvider.notifier).state = false;
+        _focus.requestFocus();
+      });
+    });
   }
 
   @override
@@ -105,13 +148,28 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
   /// What is taken, whether it has landed or not.
   bool get _hasTaken => ref.read(hasTakenProvider(widget.repo));
 
+  bool get _isCommitting =>
+      ref.read(commitActionProvider).contains(widget.repo.id);
+
   bool get _canCommit =>
-      !ref.read(commitActionProvider).contains(widget.repo.id) &&
+      !_isCommitting &&
       (_draft.amend || (_message.text.trim().isNotEmpty && _hasTaken));
 
   Future<void> _commit({bool thenPush = false}) async {
     // Guards the keyboard path too, not just the disabled button.
-    if (!_canCommit) return;
+    if (!_canCommit) {
+      // The button says it already.
+      if (_isCommitting) return;
+      ref
+          .read(actionFeedbackProvider)
+          .showActionFailure(
+            _hasTaken
+                ? 'Write a message before committing.'
+                : 'Nothing taken yet: take a line or a file before committing.',
+            label: 'Commit',
+          );
+      return;
+    }
     await ref
         .read(commitActionProvider.notifier)
         .commit(context, widget.repo, thenPush: thenPush);

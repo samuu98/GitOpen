@@ -22,7 +22,6 @@ final class IoRepoFolderScanner implements RepoFolderScanner {
   @override
   Future<List<String>> findRepositories(String parentPath) async {
     final parent = Directory(parentPath);
-    if (!parent.existsSync()) return const [];
     final repos = <String>[];
     await _scan(parent, repos);
     repos.sort();
@@ -41,7 +40,10 @@ final class IoRepoFolderScanner implements RepoFolderScanner {
       final name = p.basename(entity.path);
       if (name.startsWith('.') || name == 'node_modules') continue;
       final gitPath = p.join(entity.path, '.git');
-      if (Directory(gitPath).existsSync() || File(gitPath).existsSync()) {
+      // A dead network folder must not hold the window.
+      // ignore: avoid_slow_async_io
+      final type = await FileSystemEntity.type(gitPath);
+      if (type != FileSystemEntityType.notFound) {
         out.add(entity.path);
         continue; // a repo: don't descend into it (skip submodules etc.)
       }

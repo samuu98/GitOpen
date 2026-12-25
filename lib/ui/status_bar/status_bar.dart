@@ -195,6 +195,7 @@ String _pendingInWords(RepoStatus status, Branch? current) {
     return 'Detached at ${status.headSha?.short() ?? 'an unknown commit'}';
   }
   if (current == null) return 'No commits yet';
+  if (status.isUpstreamGone) return 'Upstream gone';
   if (current.upstreamFullName == null) return 'No upstream';
   return switch ((status.ahead, status.behind)) {
     (0, 0) => 'Nothing to push or pull',
