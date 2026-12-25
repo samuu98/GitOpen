@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/ui/common/shortcut_label.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/settings/key_combination_capture.dart';
 import 'package:gitopen/ui/settings/settings_widgets.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -83,6 +84,29 @@ class _KeybindingRow extends ConsumerWidget {
 
   static const double _labelWidth = 220;
 
+  /// Gives the action [keys], and asks first when another one has them.
+  Future<void> _assign(
+    BuildContext context,
+    WidgetRef ref,
+    LogicalKeySet keys,
+  ) async {
+    final settings = ref.read(appSettingsProvider.notifier);
+    final other = settings.otherActionWith(keys, actionId);
+    if (other != null) {
+      final name = KeybindingsSection._actions
+          .firstWhere((action) => action.$1 == other, orElse: () => ('', other))
+          .$2;
+      final take = await ConfirmDialog.show(
+        context,
+        title: '${shortcutLabel(keys)} is in use',
+        body: "It is the shortcut of '$name', which would be left without one.",
+        confirmLabel: 'Use it here',
+      );
+      if (!take) return;
+    }
+    await settings.setKeybinding(actionId, keys);
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = AppPalette.of(context);
@@ -126,10 +150,8 @@ class _KeybindingRow extends ConsumerWidget {
                   onCancel: () => Navigator.pop(context),
                 ),
               );
-              if (captured != null) {
-                await ref
-                    .read(appSettingsProvider.notifier)
-                    .setKeybinding(actionId, captured);
+              if (captured != null && context.mounted) {
+                await _assign(context, ref, captured);
               }
             },
           ),
@@ -137,9 +159,13 @@ class _KeybindingRow extends ConsumerWidget {
           AppButton.secondary(
             label: 'Reset',
             compact: true,
-            onPressed: () => ref
-                .read(appSettingsProvider.notifier)
-                .resetKeybinding(actionId),
+            onPressed: () => _assign(
+              context,
+              ref,
+              ref
+                  .read(appSettingsProvider.notifier)
+                  .defaultKeybinding(actionId)!,
+            ),
           ),
         ],
       ),

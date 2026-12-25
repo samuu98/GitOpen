@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:gitopen/application/auth/git_url.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/operations/action_record.dart';
 import 'package:gitopen/application/operations/activity_log_store.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
@@ -33,7 +34,8 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
       final op = stored.copyWith(
         label: label,
         errorMessage: switch (stored.errorMessage) {
-          final message? => redactSecrets(message),
+          // They wrote the class of the error too.
+          final message? => redactSecrets(errorSentence(message)),
           null => null,
         },
       );
@@ -234,7 +236,7 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
       (op) => op.copyWith(
         status: OperationStatus.failed,
         finishedAt: DateTime.now(),
-        errorMessage: redactSecrets(message),
+        errorMessage: redactSecrets(errorSentence(message)),
         onRetry: onRetry,
       ),
     );

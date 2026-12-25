@@ -2,6 +2,7 @@ import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git_identity/git_identity.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -232,7 +233,9 @@ class _ProfileTile extends ConsumerWidget {
           .showActionSuccess('Applied "${identity.label}" to this repo');
     } on Object catch (e) {
       if (!context.mounted) return;
-      ref.read(actionFeedbackProvider).showActionFailure('Failed to apply: $e');
+      ref
+          .read(actionFeedbackProvider)
+          .showActionFailure('Failed to apply: ${errorSentence(e)}');
     }
   }
 }

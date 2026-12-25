@@ -343,6 +343,7 @@ void main() {
           write(dir, 'keep.txt', 'B\n');
         },
       );
+      final tip = await sha(dir, 'HEAD');
       await stops(['merge', 'topic']);
       await resolve('by hand\n');
       write(dir, 'keep.txt', 'half done\n');
@@ -354,6 +355,8 @@ void main() {
 
       succeeded(await app.operationStep(repo, now, OperationStep.abort));
       expect(await stopped(), isNull);
+      expect(await sha(dir, 'HEAD'), tip);
+      expect(await git(dir, ['diff', '--cached', '--name-only']), isEmpty);
       expect(read(dir, 'a.txt'), 'A\n');
       final point = (await points()).single;
       expect(
@@ -406,13 +409,17 @@ void main() {
   });
 
   group('the stopped commit', () {
+    /// Where the branch was before the operation.
+    late String tip;
+
     Future<void> start(InProgressOp op) async {
       if (op == InProgressOp.revert) {
         final target = await commit(dir, {'a.txt': 'B\n'}, 'target\n\n#1');
-        await commit(dir, {'a.txt': 'A\n'}, 'after');
+        tip = await commit(dir, {'a.txt': 'A\n'}, 'after');
         return stops(['revert', '--no-edit', target]);
       }
       await clash();
+      tip = await sha(dir, op == InProgressOp.rebase ? 'topic' : 'main');
       if (op == InProgressOp.cherryPick) return stops(['cherry-pick', 'topic']);
       await git(dir, ['switch', '-q', 'topic']);
       await app.rebase(repo, 'main', await historyOf(repo));
@@ -441,6 +448,20 @@ void main() {
         expect(await sha(dir, 'HEAD'), head);
         expect(read(dir, 'a.txt'), 'A\n');
         expect(await points(), hasLength(known + 1));
+      });
+
+      test('${op.name}: aborted, all is as before', () async {
+        final now = await stop();
+        final before = op == InProgressOp.rebase ? 'topic' : 'main';
+        succeeded(await app.operationStep(repo, now, OperationStep.abort));
+        expect(await stopped(), isNull);
+        expect(
+          (await git(dir, ['symbolic-ref', '--short', 'HEAD'])).trim(),
+          before,
+        );
+        expect(await sha(dir, 'HEAD'), tip);
+        expect(await git(dir, ['status', '--porcelain']), isEmpty);
+        expect(read(dir, 'a.txt'), op == InProgressOp.rebase ? 'B\n' : 'A\n');
       });
 
       test('${op.name}: with nothing left it can be committed empty', () async {

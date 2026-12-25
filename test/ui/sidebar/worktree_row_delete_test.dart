@@ -5,10 +5,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/git/branch_deletion_flow.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/workspaces/repository_registry.dart';
+import 'package:gitopen/application/workspaces/repository_validator.dart';
+import 'package:gitopen/application/workspaces/workspace_manager.dart';
 import 'package:gitopen/domain/refs/worktree.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -54,7 +58,54 @@ class _Write implements GitWriteOperations {
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
 }
 
+/// A folder that is not there, or a share that does not answer.
+class _Unreachable implements RepositoryValidator {
+  @override
+  Future<String> validate(String path) async =>
+      throw RepositoryValidationException(
+        RepositoryValidationError.slow,
+        '$path does not answer.',
+      );
+}
+
+class _Registry implements RepositoryRegistry {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
+}
+
 void main() {
+  testWidgets('a worktree that does not open says why', (tester) async {
+    final container = ProviderContainer(
+      overrides: [
+        workspaceManagerProvider.overrideWith(
+          (ref) => WorkspaceManager(_Registry(), _Unreachable()),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: ThemeData(extensions: [AppPalette.dark()]),
+          home: const Scaffold(
+            body: WorktreeRow(
+              worktree: Worktree(path: 'C:/feature', branch: 'feature'),
+              repo: RepoLocation(RepoId('test'), 'C:/main', 'test'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byType(WorktreeRow));
+    await tester.pumpAndSettle();
+    expect(
+      container.read(operationsProvider).single.errorMessage,
+      'C:/feature does not answer.',
+    );
+    expect(container.read(activeWorkspaceIdProvider), isNull);
+  });
+
   testWidgets('remove menu opens worktree dialog with dirty warning', (
     tester,
   ) async {

@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings_notifier.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
+import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/settings/settings_page.dart';
 import 'package:gitopen/ui/settings/settings_widgets.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -53,5 +56,71 @@ void main() {
     await open(tester, 'Keybindings');
     expect(find.text('Ctrl+P'), findsOneWidget);
     expect(find.textContaining('Control Left'), findsNothing);
+  });
+
+  testWidgets('a shortcut in use is named and asked for before it is taken', (
+    tester,
+  ) async {
+    await pump(tester);
+    await open(tester, 'Keybindings');
+    final settings = ProviderScope.containerOf(
+      tester.element(find.byType(SettingsPage)),
+    );
+    LogicalKeySet? of(String action) =>
+        settings.read(appSettingsProvider).keybindings[action];
+    final ctrlF = of('searchCommits')!;
+    final f5 = of('fetch')!;
+    Finder button(String action, String label) => find.descendant(
+      of: find
+          .ancestor(of: find.text(action), matching: find.byType(Row))
+          .first,
+      matching: find.widgetWithText(AppButton, label),
+    );
+    Future<void> tap(Finder finder) async {
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> giveCtrlFToFetch() async {
+      await tap(button('Fetch', 'Edit'));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.byType(ConfirmDialog), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(ConfirmDialog),
+          matching: find.textContaining('Search Commits'),
+        ),
+        findsWidgets,
+      );
+    }
+
+    await giveCtrlFToFetch();
+    await tap(find.text('Cancel'));
+    expect(of('fetch'), f5);
+    expect(of('searchCommits'), ctrlF);
+
+    await giveCtrlFToFetch();
+    await tap(find.text('Use it here'));
+    expect(of('fetch'), ctrlF);
+    expect(of('searchCommits'), isNull);
+
+    // Reset takes a combination back only after asking too.
+    await tap(button('Search Commits', 'Reset'));
+    expect(find.textContaining('Fetch'), findsWidgets);
+    await tap(find.text('Cancel'));
+    expect(of('searchCommits'), isNull);
+    await tap(button('Search Commits', 'Reset'));
+    await tap(find.text('Use it here'));
+    expect(of('searchCommits'), ctrlF);
+    expect(of('fetch'), isNull);
+
+    // Nobody has F5 now: nothing to ask.
+    await tap(button('Fetch', 'Reset'));
+    expect(find.byType(ConfirmDialog), findsNothing);
+    expect(of('fetch'), f5);
   });
 }

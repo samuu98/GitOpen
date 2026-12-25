@@ -8,6 +8,7 @@ import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/line_icon.dart';
 import 'package:gitopen/ui/common/progress_button.dart';
@@ -77,6 +78,16 @@ class GitToolbar extends ConsumerWidget {
     final ahead = status?.ahead ?? 0;
     final behind = status?.behind ?? 0;
     final sync = ref.watch(syncOperationsProvider).buttons;
+    final way = ref.watch(
+      appSettingsProvider.select((settings) => settings.defaultPullStrategy),
+    );
+    final how = switch (way) {
+      DefaultPullStrategy.merge when _fastForwards(status) =>
+        'as a fast-forward',
+      DefaultPullStrategy.merge => 'with a merge',
+      DefaultPullStrategy.rebase => 'with a rebase',
+      DefaultPullStrategy.ffOnly => 'only as a fast-forward',
+    };
     // Git does one of the two at a time.
     final off =
         repo == null ||
@@ -98,7 +109,7 @@ class GitToolbar extends ConsumerWidget {
             semanticLabel: behind == 0
                 ? 'Pull'
                 : 'Pull, ${commitsInWords(behind)} to pull',
-            tooltip: 'Pull from origin',
+            tooltip: 'Pull ${status?.upstream ?? 'the remote branch'} $how',
             onTap: off
                 ? null
                 : () => unawaited(SyncActions(context, ref).pull(repo)),
@@ -109,7 +120,7 @@ class GitToolbar extends ConsumerWidget {
                 ref,
                 pullActions(
                   repo!,
-                  strategy: ref.read(appSettingsProvider).defaultPullStrategy,
+                  strategy: way,
                 ),
               ),
             ),
@@ -200,6 +211,13 @@ class _SyncProgress extends ConsumerWidget {
 
 String commitsInWords(int count) => count == 1 ? '1 commit' : '$count commits';
 
+/// Whether a merge has nothing of the current branch to merge.
+bool _fastForwards(RepoStatus? status) =>
+    status != null &&
+    status.upstream != null &&
+    !status.isUpstreamGone &&
+    status.ahead == 0;
+
 class SyncActions {
   const SyncActions(this.context, this.ref);
   final BuildContext context;
@@ -211,16 +229,22 @@ class SyncActions {
   /// Pulls the usual way, or the given [way], which is the usual one from then
   /// on.
   Future<void> pull(RepoLocation repo, {DefaultPullStrategy? way}) async {
+    final status = ref.read(repoStatusProvider(repo)).value;
+    final source = status?.upstream ?? 'the remote branch';
     if (!await _confirm(
-      'Pull from origin?',
+      'Pull from $source?',
       switch (way ?? ref.read(appSettingsProvider).defaultPullStrategy) {
+        DefaultPullStrategy.merge when _fastForwards(status) =>
+          'This moves the current branch forward to the latest changes from '
+              '$source: it has no commits of its own to merge.',
         DefaultPullStrategy.merge =>
-          'This merges the latest changes from origin into the current branch.',
+          'This merges the latest changes from $source into the current '
+              'branch.',
         DefaultPullStrategy.rebase =>
           'This rebases the current branch onto the latest changes from '
-              'origin.',
+              '$source.',
         DefaultPullStrategy.ffOnly =>
-          'This moves the current branch to the latest changes from origin, '
+          'This moves the current branch to the latest changes from $source, '
               'only if it can fast-forward.',
       },
       'Pull',

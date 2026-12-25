@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -77,8 +78,11 @@ class _PullRequestsTabState extends ConsumerState<PullRequestsTab> {
                 child: async.when(
                   skipLoadingOnReload: true,
                   loading: () => null,
-                  error: (e, _) =>
-                      GitHubApiErrorView(error: e, onRetry: reload),
+                  error: (e, _) => GitHubApiErrorView(
+                    repo: widget.repo,
+                    error: e,
+                    onRetry: reload,
+                  ),
                   data: (prs) => prs.isEmpty
                       ? AppEmptyState(
                           icon: Icons.merge_type_outlined,
@@ -173,7 +177,7 @@ class _PullRequestsTabState extends ConsumerState<PullRequestsTab> {
         setState(() => _select(outcome.value!.number));
       }
     } on Object catch (e) {
-      ref.read(actionFeedbackProvider).showActionFailure('$e');
+      ref.read(actionFeedbackProvider).showActionFailure(errorSentence(e));
     } finally {
       if (mounted) setState(() => _creating = false);
     }

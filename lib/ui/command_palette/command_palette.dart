@@ -22,6 +22,7 @@ import 'package:gitopen/ui/git/undo_actions.dart';
 import 'package:gitopen/ui/merge_preview/open_preview.dart';
 import 'package:gitopen/ui/merge_preview/stack_update.dart';
 import 'package:gitopen/ui/shell/branch_drawer.dart';
+import 'package:gitopen/ui/shell/refresh_shown.dart';
 import 'package:gitopen/ui/shell/repo_selector.dart';
 import 'package:gitopen/ui/shell/repo_tree_popover.dart';
 import 'package:gitopen/ui/sidebar/remotes_section.dart';
@@ -301,7 +302,7 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
       category: 'Git',
       icon: Icons.refresh,
       shortcut: 'refresh',
-      run: (ctx, ref) async => ref.invalidate(gitReadOperationsProvider),
+      run: (ctx, ref) async => refreshShown(ref, repo),
     ),
     ..._menu(
       'Branch',

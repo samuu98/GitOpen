@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/ui/common/app_check_row.dart';
 import 'package:gitopen/ui/common/segmented_choice.dart';
@@ -70,7 +71,7 @@ mixin _SendsPullRequest<T extends StatefulWidget> on State<T> {
       if (!mounted) return;
       setState(() {
         _isSending = false;
-        _error = '$e';
+        _error = errorSentence(e);
       });
     }
   }

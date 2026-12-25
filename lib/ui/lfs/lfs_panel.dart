@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git_lfs/git_lfs_models.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -222,7 +223,7 @@ class _TrackedPatternsSection extends ConsumerWidget {
           child: patternsAsync.when(
             loading: () => const AppLoadingState.list(rows: 5),
             error: (e, _) => _LfsError(
-              message: '$e',
+              message: errorSentence(e),
               onRetry: () =>
                   ref.invalidate(gitLfsTrackedPatternsProvider(repo)),
             ),
@@ -379,7 +380,7 @@ class _LfsFilesSection extends ConsumerWidget {
           child: filesAsync.when(
             loading: () => const AppLoadingState.list(rows: 5),
             error: (e, _) => _LfsError(
-              message: '$e',
+              message: errorSentence(e),
               onRetry: () => ref.invalidate(gitLfsFilesProvider(repo)),
             ),
             data: (files) => files.isEmpty

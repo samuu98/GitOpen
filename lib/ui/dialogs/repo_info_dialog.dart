@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/auth/git_url.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git/remote_web_url.dart';
 import 'package:gitopen/application/git_lfs/git_lfs_models.dart';
 import 'package:gitopen/application/main_view_provider.dart';
@@ -71,7 +72,7 @@ class RepoInfoDialog extends ConsumerWidget {
                         if (context.mounted) {
                           _snack(
                             context,
-                            'Could not open folder: $e',
+                            'Could not open folder: ${errorSentence(e)}',
                             failed: true,
                           );
                         }

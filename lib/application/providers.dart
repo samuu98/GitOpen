@@ -10,6 +10,7 @@ import 'package:gitopen/application/auth/credential_tester.dart';
 import 'package:gitopen/application/auth/device_flow_controller.dart';
 import 'package:gitopen/application/auth/remote_auth.dart';
 import 'package:gitopen/application/branch_visibility_provider.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/file_history/file_history_reader.dart';
 import 'package:gitopen/application/git/branch_deletion_flow.dart';
 import 'package:gitopen/application/git/branch_preview.dart';
@@ -296,7 +297,7 @@ final gitLfsFilesProvider = FutureProvider.autoDispose
 /// stderr off a `GitProcessException` (UI gets the function, not the type).
 final gitErrorTextProvider = Provider<String Function(Object error)>(
   (ref) =>
-      (e) => e is GitProcessException ? e.stderr : e.toString(),
+      (e) => e is GitProcessException ? e.stderr : errorSentence(e),
 );
 
 /// Pure orchestrator for git actions (progress + auth-retry + declarative

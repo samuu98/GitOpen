@@ -43,6 +43,13 @@ void main() {
     await window.untilShown(find.text('This branch was never pushed'));
     expect(find.text('Only here'), findsOneWidget);
 
+    await window.git(repo, ['push', '-q', '-u', 'origin', 'fresh']);
+    await window.git(repo, ['push', '-q', 'origin', '--delete', 'fresh']);
+    await window.reload(repo);
+    await window.untilShown(find.text('The upstream of this branch is gone'));
+    expect(find.text('This branch was never pushed'), findsNothing);
+    expect(find.text('Only here'), findsOneWidget);
+
     await window.git(repo, ['checkout', '-q', '--detach']);
     await window.reload(repo);
     await window.untilShown(find.textContaining('No branch is checked out'));

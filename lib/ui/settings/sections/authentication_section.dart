@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/auth/account_emails.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
@@ -241,7 +242,9 @@ class _ProfileRow extends StatelessWidget {
                 if (context.mounted) {
                   refreshKey
                       .read(actionFeedbackProvider)
-                      .showActionFailure('Could not delete the account: $e');
+                      .showActionFailure(
+                        'Could not delete the account: ${errorSentence(e)}',
+                      );
                 }
                 return;
               }
@@ -351,7 +354,7 @@ class _EmailsDialogState extends ConsumerState<_EmailsDialog> {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _error = 'Save failed: $e';
+        _error = 'Save failed: ${errorSentence(e)}';
       });
       return;
     }

@@ -5,6 +5,7 @@ import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
 import 'package:path/path.dart' as p;
+import '../../_helpers/git_sandbox.dart' show git;
 import '../../_helpers/repo_fixture.dart';
 
 void main() {
@@ -63,14 +64,18 @@ void main() {
       final f = await RepoFixture.withLinearHistory(1);
       try {
         File(p.join(f.path, 'file_0.txt')).writeAsStringSync('changed');
-        await Process.run(
-          'git',
-          ['add', 'file_0.txt'],
-          workingDirectory: f.path,
-        );
+        await git(f.path, ['add', 'file_0.txt']);
         final sut = GitCliWriteOperations();
         final res = await sut.unstageFiles(loc(f), ['file_0.txt']);
         expect(res, isA<GitSuccess<void>>());
+        expect(
+          await git(f.path, ['status', '--porcelain']),
+          ' M file_0.txt\n',
+        );
+        expect(
+          File(p.join(f.path, 'file_0.txt')).readAsStringSync(),
+          'changed',
+        );
       } finally {
         await f.dispose();
       }

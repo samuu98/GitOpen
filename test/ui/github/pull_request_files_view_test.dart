@@ -8,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/github/github_api.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/domain/repositories/repo_id.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/diff_prefs.dart';
 import 'package:gitopen/ui/github/github_providers.dart';
 import 'package:gitopen/ui/github/pull_request_files_view.dart';
@@ -49,6 +51,7 @@ Future<ProviderContainer> _pump(
         ),
         home: const Scaffold(
           body: PullRequestFilesView(
+            repo: RepoLocation(RepoId('r'), 'unused', 'repo'),
             slug: reviewSlug,
             token: reviewToken,
             number: reviewNumber,

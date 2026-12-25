@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -97,7 +98,7 @@ class _WorkflowRunDetailViewState extends ConsumerState<WorkflowRunDetailView> {
         action: op,
       );
     } on Object catch (e) {
-      ref.read(actionFeedbackProvider).showActionFailure('$e');
+      ref.read(actionFeedbackProvider).showActionFailure(errorSentence(e));
     }
   }
 
@@ -121,6 +122,7 @@ class _WorkflowRunDetailViewState extends ConsumerState<WorkflowRunDetailView> {
               skipLoadingOnReload: true,
               loading: () => null,
               error: (e, _) => GitHubApiErrorView(
+                repo: widget.repo,
                 error: e,
                 onRetry: () => ref.invalidate(githubWorkflowJobsProvider(_key)),
               ),

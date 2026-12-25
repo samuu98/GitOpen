@@ -3,9 +3,11 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/application/github/github_pr_diff.dart';
 import 'package:gitopen/application/github/review_thread_lines.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_animated_row.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
@@ -24,12 +26,14 @@ import 'package:gitopen/ui/theme/app_palette.dart';
 /// The changed files of a pull request, and one of them with its threads.
 class PullRequestFilesView extends ConsumerStatefulWidget {
   const PullRequestFilesView({
+    required this.repo,
     required this.slug,
     required this.token,
     required this.number,
     super.key,
   });
 
+  final RepoLocation repo;
   final RepoSlug slug;
   final String token;
   final int number;
@@ -60,6 +64,7 @@ class _PullRequestFilesViewState extends ConsumerState<PullRequestFilesView> {
         skipLoadingOnReload: true,
         loading: () => null,
         error: (e, _) => GitHubApiErrorView(
+          repo: widget.repo,
           error: e,
           onRetry: () => ref.invalidate(githubPullRequestFilesProvider(_key)),
         ),
@@ -236,8 +241,8 @@ class _PullRequestFilesViewState extends ConsumerState<PullRequestFilesView> {
       return _Note(
         icon: Icons.warning_amber,
         message: async.hasValue
-            ? 'The comments could not be read again. $error'
-            : 'The comments could not be read. $error',
+            ? 'The comments could not be read again. ${errorSentence(error)}'
+            : 'The comments could not be read. ${errorSentence(error)}',
         onRetry: async.isLoading ? null : reload,
       );
     }

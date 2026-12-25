@@ -22,6 +22,7 @@ import 'package:gitopen/ui/repositories/repositories_page.dart';
 import 'package:gitopen/ui/repositories/repositories_providers.dart';
 import 'package:gitopen/ui/settings/settings_page.dart';
 import 'package:gitopen/ui/shell/branch_drawer.dart';
+import 'package:gitopen/ui/shell/refresh_shown.dart';
 import 'package:gitopen/ui/shell/repo_body.dart';
 import 'package:gitopen/ui/shell/repo_selector.dart';
 import 'package:gitopen/ui/shell/shell_body.dart';
@@ -89,7 +90,7 @@ class _ShellState extends ConsumerState<Shell> {
       'fetch': () => unawaited(
         ref.read(gitActionsControllerProvider).fetch(context, repo),
       ),
-      'refresh': () => ref.invalidate(gitReadOperationsProvider),
+      'refresh': () => refreshShown(ref, repo),
       'searchCommits': () => focusCommitSearch(ref),
       'viewChanges': () => showView(ref, MainView.changes),
       if (isOnGitHub(ref, repo))

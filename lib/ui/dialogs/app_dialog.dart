@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/app_mark.dart';
 import 'package:gitopen/ui/common/magnetic.dart';
@@ -144,7 +145,7 @@ class AppDialogError extends StatelessWidget {
       child: Semantics(
         liveRegion: true,
         child: Text(
-          message,
+          errorSentence(message),
           style: AppTypography.of(
             context,
           ).body.copyWith(color: palette.accentErr),
