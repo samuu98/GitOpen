@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/operations/action_record.dart';
@@ -44,6 +45,7 @@ void main() {
         ProviderScope(
           key: UniqueKey(),
           overrides: [
+            activeWorkspaceIdProvider.overrideWith((_) => repo.id),
             operationsProvider.overrideWith((_) => operations),
             waitingPointProvider(repo).overrideWith((_) async => waiting),
           ],

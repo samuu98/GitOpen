@@ -94,8 +94,9 @@ class _ProgressButtonState extends State<ProgressButton>
     value: widget.work == null ? 0 : 1,
   );
 
-  // Always shown, and empty without a failure.
-  final OverlayPortalController _card = OverlayPortalController()..show();
+  // Shown only with a failure: Flutter cannot move a shown card along with its
+  // button while a list is laid out.
+  final OverlayPortalController _card = OverlayPortalController();
   final FocusNode _rest = FocusNode(
     debugLabel: 'button at rest',
     canRequestFocus: false,
@@ -126,8 +127,20 @@ class _ProgressButtonState extends State<ProgressButton>
   bool get _covered => _working || _done != null;
 
   @override
+  void initState() {
+    super.initState();
+    if (widget.failure != null) _card.show();
+  }
+
+  @override
   void didUpdateWidget(ProgressButton oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if ((widget.failure != null) != _card.isShowing) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        widget.failure == null ? _card.hide() : _card.show();
+      });
+    }
     final work = widget.work;
     if (work != null) {
       if (oldWidget.work == null) _start();
