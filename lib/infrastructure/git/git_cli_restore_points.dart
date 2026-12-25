@@ -32,6 +32,7 @@ final class _Snapshot {
     required this.tree,
     required this.worktrees,
     this.tags = const {},
+    this.others = const {},
   });
 
   factory _Snapshot.fromJson(Map<String, dynamic> json) => _Snapshot(
@@ -57,6 +58,7 @@ final class _Snapshot {
     worktrees: (json['worktrees'] as Map<String, dynamic>).map(
       (path, value) => MapEntry(path, _tree(value)),
     ),
+    others: (json['others'] as Map? ?? const {}).cast(),
   );
 
   static WorktreeSnapshot? _tree(dynamic json) => json == null
@@ -69,7 +71,8 @@ final class _Snapshot {
   /// The branch behind each of [refs] that is only an alias.
   final Map<String, String> symbolic;
 
-  /// `branch.<name>.*` settings, which git removes with the branch.
+  /// `branch.<name>.*` settings, which git removes with the branch. One that is
+  /// not in [refs] is here even without any: the action changes only these.
   final Map<String, List<(String, String)>> branchConfig;
 
   /// Null when the action does not touch the stashes.
@@ -83,6 +86,15 @@ final class _Snapshot {
 
   /// Those of [refs] that hold an annotated tag, not a commit.
   final Set<String> tags;
+
+  /// Before a rebase, the commits of the local branches not in [refs]. Those it
+  /// moves become part of [refs] when it ends.
+  final Map<String, String> others;
+
+  /// The branches of which only the settings count.
+  Iterable<String> get settingsOnly => branchConfig.keys
+      .map((name) => '$_heads$name')
+      .where((ref) => !refs.containsKey(ref));
 
   Iterable<WorktreeSnapshot> get trees => [
     ?tree,
@@ -105,12 +117,14 @@ final class _Snapshot {
           ],
     'tree': tree?.toJson(),
     'worktrees': worktrees.map((path, tree) => MapEntry(path, tree?.toJson())),
+    if (others.isNotEmpty) 'others': others,
   };
 }
 
 /// What [_Snapshot] covers, already resolved to paths.
 typedef _Scope = ({
   Set<String> refs,
+  Set<String> settings,
   bool stashes,
   String? root,
   WrittenPaths? paths,
@@ -212,7 +226,9 @@ final class GitCliRestorePoints implements RestorePoints {
     // the same time as that.
     final found = _listRefs(repo, {...writes.refs, if (mayMoveHead) _heads});
     final settings =
-        mayMoveHead || writes.refs.any((ref) => ref.startsWith(_heads))
+        mayMoveHead ||
+            writes.settings.isNotEmpty ||
+            writes.refs.any((ref) => ref.startsWith(_heads))
         ? _settings(repo)
         : Future.value(const <(String, String, String)>[]);
     // Whoever awaits them first gets the error.
@@ -263,6 +279,7 @@ final class GitCliRestorePoints implements RestorePoints {
       action,
       (
         refs: {...writes.refs, ?branch},
+        settings: writes.settings,
         stashes: writes.stashList,
         root: root,
         paths: paths,
@@ -270,6 +287,7 @@ final class GitCliRestorePoints implements RestorePoints {
         worktrees: writes.worktrees.toSet(),
       ),
       losesNothing: writes.losesNothing,
+      rebase: writes.rebase,
       serverBranches: writes.serverBranches,
       found: await found,
       settings: await settings,
@@ -291,6 +309,7 @@ final class GitCliRestorePoints implements RestorePoints {
     String action,
     _Scope scope, {
     bool losesNothing = false,
+    bool rebase = false,
     Map<String, String> serverBranches = const {},
     Map<String, _Ref>? found,
     List<(String, String, String)>? settings,
@@ -308,6 +327,7 @@ final class GitCliRestorePoints implements RestorePoints {
       store: store,
       found: found,
       settings: settings,
+      rebase: rebase,
     );
     final summary = {
       'action': action,
@@ -372,12 +392,15 @@ final class GitCliRestorePoints implements RestorePoints {
     RepoLocation repo,
     _Scope scope, {
     RestorePointStore? store,
-    Map<String, _Ref>? found,
+    FutureOr<Map<String, _Ref>>? found,
     List<(String, String, String)>? settings,
+    bool rebase = false,
   }) async {
     final (refs, config, stashes, tree) = await _together(
       found == null ? _listRefs(repo, scope.refs) : Future.value(found),
-      settings == null && scope.refs.any((ref) => ref.startsWith(_heads))
+      settings == null &&
+              (scope.settings.isNotEmpty ||
+                  scope.refs.any((ref) => ref.startsWith(_heads)))
           ? _settings(repo)
           : Future.value(settings ?? const <(String, String, String)>[]),
       scope.stashes
@@ -411,13 +434,21 @@ final class GitCliRestorePoints implements RestorePoints {
           if (refs[ref]?.target case final target? when target.isNotEmpty)
             ref: target,
       },
-      branchConfig: _branchConfig(config, scope.refs),
+      branchConfig: _branchConfig(config, scope.refs, scope.settings),
       stashes: stashes,
       tree: tree,
       worktrees: worktrees,
       tags: {
         for (final ref in scope.refs)
           if (refs[ref]?.type == 'tag') ref,
+      },
+      others: {
+        if (rebase)
+          for (final MapEntry(key: ref, value: held) in refs.entries)
+            if (ref.startsWith(_heads) &&
+                held.target.isEmpty &&
+                !scope.refs.contains(ref))
+              ref: held.sha,
       },
     );
   }
@@ -557,14 +588,19 @@ final class GitCliRestorePoints implements RestorePoints {
     return settings;
   }
 
-  /// The [settings] of the branches in [refs].
+  /// The [settings] of the branches in [refs], and of those in [only] even when
+  /// there are none.
   Map<String, List<(String, String)>> _branchConfig(
     List<(String, String, String)> settings,
-    Set<String> refs,
-  ) {
-    final config = <String, List<(String, String)>>{};
+    Set<String> refs, [
+    Set<String> only = const {},
+  ]) {
+    final config = <String, List<(String, String)>>{
+      for (final ref in only) ref.substring(_heads.length): [],
+    };
     for (final (name, key, value) in settings) {
-      if (!refs.contains('$_heads$name')) continue;
+      final ref = '$_heads$name';
+      if (!refs.contains(ref) && !only.contains(ref)) continue;
       config.putIfAbsent(name, () => []).add((key, value));
     }
     return config;
@@ -627,11 +663,21 @@ final class GitCliRestorePoints implements RestorePoints {
           (await store.read(id))['before'] as Map<String, dynamic>,
         );
     final kept = open?.saved ?? true;
+    final scope = _scopeOf(saved);
+    final found = _listRefs(repo, {
+      ...scope.refs,
+      if (saved.others.isNotEmpty) _heads,
+    });
     var (after, _) = await (
-      _read(repo, _scopeOf(saved)),
+      _read(repo, scope, found: found),
       kept ? Future<void>.value() : _keep(store, id, saved),
     ).wait;
-    final before = await _withMoved(saved, after);
+    final before = await _withRebased(
+      repo,
+      await _withMoved(saved, after),
+      saved.others,
+      await found,
+    );
     if (before != saved) after = await _read(repo, _scopeOf(before));
     final changed = await _changed(before, after);
     if (!kept && !changed) {
@@ -644,7 +690,7 @@ final class GitCliRestorePoints implements RestorePoints {
         summary: {...summary, 'complete': true},
         state: {
           'version': 1,
-          'before': before.toJson(),
+          'before': before.toJson()..remove('others'),
           'after': after.toJson(),
         },
         files: _savedFiles(before).isEmpty ? const {} : null,
@@ -708,6 +754,47 @@ final class GitCliRestorePoints implements RestorePoints {
     );
   }
 
+  /// [before] with those of the [others] that the rebase moved too, and that are
+  /// still where it put them in [found].
+  Future<_Snapshot> _withRebased(
+    RepoLocation repo,
+    _Snapshot before,
+    Map<String, String> others,
+    Map<String, _Ref> found,
+  ) async {
+    final moved = <String, String>{};
+    for (final MapEntry(key: ref, value: sha) in others.entries) {
+      final now = found[ref];
+      if (now == null || now.sha == sha) continue;
+      final last = await _runner.capture(repo.path, [
+        'log',
+        '-g',
+        '-1',
+        '--no-show-signature',
+        '--format=%gs',
+        ref,
+        '--',
+      ]);
+      // What git writes for `rebase.updateRefs`, and for nothing else.
+      if ((last.stdout as String).trim() == 'rewritten during rebase') {
+        moved[ref] = sha;
+      }
+    }
+    if (moved.isEmpty) return before;
+    return _Snapshot(
+      refs: {...before.refs, ...moved},
+      symbolic: before.symbolic,
+      // A rebase leaves the settings alone.
+      branchConfig: {
+        ...before.branchConfig,
+        ..._branchConfig(await _settings(repo), moved.keys.toSet()),
+      },
+      stashes: before.stashes,
+      tree: before.tree,
+      worktrees: before.worktrees,
+    );
+  }
+
   Future<bool> _changed(_Snapshot before, _Snapshot after) async {
     final a = before.tree;
     final b = after.tree;
@@ -758,6 +845,7 @@ final class GitCliRestorePoints implements RestorePoints {
   /// The scope that reads again exactly what [before] holds.
   _Scope _scopeOf(_Snapshot before) => (
     refs: before.refs.keys.toSet(),
+    settings: before.settingsOnly.toSet(),
     stashes: before.stashes != null,
     root: before.tree?.path,
     paths: before.tree == null
@@ -1028,10 +1116,19 @@ final class GitCliRestorePoints implements RestorePoints {
         '${changed.toSet().join(', ')}.',
       );
     }
+    final inUse = await _inUse(repo, before, after);
+    if (inUse.isNotEmpty) {
+      throw _Refused(
+        'Nothing was restored, because it would take away or move a branch '
+        'that is in use: ${inUse.join(', ')}. Leave the branch there, then '
+        'try again.',
+      );
+    }
 
     final undoes = _undoing(action);
     final redo = await _save(repo, store, undoes, (
       refs: scope.refs,
+      settings: scope.settings,
       stashes: scope.stashes,
       root: scope.root,
       paths: scope.root == null
@@ -1160,14 +1257,18 @@ final class GitCliRestorePoints implements RestorePoints {
         );
   }
 
-  /// The branches that were there before and after the action, with other
-  /// settings.
+  /// The branches that were there before and after the action, and those of
+  /// which only the settings count, with other settings.
   List<String> _reconfigured(_Snapshot before, _Snapshot after) => [
     for (final MapEntry(key: ref, value: sha) in before.refs.entries)
       if (ref.startsWith(_heads) && sha != null && after.refs[ref] != null)
         if (ref.substring(_heads.length) case final name
             when !_same(before.branchConfig[name], after.branchConfig[name]))
           name,
+    for (final ref in before.settingsOnly)
+      if (ref.substring(_heads.length) case final name
+          when !_same(before.branchConfig[name], after.branchConfig[name]))
+        name,
   ];
 
   bool _same(List<(String, String)>? a, List<(String, String)>? b) =>
@@ -1200,6 +1301,47 @@ final class GitCliRestorePoints implements RestorePoints {
         for (final other in registered)
           if (tree.branch != null && '$_heads${other.branch}' == tree.branch)
             'branch ${other.branch}, checked out in ${other.path}',
+      ],
+    ];
+  }
+
+  /// The branches a restore deletes or moves although a worktree needs them,
+  /// each with the place, unless it moves the HEAD of that worktree as well.
+  Future<List<String>> _inUse(
+    RepoLocation repo,
+    _Snapshot before,
+    _Snapshot after,
+  ) async {
+    final moved = [
+      for (final MapEntry(key: ref, value: sha) in after.refs.entries)
+        if (ref.startsWith(_heads) &&
+            sha != null &&
+            (before.refs[ref] != sha ||
+                before.symbolic[ref] != after.symbolic[ref]))
+          ref.substring(_heads.length),
+    ];
+    if (moved.isEmpty) return const [];
+    bool goesAlong(String path) =>
+        before.tree != null && _samePath(before.tree!.path, path) ||
+        before.worktrees.entries.any(
+          // One that was detached before is not detached again.
+          (tree) =>
+              _samePath(tree.key, path) &&
+              (tree.value == null || tree.value!.branch != null),
+        );
+    final same = await _reader.sameBranch(repo.path);
+    final trees = await _worktrees(repo);
+    final current = before.tree == null ? null : after.tree!.branch;
+    return [
+      for (final name in moved) ...[
+        for (final (i, tree) in trees.indexed)
+          if (same(tree.branch ?? '', name) && !goesAlong(tree.path))
+            '"$name" is checked out in the '
+                '${i == 0 ? 'main worktree' : 'worktree ${tree.path}'}',
+        // Git keeps the current branch out of any other use.
+        if ('$_heads$name' != current)
+          if (await _reader.branchUse(repo.path, name) case final use?)
+            '"$name" is ${use[0].toLowerCase()}${use.substring(1)}',
       ],
     ];
   }
@@ -1356,7 +1498,7 @@ final class GitCliRestorePoints implements RestorePoints {
       );
     }
     final reconfigured = _reconfigured(before, after);
-    for (final ref in before.refs.keys) {
+    for (final ref in [...before.refs.keys, ...before.settingsOnly]) {
       if (!ref.startsWith(_heads)) continue;
       final name = ref.substring(_heads.length);
       if (before.refs[ref] == null && after.refs[ref] != null) {

@@ -20,6 +20,7 @@ import 'package:gitopen/infrastructure/git/blame_parser.dart';
 import 'package:gitopen/infrastructure/git/diff_parser.dart';
 import 'package:gitopen/infrastructure/git/git_cli_status_reader.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
+import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 import 'package:path/path.dart' as p;
 
 /// The bytes of the file at [path], or null when there is no regular file.
@@ -198,16 +199,21 @@ final class GitCliFileReader {
     RepoLocation repo,
     List<String> folders,
   ) async {
-    final stdout = await _runner.run(repo.path, [
+    const args = [
       '--literal-pathspecs',
       'ls-files',
       '--others',
       '--exclude-standard',
       '-z',
       '--',
-      ...folders,
-    ]);
-    return stdout.split('\u0000').where((path) => path.isNotEmpty).toList();
+    ];
+    return [
+      for (final batch in pathBatches(args, folders))
+        ...(await _runner.run(repo.path, [
+          ...args,
+          ...batch,
+        ])).split('\u0000').where((path) => path.isNotEmpty),
+    ];
   }
 
   Future<DiffResult> getStashDiff(RepoLocation repo, CommitSha stash) async {
