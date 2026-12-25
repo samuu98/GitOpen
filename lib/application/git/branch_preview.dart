@@ -174,6 +174,8 @@ final class BranchPreview {
     this.author,
     this.commands = const [],
     this.staying = const [],
+    this.moving = const [],
+    this.ownOptions,
   });
 
   final PreviewRequest request;
@@ -227,6 +229,15 @@ final class BranchPreview {
   /// Other local branches on one of [replayed], which keep the old commits.
   final List<String> staying;
 
+  /// Other local branches that a rebase takes along to the new commits, because
+  /// the settings of the person say so (`rebase.updateRefs`).
+  final List<String> moving;
+
+  /// The merge options the settings give the changed branch, when what they
+  /// make of a merge is not foreseen. [result] is then only a stand-in with
+  /// nothing to draw.
+  final String? ownOptions;
+
   bool get canConfirm =>
       refusal == null && result != null && result != PreviewResult.upToDate;
 
@@ -254,6 +265,8 @@ final class BranchPreview {
     author: author,
     commands: commands,
     staying: staying,
+    moving: moving,
+    ownOptions: ownOptions,
   );
 }
 

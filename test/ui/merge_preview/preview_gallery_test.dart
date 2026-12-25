@@ -46,6 +46,7 @@ void main() {
     )
     play, {
     double textScale = 1,
+    void Function(PreviewRepo repo)? prepare,
   }) {
     testWidgets(
       name,
@@ -55,6 +56,7 @@ void main() {
         debugDefaultTargetPlatformOverride = TargetPlatform.windows;
         debugDisableShadows = false;
         final repo = PreviewRepo.create();
+        prepare?.call(repo);
         try {
           tester.platformDispatcher.textScaleFactorTestValue = textScale;
           addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
@@ -157,6 +159,34 @@ void main() {
         await shoot('rebase');
       },
       textScale: scale,
+    );
+  }
+
+  // What the Git settings of the person change.
+  for (final theme in [AppTheme.light, AppTheme.dark]) {
+    scene(
+      'settings_${theme.name}',
+      const Size(1000, 700),
+      theme,
+      (tester, app, shoot) async {
+        final mouse = await lift(tester);
+        await mouse.moveTo(tester.getCenter(_sign('main').first));
+        await tester.pump(const Duration(milliseconds: 20));
+        await mouse.up();
+        await app.waitFor(_inCard('main has its own merge options'));
+        await shoot('merge');
+        await app.tap(
+          find.descendant(of: _card, matching: find.text('Rebase')),
+        );
+        await app.waitFor(_inCard('1 conflict expected'));
+        await shoot('rebase');
+      },
+      textScale: 1.3,
+      prepare: (repo) => repo
+        ..git(['config', 'branch.main.mergeOptions', '--no-commit -X ours'])
+        ..git(['config', 'rebase.updateRefs', 'true'])
+        ..git(['branch', 'feature/sectors', '${PreviewRepo.wind}~1'])
+        ..git(['branch', 'feature/sensor', '${PreviewRepo.wind}~2']),
     );
   }
 

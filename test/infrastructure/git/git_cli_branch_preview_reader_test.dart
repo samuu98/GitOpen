@@ -240,6 +240,154 @@ void main() {
       expect(refused.canConfirm, isFalse);
     });
 
+    group('with merge options of the branch', () {
+      Future<void> options(String own, String? ff) async {
+        await git(dir, ['config', 'branch.main.mergeOptions', own]);
+        if (ff != null) await git(dir, ['config', 'merge.ff', ff]);
+      }
+
+      for (final (options: own, :ff, :behind, :result) in const [
+        (
+          options: '--no-ff',
+          ff: null,
+          behind: true,
+          result: PreviewResult.mergeCommit,
+        ),
+        (
+          options: '--ff',
+          ff: 'false',
+          behind: true,
+          result: PreviewResult.fastForward,
+        ),
+        (
+          options: '--ff-only',
+          ff: 'no',
+          behind: true,
+          result: PreviewResult.fastForward,
+        ),
+        (options: '--ff-only', ff: 'true', behind: false, result: null),
+        (
+          options: '--ff',
+          ff: 'only',
+          behind: false,
+          result: PreviewResult.mergeCommit,
+        ),
+        (
+          options: ' --ff-only\t--no-ff ',
+          ff: 'only',
+          behind: false,
+          result: PreviewResult.mergeCommit,
+        ),
+        (
+          options: '',
+          ff: 'off',
+          behind: true,
+          result: PreviewResult.mergeCommit,
+        ),
+      ]) {
+        test('"$own" over merge.ff=$ff, ${behind ? 'behind' : 'apart'}, is as '
+            'the real one', () async {
+          if (behind) {
+            await commit(dir, {'c.txt': 'c'}, 'side 1');
+            await git(dir, ['switch', '-q', 'main']);
+          } else {
+            await diverge();
+          }
+          await options(own, ff);
+
+          final preview = await foresee(PreviewAction.merge, _side, _main);
+
+          expect(preview.ownOptions, isNull);
+          if (result == null) {
+            expect(preview.canConfirm, isFalse);
+            expect(preview.refusal, contains('branch.main.mergeOptions'));
+            expect(
+              await GitCliWriteOperations().merge(repo, _side.ref),
+              isA<GitFailure<MergeOutcome>>(),
+            );
+          } else {
+            expect((preview.result, preview.refusal), (result, null));
+            expect(
+              await really(preview),
+              result == PreviewResult.fastForward
+                  ? isA<MergeFastForward>()
+                  : isA<MergeMerged>(),
+            );
+          }
+        });
+      }
+
+      for (final own in [
+        '--squash',
+        '--no-commit',
+        '-s ours',
+        '--strategy=ours',
+        '-X ours',
+        '--no-ff --log',
+        "'--no-ff'",
+      ]) {
+        test('"$own" promises nothing', () async {
+          await diverge(mainLine: '2');
+          await options(own, 'only');
+
+          for (final strategy in MergeStrategy.values) {
+            final preview = await foresee(
+              PreviewAction.merge,
+              _side,
+              _main,
+              strategy: strategy,
+            );
+
+            expect(preview.ownOptions, own);
+            expect(preview.conflicts, isA<ConflictsUnknown>());
+            expect((preview.canConfirm, preview.refusal), (true, null));
+          }
+        });
+      }
+
+      test('reads the last ones of the changed branch', () async {
+        const changed = PreviewEnd.local('Rel/a.b');
+        await commit(dir, {'c.txt': 'c'}, 'side 1');
+        await git(dir, ['branch', changed.name, 'main']);
+        for (final (branch, own) in [
+          (changed.name, '--squash'),
+          (changed.name, '--no-ff'),
+          ('rel/a.b', '--squash'),
+          ('side', '--squash'),
+        ]) {
+          await git(dir, [
+            'config',
+            '--add',
+            'branch.$branch.mergeOptions',
+            own,
+          ]);
+        }
+
+        final other = await foresee(PreviewAction.merge, _side, _main);
+        final preview = await foresee(PreviewAction.merge, _side, changed);
+
+        expect(other.result, PreviewResult.fastForward);
+        expect(preview.ownOptions, isNull);
+        expect(preview.result, PreviewResult.mergeCommit);
+        expect(await really(preview), isA<MergeMerged>());
+      });
+
+      test('has those of "HEAD" when no branch is checked out', () async {
+        await commit(dir, {'c.txt': 'c'}, 'side 1');
+        await git(dir, ['switch', '-q', '--detach', 'main']);
+        await git(dir, ['config', 'branch.HEAD.mergeOptions', '--no-ff']);
+
+        final preview = await foresee(
+          PreviewAction.merge,
+          _side,
+          const PreviewEnd.head(),
+        );
+
+        expect(preview.result, PreviewResult.mergeCommit);
+        expect(await really(preview), isA<MergeMerged>());
+      });
+    });
+
     test('has nothing to do when everything is there', () async {
       final preview = await foresee(PreviewAction.merge, _side, _main);
 
@@ -389,6 +537,76 @@ void main() {
       expect((forward.result, forward.commits), (PreviewResult.fastForward, 1));
       expect(nothing.result, PreviewResult.upToDate);
     });
+
+    for (final (:updates, :merges, :moving) in const [
+      (updates: null, merges: 'false', moving: <String>[]),
+      (updates: 'false', merges: 'false', moving: <String>[]),
+      (
+        updates: 'true',
+        merges: 'false',
+        moving: ['emptied', 'one', 'tip', 'twig'],
+      ),
+      (
+        updates: '1',
+        merges: 'true',
+        moving: ['emptied', 'joined', 'one', 'tip', 'twig'],
+      ),
+    ]) {
+      test('names the branches git takes along: rebase.updateRefs=$updates, '
+          'rebase.rebaseMerges=$merges', () async {
+        await git(dir, ['config', 'rebase.rebaseMerges', merges]);
+        if (updates != null) {
+          await git(dir, ['config', 'rebase.updateRefs', updates]);
+        }
+        await git(dir, ['branch', 'base', 'main']);
+        await commit(dir, {'one.txt': '1'}, 'one');
+        await git(dir, ['branch', 'one']);
+        await commit(dir, {'same.txt': '1'}, 'there already');
+        await git(dir, ['branch', 'there']);
+        await commit(dir, {'empty.txt': '1'}, 'becomes empty');
+        await git(dir, ['branch', 'emptied']);
+        await git(dir, ['switch', '-q', '-c', 'twig', 'one']);
+        await commit(dir, {'twig.txt': '1'}, 'twig');
+        await git(dir, ['switch', '-q', 'side']);
+        await git(dir, ['merge', '-q', '--no-edit', 'twig']);
+        await git(dir, ['branch', 'joined']);
+        await commit(dir, {'two.txt': '1'}, 'two');
+        for (final name in ['linked', 'bisected']) {
+          final folder = p.join(root.path, name);
+          await git(dir, ['worktree', 'add', '-q', '-b', name, folder]);
+        }
+        await git(p.join(root.path, 'bisected'), [
+          ...['bisect', 'start', 'HEAD', 'base'],
+        ]);
+        await commit(dir, {'three.txt': '1'}, 'three');
+        await git(dir, ['branch', 'tip']);
+        await git(dir, ['switch', '-q', 'main']);
+        await commit(dir, {'same.txt': '1'}, 'the same');
+        await commit(dir, {'empty.txt': '1', 'x.txt': 'x'}, 'that and more');
+        // The branch that is left to rebase another one moves as well.
+        await git(dir, ['switch', '-q', 'one']);
+        Future<Set<String>> heads() async => const LineSplitter()
+            .convert(
+              await git(dir, [
+                'for-each-ref',
+                '--format=%(objectname) %(refname:short)',
+                'refs/heads',
+              ]),
+            )
+            .toSet();
+        final before = await heads();
+
+        final preview = await foresee(PreviewAction.rebase, _side, _main);
+
+        expect(preview.moving, moving);
+        expect(await really(preview), isA<RebaseApplied>());
+        final moved = (await heads()).difference(before);
+        expect(
+          {for (final line in moved) line.split(' ').last},
+          {'side', ...moving},
+        );
+      });
+    }
 
     test('is not foreseen when git makes the merges again', () async {
       await git(dir, ['switch', '-q', '-c', 'twig']);
