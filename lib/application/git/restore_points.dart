@@ -31,6 +31,8 @@ final class RestoreWriteSet {
     this.stash,
     this.stashList = false,
     this.refs = const {},
+    this.settings = const {},
+    this.rebase = false,
     this.worktrees = const [],
     this.serverBranches = const {},
     this.losesNothing = false,
@@ -91,6 +93,14 @@ final class RestoreWriteSet {
   /// Full names of the branches and tracking refs it moves or removes.
   final Set<String> refs;
 
+  /// Full names of the branches whose settings it changes, but not where they
+  /// are.
+  final Set<String> settings;
+
+  /// A rebase with the settings of the user: with `rebase.updateRefs` git also
+  /// moves the branches on the commits it replays.
+  final bool rebase;
+
   /// Folders of the linked worktrees it removes.
   final List<String> worktrees;
 
@@ -112,6 +122,8 @@ final class RestoreWriteSet {
     stash: stash,
     stashList: stashList,
     refs: refs,
+    settings: settings,
+    rebase: rebase,
     worktrees: worktrees,
     serverBranches: serverBranches,
     losesNothing: true,

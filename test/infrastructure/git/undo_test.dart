@@ -323,6 +323,115 @@ void main() {
     expect(await state(), before);
   });
 
+  group('a branch in use is not taken away by', () {
+    late String linked;
+    setUp(() => linked = p.join(root.path, 'linked'));
+
+    Future<String> pointOf(Future<Object?> Function() action) async {
+      final record = ActionRecord();
+      await record.record(action);
+      return record.point!;
+    }
+
+    /// Restoring [point] is refused with the name of [branch] and [where].
+    Future<void> isRefused(String point, String branch, String where) async {
+      Future<List<String>> everything() async => [
+        await state(),
+        await git(dir, ['worktree', 'list', '--porcelain']),
+      ];
+      final before = await everything();
+      final result = await app.restorePoint(repo, point);
+      expect(result.outcome, ActionOutcome.failed);
+      expect(
+        result.message?.replaceAll(r'\', '/'),
+        allOf(contains('"$branch"'), contains(where.replaceAll(r'\', '/'))),
+      );
+      expect(await everything(), before);
+    }
+
+    test('the undo of its creation', () async {
+      final made = await pointOf(() => app.createBranch(repo, 'next'));
+      await git(dir, ['switch', '-q', 'next']);
+      await isRefused(made, 'next', 'main worktree');
+
+      final old = CommitSha(await sha(dir, 'feature'));
+      final back = await pointOf(() => app.createBranch(repo, 'back', at: old));
+      await app.checkout(repo, 'back');
+      await isRefused(back, 'back', 'main worktree');
+
+      await git(dir, ['switch', '-q', 'main']);
+      await git(dir, ['worktree', 'add', '-q', linked, 'back']);
+      await isRefused(back, 'back', linked);
+      expect((await app.restorePoint(repo, made)).message, isNull);
+    });
+
+    test('the undo of its creation, during a rebase of it', () async {
+      final made = await pointOf(() => app.createBranch(repo, 'next'));
+      await git(dir, ['worktree', 'add', '-q', linked, 'next']);
+      write(linked, 'b.txt', 'mine\n');
+      await git(linked, ['add', '-A']);
+      await git(linked, ['commit', '-qm', 'Mine']);
+      await expectLater(git(linked, ['rebase', 'feature']), throwsStateError);
+      // Git moves a branch at the end of its rebase.
+      await git(dir, ['update-ref', 'refs/heads/next', 'main']);
+      await isRefused(made, 'next', linked);
+    });
+
+    test('the undo of a rename', () async {
+      final renamed = await pointOf(
+        () => app.renameBranch(repo, 'feature', 'topic'),
+      );
+      await git(dir, ['switch', '-q', 'topic']);
+      await isRefused(renamed, 'topic', 'main worktree');
+      await git(dir, ['switch', '-q', 'main']);
+
+      // Git takes the HEAD of every worktree along.
+      await git(dir, ['worktree', 'add', '-q', linked, 'topic']);
+      final again = await pointOf(() => app.renameBranch(repo, 'topic', 'x'));
+      await isRefused(again, 'x', linked);
+    });
+
+    test('the redo of its deletion', () async {
+      final writer = GitCliWriteOperations();
+      final tip = await sha(dir, 'feature');
+      Future<String> deleted(RestoreWriteSet writes, {String? worktree}) =>
+          pointOf(
+            () => points.protect(
+              repo,
+              'Delete feature',
+              writes,
+              () => writer.deleteBranchAt(
+                repo,
+                'feature',
+                tip,
+                worktree: worktree,
+              ),
+            ),
+          );
+      const branch = {'refs/heads/feature'};
+      final undo = await pointOf(
+        () async => app.restorePoint(
+          repo,
+          await deleted(const RestoreWriteSet(refs: branch)),
+        ),
+      );
+      await git(dir, ['worktree', 'add', '-q', linked, 'feature']);
+      await isRefused(undo, 'feature', linked);
+
+      // The worktree stayed, without a branch: a redo does not detach it.
+      final half = await deleted(
+        RestoreWriteSet(refs: branch, worktrees: [linked]),
+        worktree: linked,
+      );
+      final whole = await pointOf(() => app.restorePoint(repo, half));
+      expect(
+        await git(linked, ['branch', '--show-current']),
+        'feature\n',
+      );
+      await isRefused(whole, 'feature', linked);
+    });
+  });
+
   test('says where a commit was sent, and how to take it back', () async {
     final server = p.join(root.path, 'server.git');
     await git(root.path, ['init', '-q', '--bare', server]);

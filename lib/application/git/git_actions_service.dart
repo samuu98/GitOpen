@@ -289,6 +289,7 @@ final class GitActionsService {
             index: RestoreScope.changed,
             files: RestoreScope.changed,
             target: sha,
+            rebase: strategy == PullStrategy.rebase,
           ),
           () => _write.integratePull(repo, start, sha, strategy, auth: auth),
         );
@@ -400,13 +401,15 @@ final class GitActionsService {
       }
     }
     // The push moves the local ref that still holds the replaced commits, and
-    // can set the upstream of the branch.
+    // can set the upstream of the branch. The branch itself stays, and a commit
+    // made on it meanwhile is not the push's.
     final String point;
     switch (await _restorePoints.captureConfirmed(
       repo,
       'Force push ${target.branch}',
       RestoreWriteSet(
-        refs: {'refs/heads/${target.branch}', ?target.tracking},
+        refs: {?target.tracking},
+        settings: {'refs/heads/${target.branch}'},
       ),
     )) {
       case GitFailure(:final message):
@@ -636,6 +639,7 @@ final class GitActionsService {
       ),
       'Rebase',
     ),
+    ownSettings: true,
   );
 
   /// `git cherry-pick <sha>`.
@@ -783,7 +787,8 @@ final class GitActionsService {
 
   /// Runs [start] behind a restore point, which stays open while the rebase
   /// is in progress. Nothing runs when the history is not the [expected] one,
-  /// and the [typed] messages come back.
+  /// and the [typed] messages come back. With [ownSettings] it follows those of
+  /// the user.
   Future<ActionResult> _startRebase(
     RepoLocation repo,
     String action,
@@ -791,6 +796,7 @@ final class GitActionsService {
     HistoryState expected,
     Future<ActionResult> Function(String point, OnRebaseEnded onEnded) start, {
     List<UnappliedMessage> typed = const [],
+    bool ownSettings = false,
   }) async {
     final List<String> paths;
     switch (await _write.rebasePaths(repo, onto, expected)) {
@@ -808,6 +814,7 @@ final class GitActionsService {
         files: RestoreScope.changed,
         target: onto,
         paths: paths,
+        rebase: ownSettings,
       ),
     )) {
       case GitFailure(:final message):

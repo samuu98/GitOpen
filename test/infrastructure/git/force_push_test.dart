@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
+import 'package:gitopen/application/git/restore_points.dart';
 
 import '../../_helpers/git_sandbox.dart';
 import '../../_helpers/remote_sandbox.dart';
@@ -188,6 +189,54 @@ void main() {
       final result = await push(target);
       expect(result.message, contains('Nothing was pushed'));
       expect(await onServer('topic'), theirs);
+    });
+  });
+
+  group('an undo', () {
+    Future<GitResult<String>> undo() async => box.points.restore(
+      box.repo,
+      (await box.points.list(box.repo) as GitSuccess<List<RestorePoint>>)
+          .value
+          .first
+          .id,
+    );
+
+    test('leaves a commit made during the push on its branch', () async {
+      final old = await commit(box.dir, {'a.txt': '1\n'});
+      await git(box.dir, ['push', '-q', 'origin', 'master']);
+      await git(box.dir, ['commit', '-q', '--amend', '-m', 'amended']);
+      final amended = await sha(box.dir, 'HEAD');
+      write(box.dir, '.git/hooks/pre-push', box.gate('exit 0'));
+
+      final running = push(await confirmed());
+      await box.reached();
+      final made = await commit(box.dir, {'b.txt': '1\n'}, 'meanwhile');
+      box.release();
+      expect((await running).outcome, ActionOutcome.success);
+      expect(await onServer('master'), amended);
+
+      // The first undoes the push, the second does it again.
+      for (final tracking in [old, amended]) {
+        expect(await undo(), isA<GitSuccess<String>>());
+        expect(await sha(box.dir, 'origin/master'), tracking);
+        expect(await sha(box.dir, 'master'), made);
+        expect(await git(box.dir, ['status', '--porcelain']), isEmpty);
+      }
+    });
+
+    test('takes back the upstream the push set', () async {
+      await git(box.dir, ['switch', '-q', '-c', 'fresh']);
+      final made = await commit(box.dir, {'a.txt': '1\n'});
+      expect((await push(await confirmed())).outcome, ActionOutcome.success);
+      const upstream = ['for-each-ref', '--format=%(upstream)', '--count=1'];
+      Future<String> followed() async =>
+          (await git(box.dir, [...upstream, 'refs/heads/fresh'])).trim();
+      expect(await followed(), 'refs/remotes/origin/fresh');
+      expect(await undo(), isA<GitSuccess<String>>());
+      expect(await followed(), isEmpty);
+      expect(await undo(), isA<GitSuccess<String>>());
+      expect(await followed(), 'refs/remotes/origin/fresh');
+      expect(await sha(box.dir, 'fresh'), made);
     });
   });
 
