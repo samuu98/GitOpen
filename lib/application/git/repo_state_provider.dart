@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/git/bisect_state.dart';
 import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/application/git/git_dir_probe.dart';
+import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -59,4 +60,13 @@ final stoppedOperationProvider = FutureProvider.family
       if (op == InProgressOp.none || op == InProgressOp.bisect) return null;
       await ref.watch(repoStatusProvider(repo).future);
       return ref.watch(gitReadOperationsProvider).getStoppedOperation(repo, op);
+    });
+
+/// The restore point of the start of the operation that waits in a repository.
+final waitingPointProvider = FutureProvider.family
+    .autoDispose<RestorePoint?, RepoLocation>((ref, repo) async {
+      final stopped = await ref.watch(stoppedOperationProvider(repo).future);
+      return stopped == null
+          ? null
+          : ref.watch(restorePointsProvider).waiting(repo);
     });

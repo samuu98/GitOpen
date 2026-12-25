@@ -14,6 +14,7 @@ import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/application/git/rebase_plan.dart';
 import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/git/stopped_operation.dart';
+import 'package:gitopen/application/operations/action_record.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/stash.dart';
@@ -1102,13 +1103,15 @@ final class GitActionsService {
   }
 
   /// `git branch <name>` (optionally at [at], optionally checked out). It
-  /// remembers [parent], the branch it was created on.
+  /// remembers [parent], the branch it was created on. [configure] gives it
+  /// more settings, which Undo takes back with it.
   Future<ActionResult> createBranch(
     RepoLocation repo,
     String name, {
     CommitSha? at,
     bool checkout = false,
     String? parent,
+    Future<void> Function()? configure,
   }) => _simple(
     'Create branch',
     _restorePoints.offerUndo(
@@ -1132,6 +1135,7 @@ final class GitActionsService {
           // The branch is there all the same: its menu can set the parent.
           await _stacks?.setParent(repo, name, parent);
         }
+        if (created is GitSuccess<void>) await configure?.call();
         return created;
       },
     ),
@@ -1538,11 +1542,23 @@ final class GitActionsService {
           : result;
     }
 
+    final waits =
+        stopped.op != InProgressOp.rebase &&
+        await _restorePoints.waiting(repo) != null;
+    Future<ActionResult> runAndSettle() async {
+      try {
+        return await run(repo);
+      } finally {
+        if (waits) await _restorePoints.settle(repo);
+      }
+    }
+
     if (step == OperationStep.resume || step == OperationStep.commitEmpty) {
-      // A rebase has the point of its start. The list of the commits to come is
-      // not in a point, so one inside a sequence could not be undone whole.
-      return stopped.op == InProgressOp.rebase || stopped.sequence
-          ? run(repo)
+      // The operation has the point of its start, unless it started elsewhere.
+      // The list of the commits to come is not in a point, so one inside a
+      // sequence could not be undone whole.
+      return stopped.op == InProgressOp.rebase || waits || stopped.sequence
+          ? runAndSettle()
           : _restorePoints.offerUndo(
               repo,
               'Continue ${stopped.label.toLowerCase()}',
@@ -1575,9 +1591,12 @@ final class GitActionsService {
         return _refused(message);
       case GitSuccess(value: final point):
         try {
-          return await run(repo);
+          return await runAndSettle();
         } finally {
+          final whole = ActionRecord.current?.point;
           await _restorePoints.complete(repo, point);
+          // The step ended the operation: Undo takes back all of it.
+          if (skip && whole != null) ActionRecord.current?.point = whole;
         }
     }
   }
@@ -1709,8 +1728,8 @@ final class GitActionsService {
   );
 
   static String _filesToSolve(int count) => count == 1
-      ? '1 file. Solve it in Changes to go on.'
-      : '$count files. Solve them in Changes to go on.';
+      ? '1 file. Solve it to go on.'
+      : '$count files. Solve them to go on.';
 
   /// Maps a conflict-bearing write result to an [ActionResult]: success,
   /// conflict (with a count message), or failure. [conflictPaths] returns the

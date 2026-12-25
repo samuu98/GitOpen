@@ -10,6 +10,7 @@ import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
+import 'package:gitopen/infrastructure/git/git_dir_conflict_draft_store.dart';
 import 'package:gitopen/ui/conflicts/conflict_file_view.dart';
 import 'package:gitopen/ui/conflicts/conflict_side_card.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
@@ -25,7 +26,8 @@ const _reversed = [1, 0];
 
 void main() {
   /// Merges a file that is [ours] here and [theirs] there, picks [choice] in
-  /// the view, saves, and returns what is on disk.
+  /// the view, saves, and returns what is on disk. With [restart] the app is
+  /// closed and started again before it is saved.
   Future<String> resolve(
     WidgetTester tester,
     List<int> choice, {
@@ -33,6 +35,7 @@ void main() {
     required String theirs,
     String base = 'x\nbase',
     bool autocrlf = false,
+    bool restart = false,
   }) async => (await tester.runAsync(() async {
     final root = Directory.systemTemp.createTempSync('gitopen-test-');
     addTearDown(() => root.deleteSync(recursive: true));
@@ -60,7 +63,7 @@ void main() {
     expect(merge.exitCode, 1, reason: '${merge.stdout}${merge.stderr}');
 
     var saved = false;
-    await tester.pumpWidget(
+    Future<void> start() => tester.pumpWidget(
       ProviderScope(
         child: MaterialApp(
           theme: ThemeData(extensions: [AppPalette.dark()]),
@@ -81,6 +84,7 @@ void main() {
         ),
       ),
     );
+    await start();
     Future<void> until(bool Function() done) async {
       for (var i = 0; i < 600 && !done(); i++) {
         await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -100,8 +104,16 @@ void main() {
       );
       await tester.pump();
     }
+    final kept = File('$dir/.git/${GitDirConflictDraftStore.file}');
+    if (restart) {
+      await until(kept.existsSync);
+      await tester.pumpWidget(const SizedBox());
+      await start();
+      await until(() => cards.evaluate().isNotEmpty);
+    }
     await tester.tap(find.text('Finish'));
     await until(() => saved);
+    await until(() => !kept.existsSync());
     expect(await git(dir, ['ls-files', '--unmerged']), isEmpty);
     return read(dir, 'a.txt');
   }))!;
@@ -168,6 +180,19 @@ void main() {
         autocrlf: true,
       ),
       'x\r\nB',
+    );
+  });
+
+  testWidgets('what was chosen comes back at the next start', (tester) async {
+    expect(
+      await resolve(
+        tester,
+        _reversed,
+        ours: 'x\nA\n',
+        theirs: 'x\nB\n',
+        restart: true,
+      ),
+      'x\nB\nA\n',
     );
   });
 

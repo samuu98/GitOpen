@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/git/conflict_draft_store.dart';
 import 'package:gitopen/application/git/conflict_text.dart';
+import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/diff/merge_conflict.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -57,11 +60,62 @@ final class ResultBlock {
 /// What the user did so far with the conflicts of one file.
 final class ConflictDraft {
   ConflictDraft({
-    required this.bytes,
+    required Uint8List this.bytes,
     required this.text,
     required this.markerSize,
     this.stop,
-  }) : segments = MergeConflictParser(markerSize: markerSize).parse(text.text);
+  }) : source = bytes,
+       segments = MergeConflictParser(markerSize: markerSize).parse(text.text);
+
+  /// The draft that was [kept] for the conflict at [stop], or null when the
+  /// two do not go together.
+  static ConflictDraft? restored(KeptDraft kept, Object? stop) {
+    final ConflictText text;
+    try {
+      text = ConflictText.decode(kept.source);
+    } on FormatException {
+      return null;
+    }
+    final draft = ConflictDraft(
+      bytes: kept.source,
+      text: text,
+      markerSize: kept.markerSize,
+      stop: stop,
+    );
+    final places = Iterable<int>.generate(draft.segments.length);
+    if (kept.current < 0 ||
+        kept.current >= draft.conflicts.length ||
+        !kept.choices.keys.every(draft.conflicts.contains) ||
+        !kept.typed.keys.every(places.contains)) {
+      return null;
+    }
+    return draft
+      ..bytes = kept.disk
+      ..current = kept.current
+      ..choices = kept.choices
+      .._typed.addAll({
+        for (final MapEntry(key: segment, value: lines) in kept.typed.entries)
+          segment: ResultBlock(lines),
+      });
+  }
+
+  /// What to keep of it, or null when nothing was done yet.
+  KeptDraft? get kept => choices.isEmpty && _typed.isEmpty
+      ? null
+      : (
+          source: source,
+          disk: bytes,
+          markerSize: markerSize,
+          current: current,
+          choices: choices,
+          typed: _typed.map((segment, block) => MapEntry(segment, block.lines)),
+        );
+
+  /// Called at every change of the result.
+  void Function()? onChanged;
+
+  /// What the text was read from.
+  final Uint8List source;
 
   /// What the file held when it was read, null for no file: it is written only
   /// over this.
@@ -163,12 +217,14 @@ final class ConflictDraft {
     _blocks.remove(segment);
     _typed.remove(segment);
     next == null ? choices.remove(segment) : choices[segment] = next;
+    onChanged?.call();
   }
 
   /// Solves [segment] with neither side.
   void keepNeither(int segment) {
     choices.remove(segment);
     _typed[segment] = ResultBlock(const []);
+    onChanged?.call();
   }
 
   /// Puts [lines] in the place of the ones [from] up to [to] of [segment].
@@ -179,6 +235,7 @@ final class ConflictDraft {
       ...lines,
       ...old.lines.skip(to),
     ], math.max(old.cells, _widest(lines)));
+    onChanged?.call();
   }
 
   /// The line ending of the file.
@@ -290,10 +347,25 @@ final class ResultRows {
 enum WholeFileChoice { ours, theirs, disk }
 
 /// The work on files in conflict that is not saved yet. It outlives the view:
-/// changing file, view or repository loses nothing.
-final conflictDraftsProvider = Provider((_) => ConflictDrafts());
+/// changing file, view or repository loses nothing, nor does closing the app.
+final conflictDraftsProvider = Provider((ref) {
+  final drafts = ConflictDrafts(store: ref.watch(conflictDraftStoreProvider));
+  ref.onDispose(drafts.dispose);
+  return drafts;
+});
 
 final class ConflictDrafts {
+  ConflictDrafts({ConflictDraftStore? store}) : _store = store;
+  final ConflictDraftStore? _store;
+
+  /// How long what is typed waits to be written with what comes after it.
+  static const _delay = Duration(milliseconds: 400);
+
+  final _versions = <(RepoId, String), String?>{};
+  final _waiting = <(RepoId, String), Timer>{};
+
+  /// The files the store can have something of.
+  final _stored = <(RepoId, String)>{};
   final _texts = <(RepoId, String), ConflictDraft>{};
   final _whole = <(RepoId, String), (Object?, WholeFileChoice)>{};
   final _files = <RepoId, String>{};
@@ -305,8 +377,53 @@ final class ConflictDrafts {
         _ => null,
       };
 
-  void keep(RepoLocation repo, String path, ConflictDraft draft) =>
-      _texts[(repo.id, path)] = draft;
+  /// The work on [path] the app was closed with, if the conflict is the same.
+  /// After this [of] has it.
+  Future<void> restore(RepoLocation repo, String path, Object? stop) async {
+    final store = _store;
+    if (store == null) return;
+    final key = (repo.id, path);
+    final (:versions, draft: kept) = await store.read(repo, path);
+    _versions[key] = versions;
+    if (kept == null) return;
+    _stored.add(key);
+    final draft = ConflictDraft.restored(kept, stop);
+    // The view can have read the file twice at once.
+    if (draft != null && of(repo, path, stop) == null) _hold(repo, path, draft);
+  }
+
+  void keep(RepoLocation repo, String path, ConflictDraft draft) {
+    _hold(repo, path, draft);
+    if (draft.kept != null || _stored.contains((repo.id, path))) {
+      _changed(repo, path);
+    }
+  }
+
+  void _hold(RepoLocation repo, String path, ConflictDraft draft) {
+    _texts[(repo.id, path)] = draft;
+    draft.onChanged = () {
+      if (_texts[(repo.id, path)] == draft) _changed(repo, path);
+    };
+  }
+
+  void _changed(RepoLocation repo, String path) {
+    final key = (repo.id, path);
+    final store = _store;
+    if (store == null) return;
+    _waiting[key] ??= Timer(_delay, () {
+      _waiting.remove(key);
+      final versions = _versions[key];
+      if (versions == null) return;
+      _stored.add(key);
+      unawaited(store.write(repo, path, versions, _texts[key]?.kept));
+    });
+  }
+
+  void dispose() {
+    for (final timer in _waiting.values) {
+      timer.cancel();
+    }
+  }
 
   /// What was chosen for [path] at this [stop], and not at an earlier one.
   WholeFileChoice? choiceOf(RepoLocation repo, String path, Object? stop) =>
@@ -335,12 +452,24 @@ final class ConflictDrafts {
   void show(RepoLocation repo, String path) => _files[repo.id] = path;
 
   void forget(RepoLocation repo, String path) {
-    _texts.remove((repo.id, path));
-    _whole.remove((repo.id, path));
+    final key = (repo.id, path);
+    _texts.remove(key);
+    _whole.remove(key);
+    _waiting.remove(key)?.cancel();
+    if (_stored.remove(key)) {
+      unawaited(_store!.write(repo, path, _versions[key] ?? '', null));
+    }
   }
 
   void forgetAll(RepoLocation repo) {
     _texts.removeWhere((key, _) => key.$1 == repo.id);
     _whole.removeWhere((key, _) => key.$1 == repo.id);
+    _waiting.removeWhere((key, timer) {
+      if (key.$1 != repo.id) return false;
+      timer.cancel();
+      return true;
+    });
+    _stored.removeWhere((key) => key.$1 == repo.id);
+    if (_store case final store?) unawaited(store.clear(repo));
   }
 }

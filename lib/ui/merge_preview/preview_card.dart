@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git/branch_preview.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/application/providers.dart';
@@ -365,7 +366,9 @@ class _PreviewCardState extends ConsumerState<PreviewCard> {
       return PreviewStrip(
         ground: palette.warnBg,
         ink: palette.accentWarn,
-        text: 'This cannot be worked out: ${widget.preview.error}',
+        text:
+            'This cannot be worked out: '
+            '${errorSentence(widget.preview.error!)}',
       );
     }
     if (preview?.refusal case final refusal?) {

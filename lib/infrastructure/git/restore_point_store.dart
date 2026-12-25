@@ -8,6 +8,10 @@ import 'package:path/path.dart' as p;
 /// The author of the commits restore points are made of.
 const restorePointEmail = 'gitopen@localhost';
 
+/// The author and the committer of the commits only a preview needs, made at
+/// the start of 1970.
+const previewEmail = 'preview';
+
 /// Restore points are written by the app, whatever identity the user has set.
 const _identity = {
   'GIT_AUTHOR_NAME': 'GitOpen',

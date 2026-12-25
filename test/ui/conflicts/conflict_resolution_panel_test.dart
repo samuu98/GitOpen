@@ -9,6 +9,7 @@ import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
+import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/providers.dart';
@@ -18,6 +19,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/commit_graph/ref_sign.dart';
+import 'package:gitopen/ui/conflicts/conflict_draft.dart';
 import 'package:gitopen/ui/conflicts/conflict_resolution_panel.dart';
 import 'package:gitopen/ui/conflicts/conflict_side_card.dart';
 import 'package:gitopen/ui/conflicts/operation_banner.dart';
@@ -211,6 +213,7 @@ Widget _host(
       gitReadOperationsProvider.overrideWithValue(read),
       gitWriteOperationsProvider.overrideWithValue(write ?? _FakeWrite()),
       restorePointsProvider.overrideWithValue(points ?? FakeRestorePoints()),
+      conflictDraftsProvider.overrideWithValue(ConflictDrafts()),
       operationsProvider.overrideWith(
         (ref) => OperationsNotifier(InMemoryActivityLog()),
       ),
@@ -526,6 +529,50 @@ void main() {
     );
     expect(find.widgetWithText(RefSign, 'main'), findsOneWidget);
     expect(find.text('Stashed changes'), findsOneWidget);
+  });
+
+  for (final files in [1, 2]) {
+    testWidgets('the point of a stash is settled with its last file, not with '
+        'one of $files', (tester) async {
+      final points = FakeRestorePoints();
+      await show(
+        tester,
+        _FakeRead(['a.dart', if (files == 2) 'b.dart'], _conflictText),
+        points: points,
+        op: InProgressOp.none,
+      );
+      await tester.tap(find.byType(ConflictSideCard).first);
+      await tester.tap(
+        find
+            .descendant(
+              of: find.byType(ConflictSideCard).first,
+              matching: find.byType(AppButton),
+            )
+            .first,
+      );
+      await tester.pump();
+      await tester.tap(button(files == 1 ? 'Finish' : 'Next conflict'));
+      await tester.pumpAndSettle();
+      expect(points.settled, files == 1 ? 1 : 0);
+    });
+  }
+
+  testWidgets('says that the branches are safe while their point waits', (
+    tester,
+  ) async {
+    final safe = find.textContaining('A safety copy of both branches');
+    final points = FakeRestorePoints();
+    await show(tester, _FakeRead(['a.dart'], _conflictText), points: points);
+    expect(safe, findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    points.open = RestorePoint(
+      id: 'point',
+      action: 'Merge topic',
+      createdAt: DateTime.utc(2026),
+      complete: false,
+    );
+    await show(tester, _FakeRead(['a.dart'], _conflictText), points: points);
+    expect(safe, findsOneWidget);
   });
 
   testWidgets('abort says what is lost, then keeps a restore point', (

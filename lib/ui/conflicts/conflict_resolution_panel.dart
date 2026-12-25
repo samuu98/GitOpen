@@ -120,6 +120,8 @@ class _ConflictResolutionPanelState
         entry.path,
         files.length == 1 ? stopped : null,
         status.headSha,
+        // Nothing goes on after the files of a stash.
+        isOver: files.length == 1 && stopped == null,
       ),
       onOpenExternal: () => _openInEditor(entry.path),
       onStep: stopped == null
@@ -180,9 +182,12 @@ class _ConflictResolutionPanelState
     RepoLocation repo,
     String path,
     StoppedOperation? last,
-    CommitSha? head,
-  ) async {
-    container.read(conflictDraftsProvider).show(repo, path);
+    CommitSha? head, {
+    required bool isOver,
+  }) async {
+    final drafts = container.read(conflictDraftsProvider)..show(repo, path);
+    if (isOver || last != null) drafts.forgetAll(repo);
+    if (isOver) await container.read(restorePointsProvider).settle(repo);
     if (last != null) {
       try {
         // With this file in, it can have nothing left to commit: then the user

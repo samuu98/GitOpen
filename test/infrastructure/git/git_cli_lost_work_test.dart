@@ -214,6 +214,29 @@ void main() {
     expect(await found(), isEmpty);
   });
 
+  test('a commit only a preview needed is not lost work', () async {
+    Future<void> make(String name, String date) async {
+      await Process.run(
+        'git',
+        ['commit-tree', '-p', 'HEAD', '-m', 'squash', 'HEAD^{tree}'],
+        workingDirectory: dir,
+        environment: {
+          for (final role in ['AUTHOR', 'COMMITTER']) ...{
+            'GIT_${role}_NAME': name,
+            'GIT_${role}_EMAIL': name,
+            'GIT_${role}_DATE': date,
+          },
+        },
+      );
+    }
+
+    await make('preview', '@0 +0000');
+    expect(await found(), isEmpty);
+    // A person can write the same message.
+    await make('nora', '@1700000000 +0000');
+    expect((await found()).single.author, 'nora');
+  });
+
   test('a cancelled search ends', () async {
     final first = await lost.find(repo).first;
     expect(first.searching, isTrue);

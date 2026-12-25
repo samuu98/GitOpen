@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/application/git/git_dir_probe.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -13,6 +14,7 @@ import 'package:gitopen/infrastructure/git/git_cli_ref_writer.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 import 'package:gitopen/infrastructure/git/io_git_dir_probe.dart';
+import 'package:gitopen/infrastructure/git/restore_point_store.dart';
 import 'package:gitopen/infrastructure/git/scripted_rebase.dart';
 import 'package:gitopen/infrastructure/git/worktree_snapshot.dart';
 import 'package:path/path.dart' as p;
@@ -482,11 +484,11 @@ final class GitCliBranchStacks implements BranchStackOperations {
       repo.path,
       ['commit-tree', '$tip^{tree}', '-p', base, '-m', 'squash'],
       environment: const {
-        'GIT_AUTHOR_NAME': 'preview',
-        'GIT_AUTHOR_EMAIL': 'preview',
+        'GIT_AUTHOR_NAME': previewEmail,
+        'GIT_AUTHOR_EMAIL': previewEmail,
         'GIT_AUTHOR_DATE': '@0 +0000',
-        'GIT_COMMITTER_NAME': 'preview',
-        'GIT_COMMITTER_EMAIL': 'preview',
+        'GIT_COMMITTER_NAME': previewEmail,
+        'GIT_COMMITTER_EMAIL': previewEmail,
         'GIT_COMMITTER_DATE': '@0 +0000',
       },
     );
@@ -580,8 +582,11 @@ final class GitCliBranchStacks implements BranchStackOperations {
         keepsDropped: keepDropped,
         refusal: await _refusal(repo, steps),
       );
-    } on GitProcessException catch (error) {
-      return refuse(error.stderr.trim());
+    } on Object catch (error) {
+      if (_git.readError(error) case GitReadException(:final message)) {
+        return refuse(message);
+      }
+      rethrow;
     }
   }
 
@@ -1105,6 +1110,10 @@ final class GitCliBranchStacks implements BranchStackOperations {
         }
       });
 }
+
+/// The restore point of the update of a stack that waits in [gitDir], or null.
+String? stackPoint(String gitDir) =>
+    _State.read(File(p.join(gitDir, stackStateFile)))?.point;
 
 /// One branch of an update, and what became of it.
 final class _Move {

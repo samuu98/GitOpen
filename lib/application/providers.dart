@@ -15,6 +15,7 @@ import 'package:gitopen/application/file_history/file_history_reader.dart';
 import 'package:gitopen/application/git/branch_deletion_flow.dart';
 import 'package:gitopen/application/git/branch_preview.dart';
 import 'package:gitopen/application/git/branch_stack.dart';
+import 'package:gitopen/application/git/conflict_draft_store.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_dir_probe.dart';
@@ -72,6 +73,7 @@ import 'package:gitopen/infrastructure/git/git_cli_repo_overview_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_restore_points.dart';
 import 'package:gitopen/infrastructure/git/git_cli_stash_safety_operations.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
+import 'package:gitopen/infrastructure/git/git_dir_conflict_draft_store.dart';
 import 'package:gitopen/infrastructure/git/git_identity_service.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_remote_url_reader.dart';
@@ -138,6 +140,10 @@ final restorePointsProvider = Provider<RestorePoints>((ref) {
 
 final lostWorkOperationsProvider = Provider<LostWorkOperations>((ref) {
   return GitCliLostWork(runner: ref.watch(gitProcessRunnerProvider));
+});
+
+final conflictDraftStoreProvider = Provider<ConflictDraftStore>((ref) {
+  return GitDirConflictDraftStore(ref.watch(gitProcessRunnerProvider));
 });
 
 final stashSafetyOperationsProvider = Provider<StashSafetyOperations>((ref) {

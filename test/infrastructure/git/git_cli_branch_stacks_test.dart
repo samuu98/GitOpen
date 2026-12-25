@@ -12,6 +12,7 @@ import 'package:gitopen/application/git/branch_preview.dart';
 import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_result.dart';
+import 'package:gitopen/application/git/lost_work.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/git/stopped_operation.dart';
@@ -21,6 +22,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_cli_branch_deletion_inspector.dart';
 import 'package:gitopen/infrastructure/git/git_cli_branch_preview_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_branch_stacks.dart';
+import 'package:gitopen/infrastructure/git/git_cli_lost_work.dart';
 import 'package:gitopen/infrastructure/git/git_cli_read_operations.dart';
 import 'package:gitopen/infrastructure/git/git_cli_restore_points.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
@@ -172,6 +174,9 @@ void main() {
       (await points.list(repo) as GitSuccess<List<RestorePoint>>).value;
 
   bool paused() => exists(dir, '.git/$stackStateFile');
+
+  Future<List<LostWork>> lostWork() async =>
+      (await GitCliLostWork(runner: GitProcessRunner()).find(repo).last).work;
 
   group('parents', () {
     test('a branch remembers the one it was created on', () async {
@@ -615,6 +620,7 @@ void main() {
       expect(plan.hasDropped, isTrue);
       await ok(app.updateStack(repo, plan));
       expect(await log('main..x'), ['Add x']);
+      expect([for (final work in await lostWork()) work.title], ['Wrong']);
     });
 
     test('waits for the person when it does not fit', () async {
@@ -715,6 +721,102 @@ void main() {
         ),
         everyElement(isA<NoConflicts>()),
       );
+    });
+  });
+
+  test('a plan git cannot read gives its words alone', () async {
+    await stack();
+    File(
+      p.join(dir, '.git', 'config'),
+    ).writeAsStringSync('[broken\n', mode: FileMode.append);
+    final plan = await stacks.plan(repo, 'c');
+    expect(plan.refusal, startsWith('fatal: bad config line'));
+  });
+
+  group('to recover', () {
+    test('there is nothing after an update', () async {
+      await stack();
+      await ok(update('c'));
+      expect(await lostWork(), isEmpty);
+      await git(dir, ['merge', '-q', 'c']);
+      for (final name in ['a', 'b', 'c']) {
+        await git(dir, ['branch', '-qD', name]);
+      }
+      expect(await lostWork(), isEmpty);
+    });
+
+    test('there is nothing after a squash merge and its undo', () async {
+      await stack();
+      await git(dir, ['switch', '-q', 'a']);
+      await commit(dir, {'more.txt': 'more\n'}, 'More of a');
+      await git(dir, ['switch', '-q', 'main']);
+      await git(dir, ['merge', '-q', '--squash', 'a']);
+      await git(dir, ['commit', '-qm', 'Squash a']);
+      await ok(update('c'));
+      expect(await lostWork(), isEmpty);
+      final [point, ...] = await saved();
+      await ok(app.restorePoint(repo, point.id));
+      expect(await lostWork(), isEmpty);
+    });
+
+    test('a commit made after the update is still there', () async {
+      await stack();
+      await ok(update('c'));
+      await git(dir, ['switch', '-q', 'c']);
+      await commit(dir, {'c.txt': 'more\n'}, 'More of c');
+      await git(dir, ['switch', '-q', 'main']);
+      await git(dir, ['branch', '-qD', 'c']);
+      final work = (await lostWork()).single;
+      expect((work.title, work.reason), ('c', 'Branch deleted'));
+      expect(work.message, 'More of c');
+    });
+
+    test('a deleted branch comes back to its place in the stack', () async {
+      await stack();
+      await git(dir, ['config', 'branch.c.description', 'Two\nlines']);
+      final base = await setting('c', 'base');
+      await BranchDeletionFlow(
+        inspector: GitCliBranchDeletionInspector(),
+        write: GitCliWriteOperations(points: points),
+        restorePoints: points,
+        stacks: stacks,
+      ).deleteMany(repo, [
+        BranchDeleteRequest(
+          'c',
+          sha: (await refs())['c'],
+          forceBranch: true,
+          lostCommits: 1,
+        ),
+      ]);
+      expect(await setting('c'), isNull);
+      final lost = GitCliLostWork(runner: GitProcessRunner());
+      final work = (await lostWork()).single;
+      Future<void> bringBack(String name) => ok(
+        app.createBranch(
+          repo,
+          name,
+          at: work.sha,
+          configure: () => lost.restoreSettings(repo, work, name),
+        ),
+      );
+      await bringBack('c');
+      expect(await setting('c'), 'b');
+      expect(await setting('c', 'base'), base);
+      expect(
+        await git(dir, ['config', 'branch.c.description']),
+        'Two\nlines\n',
+      );
+
+      // Undo takes them away with the branch.
+      final [point, ...] = await saved();
+      await ok(app.restorePoint(repo, point.id));
+      expect(await setting('c'), isNull);
+
+      // What is there now is not changed.
+      await git(dir, ['config', 'branch.c.gitopen-parent', 'main']);
+      await bringBack('c');
+      expect(await setting('c'), 'main');
+      expect(await setting('c', 'base'), isNull);
     });
   });
 
@@ -853,6 +955,14 @@ void main() {
       final result = await step(OperationStep.skip);
       expect(result.outcome, ActionOutcome.success, reason: result.message);
       expect(await log('main..c'), ['Add a', 'Add c']);
+      // The commit left out is all that is lost, next to the files of then.
+      expect(
+        [
+          for (final work in await lostWork())
+            if (work.kind != LostKind.files) work.title,
+        ],
+        ['Add b'],
+      );
     });
 
     test('a rebase finished in a terminal still waits for Continue', () async {

@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/git/auth_failure_classifier.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -141,6 +143,39 @@ final class GitResultRunner {
         .toSet()
         .toList();
   }
+
+  /// What a reader gives for [error]: the words of git without the command, or
+  /// [error] itself when it is of another kind.
+  Object readError(Object error) => switch (error) {
+    // Reads that ran together: each error stands at the place of its read.
+    ParallelWaitError(:final errors) => readError(
+      switch (errors) {
+        (final AsyncError? a, final AsyncError? b) => [a, b],
+        (final AsyncError? a, final AsyncError? b, final AsyncError? c) => [
+          a,
+          b,
+          c,
+        ],
+        (
+          final AsyncError? a,
+          final AsyncError? b,
+          final AsyncError? c,
+          final AsyncError? d,
+        ) =>
+          [a, b, c, d],
+        _ => errors as List<AsyncError?>,
+      }.nonNulls.first.error,
+    ),
+    GitProcessException() => GitReadException(
+      classify(error),
+      error.stderr.trim(),
+    ),
+    FileSystemException(:final message) => GitReadException(
+      GitErrorKind.other,
+      message,
+    ),
+    _ => error,
+  };
 
   GitErrorKind classify(GitProcessException e) {
     final s = e.stderr.toLowerCase();

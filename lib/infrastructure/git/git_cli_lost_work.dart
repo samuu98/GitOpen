@@ -71,6 +71,80 @@ final class GitCliLostWork implements LostWorkOperations {
           return const GitSuccess(null);
         },
       );
+
+  @override
+  Future<GitResult<void>> restoreSettings(
+    RepoLocation repo,
+    LostWork work,
+    String name,
+  ) => GitResultRunner(_runner).guard(() async {
+    final names = await _runner.capture(repo.path, [
+      'config',
+      '--local',
+      '-z',
+      '--name-only',
+      '--get-regexp',
+      r'^branch\.',
+    ]);
+    final set = (names.stdout as String).split('\x00');
+    if (set.any(
+      (key) => [name, work.branch].contains(
+        RegExp(r'^branch\.(.+)\.[^.]+$', dotAll: true).firstMatch(key)?[1],
+      ),
+    )) {
+      return const GitSuccess(null);
+    }
+    for (final (key, value) in await _settingsOf(repo, work)) {
+      await _runner.run(repo.path, [
+        'config',
+        '--local',
+        '--add',
+        'branch.$name.$key',
+        value,
+      ]);
+    }
+    return const GitSuccess(null);
+  });
+
+  /// The settings the newest restore point has of the branch of [work], from
+  /// when it was at the same commit.
+  Future<List<(String, String)>> _settingsOf(
+    RepoLocation repo,
+    LostWork work,
+  ) async {
+    final store = await _store(_runner, repo.path);
+    final ids = (await store.summaries()).keys.toList()
+      ..sort((a, b) => b.compareTo(a));
+    final states = await store.readAll(ids);
+    for (final state in ids.map((id) => states[id]).nonNulls) {
+      for (final side in [state['after'], state['before']]) {
+        if (side is! Map<String, dynamic>) continue;
+        final refs = side['refs'] as Map<String, dynamic>;
+        if (refs['$_heads${work.branch}'] != work.sha!.value) continue;
+        final settings = side['branchConfig'] as Map<String, dynamic>;
+        return [
+          for (final [key, value]
+              in (settings[work.branch] as List? ?? const [])
+                  .cast<List<dynamic>>())
+            (key as String, value as String),
+        ];
+      }
+    }
+    return const [];
+  }
+}
+
+Future<RestorePointStore> _store(
+  GitProcessRunner runner,
+  String dir, {
+  Future<void>? cancel,
+}) async {
+  final common = await runner.run(dir, [
+    'rev-parse',
+    '--path-format=absolute',
+    '--git-common-dir',
+  ], cancel: cancel);
+  return RestorePointStore(runner, dir, common.trim());
 }
 
 Future<List<String>> _branches(GitProcessRunner runner, String dir) async =>
@@ -93,6 +167,12 @@ final class _Search {
   final Map<String, _Commit> _lost = {};
   final Map<String, List<String>> _files = {};
   List<LostWork> _saved = const [];
+
+  /// Where an update of a stack moved a branch from, and to.
+  final Map<String, String> _moved = {};
+
+  /// The commits such an update made again.
+  final Set<String> _remade = {};
   late Set<String> _live;
 
   Future<void> run() async {
@@ -115,6 +195,7 @@ final class _Search {
     points.forEach(_trace);
     final live = {for (final stash in stashes) stash.sha};
     await _walk(_traces.keys, live);
+    await _leaveOutRemade();
     _tell(searching: true);
     await _readFiles();
     _tell(searching: true);
@@ -205,12 +286,7 @@ final class _Search {
   /// The commits and stashes the restore points know, and in [_saved] the
   /// files.
   Future<Map<String, _Trace>> _points() async {
-    final common = (await _runner.run(_dir, [
-      'rev-parse',
-      '--path-format=absolute',
-      '--git-common-dir',
-    ], cancel: _stop)).trim();
-    final store = RestorePointStore(_runner, _dir, common);
+    final store = await _store(_runner, _dir, cancel: _stop);
     final summaries = await store.summaries();
     final states = await store.readAll(summaries.keys.toList());
     final traces = <String, _Trace>{};
@@ -230,6 +306,11 @@ final class _Search {
         final branch = ref.startsWith(_heads)
             ? ref.substring(_heads.length)
             : null;
+        if (branch != null &&
+            refs[ref] is String &&
+            _base(before, branch) != _base(after, branch)) {
+          _moved.putIfAbsent(sha, () => refs[ref] as String);
+        }
         final gone = after != null && refs[ref] == null;
         traces.putIfAbsent(
           sha,
@@ -306,6 +387,66 @@ final class _Search {
     return traces;
   }
 
+  /// The commit the own ones of [branch] start from, as [state] has it. Only
+  /// an update of its stack changes it together with the branch.
+  static Object? _base(Map<String, dynamic>? state, String branch) => [
+    for (final [key, value]
+        in ((state?['branchConfig'] as Map<String, dynamic>?)?[branch]
+                    as List? ??
+                const [])
+            .cast<List<dynamic>>())
+      if (key == 'gitopen-base') value,
+  ].firstOrNull;
+
+  /// Takes the commits an update of a stack made again out of [_lost]: what
+  /// the person wrote is in the new ones. One it left out stays.
+  Future<void> _leaveOutRemade() async {
+    for (final MapEntry(key: from, value: to) in _moved.entries) {
+      if (!_lost.containsKey(from)) continue;
+      // Git keeps the author, the date and the message of what it makes again.
+      final result = await _runner.capture(_dir, [
+        'log',
+        '--no-show-signature',
+        '--left-right',
+        '--format=%m%x00%H%x00%ae%x00%at%x00%B%x01',
+        '$from...$to',
+        '--',
+      ], cancel: _stop);
+      if (result.exitCode != 0) continue;
+      final old = <String, String>{};
+      final now = <String>{};
+      for (final entry in (result.stdout as String).split('\x01')) {
+        final [side, ...fields] = entry.trimLeft().split('\x00');
+        if (fields.length != 4) continue;
+        final written = fields.skip(1).join('\x00').trim();
+        side == '<' ? old[fields.first] = written : now.add(written);
+      }
+      // The parent can have taken them as one commit: then none is made again.
+      final (changed, differing) = await (
+        _paths(['$to...$from']),
+        _paths([from, to]),
+      ).wait;
+      final allThere = !changed.any(differing.contains);
+      _remade.addAll([
+        for (final MapEntry(key: sha, value: written) in old.entries)
+          if (allThere || now.contains(written)) sha,
+      ]);
+    }
+    _lost.removeWhere((sha, _) => _remade.contains(sha));
+  }
+
+  Future<Set<String>> _paths(List<String> between) async => {
+    ...(await _runner.run(_dir, [
+      'diff',
+      '--name-only',
+      '--no-renames',
+      '--no-ext-diff',
+      '-z',
+      ...between,
+      '--',
+    ], cancel: _stop)).split('\x00').where((path) => path.isNotEmpty),
+  };
+
   /// The paths of the worktree [before] whose own content is not there
   /// [after].
   static List<String> _changed(Object? before, Object? after) {
@@ -344,7 +485,7 @@ final class _Search {
       'log',
       '--no-show-signature',
       '--ignore-missing',
-      '--format=%H%x00%P%x00%ct%x00%an%x00%ae%x00%B%x01',
+      '--format=%H%x00%P%x00%ct%x00%an%x00%ae%x00%ce%x00%B%x01',
       '--stdin',
       '--not',
       '--exclude=$keepRefPrefix*',
@@ -364,7 +505,7 @@ final class _Search {
     final own = <String>{};
     for (final entry in (result.stdout as String).split('\x01')) {
       final fields = entry.trimLeft().split('\x00');
-      if (fields.length != 6) continue;
+      if (fields.length != 7) continue;
       final commit = (
         sha: fields[0],
         parents: [
@@ -374,11 +515,14 @@ final class _Search {
         date: DateTime.fromMillisecondsSinceEpoch(int.parse(fields[2]) * 1000),
         author: fields[3],
         email: fields[4],
-        message: fields[5].trim(),
+        message: fields[6].trim(),
       );
       if (commit.email == restorePointEmail) {
         own.add(commit.sha);
-      } else {
+      } else if (!_remade.contains(commit.sha) &&
+          !(commit.email == previewEmail &&
+              fields[5] == previewEmail &&
+              fields[2] == '0')) {
         _lost[commit.sha] = commit;
       }
     }

@@ -21,6 +21,7 @@ import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/infrastructure/git/git_cli_read_operations.dart';
 import 'package:gitopen/infrastructure/git/git_cli_restore_points.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
 import 'package:path/path.dart' as p;
@@ -201,28 +202,197 @@ void main() {
       });
     }
 
-    test('a merge that stopped at a conflict', () async {
+    /// [start] stops at a conflict, which offers no undo; the end does, of
+    /// all of it, also after a restart of the app.
+    Future<void> undoWhole(
+      Future<ActionResult> Function() start,
+      InProgressOp op, {
+      Future<void> Function()? solve,
+      OperationStep end = OperationStep.resume,
+    }) async {
+      final before = await state();
+      final record = ActionRecord();
+      final stopped = await record.record(start);
+      expect(stopped.outcome, ActionOutcome.conflict, reason: stopped.message);
+      expect(record.point, isNull);
+
+      points = GitCliRestorePoints();
+      app = _app(points);
+      expect((await points.waiting(repo))!.action, record.action);
+      await (solve ??
+          () async {
+            write(dir, 'b.txt', 'both\n');
+            await git(dir, ['add', 'b.txt']);
+          })();
+      final last = ActionRecord();
+      final ended = await last.record(
+        () => app.operationStep(repo, StoppedOperation(op: op), end),
+      );
+      expect(ended.outcome, ActionOutcome.success, reason: ended.message);
+      expect(await points.waiting(repo), isNull);
+      final after = await state();
+
+      final undo = ActionRecord();
+      final undone = await undo.record(
+        () => app.restorePoint(repo, last.point!),
+      );
+      expect(undone.message, isNull);
+      expect(await state(), before);
+      expect(undo.action, 'Undo ${record.action}');
+      final again = await app.restorePoint(repo, undo.point!);
+      expect(again.message, isNull);
+      expect(await state(), after);
+    }
+
+    test('a merge with a conflict', () async {
       await commit('b.txt', 'ours\n');
-      await undoAndRedo(
+      await undoWhole(
         () => app.merge(repo, 'feature', MergeStrategy.defaultStrategy),
+        InProgressOp.merge,
       );
     });
 
-    test('the end and the abort of a merge', () async {
+    test('a merge with a conflict, and what was added to it', () async {
       await commit('b.txt', 'ours\n');
+      await commit('own.txt', 'own\n');
+      write(dir, 'a.txt', 'not committed\n');
+      write(dir, 'new.txt', 'not tracked\n');
+      write(dir, 'left.txt', 'left alone\n');
+      write(dir, 'own.txt', 'left alone\n');
+      await undoWhole(
+        () => app.merge(repo, 'feature', MergeStrategy.defaultStrategy),
+        InProgressOp.merge,
+        solve: () async {
+          write(dir, 'b.txt', 'both\n');
+          await git(dir, ['add', 'a.txt', 'b.txt', 'new.txt']);
+        },
+      );
+      await app.restorePoint(
+        repo,
+        (await points.list(repo) as GitSuccess<List<RestorePoint>>)
+            .value
+            .first
+            .id,
+      );
+      expect(read(dir, 'a.txt'), 'not committed\n');
+      expect(read(dir, 'new.txt'), 'not tracked\n');
+      expect(read(dir, 'left.txt'), 'left alone\n');
+    });
+
+    test('a cherry-pick with a conflict', () async {
+      await commit('b.txt', 'ours\n');
+      final theirs = CommitSha(await sha(dir, 'feature'));
+      await undoWhole(
+        () => app.cherryPick(repo, theirs),
+        InProgressOp.cherryPick,
+      );
+    });
+
+    test('a revert with a conflict', () async {
+      await commit('b.txt', 'one\n');
+      await commit('b.txt', 'two\n');
+      final old = CommitSha(await sha(dir, 'HEAD~1'));
+      await undoWhole(() => app.revert(repo, old), InProgressOp.revert);
+    });
+
+    for (final end in [OperationStep.resume, OperationStep.skip]) {
+      test('a rebase with a conflict that ends with ${end.name}', () async {
+        await commit('b.txt', 'ours\n');
+        await commit('c.txt', 'more\n');
+        final history = await GitCliReadOperations().getHistory(repo);
+        await undoWhole(
+          () => app.rebase(repo, 'feature', history),
+          InProgressOp.rebase,
+          end: end,
+        );
+      });
+    }
+
+    test('the abort of a merge, which then goes on', () async {
+      await commit('b.txt', 'ours\n');
+      final before = await state();
       await app.merge(repo, 'feature', MergeStrategy.defaultStrategy);
       const stopped = StoppedOperation(op: InProgressOp.merge);
-      await undoAndRedo(
+      final abort = ActionRecord();
+      await abort.record(
         () => app.operationStep(repo, stopped, OperationStep.abort),
-        named: 'Abort merge',
       );
+      expect(abort.action, 'Abort merge');
+      expect(await state(), before);
+      await app.restorePoint(repo, abort.point!);
+      expect(await points.waiting(repo), isNotNull);
+      write(dir, 'b.txt', 'both\n');
+      await git(dir, ['add', 'b.txt']);
+      final end = ActionRecord();
+      await end.record(
+        () => app.operationStep(repo, stopped, OperationStep.resume),
+      );
+      expect((await app.restorePoint(repo, end.point!)).message, isNull);
+      expect(await state(), before);
+    });
+
+    test('the end of a merge started in a terminal', () async {
+      await commit('b.txt', 'ours\n');
       await app.merge(repo, 'feature', MergeStrategy.defaultStrategy);
+      await git(dir, ['reset', '-q', '--merge']);
+      await commit('c.txt', 'later\n');
+      await Process.run('git', ['merge', 'feature'], workingDirectory: dir);
+      expect(await points.waiting(repo), isNull);
       write(dir, 'b.txt', 'both\n');
       await git(dir, ['add', 'b.txt']);
       await undoAndRedo(
-        () => app.operationStep(repo, stopped, OperationStep.resume),
+        () => app.operationStep(
+          repo,
+          const StoppedOperation(op: InProgressOp.merge),
+          OperationStep.resume,
+        ),
         named: 'Continue merge',
       );
+    });
+
+    test('a stash that did not fit, at any time', () async {
+      await commit('c.txt', 'c\n');
+      write(dir, 'a.txt', 'mine\n');
+      write(dir, 'c.txt', 'mine\n');
+      await git(dir, ['stash', 'push', '-q', '-m', 'mine']);
+      await commit('a.txt', 'two\n');
+      await commit('c.txt', 'two\n');
+      final stash = Stash(
+        index: 0,
+        sha: CommitSha(await sha(dir, 'stash@{0}')),
+        message: 'mine',
+        createdAt: DateTime(2026),
+      );
+      final before = await state();
+      Future<String> apply() async {
+        final record = ActionRecord();
+        await record.record(() => app.stashApply(repo, stash));
+        expect(await state(), isNot(before));
+        return record.point!;
+      }
+
+      Future<void> solve(String path) async {
+        write(dir, path, 'both\n');
+        await git(dir, ['add', path]);
+        await points.settle(repo);
+      }
+
+      // With one of the two solved.
+      var point = await apply();
+      await solve('a.txt');
+      expect((await app.restorePoint(repo, point)).message, isNull);
+      expect(await state(), before);
+
+      point = await apply();
+      await solve('a.txt');
+      await solve('c.txt');
+      final after = await state();
+      final undo = ActionRecord();
+      final undone = await undo.record(() => app.restorePoint(repo, point));
+      expect(undone.message, isNull);
+      expect(await state(), before);
+      await app.restorePoint(repo, undo.point!);
+      expect(await state(), after);
     });
 
     test('a cherry-pick and a revert', () async {

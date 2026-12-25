@@ -32,6 +32,7 @@ import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
 import 'package:gitopen/ui/commit_graph/ref_sign.dart';
+import 'package:gitopen/ui/conflicts/conflict_draft.dart';
 import 'package:gitopen/ui/conflicts/conflict_resolution_panel.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -314,6 +315,7 @@ void main() {
             (ref) => AppSettingsNotifier(FakeSettingsStore()),
           ),
           gitReadOperationsProvider.overrideWithValue(git),
+          conflictDraftsProvider.overrideWithValue(ConflictDrafts()),
           gitIdentityServiceProvider.overrideWithValue(_Me()),
           commitGraphDataProvider(repo).overrideWith(
             (ref) async => GraphData(
