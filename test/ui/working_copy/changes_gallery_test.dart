@@ -460,7 +460,10 @@ void main() {
       );
       scene('many_$on', size, theme, (app) async {
         await app.waitFor(_lines);
-        final list = Scrollable.of(app.tester.element(_lines.first)).position;
+        final list = Scrollable.of(
+          app.tester.element(_lines.first),
+          axis: Axis.vertical,
+        ).position;
         list.jumpTo(list.maxScrollExtent / 2);
         await app.tester.pump();
         await app.waitFor(find.textContaining('calm = '));
