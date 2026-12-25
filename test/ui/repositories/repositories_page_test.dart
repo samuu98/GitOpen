@@ -197,6 +197,22 @@ void main() {
       await app.close();
     });
 
+    inWindow('shows the row Enter opens when Tab comes to it', (tester) async {
+      final app = await openList(tester, list, FakeGlanceReader(glances()));
+      await app.press(LogicalKeyboardKey.digit4, control: true);
+      app.container.read(mainViewProvider.notifier).state =
+          MainView.repositories;
+      await app.settle();
+      expect(focusOf(app, 'atlas'), isNull);
+      await app.press(LogicalKeyboardKey.tab);
+      expect(focusOf(app, 'atlas'), isNull);
+      await app.press(LogicalKeyboardKey.tab, shift: true);
+      expect(focusOf(app, 'atlas'), RowPart.row);
+      await app.press(LogicalKeyboardKey.arrowDown);
+      expect(focusOf(app, 'beacon'), RowPart.row);
+      await app.close();
+    });
+
     inWindow('is one stop of Tab, with the arrows inside', (tester) async {
       final app = await openList(tester, list, FakeGlanceReader(glances()));
       bool inTable() =>

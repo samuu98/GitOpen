@@ -12,6 +12,7 @@ import 'package:gitopen/ui/common/app_check_row.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/ref_name_field.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 
 class BranchCreateDialog extends ConsumerStatefulWidget {
@@ -125,6 +126,7 @@ class _State extends ConsumerState<BranchCreateDialog> {
   }
 
   Future<void> _create(String name, String? parent) async {
+    if (!closeUnlessOnScreen(context, widget.repo)) return;
     setState(() {
       _busy = true;
       _error = null;

@@ -10,6 +10,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/ref_name_field.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
 
 /// Renames the local branch [branch]. It stays open until git has done it.
 class BranchRenameDialog extends ConsumerStatefulWidget {
@@ -91,6 +92,7 @@ class _State extends ConsumerState<BranchRenameDialog> {
   }
 
   Future<void> _rename(String name) async {
+    if (!closeUnlessOnScreen(context, widget.repo)) return;
     setState(() {
       _busy = true;
       _error = null;

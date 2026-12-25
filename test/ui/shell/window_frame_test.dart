@@ -19,6 +19,7 @@ import 'package:gitopen/ui/common/line_icon.dart';
 import 'package:gitopen/ui/common/search_box.dart';
 import 'package:gitopen/ui/file_history/file_history_navigation.dart';
 import 'package:gitopen/ui/file_history/file_history_view.dart';
+import 'package:gitopen/ui/operations/activity_panel.dart';
 import 'package:gitopen/ui/settings/settings_page.dart';
 import 'package:gitopen/ui/shell/repo_selector.dart';
 import 'package:gitopen/ui/shell/repo_tree_popover.dart';
@@ -254,6 +255,63 @@ void main() {
       expect(viewOf(app), MainView.activity);
       expect(_focusIsIn(find.byType(SideRail)), isFalse);
       expect(_focusIsIn(find.byType(TopBar)), isFalse);
+    });
+
+    group('the list that comes late', () {
+      final list = find.descendant(
+        of: find.byType(ActivityPanel),
+        matching: find.byType(ListView),
+      );
+
+      /// Opens Activity with its shortcut, and waits longer than any list
+      /// takes.
+      Future<void> goThere(AppWindow app) async {
+        await app.press(LogicalKeyboardKey.digit4, control: true);
+        for (var i = 0; i < 80; i++) {
+          app.tester.binding.scheduleFrame();
+          await app.tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(list, findsNothing);
+        // Enter must not press a button nobody chose.
+        expect(FocusManager.instance.primaryFocus, isA<FocusScopeNode>());
+      }
+
+      Future<void> fill(AppWindow app) async {
+        final ops = app.container.read(operationsProvider.notifier);
+        ops.finishSuccess(ops.start(OpKind.fetch, 'Fetching origin'));
+        await app.settle();
+      }
+
+      inWindow('has the focus when it is there', (app) async {
+        await goThere(app);
+        await fill(app);
+        expect(_focusIsIn(list), isTrue);
+      });
+
+      inWindow('leaves it to who pressed a key meanwhile', (app) async {
+        await goThere(app);
+        await app.press(LogicalKeyboardKey.arrowDown);
+        await fill(app);
+        expect(list, findsOneWidget);
+        expect(_focusIsIn(list), isFalse);
+      });
+
+      inWindow('leaves it where the person put it', (app) async {
+        await goThere(app);
+        await app.tap(search);
+        await fill(app);
+        expect(_focusIsIn(search), isTrue);
+      });
+
+      inWindow('leaves it to who left the page', (app) async {
+        await goThere(app);
+        app.container.read(settingsOpenProvider.notifier).state = true;
+        await app.settle();
+        app.container.read(settingsOpenProvider.notifier).state = false;
+        await fill(app);
+        expect(list, findsOneWidget);
+        expect(_focusIsIn(list), isFalse);
+      });
     });
 
     inWindow('Ctrl+R shows what a terminal did', (app) async {

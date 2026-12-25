@@ -52,6 +52,9 @@ class _State extends ConsumerState<CloneDialog> {
   String? _loadError;
   RepoLocation? _readyRepo;
 
+  /// Where the clone is, once git is done: what is left is to open it.
+  String? _cloned;
+
   @override
   void dispose() {
     final sub = _subscription;
@@ -79,9 +82,9 @@ class _State extends ConsumerState<CloneDialog> {
     final taken =
         dest != null &&
         !_busy &&
-        _done == null &&
-        _loadError == null &&
+        _cloned == null &&
         (ref.watch(folderTakenProvider(dest)).value ?? false);
+    final isSettled = _busy || _cloned != null;
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
     final body = AppTypography.of(context).body;
@@ -95,6 +98,7 @@ class _State extends ConsumerState<CloneDialog> {
           children: [
             TextField(
               controller: _urlCtl,
+              readOnly: isSettled,
               autofocus: true,
               style: body.copyWith(color: palette.fg0),
               decoration: appInputDecoration(
@@ -112,6 +116,7 @@ class _State extends ConsumerState<CloneDialog> {
                 Expanded(
                   child: TextField(
                     controller: _parentCtl,
+                    readOnly: isSettled,
                     style: body.copyWith(color: palette.fg0),
                     decoration: appInputDecoration(
                       context,
@@ -124,13 +129,14 @@ class _State extends ConsumerState<CloneDialog> {
                 AppIconButton(
                   icon: Icons.folder_open,
                   tooltip: 'Browse…',
-                  onPressed: _busy ? null : _pickParent,
+                  onPressed: isSettled ? null : _pickParent,
                 ),
               ],
             ),
             SizedBox(height: spacing.md),
             TextField(
               controller: _nameCtl,
+              readOnly: isSettled,
               style: body.copyWith(color: palette.fg0),
               decoration: appInputDecoration(
                 context,
@@ -155,7 +161,9 @@ class _State extends ConsumerState<CloneDialog> {
             AppCheckRow(
               label: 'Open after clone',
               value: _openAfter,
-              onChanged: (v) => setState(() => _openAfter = v),
+              onChanged: _cloned != null
+                  ? null
+                  : (v) => setState(() => _openAfter = v),
             ),
             if (_error case final error?) AppDialogError(error),
             if (_loadError != null) ...[
@@ -179,7 +187,11 @@ class _State extends ConsumerState<CloneDialog> {
             child: AppButton.primary(
               icon: Icons.download,
               label: _error == null ? 'Clone' : 'Retry',
-              onPressed: _busy || _loadError != null ? null : _clone,
+              onPressed: _busy || _loadError != null
+                  ? null
+                  : _cloned == null
+                  ? _clone
+                  : _retryOpen,
             ),
           ),
         ],
@@ -231,7 +243,8 @@ class _State extends ConsumerState<CloneDialog> {
     final dir = await ref
         .read(folderPickerProvider)
         .pickFolder('Folder to put it in');
-    if (dir != null && mounted) setState(() => _parentCtl.text = dir);
+    if (dir == null || !mounted || _busy || _cloned != null) return;
+    setState(() => _parentCtl.text = dir);
   }
 
   Future<void> _clone() async {
@@ -276,7 +289,6 @@ class _State extends ConsumerState<CloneDialog> {
     _operationId = id;
     final write = ref.read(gitWriteOperationsProvider);
     final errorText = ref.read(gitErrorTextProvider);
-    var cloneFinished = false;
     try {
       final profiles = await _savedAccounts(url);
       if (!_cancelled) {
@@ -312,25 +324,10 @@ class _State extends ConsumerState<CloneDialog> {
         _close();
         return;
       }
-      cloneFinished = true;
-      if (_openAfter && mounted) {
-        final manager = ref.read(workspaceManagerProvider.notifier);
-        final active = ref.read(activeWorkspaceIdProvider.notifier);
-        final organizer = ref.read(repoOrganizerProvider.notifier);
-        setState(() => _work = _opening);
-        final ws = await manager.open(dest);
-        await organizer.refresh();
-        if (!mounted || _cancelled) {
-          if (_cancelled) _close();
-          return;
-        }
-        _readyRepo = ws.location;
-        await ref.read(workspaceReadyProvider(ws.location).future);
-        if (!mounted || _cancelled) {
-          if (_cancelled) _close();
-          return;
-        }
-        active.state = ws.location.id;
+      _cloned = dest;
+      if (_openAfter && mounted && !await _open(dest)) {
+        if (_cancelled) _close();
+        return;
       }
       ops.finishSuccess(id);
       _finish();
@@ -339,21 +336,56 @@ class _State extends ConsumerState<CloneDialog> {
       if (!_cancelled) ops.finishFailure(id, message);
       // Inline error + retry: the dialog stays open with the inputs intact
       // so the user can fix the URL/destination and try again.
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _work = null;
-          if (cloneFinished && _readyRepo != null) {
-            _loadError = message;
-          } else {
-            _error = message;
-          }
-        });
-      }
+      _failed(message);
     } finally {
       await _subscription?.cancel();
       _subscription = null;
       _operationId = null;
+    }
+  }
+
+  /// Opens the clone in [folder]. False when it was cancelled or the dialog
+  /// went meanwhile.
+  Future<bool> _open(String folder) async {
+    final manager = ref.read(workspaceManagerProvider.notifier);
+    final active = ref.read(activeWorkspaceIdProvider.notifier);
+    final organizer = ref.read(repoOrganizerProvider.notifier);
+    setState(() => _work = _opening);
+    final ws = await manager.open(folder);
+    await organizer.refresh();
+    if (!mounted || _cancelled) return false;
+    _readyRepo = ws.location;
+    await ref.read(workspaceReadyProvider(ws.location).future);
+    if (!mounted || _cancelled) return false;
+    active.state = ws.location.id;
+    return true;
+  }
+
+  void _failed(String message) {
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _work = null;
+      if (_readyRepo != null) {
+        _loadError = message;
+      } else {
+        _error = message;
+      }
+    });
+  }
+
+  Future<void> _retryOpen() async {
+    if (_busy || _done != null) return;
+    final errorText = ref.read(gitErrorTextProvider);
+    setState(() {
+      _busy = true;
+      _cancelled = false;
+      _error = null;
+    });
+    try {
+      if (await _open(_cloned!)) _finish();
+    } on Object catch (error) {
+      _failed(errorText(error));
     }
   }
 

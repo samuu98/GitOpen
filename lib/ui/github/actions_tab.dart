@@ -9,6 +9,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_animated_row.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/page_list.dart';
 import 'package:gitopen/ui/common/skeleton.dart';
 import 'package:gitopen/ui/common/skeleton_handoff.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
@@ -112,15 +113,17 @@ class _GitHubActionsTabState extends ConsumerState<GitHubActionsTab> {
             onAction: () => ref.invalidate(githubWorkflowRunsProvider(key)),
           );
         }
-        return ListView.builder(
-          itemCount: runs.length,
-          itemBuilder: (_, i) => _RunRow(
-            repo: widget.repo,
-            branch: branch,
-            slug: widget.slug,
-            token: widget.token,
-            run: runs[i],
-            onOpen: () => setState(() => _selectedRunId = runs[i].id),
+        return PageList(
+          child: ListView.builder(
+            itemCount: runs.length,
+            itemBuilder: (_, i) => _RunRow(
+              repo: widget.repo,
+              branch: branch,
+              slug: widget.slug,
+              token: widget.token,
+              run: runs[i],
+              onOpen: () => setState(() => _selectedRunId = runs[i].id),
+            ),
           ),
         );
       },

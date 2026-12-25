@@ -7,6 +7,7 @@ import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
 import 'package:gitopen/ui/merge_preview/open_preview.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/toolbar/branch_picker_dialog.dart';
@@ -73,6 +74,7 @@ Future<void> openStackUpdate(
       (await ref.read(
         localBranchesProvider(repo).future,
       )).where((b) => b.isCurrent).firstOrNull?.name;
+  if (!ref.context.mounted || !isOnScreen(ref.context, repo)) return;
   if (asked == null) {
     ref
         .read(actionFeedbackProvider)
@@ -125,6 +127,7 @@ Future<void> runStackMenu(
       await actions.setParent(repo, branch, null);
     case 'stack_parent':
       final locals = await ref.read(localBranchesProvider(repo).future);
+      if (!context.mounted) return;
       final parents = await ref.read(branchParentsProvider(repo).future);
       if (!context.mounted) return;
       final parent = await showDialog<String>(
@@ -138,7 +141,10 @@ Future<void> runStackMenu(
           ],
         ),
       );
-      if (parent != null) await actions.setParent(repo, branch, parent);
+      if (parent == null || !context.mounted || !isOnScreen(context, repo)) {
+        return;
+      }
+      await actions.setParent(repo, branch, parent);
   }
 }
 

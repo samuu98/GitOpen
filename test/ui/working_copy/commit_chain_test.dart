@@ -117,4 +117,39 @@ void main() {
     expect(container.read(mainViewProvider), MainView.graph);
     await window.close();
   });
+
+  testWidgets('the menu of an older commit opens when its button has gone', (
+    tester,
+  ) async {
+    final window = await open(tester);
+    final repo = await throwawayRepo(tester, {'a.txt': 'a\n'});
+    await publish(window, repo);
+    for (final message in ['First', 'Second', 'Third', 'Fourth']) {
+      await empty(window, repo, message);
+    }
+    await window.show(repo);
+    await window.untilShown(find.text('+2 more'));
+    await tester.tap(find.text('+2 more'));
+    await window.untilShown(find.textContaining('Second'));
+    await tester.pump(const Duration(milliseconds: 400));
+
+    await window.git(repo, ['push', '-q', 'origin', 'HEAD~1:main']);
+    await window.reload(repo);
+    for (var i = 0; i < 100; i++) {
+      if (find.text('+2 more').evaluate().isEmpty) break;
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.text('+2 more'), findsNothing);
+
+    await tester.tap(find.textContaining('Second'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+    expect(find.text('Show in History'), findsOneWidget);
+    await tester.tap(find.text('Show in History'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await window.close();
+  });
 }

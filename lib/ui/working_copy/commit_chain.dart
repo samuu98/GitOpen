@@ -255,15 +255,17 @@ class _CommitChainState extends ConsumerState<CommitChain>
                       onDrop: () => unawaited(_showMore(anchor, rest, _add)),
                       builder: (context, {required lit}) =>
                           AppInteractiveSurface(
-                            onTap: () => unawaited(
-                              _showMore(
-                                anchor,
-                                rest,
-                                (commit) => unawaited(
-                                  _showMenu(commit, _under(anchor)),
+                            onTap: () {
+                              // The button can be gone when one is chosen.
+                              final at = _under(anchor);
+                              unawaited(
+                                _showMore(
+                                  anchor,
+                                  rest,
+                                  (commit) => unawaited(_showMenu(commit, at)),
                                 ),
-                              ),
-                            ),
+                              );
+                            },
                             semanticLabel: '$more commits to push',
                             alignment: null,
                             baseColor: lit ? palette.bgAccent : null,

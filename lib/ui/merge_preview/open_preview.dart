@@ -9,6 +9,7 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 
 /// The preview card on screen: what it is about, and how far it got.
@@ -209,6 +210,7 @@ Future<void> openBranchPreview(
   PreviewAction? action,
 }) async {
   final branches = await ref.read(branchesProvider(repo).future);
+  if (!ref.context.mounted || !isOnScreen(ref.context, repo)) return;
   final current = switch (branches.where((b) => b.isCurrent).firstOrNull) {
     final branch? => endOf(branch),
     null => const PreviewEnd.head(),
@@ -237,6 +239,7 @@ Future<void> openBranchPreview(
 /// Goes to History, unless an operation in progress takes its place.
 Future<bool> showGraphForPreview(WidgetRef ref, RepoLocation repo) async {
   final running = await ref.read(repoStateProvider(repo).future);
+  if (!ref.context.mounted || !isOnScreen(ref.context, repo)) return false;
   if (running != InProgressOp.none && running != InProgressOp.bisect) {
     ref
         .read(actionFeedbackProvider)

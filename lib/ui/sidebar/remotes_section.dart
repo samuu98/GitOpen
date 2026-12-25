@@ -239,7 +239,7 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
           remote.name,
           splitUrlCredential(remote.url).url,
         );
-        if (result == null) return;
+        if (result == null || !context.mounted) return;
         await _runRemoteWrite(
           ref,
           repo,
@@ -249,7 +249,7 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
 
       case 'rename':
         final result = await RemoteDialog.showRename(context, remote.name);
-        if (result == null) return;
+        if (result == null || !context.mounted) return;
         await _runRemoteWrite(
           ref,
           repo,
@@ -258,7 +258,6 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
         );
 
       case 'remove':
-        if (!context.mounted) return;
         final confirmed = await ConfirmDialog.show(
           context,
           title: 'Remove remote?',
@@ -268,7 +267,7 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
           confirmLabel: 'Remove',
           dangerous: true,
         );
-        if (!confirmed) return;
+        if (!confirmed || !context.mounted) return;
         await _runRemoteWrite(
           ref,
           repo,
@@ -285,7 +284,7 @@ Future<void> addRemote(
   RepoLocation repo,
 ) async {
   final result = await RemoteDialog.showAdd(context);
-  if (result == null) return;
+  if (result == null || !context.mounted) return;
   final write = ref.read(gitWriteOperationsProvider);
   await _runRemoteWrite(
     ref,
@@ -301,6 +300,9 @@ Future<void> _runRemoteWrite(
   String key,
   Future<GitResult<void>> Function() action,
 ) async {
+  // The row can be gone when git is done.
+  final accounts = ref.read(authResolverProvider);
+  final feedback = ref.read(actionFeedbackProvider);
   final run = await ref
       .read(actionRunnerProvider)
       .runAndRefresh(
@@ -312,8 +314,8 @@ Future<void> _runRemoteWrite(
       );
   if (run.status
       case ActionRunStatus.succeeded || ActionRunStatus.refreshFailed) {
-    ref.read(authResolverProvider).clearCache(repo.id.value);
+    accounts.clearCache(repo.id.value);
   } else if (run.value case GitFailure<void>(:final message)) {
-    ref.read(actionFeedbackProvider).showActionFailure(message);
+    feedback.showActionFailure(message);
   }
 }

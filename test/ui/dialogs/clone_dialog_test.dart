@@ -108,6 +108,95 @@ void main() {
     expect(find.text('Clone repository'), findsNothing);
   });
 
+  testWidgets('Retry only opens a clone that is there', (tester) async {
+    final stream = StreamController<GitProgress>();
+    final write = _CloneWrite(() => stream.stream);
+    final registry = _LockedRegistry();
+    final container = ProviderContainer(
+      overrides: [
+        gitWriteOperationsProvider.overrideWithValue(write),
+        // The folder is there once git made it.
+        folderTakenProvider.overrideWith((ref, path) => write.calls > 0),
+        folderPickerProvider.overrideWithValue(const _Picker('elsewhere')),
+        authProfileStoreProvider.overrideWithValue(_Profiles()),
+        operationsProvider.overrideWith(
+          (ref) => OperationsNotifier(_ActivityStore()),
+        ),
+        repositoryRegistryProvider.overrideWithValue(registry),
+        repoTreeStoreProvider.overrideWithValue(FakeRepoList({})),
+        repositoryValidatorProvider.overrideWithValue(const _Validator()),
+        repoStatusProvider.overrideWith(
+          (ref, repo) async =>
+              const RepoStatus(isDetached: false, isBare: false, entries: []),
+        ),
+        sidebarDataProvider.overrideWith(
+          (ref, repo) async => SidebarData([], [], [], [], [], []),
+        ),
+        commitGraphDataProvider.overrideWith(
+          (ref, repo) async => GraphData([], {}, 0, hasMore: false),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: ThemeData(extensions: [AppPalette.dark()]),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => CloneDialog.show(context),
+                child: const Text('Open clone'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open clone'));
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextField);
+    const typed = ['https://github.com/u/tides.git', 'work', 'tides'];
+    await tester.enterText(fields.at(0), typed[0]);
+    await tester.enterText(fields.at(1), typed[1]);
+
+    /// Tries to change each field, and gives what they hold.
+    Future<List<String>> changed() async {
+      for (var i = 0; i < 3; i++) {
+        if (tester.widget<TextField>(fields.at(i)).readOnly) continue;
+        await tester.enterText(fields.at(i), 'other');
+      }
+      await tester.tap(find.byTooltip('Browse…'));
+      await tester.pump();
+      return [
+        for (var i = 0; i < 3; i++)
+          tester.widget<TextField>(fields.at(i)).controller!.text,
+      ];
+    }
+
+    await tester.tap(find.text('Clone'));
+    await tester.pump();
+    expect(await changed(), typed, reason: 'while git runs');
+    await stream.close();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('the list is locked'), findsOneWidget);
+    expect(await changed(), typed, reason: 'once the clone is there');
+    expect(find.textContaining('is already there'), findsNothing);
+
+    registry.locked = false;
+    await tester.tap(find.text('Retry'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(write.calls, 1);
+    expect(registry.added, [p.join('work', 'tides')]);
+    expect(container.read(activeWorkspaceIdProvider), const RepoId('repo'));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('Clone repository'), findsNothing);
+    expect(find.text('Open clone'), findsOneWidget);
+  });
+
   testWidgets('busy clone ignores barrier and Escape; Cancel stops git', (
     tester,
   ) async {
@@ -351,6 +440,18 @@ final class _Picker implements FolderPicker {
   final String folder;
   @override
   Future<String?> pickFolder(String title) async => folder;
+}
+
+final class _LockedRegistry extends _Registry {
+  bool locked = true;
+  final added = <String>[];
+
+  @override
+  Future<RepoLocation> add(String path) {
+    if (locked) throw StateError('the list is locked');
+    added.add(path);
+    return super.add(path);
+  }
 }
 
 final class _Registry implements RepositoryRegistry {

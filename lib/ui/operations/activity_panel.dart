@@ -14,6 +14,7 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/workspaces/other_repo_name.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/page_list.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/git/undo_actions.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -108,18 +109,20 @@ class _ActivityPanelState extends ConsumerState<ActivityPanel> {
                   icon: Icons.done_all,
                   title: 'Nothing has run yet',
                 )
-              : ListView.builder(
-                  controller: _scroll,
-                  itemCount: ops.length,
-                  itemBuilder: (_, i) => _Row(
-                    key: ValueKey(ops[i].id),
-                    op: ops[i],
-                    expanded: _expanded.contains(ops[i].id),
-                    onToggle: () => setState(() {
-                      if (!_expanded.remove(ops[i].id)) {
-                        _expanded.add(ops[i].id);
-                      }
-                    }),
+              : PageList(
+                  child: ListView.builder(
+                    controller: _scroll,
+                    itemCount: ops.length,
+                    itemBuilder: (_, i) => _Row(
+                      key: ValueKey(ops[i].id),
+                      op: ops[i],
+                      expanded: _expanded.contains(ops[i].id),
+                      onToggle: () => setState(() {
+                        if (!_expanded.remove(ops[i].id)) {
+                          _expanded.add(ops[i].id);
+                        }
+                      }),
+                    ),
                   ),
                 ),
         ),

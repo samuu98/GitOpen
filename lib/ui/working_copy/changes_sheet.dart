@@ -11,6 +11,7 @@ import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/diff_prefs.dart';
 import 'package:gitopen/ui/common/diff_selection.dart';
 import 'package:gitopen/ui/common/expanding_search.dart';
+import 'package:gitopen/ui/common/page_list.dart';
 import 'package:gitopen/ui/common/shortcut_label.dart';
 import 'package:gitopen/ui/common/windowed_column.dart';
 import 'package:gitopen/ui/shell/refresh_shown.dart';
@@ -68,7 +69,7 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
 
   /// Made once it is known where everything stands.
   ScrollController? _scroll;
-  final FocusNode _focus = FocusNode(debugLabel: 'changes');
+  final FocusNode _focus = ListFocusNode(debugLabel: 'changes');
   final FocusNode _lens = FocusNode(debugLabel: 'filter changes');
   final TextEditingController _filter = TextEditingController();
   final GlobalKey _viewport = GlobalKey();

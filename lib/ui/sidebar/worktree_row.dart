@@ -7,6 +7,7 @@ import 'package:gitopen/domain/refs/worktree.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/dialogs/remove_worktree_dialog.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -138,7 +139,11 @@ class WorktreeRow extends ConsumerWidget {
           ),
       ],
     );
-    if (selected == null || !navigator.mounted) return;
+    if (selected == null ||
+        !navigator.mounted ||
+        !isOnScreen(navigator.context, repo)) {
+      return;
+    }
 
     switch (selected) {
       case 'open':

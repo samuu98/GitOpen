@@ -1191,6 +1191,34 @@ void main() {
     expect(find.text('You asked for changes'), findsNothing);
   });
 
+  testWidgets('what one account said is not shown to another', (tester) async {
+    final api = _FakeApi();
+    Future<void> openAs(String token) => _pump(
+      tester,
+      repo: repo,
+      api: api,
+      profile: profile,
+      child: PullRequestDetailView(
+        repo: repo,
+        slug: (owner: 'o', repo: 'r'),
+        token: token,
+        number: 7,
+      ),
+    );
+    await openAs('ada');
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Approve'));
+    await tester.pumpAndSettle();
+    expect(find.text('You approved this'), findsOneWidget);
+
+    await openAs('grace');
+    expect(find.text('You approved this'), findsNothing);
+
+    await openAs('ada');
+    expect(find.text('You approved this'), findsOneWidget);
+  });
+
   testWidgets('a locked conversation takes no review, and says why', (
     tester,
   ) async {

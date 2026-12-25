@@ -132,7 +132,12 @@ class _BranchDrawerState extends ConsumerState<BranchDrawer>
           container: true,
           explicitChildNodes: true,
           label: 'Branches',
-          child: Sidebar(repo: widget.repo, filterFocus: _filterFocus),
+          child: Sidebar(
+            // What was opened on one repository ends with it.
+            key: ValueKey(widget.repo.id),
+            repo: widget.repo,
+            filterFocus: _filterFocus,
+          ),
         ),
       ),
     );
