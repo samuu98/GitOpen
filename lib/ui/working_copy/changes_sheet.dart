@@ -11,7 +11,9 @@ import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/diff_prefs.dart';
 import 'package:gitopen/ui/common/diff_selection.dart';
 import 'package:gitopen/ui/common/expanding_search.dart';
+import 'package:gitopen/ui/common/shortcut_label.dart';
 import 'package:gitopen/ui/common/windowed_column.dart';
+import 'package:gitopen/ui/shell/refresh_shown.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/working_copy/changes_reader.dart';
 import 'package:gitopen/ui/working_copy/sheet_actions.dart';
@@ -190,12 +192,20 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
       return KeyEventResult.ignored;
     }
     final keys = HardwareKeyboard.instance;
-    if (keys.isControlPressed || keys.isMetaPressed || keys.isAltPressed) {
-      return KeyEventResult.ignored;
-    }
     final cursor = _layout.cursor;
-    if (cursor == null) return KeyEventResult.ignored;
+    if (cursor == null || keys.isAltPressed) return KeyEventResult.ignored;
     final shift = keys.isShiftPressed;
+    if (keys.isControlPressed || keys.isMetaPressed) {
+      if (event.logicalKey != LogicalKeyboardKey.space ||
+          shift ||
+          cursor.line == null) {
+        return KeyEventResult.ignored;
+      }
+      if (event is KeyDownEvent) {
+        _taking.toggle(context, cursor, oneSide: true);
+      }
+      return KeyEventResult.handled;
+    }
     void go(SheetStop stop) {
       if (shift) {
         _taking
@@ -310,8 +320,11 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
     _focus.requestFocus();
     final keys = HardwareKeyboard.instance;
     if (keys.isControlPressed || keys.isMetaPressed) {
-      _taking.mark(stop);
-      return _moveCursor(stop);
+      _moveCursor(stop);
+      if (stop.block!.whole(stop.line!).length > 1) {
+        return _taking.toggle(context, stop, oneSide: true);
+      }
+      return _taking.mark(stop);
     }
     if (keys.isShiftPressed) {
       final from = _layout.cursor;
@@ -414,8 +427,15 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
                   (files) => _found(files).any((f) => staging.takes(f) != true),
                 ),
               );
+              final keys = ref.watch(
+                appSettingsProvider.select((s) => s.keybindings['refresh']),
+              );
               return SheetToolbar(
                 search: search,
+                refreshTooltip: keys == null
+                    ? 'Refresh'
+                    : 'Refresh (${shortcutLabel(keys)})',
+                onRefresh: () => refreshShown(this.ref, widget.repo),
                 filtered: _filter.text.isNotEmpty,
                 onTakeAll: canTake
                     ? () => unawaited(

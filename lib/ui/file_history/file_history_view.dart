@@ -699,7 +699,7 @@ class _MomentsState extends ConsumerState<_Moments> {
                           path: version.path,
                           onBack: widget.onBack,
                           trailing: _BlameSwitch(
-                            on: _blame,
+                            on: _blame && !_compare,
                             onChanged: _compare
                                 ? null
                                 : (on) => setState(() => _blame = on),
@@ -899,26 +899,36 @@ class _BlameSwitch extends StatelessWidget {
   final ValueChanged<bool>? onChanged;
 
   @override
-  Widget build(BuildContext context) => MergeSemantics(
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          'Blame',
-          style: AppTypography.of(
-            context,
-          ).body.copyWith(color: AppPalette.of(context).fg0),
-        ),
-        const SizedBox(width: 6),
-        SizedBox(
-          height: math.max(26, MediaQuery.textScalerOf(context).scale(20)),
-          child: FittedBox(
-            child: Switch(value: on, onChanged: onChanged),
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final row = MergeSemantics(
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            'Blame',
+            style: AppTypography.of(context).body.copyWith(
+              color: onChanged == null ? palette.fg3 : palette.fg0,
+            ),
           ),
-        ),
-      ],
-    ),
-  );
+          const SizedBox(width: 6),
+          SizedBox(
+            height: math.max(26, MediaQuery.textScalerOf(context).scale(20)),
+            child: FittedBox(
+              child: Switch(value: on, onChanged: onChanged),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (onChanged != null) return row;
+    return Tooltip(
+      message:
+          'Blame is about one version, not a comparison: go back to the code '
+          'first',
+      child: row,
+    );
+  }
 }
 
 /// Says that the code on show is still the one before, when it takes a while.

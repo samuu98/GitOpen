@@ -20,20 +20,29 @@ class StackPushBand extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final targets = ref.watch(stackPushProvider(repo)).value ?? const [];
-    if (targets.isEmpty) return const SizedBox.shrink();
+    final moved = ref.watch(stackPushProvider(repo)).value ?? const [];
+    if (moved.isEmpty) return const SizedBox.shrink();
+    // A push would take away what somebody else put there.
+    final targets = [
+      for (final (:target, :unknown) in moved)
+        if (unknown == null) target,
+    ];
     final one = targets.length == 1;
     final names = namesOf([for (final target in targets) target.branch]);
     return ActionBand(
-      text:
-          'The server still has $names as ${one ? 'it was' : 'they were'} '
-          'before the update.',
+      text: [
+        if (targets.isNotEmpty)
+          'The server does not have the updated $names yet.',
+        for (final (:target, :unknown) in moved)
+          if (unknown != null) _theirs(target, unknown),
+      ].join(' '),
       actions: [
-        AppButton.primary(
-          compact: true,
-          label: one ? 'Push it…' : 'Push ${targets.length} branches…',
-          onPressed: () => unawaited(_push(context, ref, targets)),
-        ),
+        if (targets.isNotEmpty)
+          AppButton.primary(
+            compact: true,
+            label: one ? 'Push it…' : 'Push ${targets.length} branches…',
+            onPressed: () => unawaited(_push(context, ref, targets)),
+          ),
         AppButton.secondary(
           compact: true,
           label: 'Not now',
@@ -43,6 +52,15 @@ class StackPushBand extends ConsumerWidget {
         ),
       ],
     );
+  }
+
+  /// The commits of the server that the branch of [target] does not know.
+  static String _theirs(ForcePushTarget target, UnknownCommits unknown) {
+    final UnknownCommits(:count, :first) = unknown;
+    return '${target.destination} has '
+        '${count == 1 ? '1 commit' : '$count commits'} on the server that '
+        'yours does not know: ${first.take(3).join(', ')}'
+        '${count > 3 ? ' and ${count - 3} more' : ''}.';
   }
 
   Future<void> _push(

@@ -10,8 +10,10 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/command_palette/command_palette.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/merge_preview/open_preview.dart';
 import 'package:gitopen/ui/merge_preview/preview_card.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/ui/working_copy/add_to_commit.dart';
 import 'package:gitopen/ui/working_copy/commit_chain.dart';
 import 'package:gitopen/ui/working_copy/taken_lines.dart';
 
@@ -204,7 +206,9 @@ void main() {
     await tester.tap(find.byType(ChainStop), buttons: kSecondaryButton);
     await tester.pumpAndSettle();
 
-    final entry = find.text('Add what is taken to this commit');
+    final entry = find.text(
+      'Add to this commit (nothing is taken yet)',
+    );
     expect(entry, findsOneWidget);
     await tester.tap(entry, warnIfMissed: false);
     await tester.pumpAndSettle();
@@ -277,6 +281,54 @@ void main() {
     await window.close();
   });
 
+  testWidgets('a click opens the list of the older commits, and each has the '
+      'same menu', (tester) async {
+    final window = await open(tester);
+    final repo = await start(tester, window);
+    await window.git(repo, ['checkout', '-q', '--detach']);
+    await window.reload(repo);
+    await window.untilShown(find.text('+1 more'));
+
+    await tester.tap(find.text('+1 more'));
+    await tester.pumpAndSettle();
+    await window.press(LogicalKeyboardKey.arrowDown);
+    await window.press(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('Show in History'), findsOneWidget);
+    await tester.tap(find.text('Add what is taken to this commit…'));
+    await window.untilShown(inCard('Add to “Start”'));
+    await window.close();
+  });
+
+  testWidgets('with files in conflict nothing is added, and no card waits', (
+    tester,
+  ) async {
+    final window = await open(tester);
+    final repo = await start(tester, window);
+    final chain = tester.element(find.byType(CommitChain)) as WidgetRef;
+    final commit = tester.widget<ChainStop>(stop('Draw the rose')).commit;
+    await tester.runAsync(() async {
+      await sandbox.git(repo.path, ['commit', '-qam', 'Count in words']);
+      await sandbox.git(repo.path, ['checkout', '-q', '-b', 'side', 'HEAD^']);
+      await sandbox.commit(repo.path, {
+        'a.txt': _nine.replaceFirst('2', 'zwei'),
+      }, 'Count in German');
+      await sandbox.git(repo.path, ['merge', 'main']).catchError((_) => '');
+    });
+    await window.reload(repo);
+    await window.until(
+      () =>
+          window.container.read(repoStatusProvider(repo)).value?.hasConflicts ??
+          false,
+      'the conflict',
+    );
+    await askToAdd(chain, repo, commit);
+    await tester.pump();
+    expect(window.failures.first, 'Solve the files in conflict first.');
+    expect(window.container.read(openAdditionProvider(repo.id)), isNull);
+    await window.close();
+  });
+
   testWidgets('fits a narrow window with large text', (tester) async {
     final window = await open(tester);
     final repo = await start(tester, window);
@@ -286,7 +338,7 @@ void main() {
 
     await tester.tap(find.byType(ChainStop).first, buttons: kSecondaryButton);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Add what is taken to this commit'));
+    await tester.tap(find.text('Add what is taken to this commit…'));
     await window.untilShown(inCard('No conflicts expected'));
 
     expect(tester.takeException(), isNull);

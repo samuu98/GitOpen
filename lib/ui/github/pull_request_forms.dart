@@ -17,18 +17,26 @@ final class PullRequestMergeFormResult {
 }
 
 /// The pull request [send] made, or null when it was given up. Open, with what
-/// was typed and why it failed, until [send] succeeds. It starts from [head],
-/// and puts a branch of [stacked] into the one it stands on.
+/// was typed and why it failed, until [send] succeeds. It starts from [head]
+/// with [title], and goes into [base], or for a branch of [stacked] into the
+/// one it stands on.
 Future<PullRequestDetail?> showCreatePullRequestDialog(
   BuildContext context, {
   required Future<PullRequestDetail> Function(CreatePullRequestRequest) send,
   Map<String, StackedHead> stacked = const {},
   String? head,
+  String base = 'main',
+  String title = '',
 }) {
   return showDialog<PullRequestDetail>(
     context: context,
-    builder: (_) =>
-        _CreatePullRequestDialog(send: send, stacked: stacked, head: head),
+    builder: (_) => _CreatePullRequestDialog(
+      send: send,
+      stacked: stacked,
+      head: head,
+      base: base,
+      title: title,
+    ),
   );
 }
 
@@ -81,12 +89,16 @@ class _CreatePullRequestDialog extends StatefulWidget {
   const _CreatePullRequestDialog({
     required this.send,
     required this.stacked,
-    this.head,
+    required this.head,
+    required this.base,
+    required this.title,
   });
 
   final Future<PullRequestDetail> Function(CreatePullRequestRequest) send;
   final Map<String, StackedHead> stacked;
   final String? head;
+  final String base;
+  final String title;
 
   @override
   State<_CreatePullRequestDialog> createState() =>
@@ -95,7 +107,7 @@ class _CreatePullRequestDialog extends StatefulWidget {
 
 class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog>
     with _SendsPullRequest {
-  final _title = TextEditingController();
+  late final _title = TextEditingController(text: widget.title);
   final _body = TextEditingController();
   late final _head = TextEditingController(text: widget.head);
   late final _base = TextEditingController(text: _baseOfHead);
@@ -106,7 +118,7 @@ class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog>
 
   StackedHead? get _stacked => widget.stacked[_head.text.trim()];
 
-  String get _baseOfHead => _stacked?.base ?? 'main';
+  String get _baseOfHead => _stacked?.base ?? widget.base;
 
   /// Why the base is what it is, for a branch that stands on another one.
   String? get _baseReason => switch (_stacked) {
@@ -182,6 +194,8 @@ class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog>
               readOnly: _isSending,
               onChanged: (_) => setState(() {
                 if (!_isBaseChosen) _base.text = _baseOfHead;
+                // The title was of the branch proposed.
+                if (_title.text == widget.title) _title.clear();
               }),
               style: _fieldStyle(context),
               decoration: appInputDecoration(context, label: 'Head branch'),

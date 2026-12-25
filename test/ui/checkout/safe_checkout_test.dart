@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
@@ -7,11 +8,17 @@ import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/domain/commits/commit_info.dart';
+import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/domain/commits/commit_signature.dart';
+import 'package:gitopen/domain/files/file_tree_entry.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/checkout/safe_checkout.dart';
+import 'package:gitopen/ui/common/hold_button.dart';
+import 'package:gitopen/ui/dialogs/checkout_changes_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -29,8 +36,48 @@ final _selection = DiscardSelection(
 );
 
 class _Read implements GitReadOperations {
+  _Read([this.entries = const [_edited]]);
+
+  static const _edited = WorkingFileEntry(
+    path: 'docs/edited.txt',
+    indexState: WorkingFileState.unmodified,
+    workingTreeState: WorkingFileState.modified,
+  );
+
+  final List<WorkingFileEntry> entries;
   bool exists = true;
   final List<String> checked = [];
+
+  @override
+  Stream<CommitInfo> getCommits(RepoLocation repo, CommitQuery query) {
+    expect(query.refSpec, 'refs/heads/docs');
+    final who = CommitSignature('Ada', 'ada@example.com', DateTime(2026));
+    return Stream.value(
+      CommitInfo(
+        sha: CommitSha('d' * 40),
+        parentShas: const [],
+        author: who,
+        committer: who,
+        summary: 'Docs',
+        message: 'Docs',
+      ),
+    );
+  }
+
+  @override
+  Future<List<FileTreeEntry>> getFileTree(
+    RepoLocation repo,
+    CommitSha sha,
+    String path, {
+    bool recursive = false,
+  }) async => [
+    for (final path in ['docs/guide.txt', 'notes'])
+      FileTreeEntry(
+        name: path.split('/').last,
+        fullPath: path,
+        kind: FileTreeKind.blob,
+      ),
+  ];
 
   @override
   Future<bool> commitExists(RepoLocation repo, String ref) async {
@@ -39,17 +86,8 @@ class _Read implements GitReadOperations {
   }
 
   @override
-  Future<RepoStatus> getStatus(RepoLocation repo) async => const RepoStatus(
-    isDetached: false,
-    isBare: false,
-    entries: [
-      WorkingFileEntry(
-        path: 'docs/edited.txt',
-        indexState: WorkingFileState.unmodified,
-        workingTreeState: WorkingFileState.modified,
-      ),
-    ],
-  );
+  Future<RepoStatus> getStatus(RepoLocation repo) async =>
+      RepoStatus(isDetached: false, isBare: false, entries: entries);
 
   @override
   dynamic noSuchMethod(Invocation i) => throw UnimplementedError();
@@ -134,8 +172,10 @@ void main() {
   late _Write writes;
   late _Actions actions;
   late OperationsNotifier operations;
+  late _Read reads;
 
   setUp(() {
+    reads = _Read();
     writes = _Write();
     actions = _Actions();
   });
@@ -150,7 +190,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
-          gitReadOperationsProvider.overrideWithValue(_Read()),
+          gitReadOperationsProvider.overrideWithValue(reads),
           gitWriteOperationsProvider.overrideWithValue(writes),
           gitActionsControllerProvider.overrideWithValue(actions),
           gitActionsServiceProvider.overrideWithValue(
@@ -199,11 +239,70 @@ void main() {
   Future<bool> toPullRequest(BuildContext context, WidgetRef ref) =>
       checkoutPullRequest(context: context, ref: ref, repo: _repo, number: 7);
 
+  WorkingFileEntry entry(String path, WorkingFileState state) =>
+      WorkingFileEntry(
+        path: path,
+        indexState: WorkingFileState.unmodified,
+        workingTreeState: state,
+      );
+
+  testWidgets('the question names the files, and Enter keeps them', (
+    tester,
+  ) async {
+    reads = _Read([
+      for (var i = 1; i <= 13; i++)
+        entry('src/f$i.txt', WorkingFileState.modified),
+    ]);
+    await start(tester, toDocs);
+    expect(find.textContaining('changes in 13 files:'), findsOneWidget);
+    expect(find.textContaining('src/f10.txt\nand 3 more'), findsOneWidget);
+    expect(find.textContaining('src/f11.txt'), findsNothing);
+    // Discard is the far one, not between the two that lose nothing.
+    double at(String label) => tester.getCenter(find.text(label)).dx;
+    expect(
+      at(HoldButton.heldLabel('Discard')),
+      lessThan(at('Cancel')),
+    );
+    expect(at('Stash'), lessThan(at('Keep & switch')));
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(actions.calls, [('docs', null)]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('new files that the branch has no place for are not a question', (
+    tester,
+  ) async {
+    reads = _Read([
+      entry('new.txt', WorkingFileState.untracked),
+      entry('drafts/', WorkingFileState.untracked),
+    ]);
+    await start(tester, toDocs);
+    expect(find.byType(CheckoutChangesDialog), findsNothing);
+    expect(actions.calls, [('docs', null)]);
+  });
+
+  // The last one is a folder where the branch has a file.
+  for (final path in ['docs/guide.txt', 'Docs/', 'notes/today.txt']) {
+    testWidgets('a new $path in the way of the branch is asked about', (
+      tester,
+    ) async {
+      reads = _Read([
+        entry('new.txt', WorkingFileState.untracked),
+        entry(path, WorkingFileState.untracked),
+      ]);
+      await start(tester, toDocs);
+      expect(find.byType(CheckoutChangesDialog), findsOneWidget);
+      expect(actions.calls, isEmpty);
+    });
+  }
+
   testWidgets('Discard lists every file and offers its restore point', (
     tester,
   ) async {
     await start(tester, toDocs);
-    await tap(tester, 'Discard');
+    await holdToConfirm(tester, 'Discard');
+    await tester.pumpAndSettle();
     for (final path in [
       ..._selection.restored.keys,
       ..._selection.deleted.keys,
@@ -218,9 +317,9 @@ void main() {
       restorePoint: 'point',
     );
     await tap(tester, 'Open');
-    await tap(tester, 'Discard');
-    await holdToConfirm(tester, 'Discard and switch');
+    await holdToConfirm(tester, 'Discard');
     await tester.pumpAndSettle();
+    await tap(tester, 'Discard and switch');
     expect(actions.calls, [('docs', _selection)]);
     await tap(tester, 'Restore');
     expect(actions.calls.last, 'point');
@@ -232,7 +331,7 @@ void main() {
   ) async {
     writes.undiscardable = ['vendor/lib'];
     await start(tester, toDocs);
-    expect(find.text('Discard'), findsNothing);
+    expect(find.byType(HoldButton), findsNothing);
     expect(find.textContaining('vendor/lib'), findsOneWidget);
     await tap(tester, 'Keep & switch');
     expect(actions.calls, [('docs', null)]);
@@ -330,7 +429,11 @@ void main() {
       await tester.tap(find.text('Switch branch'));
       await tester.pumpAndSettle();
       read.exists = false;
-      await tester.tap(find.text(choice));
+      if (choice == 'Discard') {
+        await holdToConfirm(tester, choice);
+      } else {
+        await tester.tap(find.text(choice));
+      }
       await tester.pumpAndSettle();
       expect(result, isFalse);
       expect(read.checked, ['refs/heads/docs', 'refs/heads/docs']);

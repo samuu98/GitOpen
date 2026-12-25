@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/diff/image_preview.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
+import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -66,18 +67,23 @@ final _compareDiffProvider = FutureProvider.family
           .getDiff(key.repo, DiffSpecCommitVsCommit(key.from, key.to)),
     );
 
-/// Two-ref comparison: divergence counts, the two unique-commit lists and
-/// the combined `from..to` diff.
+/// One side of a comparison: a branch or a commit.
+typedef CompareEnd = ({String name, CommitSha sha});
+
+/// Comparison of two branches or commits: divergence counts, the two
+/// unique-commit lists and the combined `from..to` diff.
 class CompareRefsDialog extends ConsumerWidget {
   const CompareRefsDialog({
     required this.repo,
     required this.from,
     required this.to,
+    this.subtitle,
     super.key,
   });
   final RepoLocation repo;
-  final Branch from;
-  final Branch to;
+  final CompareEnd from;
+  final CompareEnd to;
+  final String? subtitle;
 
   static const double _height = 560;
   static const double _commitsHeight = 200;
@@ -91,7 +97,32 @@ class CompareRefsDialog extends ConsumerWidget {
   }) {
     return showDialog<void>(
       context: context,
-      builder: (_) => CompareRefsDialog(repo: repo, from: from, to: to),
+      builder: (_) => CompareRefsDialog(
+        repo: repo,
+        from: (name: from.name, sha: from.tipSha!),
+        to: (name: to.name, sha: to.tipSha!),
+      ),
+    );
+  }
+
+  /// Compares the project at [commit] with what it is now, at [head].
+  static Future<void> showWithNow(
+    BuildContext context, {
+    required RepoLocation repo,
+    required CommitInfo commit,
+    required HistoryState head,
+  }) {
+    final now = head.branch?.replaceFirst('refs/heads/', '') ?? 'HEAD';
+    return showDialog<void>(
+      context: context,
+      builder: (_) => CompareRefsDialog(
+        repo: repo,
+        from: (name: commit.sha.short(), sha: commit.sha),
+        to: (name: now, sha: head.head),
+        subtitle:
+            'The whole project from “${commit.summary}” to the last commit of '
+            '$now',
+      ),
     );
   }
 
@@ -100,10 +131,11 @@ class CompareRefsDialog extends ConsumerWidget {
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
     final typography = AppTypography.of(context);
-    final key = (repo: repo, from: from.tipSha!, to: to.tipSha!);
+    final key = (repo: repo, from: from.sha, to: to.sha);
     final divergence = ref.watch(_divergenceProvider(key));
     return AppDialog(
       title: 'Compare ${from.name} ⟷ ${to.name}',
+      subtitle: subtitle,
       width: AppDialog.widest,
       content: SizedBox(
         height: _height,

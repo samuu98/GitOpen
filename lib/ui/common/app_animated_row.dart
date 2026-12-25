@@ -16,6 +16,7 @@ class AppAnimatedRow extends StatelessWidget {
     this.hoverColor,
     this.tooltip,
     this.autofocus = false,
+    this.focusOnTap = false,
     this.visualStates = const {},
     this.focused,
     this.expanded,
@@ -32,6 +33,9 @@ class AppAnimatedRow extends StatelessWidget {
   final Color? hoverColor;
   final String? tooltip;
   final bool autofocus;
+
+  /// See [AppInteractiveSurface.focusOnTap].
+  final bool focusOnTap;
   final Set<WidgetState> visualStates;
 
   /// See [AppInteractiveSurface.focused] and [AppInteractiveSurface.expanded].
@@ -45,6 +49,7 @@ class AppAnimatedRow extends StatelessWidget {
       onTap: onTap,
       selected: selected,
       autofocus: autofocus,
+      focusOnTap: focusOnTap,
       visualStates: visualStates,
       focused: focused,
       expanded: expanded,

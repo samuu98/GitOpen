@@ -46,6 +46,56 @@ class _ShellState extends ConsumerState<Shell> {
   /// of its refresh comes around them: the selector would stay dead.
   final GlobalKey _frame = GlobalKey();
 
+  /// Around the page, to know what in it can have the focus.
+  final FocusNode _page = FocusNode(
+    debugLabel: 'page',
+    canRequestFocus: false,
+    skipTraversal: true,
+  );
+
+  @override
+  void dispose() {
+    _page.dispose();
+    super.dispose();
+  }
+
+  /// Shows [view] from the keyboard, with the focus on its list. That may come
+  /// some frames later.
+  Future<void> _goTo(MainView view) async {
+    showView(ref, view);
+    FocusManager.instance.primaryFocus?.unfocus();
+    FocusNode? given;
+    for (var frame = 0; frame < 60; frame++) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted ||
+          ref.read(mainViewProvider) != view ||
+          !(ModalRoute.of(context)?.isCurrent ?? true)) {
+        return;
+      }
+      final now = FocusManager.instance.primaryFocus;
+      // The page, or the person, put it somewhere else.
+      if (now is! FocusScopeNode && now != given) return;
+      final list = _listIn(_page);
+      if (list != null && list != given) given = list..requestFocus();
+    }
+  }
+
+  /// The list of a page, or its first row where each has a focus of its own:
+  /// nothing else that takes the keys is as large, but for a text.
+  static FocusNode? _listIn(FocusNode page) {
+    double sizeOf(FocusNode node) => node.size.width * node.size.height;
+    final nodes = [
+      for (final node in page.traversalDescendants)
+        if (node is! FocusScopeNode &&
+            node.context?.findAncestorWidgetOfExactType<EditableText>() == null)
+          node,
+    ];
+    final largest = nodes.map(sizeOf).maxOrNull;
+    return largest == null
+        ? null
+        : nodes.firstWhere((node) => sizeOf(node) >= largest / 2);
+  }
+
   /// Opens the command palette and runs the chosen command with the Shell's
   /// own (live) context + ref, so actions outlive the dismissed palette.
   Future<void> _openCommandPalette() async {
@@ -70,9 +120,9 @@ class _ShellState extends ConsumerState<Shell> {
         .read(settingsOpenProvider.notifier)
         .update((settingsOpen) => !settingsOpen),
     'commandPalette': () => unawaited(_openCommandPalette()),
-    'viewHistory': () => showView(ref, MainView.graph),
-    'viewActivity': () => showView(ref, MainView.activity),
-    'viewRepositories': () => showView(ref, MainView.repositories),
+    'viewHistory': () => unawaited(_goTo(MainView.graph)),
+    'viewActivity': () => unawaited(_goTo(MainView.activity)),
+    'viewRepositories': () => unawaited(_goTo(MainView.repositories)),
     if (repo != null) ...{
       if (!ref.watch(settingsOpenProvider) &&
           ref.watch(mainViewProvider) != MainView.repositories) ...{
@@ -92,10 +142,10 @@ class _ShellState extends ConsumerState<Shell> {
       ),
       'refresh': () => refreshShown(ref, repo),
       'searchCommits': () => focusCommitSearch(ref),
-      'viewChanges': () => showView(ref, MainView.changes),
+      'viewChanges': () => unawaited(_goTo(MainView.changes)),
       if (isOnGitHub(ref, repo))
-        'viewPullRequests': () => showView(ref, MainView.github),
-      if (usesLfs(ref, repo)) 'viewLfs': () => showView(ref, MainView.lfs),
+        'viewPullRequests': () => unawaited(_goTo(MainView.github)),
+      if (usesLfs(ref, repo)) 'viewLfs': () => unawaited(_goTo(MainView.lfs)),
       'toggleBranches': () => toggleBranchDrawer(ref),
       'showStashes': () => showStashes(ref),
     },
@@ -133,27 +183,30 @@ class _ShellState extends ConsumerState<Shell> {
             children: [
               SideRail(repo: repo),
               Expanded(
-                child: ColoredBox(
-                  color: palette.bg1,
-                  // Settings must win over the empty/welcome state, else a
-                  // catalog with no repos makes the Settings button
-                  // unreachable.
-                  child: switch (shellBody) {
-                    ShellBody.settings => const SettingsPage(),
-                    ShellBody.welcome when view == MainView.activity =>
-                      const ActivityPanel(),
-                    ShellBody.welcome when view == MainView.repositories =>
-                      const RepositoriesPage(),
-                    ShellBody.welcome => const WelcomeScreen(),
-                    ShellBody.repo => BranchDrawer(
-                      repo: repo!,
-                      // Not inside the body, whose banner speaks of one
-                      // repository.
-                      child: view == MainView.repositories
-                          ? const RepositoriesPage()
-                          : RepoBody(repo: repo),
-                    ),
-                  },
+                child: Focus(
+                  focusNode: _page,
+                  child: ColoredBox(
+                    color: palette.bg1,
+                    // Settings must win over the empty/welcome state, else a
+                    // catalog with no repos makes the Settings button
+                    // unreachable.
+                    child: switch (shellBody) {
+                      ShellBody.settings => const SettingsPage(),
+                      ShellBody.welcome when view == MainView.activity =>
+                        const ActivityPanel(),
+                      ShellBody.welcome when view == MainView.repositories =>
+                        const RepositoriesPage(),
+                      ShellBody.welcome => const WelcomeScreen(),
+                      ShellBody.repo => BranchDrawer(
+                        repo: repo!,
+                        // Not inside the body, whose banner speaks of one
+                        // repository.
+                        child: view == MainView.repositories
+                            ? const RepositoriesPage()
+                            : RepoBody(repo: repo),
+                      ),
+                    },
+                  ),
                 ),
               ),
             ],

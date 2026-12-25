@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/git/branch_deletion_flow.dart';
@@ -55,6 +56,9 @@ class _Inspector with NoServers {
 class _Write implements GitWriteOperations {
   final List<String> deletes = [];
 
+  /// How long git takes.
+  Duration pause = Duration.zero;
+
   @override
   Future<GitResult<void>> deleteBranchAt(
     RepoLocation repo,
@@ -63,6 +67,7 @@ class _Write implements GitWriteOperations {
     String? worktree,
   }) async {
     deletes.add('$name $sha');
+    if (pause > Duration.zero) await Future<void>.delayed(pause);
     return const GitSuccess(null);
   }
 
@@ -297,6 +302,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
+
+  for (final key in [LogicalKeyboardKey.enter, LogicalKeyboardKey.escape]) {
+    testWidgets('once it is done, ${key.keyLabel} closes it', (tester) async {
+      final write = _Write()..pause = const Duration(seconds: 1);
+      await _openBatch(tester, write);
+      await tester.tap(find.text('Delete'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Close'), findsNothing);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(find.text('Close'), findsOneWidget);
+      await tester.sendKeyEvent(key);
+      await tester.pumpAndSettle();
+      expect(find.byType(DeleteBranchesDialog), findsNothing);
+    });
+  }
 
   testWidgets('a refresh failure leaves the dialog on its result', (
     tester,

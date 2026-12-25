@@ -128,6 +128,10 @@ abstract interface class GitReadOperations {
   /// expected to return whatever partial list they got rather than hang.
   Future<List<Branch>> getRemoteBranches(RepoLocation repo);
 
+  /// The name of the branch [remote] starts from, as it was when it was
+  /// cloned. Null when that is not known here.
+  Future<String?> getDefaultBranch(RepoLocation repo, String remote);
+
   /// Convenience: locals + remotes concatenated.  Kept for callers that
   /// want the full list and are happy waiting for both.
   Future<List<Branch>> getBranches(RepoLocation repo);

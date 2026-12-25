@@ -7,6 +7,7 @@ import 'package:gitopen/ui/commit_graph/ref_sign.dart';
 import 'package:gitopen/ui/commit_graph/stack_mark.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/merge_preview/stack_card.dart';
+import 'package:path/path.dart' as p;
 
 import '../../_helpers/app_window.dart';
 import '../../_helpers/hold_button.dart';
@@ -134,8 +135,8 @@ void main() {
     }
     await app.waitFor(
       find.textContaining(
-        'The server still has feature/wind-rose, feature/alerts and '
-        'feature/export',
+        'The server does not have the updated feature/wind-rose, '
+        'feature/alerts and feature/export yet.',
       ),
       brief: true,
     );
@@ -147,7 +148,7 @@ void main() {
     );
     await until(
       tester,
-      () => find.textContaining('The server still has').evaluate().isEmpty,
+      () => find.textContaining('The server does not have').evaluate().isEmpty,
     );
     await close(tester);
   });
@@ -173,7 +174,7 @@ void main() {
     );
     await until(
       tester,
-      () => find.textContaining('The server still has').evaluate().isEmpty,
+      () => find.textContaining('The server does not have').evaluate().isEmpty,
     );
     await close(tester);
   });
@@ -257,6 +258,43 @@ void main() {
       tester,
       () => parents().contains('branch.feature/export.gitopen-parent main'),
     );
+    await close(tester);
+  });
+
+  testWidgets('commits of somebody else on the server are named, not pushed '
+      'over', (tester) async {
+    await open(tester);
+    // A colleague added one to the last branch; it was fetched since.
+    final theirs = repo.git([
+      'commit-tree',
+      'feature/export^{tree}',
+      '-p',
+      'feature/export',
+      '-m',
+      'Round the export',
+    ]);
+    final server = p.join(p.dirname(repo.path), 'server.git');
+    repo
+      ..git(['push', '-q', server, '$theirs:refs/heads/feature/export'])
+      ..git(['fetch', '-q', 'origin']);
+    await command(tester, 'update the stack');
+    await app.waitFor(inCard('No conflicts expected'));
+    await app.tap(
+      find.descendant(
+        of: card,
+        matching: find.widgetWithText(AppButton, 'Update'),
+      ),
+    );
+    await app.waitFor(
+      find.textContaining(
+        'The server does not have the updated feature/wind-rose and '
+        'feature/alerts yet. feature/export has 1 commit on the server that '
+        'yours does not know: ',
+      ),
+      brief: true,
+    );
+    expect(find.textContaining('Round the export.'), findsOneWidget);
+    expect(find.text('Push 2 branches…'), findsOneWidget);
     await close(tester);
   });
 

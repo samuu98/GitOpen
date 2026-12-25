@@ -56,12 +56,12 @@ final class FileRowActions {
     final isUntracked = entry.workingTreeState == WorkingFileState.untracked;
     final confirmed = await ConfirmDialog.show(
       context,
-      title: isUntracked ? 'Delete untracked file?' : 'Discard changes?',
+      title: isUntracked ? 'Delete the new file?' : 'Discard changes?',
       body: isUntracked
-          ? 'The file "${entry.path}" is untracked and will be removed '
-                'from disk. $restorePointNote'
-          : 'Local edits to "${entry.path}" will be lost and the file will '
-                'be restored to its committed state. $restorePointNote',
+          ? '"${entry.path}" is in no commit yet, and goes away from this '
+                'computer. $restorePointNote'
+          : 'The changes to "${entry.path}" that are not taken yet go away. '
+                '$restorePointNote',
       confirmLabel: isUntracked ? 'Delete' : 'Discard',
       hold: true,
     );
@@ -84,7 +84,7 @@ final class FileRowActions {
         context,
         title: 'Discard the $what?',
         body:
-            'Local edits in the $what from "$path" will be lost. '
+            'What you changed in the $what of "$path" goes away. '
             '$restorePointNote',
         confirmLabel: 'Discard',
         hold: true,

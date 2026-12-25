@@ -125,6 +125,9 @@ final class _Try {
 
 String _plain(String body) => body.replaceAll('\r\n', '\n').trim();
 
+/// What a review said of the code at a commit.
+typedef ReviewVerdict = ({bool approved, String commitSha});
+
 /// How resolving or reopening a thread goes: under way when it has no error.
 typedef ThreadChange = ({String? error});
 
@@ -133,6 +136,7 @@ final class ReviewDraftsState extends Equatable {
     this.drafts = const {},
     this.changes = const {},
     this.reviewError,
+    this.verdict,
   });
 
   final Map<String, ReviewDraft> drafts;
@@ -143,11 +147,14 @@ final class ReviewDraftsState extends Equatable {
   /// Why GitHub did not take the review.
   final String? reviewError;
 
+  /// The last one GitHub took from here.
+  final ReviewVerdict? verdict;
+
   Iterable<ReviewDraft> get queued =>
       drafts.values.where((draft) => draft.phase == DraftPhase.queued);
 
   @override
-  List<Object?> get props => [drafts, changes, reviewError];
+  List<Object?> get props => [drafts, changes, reviewError, verdict];
 }
 
 enum PullRequestPart { change, comment }
@@ -185,6 +192,7 @@ class ReviewDrafts extends Notifier<ReviewDraftsState> {
     drafts: {...state.drafts, draft.id: draft},
     changes: state.changes,
     reviewError: state.reviewError,
+    verdict: state.verdict,
   );
 
   void _change(String threadId, ThreadChange? change) =>
@@ -196,12 +204,14 @@ class ReviewDrafts extends Notifier<ReviewDraftsState> {
           threadId: ?change,
         },
         reviewError: state.reviewError,
+        verdict: state.verdict,
       );
 
   void _reviewFailed(String? error) => state = ReviewDraftsState(
     drafts: state.drafts,
     changes: state.changes,
     reviewError: error,
+    verdict: state.verdict,
   );
 
   /// Begins [draft], unless there is one in its place. A new comment left
@@ -225,6 +235,7 @@ class ReviewDrafts extends Notifier<ReviewDraftsState> {
     },
     changes: state.changes,
     reviewError: state.reviewError,
+    verdict: state.verdict,
   );
 
   /// Leaves [id] to the review, or takes it back to go on writing.
@@ -326,6 +337,16 @@ class ReviewDrafts extends Notifier<ReviewDraftsState> {
       for (final (draft, _) in unsent) {
         _letGo(draft.id);
       }
+      // A comment leaves the last word as it was.
+      if (request.event == 'COMMENT') return;
+      state = ReviewDraftsState(
+        drafts: state.drafts,
+        changes: state.changes,
+        verdict: (
+          approved: request.event == 'APPROVE',
+          commitSha: request.commitSha,
+        ),
+      );
     } on Object catch (e) {
       if (ref.mounted) _reviewFailed(errorSentence(e));
       rethrow;

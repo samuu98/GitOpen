@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git/branch_deletion.dart';
@@ -296,7 +297,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
     final spacing = AppSpacing.of(context);
     final typography = AppTypography.of(context);
     final count = widget.branches.length;
-    return AppDialog(
+    final dialog = AppDialog(
       title: count == 1 ? 'Delete branch?' : 'Delete $count branches?',
       subtitle: 'Review each branch before deleting',
       width: AppDialog.wide,
@@ -364,6 +365,8 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
       ),
       actions: [
         AppButton.secondary(
+          // The run took the focus away: this one starts with it again.
+          key: ValueKey(_busy),
           label: _results == null ? 'Cancel' : 'Close',
           onPressed: _busy ? null : () => Navigator.pop(context),
           autofocus: true,
@@ -381,6 +384,14 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
                 : _run,
           ),
       ],
+    );
+    return CallbackShortcuts(
+      bindings: {
+        if (!_busy)
+          const SingleActivator(LogicalKeyboardKey.escape): () =>
+              Navigator.pop(context),
+      },
+      child: dialog,
     );
   }
 

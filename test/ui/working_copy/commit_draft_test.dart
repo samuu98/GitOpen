@@ -155,6 +155,10 @@ void main() {
     ask();
     await tester.pump();
     expect(window.failures, ['Write a message before committing.']);
+    await tester.tap(commit);
+    await tester.pump();
+    expect(window.failures, hasLength(2));
+    expect(window.failures.first, 'Write a message before committing.');
 
     await window.git(repo, ['reset', '-q']);
     await window.reload(repo);

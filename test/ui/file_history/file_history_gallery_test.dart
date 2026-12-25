@@ -219,6 +219,11 @@ void main() {
       await shoot('history');
       await app.tap(find.text('Compare with now'));
       await app.waitFor(find.text('Back to the code'));
+      expect(find.byTooltip(RegExp('^Blame is about one')), findsOneWidget);
+      expect(
+        app.tester.widget<Switch>(find.byType(Switch)).onChanged,
+        isNull,
+      );
       await shoot('compare');
       await app.press(LogicalKeyboardKey.escape);
       await app.tap(find.byType(Switch));

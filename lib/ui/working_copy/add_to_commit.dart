@@ -8,7 +8,11 @@ import 'package:flutter_riverpod/legacy.dart';
 import 'package:gitopen/application/git/branch_preview.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
+import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/domain/status/repo_status.dart';
+import 'package:gitopen/domain/status/working_file_entry.dart';
+import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/merge_preview/confirm_preview.dart';
 import 'package:gitopen/ui/merge_preview/open_preview.dart';
 import 'package:gitopen/ui/merge_preview/preview_card.dart';
@@ -16,6 +20,7 @@ import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/working_copy/commit_action.dart';
+import 'package:gitopen/ui/working_copy/commit_chain.dart';
 import 'package:gitopen/ui/working_copy/staging.dart';
 
 const _notReady = 'Not added: some of what was taken is not ready.';
@@ -25,6 +30,65 @@ const _label = 'Add to commit';
 String nameOfCommit(CommitInfo commit) =>
     commit.summary.isEmpty ? commit.sha.short() : commit.summary;
 
+const _inConflict = 'Solve the files in conflict first.';
+
+/// The entry of a menu that adds what is taken to a commit, or says in
+/// [whyNot], short enough for a menu, what keeps it from doing so.
+AppMenuItem<T> additionItem<T>(T value, {required String? whyNot}) =>
+    AppMenuItem(
+      value: value,
+      label: whyNot == null
+          ? 'Add what is taken to this commit…'
+          : 'Add to this commit ($whyNot)',
+      icon: Icons.move_down,
+      enabled: whyNot == null,
+    );
+
+const nothingTaken = 'nothing is taken yet';
+
+/// Whether [status] has something in the next commit.
+bool hasTakenIn(RepoStatus? status) =>
+    status?.entries.any(
+      (entry) => const {
+        WorkingFileState.added,
+        WorkingFileState.modified,
+        WorkingFileState.deleted,
+        WorkingFileState.renamed,
+      }.contains(entry.indexState),
+    ) ??
+    false;
+
+/// Why what is taken cannot go into the commit [sha], or null when it can: the
+/// same commits take it that it can be dragged on.
+Future<String?> whyNotAdd(
+  WidgetRef ref,
+  RepoLocation repo,
+  CommitSha sha,
+) async {
+  if (ref.read(commitActionProvider).contains(repo.id)) {
+    return 'a commit is being made';
+  }
+  final status = ref.read(repoStatusProvider(repo)).value;
+  if (status?.hasConflicts ?? false) return 'files are in conflict';
+  if (!hasTakenIn(status)) return nothingTaken;
+  // Read, it would go away before it has its answer.
+  final unpushed = ref.listenManual(
+    unpushedProvider(repo).future,
+    (_, _) {},
+    onError: (_, _) {},
+  );
+  try {
+    final (:commits, count: _, words: _) = await unpushed.read();
+    return commits.any((commit) => commit.sha == sha)
+        ? null
+        : 'pushed, or of another branch';
+  } on Object {
+    return 'the commits could not be read';
+  } finally {
+    unpushed.close();
+  }
+}
+
 /// Opens the card that says what adding the lines taken to [commit] would do.
 Future<void> askToAdd(
   WidgetRef ref,
@@ -33,6 +97,11 @@ Future<void> askToAdd(
 ) async {
   final cards = ref.read(openAdditionProvider(repo.id).notifier);
   final feedback = ref.read(actionFeedbackProvider);
+  if (ref.read(repoStatusProvider(repo)).value?.hasConflicts ?? false) {
+    // The conflict takes the place of the card, which would wait behind it.
+    feedback.showActionFailure(_inConflict, label: _label);
+    return;
+  }
   // What was just taken goes with the rest.
   if (!await ref.read(stagingProvider(repo).notifier).settled) {
     feedback.showActionFailure(_notReady, label: _label);

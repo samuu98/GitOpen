@@ -55,7 +55,7 @@ class _PullRequestsTabState extends ConsumerState<PullRequestsTab> {
     final async = ref.watch(githubPullRequestsProvider(key));
     void reload() => ref.invalidate(githubPullRequestsProvider(key));
     // Read ahead, for the form of a new one.
-    ref.watch(serverStacksProvider(widget.repo));
+    ref.watch(pullRequestProposalProvider(widget.repo));
     return LayoutBuilder(
       builder: (context, constraints) {
         final selected = _selectedNumber;
@@ -151,12 +151,14 @@ class _PullRequestsTabState extends ConsumerState<PullRequestsTab> {
   Future<void> _createPullRequest() async {
     if (_creating) return;
     final stacked = ref.read(serverStacksProvider(widget.repo)).heads;
-    final head = ref.read(repoStatusProvider(widget.repo)).value?.currentBranch;
+    final proposal = ref.read(pullRequestProposalProvider(widget.repo)).value;
     final api = ref.read(gitHubApiProvider);
     final created = await showCreatePullRequestDialog(
       context,
       stacked: stacked,
-      head: stacked.containsKey(head) ? head : null,
+      head: proposal?.head,
+      base: proposal?.base ?? 'main',
+      title: proposal?.title ?? '',
       send: (request) =>
           api.createPullRequest(widget.slug, request, token: widget.token),
     );
@@ -274,6 +276,8 @@ class _PullRequestRow extends ConsumerWidget {
       child: AppAnimatedRow(
         selected: selected,
         onTap: onSelect,
+        // The arrows go on from the row that was clicked.
+        focusOnTap: true,
         borderRadius: BorderRadius.zero,
         padding: EdgeInsets.fromLTRB(
           spacing.md,

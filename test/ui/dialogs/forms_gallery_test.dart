@@ -280,7 +280,14 @@ class _Tour {
     await dialog('add_worktree', () => AddWorktreeDialog.show(shell, repo));
     await dialog(
       'checkout_changes',
-      () => CheckoutChangesDialog.show(shell, 'feature/wind-rose'),
+      () => CheckoutChangesDialog.show(
+        shell,
+        'feature/wind-rose',
+        changed: [
+          'docs/data-sources.md',
+          for (var i = 1; i < 13; i++) 'src/charts/panel_$i.ts',
+        ],
+      ),
     );
     await dialog(
       'interactive_rebase',
@@ -335,7 +342,7 @@ class _Tour {
       'hold',
       () => ConfirmDialog.show(
         shell,
-        title: 'Discard all unstaged changes?',
+        title: 'Discard all changes not taken yet?',
         body: 'This will restore 4 files. A restore point is taken first.',
         confirmLabel: 'Discard all',
         hold: true,

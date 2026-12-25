@@ -15,6 +15,7 @@ import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
+import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/scroll_request_provider.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
@@ -42,11 +43,13 @@ import 'package:gitopen/ui/common/skeleton_handoff.dart';
 import 'package:gitopen/ui/conflicts/conflict_resolution_panel.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/branch_create_dialog.dart';
+import 'package:gitopen/ui/dialogs/compare_refs_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/dialogs/interactive_rebase_dialog.dart';
 import 'package:gitopen/ui/dialogs/tag_create_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/merge_preview/confirm_preview.dart';
 import 'package:gitopen/ui/merge_preview/open_preview.dart';
 import 'package:gitopen/ui/merge_preview/preview_card.dart';
@@ -56,6 +59,7 @@ import 'package:gitopen/ui/merge_preview/stack_update.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/ui/working_copy/add_to_commit.dart';
 
 class CommitGraphPanel extends ConsumerStatefulWidget {
   const CommitGraphPanel({
@@ -1213,6 +1217,8 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     }
     final canUndoLastCommit =
         history?.head == sha && await _canUndoLastCommit(ref, repo, commit);
+    final whyNoAddition = await whyNotAdd(ref, repo, sha);
+    if (!context.mounted) return;
     final bisectRunning =
         await ref.read(repoStateProvider(repo).future) == InProgressOp.bisect;
     if (!context.mounted) return;
@@ -1245,11 +1251,13 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
           icon: Icons.compare_arrows,
           enabled: history != null,
         ),
-        const AppMenuItem(
-          value: 'interactive_rebase',
-          label: 'Interactive rebase from here…',
-          icon: Icons.format_list_numbered,
-        ),
+        // The first commit has nothing under it to put the others on.
+        if (commit.parentShas.isNotEmpty)
+          const AppMenuItem(
+            value: 'interactive_rebase',
+            label: 'Interactive rebase from here…',
+            icon: Icons.format_list_numbered,
+          ),
         if (canReplay) ...const [
           AppMenuItem(
             value: 'reword',
@@ -1262,6 +1270,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
             icon: Icons.build_outlined,
           ),
         ],
+        additionItem('add_taken', whyNot: whyNoAddition),
         AppMenuItem(
           value: 'bisect_start',
           label: 'Start bisect here…',
@@ -1291,6 +1300,12 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
           icon: Icons.local_offer_outlined,
         ),
         const AppMenuDivider(),
+        AppMenuItem(
+          value: 'compare_now',
+          label: 'Compare with now…',
+          icon: Icons.compare,
+          enabled: history != null && history.head != sha,
+        ),
         const AppMenuItem(
           value: 'copy_sha',
           label: 'Copy SHA',
@@ -1363,12 +1378,36 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
           action: PreviewAction.rebase,
         );
 
+      case 'add_taken':
+        showView(ref, MainView.changes);
+        await askToAdd(ref, repo, commit);
+
+      case 'compare_now':
+        await CompareRefsDialog.showWithNow(
+          context,
+          repo: repo,
+          commit: commit,
+          head: history!,
+        );
+
       case 'interactive_rebase':
+        final bool isHere;
+        try {
+          final head = history ?? await reads.getHistory(repo);
+          isHere =
+              (await reads.countDivergence(repo, sha, head.head)).left == 0;
+        } on GitReadException catch (error) {
+          if (context.mounted) {
+            ref.read(actionFeedbackProvider).showActionFailure(error.message);
+          }
+          return;
+        }
         if (!context.mounted) return;
         final plan = await InteractiveRebaseDialog.show(
           context,
           repo: repo,
-          onto: sha,
+          // A commit of another branch is what the current one can go on.
+          onto: isHere ? commit.parentShas.first : sha,
         );
         if (plan == null) return;
         // On conflict the controller surfaces the snackbar and the
@@ -1454,13 +1493,13 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
         await _undoLastCommit(context, actions, commit, history!);
 
       case 'reset_soft':
-        await _doReset(context, actions, sha, ResetMode.soft, history!);
+        await _doReset(context, actions, commit, ResetMode.soft, history!);
 
       case 'reset_mixed':
-        await _doReset(context, actions, sha, ResetMode.mixed, history!);
+        await _doReset(context, actions, commit, ResetMode.mixed, history!);
 
       case 'reset_hard':
-        await _doReset(context, actions, sha, ResetMode.hard, history!);
+        await _doReset(context, actions, commit, ResetMode.hard, history!);
     }
   }
 
@@ -1618,9 +1657,8 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       context,
       title: 'Undo last commit?',
       body:
-          'This soft-resets HEAD from ${commit.sha.short()} to '
-          '${parent.short()}. The commit will be removed from the current '
-          'branch, with its changes kept staged.',
+          '“${nameOfCommit(commit)}” goes away. Its changes stay in the files, '
+          'ready to commit again.',
       confirmLabel: 'Undo commit',
     );
     if (!confirmed) return;
@@ -1630,7 +1668,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
   Future<void> _doReset(
     BuildContext context,
     GitActionsController actions,
-    CommitSha sha,
+    CommitInfo commit,
     ResetMode mode,
     HistoryState history,
   ) async {
@@ -1639,14 +1677,19 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       if (!context.mounted) return;
       final confirmed = await ConfirmDialog.show(
         context,
-        title: 'Hard reset branch?',
-        body: 'This discards all uncommitted changes and rewrites history.',
+        title: 'Go back to “${nameOfCommit(commit)}”?',
+        body: [
+          if (history.head != commit.sha)
+            'The branch leaves the commits after this one.',
+          'Every change that is not in a commit goes away.',
+          restorePointNote,
+        ].join(' '),
         confirmLabel: 'Reset',
         hold: true,
       );
       if (!confirmed) return;
     }
-    await actions.reset(repo, sha, mode, history);
+    await actions.reset(repo, commit.sha, mode, history);
   }
 
   /// Single-field multiline prompt — used for commit messages.
