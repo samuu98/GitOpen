@@ -158,6 +158,20 @@ void main() {
     expect(shape(future.data), shape(await graph()));
   });
 
+  test('a rebase takes along the branches the settings say', () async {
+    await git(dir, ['config', 'rebase.updateRefs', 'true']);
+    await git(dir, ['update-ref', 'refs/remotes/origin/old', 'old']);
+    await git(dir, ['branch', 'also', 'side']);
+    final now = await graph();
+    final preview = await foresee(PreviewAction.rebase, _side, _main);
+    expect(preview.moving, ['also', 'old']);
+
+    final future = futureGraph(now, preview)!;
+
+    await git(dir, ['rebase', '-q', 'main']);
+    expect(shape(future.data), shape(await graph()));
+  });
+
   test('a rebase takes away what only it had', () async {
     final now = await graph();
     final preview = await foresee(PreviewAction.rebase, _side, _main);

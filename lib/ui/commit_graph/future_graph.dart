@@ -162,7 +162,13 @@ FutureGraph? futureGraph(GraphData now, BranchPreview preview, {int rows = 0}) {
       preview.result == PreviewResult.rewritten ||
       preview.result == PreviewResult.fastForward;
   final refs = moves
-      ? _moved(now.refsBySha, name, from: changed.value, to: tip.value)
+      ? _takenAlong(
+          _moved(now.refsBySha, name, from: changed.value, to: tip.value),
+          now,
+          preview.moving,
+          {for (final MapEntry(:key, :value) in origins.entries) value: key},
+          other,
+        )
       : now.refsBySha;
   final commits = [
     ...made.reversed,
@@ -205,12 +211,45 @@ Iterable<CommitInfo> _reachable(
   }
 }
 
+/// The signs once the branches [moving] are on the commits in [made], by the
+/// one they were made from. A commit that is not made again leaves its branch
+/// on the one before, down to [onto].
+Map<String, List<RefDecoration>> _takenAlong(
+  Map<String, List<RefDecoration>> refs,
+  GraphData now,
+  List<String> moving,
+  Map<CommitSha, CommitSha> made,
+  CommitSha onto,
+) {
+  if (moving.isEmpty) return refs;
+  final byName = {
+    for (final MapEntry(key: sha, value: signs) in now.refsBySha.entries)
+      for (final sign in signs)
+        if (!sign.isRemote && !sign.isTag) sign.name: sha,
+  };
+  final parents = {
+    for (final CommitNode(:commit) in now.nodes)
+      commit.sha: commit.parentShas.firstOrNull,
+  };
+  return moving.fold(refs, (refs, name) {
+    final from = byName[name];
+    if (from == null) return refs;
+    CommitSha? at = CommitSha(from);
+    while (at != null && !made.containsKey(at)) {
+      at = parents[at];
+    }
+    final to = made[at] ?? onto;
+    return _moved(refs, name, from: from, to: to.value, isCurrent: false);
+  });
+}
+
 /// The signs once the local branch [name] is on another commit.
 Map<String, List<RefDecoration>> _moved(
   Map<String, List<RefDecoration>> refs,
   String name, {
   required String from,
   required String to,
+  bool isCurrent = true,
 }) {
   final there = refs[to] ?? const <RefDecoration>[];
   bool isIts(RefDecoration r) =>
@@ -236,7 +275,7 @@ Map<String, List<RefDecoration>> _moved(
         name: name,
         isRemote: false,
         isTag: false,
-        isCurrent: true,
+        isCurrent: isCurrent,
         syncedRemotes: [for (final ref in there.where(isIts)) ref.name],
       ),
       for (final ref in there)
