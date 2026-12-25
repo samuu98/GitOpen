@@ -205,6 +205,19 @@ class AppWindow {
   }
 }
 
+/// Deletes [folder] once the watcher and the git processes of a window that
+/// was closed let go of it.
+Future<void> deleteWhenFree(Directory folder) async {
+  for (var left = 50; ; left--) {
+    try {
+      return folder.deleteSync(recursive: true);
+    } on FileSystemException {
+      if (left == 0) rethrow;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+  }
+}
+
 /// Real Windows fonts under the family names the app asks for.
 const _windowsFonts = {
   'Segoe UI': ['segoeui.ttf', 'segoeuib.ttf', 'seguisb.ttf', 'segoeuii.ttf'],

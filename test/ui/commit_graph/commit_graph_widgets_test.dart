@@ -135,6 +135,43 @@ void main() {
     expect(doubleTaps, 0);
   });
 
+  testWidgets('the sign of the current branch says so', (tester) async {
+    final semantics = tester.ensureSemantics();
+    const current = RefDecoration(
+      name: 'main',
+      isRemote: false,
+      isTag: false,
+      isCurrent: true,
+    );
+    for (final onTap in [null, () {}]) {
+      await tester.pumpWidget(
+        _host(
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              RefSign(decoration: current, color: _line, onTap: onTap),
+              RefSign(
+                decoration: current,
+                server: 'origin/main',
+                color: _line,
+                onTap: onTap,
+              ),
+            ],
+          ),
+        ),
+      );
+      expect(
+        tester.getSemantics(find.text('main')).label,
+        contains(RegExp('current branch', caseSensitive: false)),
+      );
+      expect(
+        tester.getSemantics(find.text('origin/main')).label,
+        isNot(contains(RegExp('current branch', caseSensitive: false))),
+      );
+    }
+    semantics.dispose();
+  });
+
   testWidgets('clickable sign has shared focus and named action tooltip', (
     tester,
   ) async {

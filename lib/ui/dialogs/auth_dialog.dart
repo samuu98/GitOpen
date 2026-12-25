@@ -20,21 +20,31 @@ import 'package:gitopen/ui/theme/app_palette.dart';
 /// [authProfileStoreProvider] and returned to the caller, so the caller
 /// can bind the current repository to that profile if desired.
 class AuthDialog extends ConsumerStatefulWidget {
-  const AuthDialog({required this.host, super.key, this.editing});
+  const AuthDialog({
+    required this.host,
+    super.key,
+    this.editing,
+    this.again = false,
+  });
   final String host;
 
   /// When non-null, the dialog edits the existing profile (same id, host)
   /// instead of creating a new one.
   final AuthProfile? editing;
 
+  /// Signs in again as [editing]. Someone else, or somebody the host does not
+  /// name, gets a new profile: other repositories use that one.
+  final bool again;
+
   static Future<AuthProfile?> show(
     BuildContext context,
     String host, {
     AuthProfile? editing,
+    bool again = false,
   }) {
     return showDialog<AuthProfile>(
       context: context,
-      builder: (_) => AuthDialog(host: host, editing: editing),
+      builder: (_) => AuthDialog(host: host, editing: editing, again: again),
     );
   }
 
@@ -218,9 +228,13 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
       // Resolve the actual GitHub username so the profile shows up labeled
       // correctly in the account switcher.  Without this two GitHub
       // accounts would both surface as the generic "(unknown)".
-      final username = await _fetchGitHubUsername(token);
-      final spec = AuthGitHubOauth(token);
-      final profile = await _saveProfile(username: username, spec: spec);
+      // The sentinel is for a failure, which must not block the sign-in.
+      final login = await ref.read(gitHubUserServiceProvider).fetchLogin(token);
+      final profile = await _saveProfile(
+        username: login ?? '(github user)',
+        spec: AuthGitHubOauth(token),
+        login: login,
+      );
       if (mounted) Navigator.pop(context, profile);
     } on Object catch (e) {
       if (mounted) {
@@ -261,7 +275,14 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
             : _sshLabelCtl.text.trim();
         spec = AuthSsh(privateKeyPath: _sshPathCtl.text.trim());
       }
-      final profile = await _saveProfile(username: username, spec: spec);
+      final token = widget.again ? githubApiToken(spec) : null;
+      final profile = await _saveProfile(
+        username: username,
+        spec: spec,
+        login: token == null
+            ? null
+            : await ref.read(gitHubUserServiceProvider).fetchLogin(token),
+      );
       if (mounted) Navigator.pop(context, profile);
     } on Object catch (e) {
       if (mounted) {
@@ -275,33 +296,42 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
     }
   }
 
+  /// The [login] is who the host says the credential is of, when it does.
   Future<AuthProfile> _saveProfile({
     required String username,
     required AuthSpec spec,
+    String? login,
   }) async {
     final store = ref.read(authProfileStoreProvider);
     final emails = await populatedEmails(
       host: widget.host,
       spec: spec,
-      current: widget.editing?.emails ?? const {},
       fetch: (token) async =>
           (await ref.read(gitHubUserServiceProvider).fetchAccount(token))
               .emails,
     );
+    final editing = widget.editing;
+    final other =
+        widget.again &&
+        editing != null &&
+        !_isOf(editing, login: login, emails: emails);
     return store.upsert(
-      id: widget.editing?.id,
+      id: other ? null : editing?.id,
       host: widget.host,
-      username: username,
+      username: other ? login ?? username : username,
       spec: spec,
-      emails: emails,
+      emails: {if (!other) ...?editing?.emails, ...emails},
     );
   }
 
-  /// Calls `GET https://api.github.com/user` with the OAuth token and
-  /// returns the authenticated user's `login`.  Falls back to a sentinel
-  /// label on failure rather than blocking the sign-in flow.
-  Future<String> _fetchGitHubUsername(String token) async {
-    final login = await ref.read(gitHubUserServiceProvider).fetchLogin(token);
-    return login ?? '(github user)';
-  }
+  /// Whether [profile] is known to be the account of [login]. One saved without
+  /// its name is told by the emails.
+  static bool _isOf(
+    AuthProfile profile, {
+    required String? login,
+    required Set<String> emails,
+  }) => profile.isNamed
+      ? profile.username.toLowerCase() == login?.toLowerCase()
+      : login != null &&
+            emails.any((email) => profile.emails.contains(email.toLowerCase()));
 }

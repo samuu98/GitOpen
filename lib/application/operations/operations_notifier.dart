@@ -230,7 +230,13 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
     );
   }
 
-  void finishFailure(String id, String message, {void Function()? onRetry}) {
+  /// A [quiet] one shows no toast: something else on screen tells it.
+  void finishFailure(
+    String id,
+    String message, {
+    void Function()? onRetry,
+    bool quiet = false,
+  }) {
     _update(
       id,
       (op) => op.copyWith(
@@ -238,6 +244,7 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
         finishedAt: DateTime.now(),
         errorMessage: redactSecrets(errorSentence(message)),
         onRetry: onRetry,
+        quiet: quiet,
       ),
     );
   }

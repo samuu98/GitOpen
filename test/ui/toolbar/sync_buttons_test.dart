@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -224,6 +225,14 @@ void main() {
     expect(find.text('Push failed'), findsOneWidget);
     expect(find.textContaining('the branch is protected'), findsOneWidget);
     expect(find.text('Push').hitTestable(), findsOneWidget);
+
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    await mouse.moveTo(tester.getCenter(find.byIcon(Icons.close)));
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('Dismiss'), findsOneWidget);
+    await mouse.removePointer();
+    await tester.pump(const Duration(seconds: 2));
 
     await tester.tap(find.text('Retry'));
     await _settle(tester);

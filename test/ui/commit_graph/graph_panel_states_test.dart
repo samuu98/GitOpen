@@ -35,6 +35,13 @@ void main() {
               if (calls == 1) throw StateError('graph unavailable');
               return GraphData([], {}, 0, hasMore: false);
             }),
+            repoStatusProvider(repo).overrideWith(
+              (ref) async => const RepoStatus(
+                isDetached: false,
+                isBare: false,
+                entries: [],
+              ),
+            ),
             bisectStateProvider(repo).overrideWith((ref) async => null),
             branchParentsProvider(repo).overrideWith(
               (ref) async => const BranchParents.none(),

@@ -20,8 +20,13 @@ enum MainView {
 
 final mainViewProvider = StateProvider<MainView>((_) => MainView.graph);
 
-/// Shows [view], leaving the settings if they are open.
+/// Shows [view], leaving the settings if they are open. The branch drawer goes
+/// away with the page it was over, unless it is pinned beside it.
 void showView(WidgetRef ref, MainView view) {
+  if ((ref.read(branchDrawerRequestProvider) ?? false) &&
+      !ref.read(appSettingsProvider).branchDrawerPinned) {
+    ref.read(branchDrawerRequestProvider.notifier).state = false;
+  }
   ref.read(settingsOpenProvider.notifier).state = false;
   ref.read(mainViewProvider.notifier).state = view;
 }

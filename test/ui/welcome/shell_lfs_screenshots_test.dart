@@ -166,6 +166,7 @@ void main() {
         overrides: [
           ..._repositoryOverrides(graph: () => graph.future, operations: ops),
           gitWriteOperationsProvider.overrideWithValue(write),
+          folderTakenProvider.overrideWith((ref, path) => false),
           authProfileStoreProvider.overrideWithValue(_Profiles()),
           gitLfsTrackedPatternsProvider.overrideWith((ref, repo) async => []),
           gitLfsFilesProvider.overrideWith((ref, repo) async => []),

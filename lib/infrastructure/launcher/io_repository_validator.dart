@@ -47,6 +47,19 @@ final class IoRepositoryValidator implements RepositoryValidator {
     final absolute = p.normalize(directory.absolute.path);
     if (await typeOf(p.join(absolute, '.git')) ==
         FileSystemEntityType.notFound) {
+      for (
+        var folder = p.dirname(absolute);
+        folder != p.dirname(folder);
+        folder = p.dirname(folder)
+      ) {
+        if (await typeOf(p.join(folder, '.git')) !=
+            FileSystemEntityType.notFound) {
+          throw RepositoryValidationException(
+            RepositoryValidationError.insideRepository,
+            'It belongs to the repository in $folder',
+          );
+        }
+      }
       throw RepositoryValidationException(
         RepositoryValidationError.notRepository,
         'The selected folder is not a Git repository: $absolute',

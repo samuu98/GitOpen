@@ -17,6 +17,7 @@ import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/divergence_badge.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/dialogs/branch_rename_dialog.dart';
 import 'package:gitopen/ui/dialogs/compare_refs_dialog.dart';
 import 'package:gitopen/ui/dialogs/delete_branch_dialog.dart';
 import 'package:gitopen/ui/dialogs/interactive_rebase_dialog.dart';
@@ -28,6 +29,11 @@ import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/toolbar/branch_picker_dialog.dart';
+
+/// The full names of the selected branches, and where a range starts from.
+typedef BranchSelection = ({Set<String> names, String? anchor});
+
+const BranchSelection noBranchSelection = (names: {}, anchor: null);
 
 /// Renders a [BranchTreeNode] forest with collapsible folders, the
 /// current-branch marker, per-ref visibility toggles and the branch context
@@ -44,6 +50,8 @@ class BranchTreeView extends ConsumerStatefulWidget {
     this.isStack = false,
     this.parents = const BranchParents.none(),
     this.marks = const {},
+    this.section,
+    this.selection,
   });
   final List<BranchTreeNode> nodes;
   final int depth;
@@ -63,6 +71,11 @@ class BranchTreeView extends ConsumerStatefulWidget {
   final BranchParents parents;
   final Map<String, StackMark> marks;
 
+  /// Every node of the section, top to bottom, when several views share its
+  /// [selection].
+  final List<BranchTreeNode>? section;
+  final ValueNotifier<BranchSelection>? selection;
+
   @override
   ConsumerState<BranchTreeView> createState() => _BranchTreeViewState();
 }
@@ -70,17 +83,20 @@ class BranchTreeView extends ConsumerStatefulWidget {
 class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
   /// Folders closed while a filter shows.
   final Set<String> _collapsedInFilter = {};
-  final Set<String> _selected = {};
+  // Never disposed: a deletion can end after the view is gone, and clears it.
+  final ValueNotifier<BranchSelection> _own = ValueNotifier(noBranchSelection);
   final FocusNode _focus = FocusNode(skipTraversal: true);
-  String? _anchor;
   String? _lastTapBranch;
   DateTime? _lastTapAt;
   List<String> _pinned = const [];
+
+  ValueNotifier<BranchSelection> get _selection => widget.selection ?? _own;
 
   @override
   void didUpdateWidget(BranchTreeView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.filter != widget.filter) _collapsedInFilter.clear();
+    if (oldWidget.repo.id != widget.repo.id) _own.value = noBranchSelection;
   }
 
   String _keyOf(BranchTreeNode node) =>
@@ -119,7 +135,7 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
         (s) => s.pinnedBranches[widget.repo.id.value] ?? const [],
       ),
     );
-    final rows = _visibleRows();
+    final rows = _visibleRows(widget.nodes);
     final firstBranch = rows.indexWhere((row) => row.$1.children.isEmpty);
     return Focus(
       focusNode: _focus,
@@ -128,37 +144,35 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
       onKeyEvent: (node, event) {
         if (event is! KeyDownEvent) return KeyEventResult.ignored;
         if (event.logicalKey == LogicalKeyboardKey.escape &&
-            _selected.isNotEmpty) {
-          setState(_selected.clear);
+            _selection.value.names.isNotEmpty) {
+          _selection.value = noBranchSelection;
           return KeyEventResult.handled;
         }
         if (event.logicalKey == LogicalKeyboardKey.delete &&
-            _selected.isNotEmpty) {
-          final branches = _visibleBranches()
-              .where(
-                (b) => _selected.contains(b.fullName),
-              )
-              .toList();
-          unawaited(_deleteBranches(branches));
+            _selection.value.names.isNotEmpty) {
+          unawaited(_deleteBranches(_selectedBranches()));
           return KeyEventResult.handled;
         }
         return KeyEventResult.ignored;
       },
-      child: SidebarRows(
-        count: rows.length,
-        row: (context, i) => _renderNode(
-          rows[i].$1,
-          rows[i].$2,
-          focusNode: i == firstBranch ? widget.firstBranchFocus : null,
-          before: i == 0 ? null : rows[i - 1].$1.branch?.name,
-          isLast: i == rows.length - 1,
+      child: ValueListenableBuilder(
+        valueListenable: _selection,
+        builder: (context, _, _) => SidebarRows(
+          count: rows.length,
+          row: (context, i) => _renderNode(
+            rows[i].$1,
+            rows[i].$2,
+            focusNode: i == firstBranch ? widget.firstBranchFocus : null,
+            before: i == 0 ? null : rows[i - 1].$1.branch?.name,
+            isLast: i == rows.length - 1,
+          ),
         ),
       ),
     );
   }
 
-  /// The nodes on screen with their depth, top to bottom.
-  List<(BranchTreeNode, int)> _visibleRows() {
+  /// Those of [nodes] on screen with their depth, top to bottom.
+  List<(BranchTreeNode, int)> _visibleRows(List<BranchTreeNode> nodes) {
     final rows = <(BranchTreeNode, int)>[];
     void visit(BranchTreeNode node, int depth) {
       rows.add((node, depth));
@@ -169,47 +183,54 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
       }
     }
 
-    for (final node in widget.nodes) {
+    for (final node in nodes) {
       visit(node, widget.depth);
     }
     return rows;
   }
 
+  /// The branches on screen in the whole section.
   List<Branch> _visibleBranches() => [
-    for (final (node, _) in _visibleRows()) ?node.branch,
+    for (final (node, _) in _visibleRows(widget.section ?? widget.nodes))
+      ?node.branch,
+  ];
+
+  List<Branch> _selectedBranches() => [
+    for (final branch in _visibleBranches())
+      if (_selection.value.names.contains(branch.fullName)) branch,
   ];
 
   void _select(Branch branch) {
     final keyboard = HardwareKeyboard.instance;
     final toggle = keyboard.isControlPressed || keyboard.isMetaPressed;
     final shift = keyboard.isShiftPressed;
-    setState(() {
-      if (shift && _anchor != null) {
-        final visible = _visibleBranches();
-        final start = visible.indexWhere((b) => b.fullName == _anchor);
-        final end = visible.indexWhere((b) => b.fullName == branch.fullName);
-        if (start >= 0 && end >= 0) {
-          _selected
-            ..clear()
-            ..addAll(
-              visible
-                  .sublist(
-                    start < end ? start : end,
-                    (start > end ? start : end) + 1,
-                  )
-                  .map((b) => b.fullName),
-            );
-        }
-      } else if (toggle) {
-        if (!_selected.add(branch.fullName)) {
-          _selected.remove(branch.fullName);
-        }
-        _anchor = branch.fullName;
-      } else {
-        _selected.clear();
-        _anchor = branch.fullName;
+    final (:names, :anchor) = _selection.value;
+    if (shift && anchor != null) {
+      final visible = _visibleBranches();
+      final start = visible.indexWhere((b) => b.fullName == anchor);
+      final end = visible.indexWhere((b) => b.fullName == branch.fullName);
+      if (start >= 0 && end >= 0) {
+        _selection.value = (
+          names: {
+            for (final b in visible.sublist(
+              start < end ? start : end,
+              (start > end ? start : end) + 1,
+            ))
+              b.fullName,
+          },
+          anchor: anchor,
+        );
       }
-    });
+    } else {
+      final name = branch.fullName;
+      _selection.value = (
+        names: {
+          if (toggle) ...names.where((other) => other != name),
+          if (toggle && !names.contains(name)) name,
+        },
+        anchor: name,
+      );
+    }
   }
 
   void _activate(Branch branch) {
@@ -247,6 +268,7 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
 
   Future<void> _deleteBranches(List<Branch> branches) async {
     if (branches.isEmpty) return;
+    final selection = _selection;
     final all = await ref.read(branchesProvider(widget.repo).future);
     if (!mounted) return;
     await DeleteBranchesDialog.show(
@@ -255,7 +277,7 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
       branches: branches,
       allBranches: all,
     );
-    if (mounted) setState(_selected.clear);
+    selection.value = noBranchSelection;
   }
 
   Future<void> _handleContextMenu(
@@ -295,6 +317,9 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
     // one already checked out. Local renaming applies to local branches only.
     final isCurrent = branch.isCurrent;
     final isLocal = !branch.isRemote;
+
+    final chosen = _selectedBranches();
+    final toDelete = chosen.contains(branch) ? chosen : [branch];
 
     final entries = <AppContextMenuEntry<String>>[
       if (!isCurrent)
@@ -356,8 +381,8 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
       ],
       AppMenuItem(
         value: 'delete',
-        label: _selected.contains(branch.fullName) && _selected.length > 1
-            ? 'Delete ${_selected.length} branches…'
+        label: toDelete.length > 1
+            ? 'Delete ${toDelete.length} branches…'
             : 'Delete…',
         icon: Icons.delete_outline,
         danger: true,
@@ -457,27 +482,10 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
         );
 
       case 'rename':
-        final newName = await _promptText(
-          context,
-          'Rename branch',
-          label: 'New name',
-          confirmLabel: 'Rename',
-          initial: branchName,
-        );
-        if (newName == null || newName.trim().isEmpty) return;
-        if (!context.mounted) return;
-        await actions.renameBranch(widget.repo, branchName, newName.trim());
+        await BranchRenameDialog.show(context, widget.repo, branchName);
 
       case 'delete':
-        await _deleteBranches(
-          _selected.contains(branch.fullName) && _selected.length > 1
-              ? _visibleBranches()
-                    .where(
-                      (b) => _selected.contains(b.fullName),
-                    )
-                    .toList()
-              : [branch],
-        );
+        await _deleteBranches(toDelete);
 
       case 'upstream':
         final upstream = await _promptText(
@@ -558,7 +566,7 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
           height: AppSpacing.of(context).listRowHeight,
           focusNode: focusNode,
           focusOnTap: true,
-          selected: fullName != null && _selected.contains(fullName),
+          selected: _selection.value.names.contains(fullName),
           onSecondaryTapDown: (details) => _handleContextMenu(
             context,
             n,
@@ -585,10 +593,14 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
                   // folder names too.
                   width: kSidebarGlyphColumnWidth,
                   child: widget.isStack
-                      ? StackSegment(isLast: isLast, filled: current)
+                      ? Semantics(
+                          label: current ? 'Current branch' : null,
+                          child: StackSegment(isLast: isLast, filled: current),
+                        )
                       : current
                       ? Text(
                           '✓',
+                          semanticsLabel: 'Current branch',
                           style: AppTypography.of(context).caption.copyWith(
                             color: AppPalette.of(context).onAdded,
                           ),

@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
@@ -18,6 +17,7 @@ import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/welcome/workspace_ready.dart';
+import 'package:path/path.dart' as p;
 
 class CloneDialog extends ConsumerStatefulWidget {
   const CloneDialog({super.key});
@@ -32,7 +32,11 @@ class _State extends ConsumerState<CloneDialog> {
   static const _opening = ButtonWork(name: 'Opening');
 
   final _urlCtl = TextEditingController();
-  final _destCtl = TextEditingController();
+  final _parentCtl = TextEditingController();
+  final _nameCtl = TextEditingController();
+
+  /// The name was typed: the address no longer gives it.
+  bool _named = false;
   bool _openAfter = true;
   bool _busy = false;
 
@@ -54,12 +58,30 @@ class _State extends ConsumerState<CloneDialog> {
     if (sub != null) unawaited(sub.cancel());
     _done?.cancel();
     _urlCtl.dispose();
-    _destCtl.dispose();
+    _parentCtl.dispose();
+    _nameCtl.dispose();
     super.dispose();
+  }
+
+  /// The folder the clone makes, or null until its two parts are there.
+  String? get _dest {
+    final parent = _parentCtl.text.trim();
+    final name = _nameCtl.text.trim();
+    return parent.isEmpty || name.isEmpty
+        ? null
+        : p.normalize(p.join(parent, name));
   }
 
   @override
   Widget build(BuildContext context) {
+    final dest = _dest;
+    // Once it runs, what is in the folder is the clone.
+    final taken =
+        dest != null &&
+        !_busy &&
+        _done == null &&
+        _loadError == null &&
+        (ref.watch(folderTakenProvider(dest)).value ?? false);
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
     final body = AppTypography.of(context).body;
@@ -80,28 +102,55 @@ class _State extends ConsumerState<CloneDialog> {
                 label: 'Repository URL',
                 hint: 'https://github.com/user/repo.git',
               ),
+              onChanged: (url) => setState(() {
+                if (!_named) _nameCtl.text = repositoryNameOf(url);
+              }),
             ),
             SizedBox(height: spacing.md),
             Row(
               children: [
                 Expanded(
                   child: TextField(
-                    controller: _destCtl,
+                    controller: _parentCtl,
                     style: body.copyWith(color: palette.fg0),
                     decoration: appInputDecoration(
                       context,
-                      label: 'Destination',
+                      label: 'Folder to put it in',
                     ),
+                    onChanged: (_) => setState(() {}),
                   ),
                 ),
                 SizedBox(width: spacing.xs),
                 AppIconButton(
                   icon: Icons.folder_open,
                   tooltip: 'Browse…',
-                  onPressed: _busy ? null : _pickDest,
+                  onPressed: _busy ? null : _pickParent,
                 ),
               ],
             ),
+            SizedBox(height: spacing.md),
+            TextField(
+              controller: _nameCtl,
+              style: body.copyWith(color: palette.fg0),
+              decoration: appInputDecoration(
+                context,
+                label: 'Name of the new folder',
+              ),
+              onChanged: (name) =>
+                  setState(() => _named = name.trim().isNotEmpty),
+            ),
+            if (dest != null) ...[
+              SizedBox(height: spacing.sm),
+              Text(
+                'It will be in $dest',
+                style: body.copyWith(color: palette.fg2),
+              ),
+            ],
+            if (taken)
+              const AppDialogError(
+                'That folder is already there and is not empty. Choose another '
+                'name or another folder.',
+              ),
             SizedBox(height: spacing.xs),
             AppCheckRow(
               label: 'Open after clone',
@@ -178,16 +227,18 @@ class _State extends ConsumerState<CloneDialog> {
     });
   }
 
-  Future<void> _pickDest() async {
-    final dir = await getDirectoryPath();
-    if (dir != null && mounted) _destCtl.text = dir;
+  Future<void> _pickParent() async {
+    final dir = await ref
+        .read(folderPickerProvider)
+        .pickFolder('Folder to put it in');
+    if (dir != null && mounted) setState(() => _parentCtl.text = dir);
   }
 
   Future<void> _clone() async {
     if (_busy || _done != null) return;
-    if (_urlCtl.text.isEmpty || _destCtl.text.isEmpty) return;
     final url = _urlCtl.text.trim();
-    final dest = _destCtl.text.trim();
+    final dest = _dest;
+    if (url.isEmpty || dest == null) return;
     setState(() {
       _busy = true;
       _work = const ButtonWork(name: 'Cloning');
@@ -196,6 +247,16 @@ class _State extends ConsumerState<CloneDialog> {
       _loadError = null;
       _readyRepo = null;
     });
+    // Asked again: the folder may have changed since it was typed.
+    final taken = await ref.refresh(folderTakenProvider(dest).future);
+    if (!mounted || _cancelled) return;
+    if (taken) {
+      setState(() {
+        _busy = false;
+        _work = null;
+      });
+      return;
+    }
     final ops = ref.read(operationsProvider.notifier);
     final done = Completer<void>();
     final id = ops.start(

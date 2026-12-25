@@ -125,22 +125,28 @@ class RefSign extends StatelessWidget {
       ],
     );
 
+    final isCurrent = decoration.isCurrent && server == null;
     if (onTap == null && onDoubleTap == null) {
-      return Container(
-        height: spacing.graph.signHeight,
-        padding: padding,
-        decoration: BoxDecoration(
-          color: ground,
-          borderRadius: radius,
-          border: Border.all(color: line, width: _border),
+      return Semantics(
+        label: isCurrent ? 'Current branch' : null,
+        child: Container(
+          height: spacing.graph.signHeight,
+          padding: padding,
+          decoration: BoxDecoration(
+            color: ground,
+            borderRadius: radius,
+            border: Border.all(color: line, width: _border),
+          ),
+          child: content,
         ),
-        child: content,
       );
     }
     final kind = decoration.isTag
         ? 'tag'
         : decoration.isRemote
         ? 'remote branch'
+        : isCurrent
+        ? 'the current branch'
         : 'branch';
     final name = '$kind ${decoration.name}';
     final action = onDoubleTap == null

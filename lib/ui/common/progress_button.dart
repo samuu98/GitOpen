@@ -93,7 +93,6 @@ class _ProgressButtonState extends State<ProgressButton>
     vsync: this,
     value: widget.work == null ? 0 : 1,
   );
-  final LayerLink _link = LayerLink();
 
   // Always shown, and empty without a failure.
   final OverlayPortalController _card = OverlayPortalController()..show();
@@ -201,50 +200,47 @@ class _ProgressButtonState extends State<ProgressButton>
   }
 
   @override
-  Widget build(BuildContext context) => CompositedTransformTarget(
-    link: _link,
-    child: OverlayPortal(
-      controller: _card,
-      overlayChildBuilder: _buildCard,
-      child: Stack(
-        children: [
-          AnimatedBuilder(
-            animation: _cover,
-            // Unseen under its progress, whose edges would show it.
-            builder: (context, button) => Opacity(
-              opacity: _cover.value == 1 ? 0 : 1,
-              alwaysIncludeSemantics: true,
-              child: button,
-            ),
-            child: ExcludeSemantics(
-              excluding: _working,
-              child: Focus(
-                focusNode: _rest,
-                canRequestFocus: false,
-                skipTraversal: true,
-                descendantsAreTraversable: !_working,
-                onFocusChange: (_) => _takeFocus(),
-                child: _button,
-              ),
+  Widget build(BuildContext context) => OverlayPortal.overlayChildLayoutBuilder(
+    controller: _card,
+    overlayChildBuilder: _buildCard,
+    child: Stack(
+      children: [
+        AnimatedBuilder(
+          animation: _cover,
+          // Unseen under its progress, whose edges would show it.
+          builder: (context, button) => Opacity(
+            opacity: _cover.value == 1 ? 0 : 1,
+            alwaysIncludeSemantics: true,
+            child: button,
+          ),
+          child: ExcludeSemantics(
+            excluding: _working,
+            child: Focus(
+              focusNode: _rest,
+              canRequestFocus: false,
+              skipTraversal: true,
+              descendantsAreTraversable: !_working,
+              onFocusChange: (_) => _takeFocus(),
+              child: _button,
             ),
           ),
-          Positioned.fill(
-            child: IgnorePointer(
-              // "Done" is only seen: the button under it already answers.
-              ignoring: !_working,
-              child: AnimatedBuilder(
-                animation: _cover,
-                builder: (context, _) => _cover.isDismissed
-                    ? const SizedBox.shrink()
-                    : FadeTransition(
-                        opacity: _cover,
-                        child: _buildProgress(context),
-                      ),
-              ),
+        ),
+        Positioned.fill(
+          child: IgnorePointer(
+            // "Done" is only seen: the button under it already answers.
+            ignoring: !_working,
+            child: AnimatedBuilder(
+              animation: _cover,
+              builder: (context, _) => _cover.isDismissed
+                  ? const SizedBox.shrink()
+                  : FadeTransition(
+                      opacity: _cover,
+                      child: _buildProgress(context),
+                    ),
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     ),
   );
 
@@ -420,28 +416,19 @@ class _ProgressButtonState extends State<ProgressButton>
     );
   }
 
-  Widget _buildCard(BuildContext context) {
+  Widget _buildCard(BuildContext context, OverlayChildLayoutInfo button) {
     final failure = widget.failure;
     if (failure == null) return const SizedBox.shrink();
-    final box = this.context.findRenderObject() as RenderBox?;
-    // Towards the side of the window with more room.
-    final toLeft =
-        box != null &&
-        box.hasSize &&
-        box.localToGlobal(box.size.center(Offset.zero)).dx >
-            MediaQuery.sizeOf(context).width / 2;
-    return CompositedTransformFollower(
-      link: _link,
-      targetAnchor: toLeft ? Alignment.bottomRight : Alignment.bottomLeft,
-      followerAnchor: toLeft ? Alignment.topRight : Alignment.topLeft,
-      offset: Offset(0, AppSpacing.of(context).xs),
-      child: Align(
-        alignment: toLeft ? Alignment.topRight : Alignment.topLeft,
-        child: GrowIn(
-          from: toLeft ? Alignment.topRight : Alignment.topLeft,
-          child: _FailureCard(failure: failure),
-        ),
-      ),
+    final middle = MatrixUtils.transformPoint(
+      button.childPaintTransform,
+      button.childSize.center(Offset.zero),
+    );
+    return GrowUnder(
+      opener: button,
+      gap: AppSpacing.of(context).xs,
+      // Towards the side of the window with more room.
+      toLeft: middle.dx > button.overlaySize.width / 2,
+      child: _FailureCard(failure: failure),
     );
   }
 }

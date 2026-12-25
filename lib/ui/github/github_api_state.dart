@@ -9,6 +9,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/dialogs/auth_dialog.dart';
+import 'package:gitopen/ui/operations/action_feedback.dart';
 
 /// Signs in for [repo], or again with the account that has [expired].
 Future<void> _signIn(
@@ -20,13 +21,25 @@ Future<void> _signIn(
   // The view that asked can be gone by the time it ends.
   final settings = ref.read(appSettingsProvider.notifier);
   final container = ProviderScope.containerOf(context, listen: false);
+  final feedback = ref.read(actionFeedbackProvider);
   final profile = await AuthDialog.show(
     context,
     'github.com',
     editing: expired,
+    again: true,
   );
   if (profile == null) return;
   await settings.setAuthBinding(repo.id.value, profile.id);
+  if (expired != null && profile.id != expired.id) {
+    final someoneElse =
+        profile.isNamed &&
+        profile.username.toLowerCase() != expired.username.toLowerCase();
+    feedback.showActionSuccess(
+      '${someoneElse ? 'Signed in as ${profile.username}' : 'GitHub did not '
+                'say who signed in'}. '
+      'It is saved as a new account, which only this repository uses.',
+    );
+  }
   container.invalidate(repoActiveProfileProvider(repo));
 }
 

@@ -366,7 +366,7 @@ void main() {
 
       await app.waitFor(inRow('two', find.text('1')));
       await tester.tap(inRow('two', find.text('1')));
-      await app.waitFor(find.text('a.txt'));
+      await app.waitFor(find.textContaining('a.txt'));
       expect(active(app), idOf(app, 'two'));
       expect(viewOf(app), MainView.changes);
 

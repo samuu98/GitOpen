@@ -13,6 +13,7 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/workspaces/repo_tree_node.dart';
 import 'package:gitopen/application/workspaces/repo_tree_store.dart';
 import 'package:gitopen/application/workspaces/repository_registry.dart';
+import 'package:gitopen/application/workspaces/repository_validator.dart';
 import 'package:gitopen/application/workspaces/workspace_manager.dart';
 import 'package:gitopen/domain/repositories/folder.dart';
 import 'package:gitopen/domain/repositories/folder_id.dart';
@@ -92,6 +93,14 @@ class _RecordingRegistry implements RepositoryRegistry {
   Future<void> remove(RepoId id) async {}
   @override
   Future<void> touchLastOpened(RepoId id) async => touched.add(id);
+}
+
+/// Answers for a folder when the test completes it.
+class _SlowValidator implements RepositoryValidator {
+  final Map<String, Completer<String>> folders = {};
+  @override
+  Future<String> validate(String path) =>
+      (folders[path] = Completer<String>()).future;
 }
 
 class _FakeLogStore implements ActivityLogStore {
@@ -345,6 +354,64 @@ void main() {
 
       expect(registry.added, contains(r'C:\repos\demo'));
     });
+  });
+
+  testWidgets('a folder that answers late does not take over the window', (
+    tester,
+  ) async {
+    final validator = _SlowValidator();
+    final container = ProviderContainer(
+      overrides: [
+        repoTreeStoreProvider.overrideWithValue(
+          _FakeTreeStore([], [
+            for (final (index, name) in ['slow', 'quick'].indexed)
+              PlacedRepo(
+                location: RepoLocation(RepoId(name), '/p/$name', name),
+                parentId: null,
+                sortOrder: index,
+              ),
+          ]),
+        ),
+        workspaceManagerProvider.overrideWith(
+          (ref) => WorkspaceManager(_RecordingRegistry(), validator),
+        ),
+        operationsProvider.overrideWith(
+          (ref) => OperationsNotifier(_FakeLogStore()),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(repoOrganizerProvider.notifier).refresh();
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: ThemeData(extensions: [AppPalette.dark()]),
+          home: Scaffold(body: RepoTreePopover(onDismiss: () {})),
+        ),
+      ),
+    );
+    Future<void> answer(String name) async {
+      validator.folders['/p/$name']!.complete('/p/$name');
+      await tester.pumpAndSettle();
+    }
+
+    RepoId? shown() => container.read(activeWorkspaceIdProvider);
+
+    // Whichever answers first, the one asked for last is shown.
+    await tester.tap(find.text('slow'));
+    await tester.tap(find.text('quick'));
+    await answer('slow');
+    expect(shown(), isNull);
+    await answer('quick');
+    expect(shown(), const RepoId('id-/p/quick'));
+
+    await tester.tap(find.text('slow'));
+    container.read(activeWorkspaceIdProvider.notifier).state = const RepoId(
+      'elsewhere',
+    );
+    await answer('slow');
+    expect(shown(), const RepoId('elsewhere'));
   });
 
   testWidgets('Alt and the arrows do what dragging does', (tester) async {

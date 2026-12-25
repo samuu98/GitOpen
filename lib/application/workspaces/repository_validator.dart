@@ -1,5 +1,10 @@
 /// Why a folder cannot be opened as a GitOpen workspace.
-enum RepositoryValidationError { missing, notRepository, slow }
+enum RepositoryValidationError {
+  missing,
+  notRepository,
+  insideRepository,
+  slow,
+}
 
 /// A user-facing validation failure raised before a repository is persisted.
 final class RepositoryValidationException implements Exception {

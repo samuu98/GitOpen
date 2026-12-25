@@ -118,7 +118,10 @@ class RepoRow extends StatelessWidget {
                 ],
               ),
             ),
-            _DeleteButton(onRemove: onRemove, tooltip: 'Remove from GitOpen'),
+            _DeleteButton(
+              onRemove: onRemove,
+              tooltip: 'Remove from this list only: the files stay on disk',
+            ),
             Icon(Icons.drag_indicator, size: 15, color: palette.fg3),
           ],
         ),

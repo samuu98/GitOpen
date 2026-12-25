@@ -233,6 +233,27 @@ final folderPickerProvider = Provider<FolderPicker>(
   (ref) => const SystemFolderPicker(),
 );
 
+/// Whether git cannot clone into the folder at a path, because there is
+/// something in it. One that does not answer is left for git to tell about.
+final folderTakenProvider = FutureProvider.autoDispose.family<bool, String>((
+  ref,
+  path,
+) async {
+  Future<bool> taken() async =>
+      // A dead network folder must not hold the window.
+      // ignore: avoid_slow_async_io
+      switch (await FileSystemEntity.type(path)) {
+        FileSystemEntityType.notFound => false,
+        FileSystemEntityType.directory => !await Directory(path).list().isEmpty,
+        _ => true,
+      };
+  try {
+    return await taken().timeout(const Duration(seconds: 5));
+  } on Exception {
+    return false;
+  }
+});
+
 /// Finds git repos directly inside a chosen folder (file-system backed).
 final repoFolderScannerProvider = Provider<RepoFolderScanner>(
   (ref) => const IoRepoFolderScanner(),

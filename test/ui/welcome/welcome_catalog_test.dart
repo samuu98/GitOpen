@@ -67,7 +67,8 @@ void main() {
           fields.at(0),
           Uri.directory('${root.path}/known').toString(),
         );
-        await app.tester.enterText(fields.at(1), '${root.path}/copy');
+        await app.tester.enterText(fields.at(1), root.path);
+        await app.tester.enterText(fields.at(2), 'copy');
         await app.tester.pump();
         await app.tester.tap(
           find.descendant(

@@ -227,7 +227,7 @@ class _Tour {
       fields.at(0),
       'https://github.com/meridian/tides.git',
     );
-    await tester.enterText(fields.at(1), r'D:\work\tides');
+    await tester.enterText(fields.at(1), r'D:\work');
     await tester.tap(
       find.descendant(
         of: find.byType(Dialog),
@@ -265,7 +265,7 @@ class _Tour {
       'branch_create',
       () => BranchCreateDialog.show(shell, repo, at: current.tipSha),
     );
-    await dialog('tag_create', () => TagCreateDialog.show(shell));
+    await dialog('tag_create', () => TagCreateDialog.show(shell, repo));
     await dialog('remote_add', () => RemoteDialog.showAdd(shell));
     await dialog(
       'push_branch',
@@ -402,6 +402,7 @@ void main() {
             updater: updater,
             overrides: [
               gitWriteOperationsProvider.overrideWithValue(clone),
+              folderTakenProvider.overrideWith((ref, path) => false),
               gitLfsStatusProvider.overrideWith(
                 (ref, repo) async => const GitLfsStatus(
                   isInstalled: true,

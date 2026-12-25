@@ -1,14 +1,18 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/ref_name.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_check_row.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/dialogs/ref_name_field.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
-import 'package:gitopen/ui/theme/app_palette.dart';
 
 class BranchCreateDialog extends ConsumerStatefulWidget {
   const BranchCreateDialog({required this.repo, super.key, this.at, this.on});
@@ -38,6 +42,8 @@ class BranchCreateDialog extends ConsumerStatefulWidget {
 class _State extends ConsumerState<BranchCreateDialog> {
   final _ctl = TextEditingController();
   bool _checkout = true;
+  bool _busy = false;
+  String? _error;
 
   @override
   void dispose() {
@@ -64,9 +70,16 @@ class _State extends ConsumerState<BranchCreateDialog> {
   @override
   Widget build(BuildContext context) {
     final parent = _parent;
-    final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
-    final typography = AppTypography.of(context);
+    final taken = {
+      for (final branch
+          in ref.watch(localBranchesProvider(widget.repo)).value ??
+              const <Branch>[])
+        branch.name,
+    };
+    final name = _ctl.text.trim();
+    final ready =
+        !_busy && name.isNotEmpty && refNameProblem(name, taken: taken) == null;
     return AppDialog(
       title: 'New branch',
       subtitle: switch ((widget.at?.short(), parent)) {
@@ -80,12 +93,14 @@ class _State extends ConsumerState<BranchCreateDialog> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          TextField(
+          RefNameField(
             controller: _ctl,
-            autofocus: true,
-            style: typography.body.copyWith(color: palette.fg0),
-            decoration: appInputDecoration(context, label: 'Branch name'),
-            onSubmitted: (_) => _create(parent),
+            label: 'Branch name',
+            taken: taken,
+            onChanged: () => setState(() => _error = null),
+            onSubmitted: () {
+              if (ready) unawaited(_create(name, parent));
+            },
           ),
           SizedBox(height: spacing.md),
           AppCheckRow(
@@ -93,6 +108,7 @@ class _State extends ConsumerState<BranchCreateDialog> {
             value: _checkout,
             onChanged: (v) => setState(() => _checkout = v),
           ),
+          if (_error case final error?) AppDialogError(error),
         ],
       ),
       actions: [
@@ -102,25 +118,34 @@ class _State extends ConsumerState<BranchCreateDialog> {
         ),
         AppButton.primary(
           label: 'Create',
-          onPressed: () => _create(parent),
+          onPressed: ready ? () => _create(name, parent) : null,
         ),
       ],
     );
   }
 
-  Future<void> _create(String? parent) async {
-    if (_ctl.text.trim().isEmpty) return;
+  Future<void> _create(String name, String? parent) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     final result = await ref
         .read(gitActionsControllerProvider)
         .createBranch(
           widget.repo,
-          _ctl.text.trim(),
+          name,
           at: widget.at,
           checkout: _checkout,
           parent: parent,
+          shownByCaller: () => mounted,
         );
-    if (mounted) {
-      Navigator.pop(context, result.outcome == ActionOutcome.success);
+    if (!mounted) return;
+    if (result.outcome == ActionOutcome.success) {
+      return Navigator.pop(context, true);
     }
+    setState(() {
+      _busy = false;
+      _error = result.message;
+    });
   }
 }

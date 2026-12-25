@@ -1,38 +1,44 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/git/git_actions_service.dart';
+import 'package:gitopen/application/ref_name.dart';
+import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/domain/refs/tag.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/dialogs/ref_name_field.dart';
+import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
-/// What the user asked for in [TagCreateDialog]: a tag [name] and an optional
-/// annotation [message] — null means a lightweight tag.
-final class TagCreateRequest {
-  const TagCreateRequest(this.name, this.message);
-  final String name;
-  final String? message;
-}
+/// Creates a tag on [at], or on the current commit: annotated when it has a
+/// message. It stays open until git has done it.
+class TagCreateDialog extends ConsumerStatefulWidget {
+  const TagCreateDialog({required this.repo, super.key, this.at});
+  final RepoLocation repo;
+  final CommitSha? at;
 
-/// Prompts for a tag name plus an optional annotation message.
-/// Returns null when cancelled (or confirmed with an empty name).
-class TagCreateDialog {
-  static Future<TagCreateRequest?> show(BuildContext context) {
-    return showDialog<TagCreateRequest>(
-      context: context,
-      builder: (_) => const _TagCreateDialogContent(),
-    );
-  }
-}
-
-class _TagCreateDialogContent extends StatefulWidget {
-  const _TagCreateDialogContent();
+  static Future<void> show(
+    BuildContext context,
+    RepoLocation repo, {
+    CommitSha? at,
+  }) => showDialog<void>(
+    context: context,
+    builder: (_) => TagCreateDialog(repo: repo, at: at),
+  );
 
   @override
-  State<_TagCreateDialogContent> createState() =>
-      _TagCreateDialogContentState();
+  ConsumerState<TagCreateDialog> createState() => _State();
 }
 
-class _TagCreateDialogContentState extends State<_TagCreateDialogContent> {
+class _State extends ConsumerState<TagCreateDialog> {
   final _nameCtl = TextEditingController();
   final _messageCtl = TextEditingController();
+  bool _busy = false;
+  String? _error;
 
   @override
   void dispose() {
@@ -41,30 +47,35 @@ class _TagCreateDialogContentState extends State<_TagCreateDialogContent> {
     super.dispose();
   }
 
-  TagCreateRequest? _submit() {
-    final name = _nameCtl.text.trim();
-    if (name.isEmpty) return null;
-    final message = _messageCtl.text.trim();
-    return TagCreateRequest(name, message.isEmpty ? null : message);
-  }
-
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
     final typography = AppTypography.of(context);
+    final taken = {
+      for (final tag
+          in ref.watch(sidebarDataProvider(widget.repo)).value?.tags ??
+              const <Tag>[])
+        tag.name,
+    };
+    final name = _nameCtl.text.trim();
+    final ready =
+        !_busy && name.isNotEmpty && refNameProblem(name, taken: taken) == null;
     return AppDialog(
       title: 'Tag here',
       width: AppDialog.narrow,
       content: Column(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          TextField(
+          RefNameField(
             controller: _nameCtl,
-            autofocus: true,
-            style: typography.body.copyWith(color: palette.fg0),
-            decoration: appInputDecoration(context, label: 'Tag name'),
-            onSubmitted: (_) => Navigator.pop(context, _submit()),
+            label: 'Tag name',
+            taken: taken,
+            onChanged: () => setState(() => _error = null),
+            onSubmitted: () {
+              if (ready) unawaited(_create(name));
+            },
           ),
           SizedBox(height: spacing.md),
           TextField(
@@ -76,6 +87,7 @@ class _TagCreateDialogContentState extends State<_TagCreateDialogContent> {
               label: 'Message (optional — creates an annotated tag)',
             ),
           ),
+          if (_error case final error?) AppDialogError(error),
         ],
       ),
       actions: [
@@ -85,9 +97,32 @@ class _TagCreateDialogContentState extends State<_TagCreateDialogContent> {
         ),
         AppButton.primary(
           label: 'Create tag',
-          onPressed: () => Navigator.pop(context, _submit()),
+          onPressed: ready ? () => _create(name) : null,
         ),
       ],
     );
+  }
+
+  Future<void> _create(String name) async {
+    final message = _messageCtl.text.trim();
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final result = await ref
+        .read(gitActionsControllerProvider)
+        .createTag(
+          widget.repo,
+          name,
+          at: widget.at,
+          message: message.isEmpty ? null : message,
+          shownByCaller: () => mounted,
+        );
+    if (!mounted) return;
+    if (result.outcome == ActionOutcome.success) return Navigator.pop(context);
+    setState(() {
+      _busy = false;
+      _error = result.message;
+    });
   }
 }
