@@ -137,6 +137,51 @@ void main() {
     expect(notes(unrelated: true).single, contains('share no history'));
   });
 
+  test('an addition names its commit, and the branches that stay', () {
+    final target = PreviewEnd.commit(_sha(2), name: 'Draw the rose');
+    BranchPreview adds({
+      List<String> staying = const [],
+      int dropped = 0,
+      String? branch = 'main',
+    }) => BranchPreview(
+      request: PreviewRequest(
+        action: PreviewAction.addTo,
+        source: const PreviewEnd.head(),
+        target: target,
+      ),
+      tips: PreviewTips(
+        source: _sha(1),
+        target: _sha(2),
+        head: _sha(1),
+        branch: branch,
+      ),
+      result: PreviewResult.rewritten,
+      replayed: [_commit(10), _commit(11)],
+      dropped: dropped,
+      staying: staying,
+    );
+
+    expect(previewTitle(adds().request), 'Add to “Draw the rose”');
+    expect(previewChange(adds()), startsWith('Rewrites 2 commits'));
+    expect(doneWords(adds()), 'Added to “Draw the rose”');
+    expect(previewNotes(adds()), isEmpty);
+    expect(
+      previewNotes(adds(branch: null)).single,
+      startsWith('No branch is checked out'),
+    );
+    expect(
+      previewNotes(adds(dropped: 1)).single,
+      startsWith('1 commit goes away'),
+    );
+    for (final (staying, words) in [
+      (['a'], 'a does not move'),
+      (['a', 'b'], 'a and b do not move'),
+      (['a', 'b', 'c'], 'a and 2 more branches do not move'),
+    ]) {
+      expect(previewNotes(adds(staying: staying)).single, startsWith(words));
+    }
+  });
+
   test('names the files in conflict, and where a rebase stops', () {
     expect(
       conflictWords(const ConflictsExpected(['src/units.ts'])),

@@ -422,6 +422,19 @@ final class GitCliWriteOperations implements GitWriteOperations {
   }) => _sequencer.editAtCommit(r, sha, expected, point, onEnded);
 
   @override
+  Future<GitResult<Addition>> readAddition(RepoLocation r, CommitSha target) =>
+      _sequencer.readAdditionTo(r, target);
+
+  @override
+  Future<GitResult<RebaseOutcome>> addToCommit(
+    RepoLocation r,
+    Addition addition, {
+    bool sign = false,
+    String? point,
+    OnRebaseEnded? onEnded,
+  }) => _sequencer.addToCommit(r, addition, point, onEnded, sign: sign);
+
+  @override
   Future<GitResult<CherryPickOutcome>> cherryPick(
     RepoLocation r,
     CommitSha sha,

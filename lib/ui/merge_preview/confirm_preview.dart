@@ -15,16 +15,21 @@ import 'package:gitopen/ui/merge_preview/preview_words.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 
 /// Does what [shown] says, with the actions the app already has. Anything that
-/// is not as the card showed it brings the card back instead.
+/// is not as the card showed it brings the card back instead. [sign] is for the
+/// commits of an addition.
 Future<void> confirmPreview(
   BuildContext context,
   WidgetRef ref,
   RepoLocation repo,
-  BranchPreview shown,
-) async {
+  BranchPreview shown, {
+  bool sign = false,
+}) async {
   // The conflict panel can take the place of the graph, and of [ref], before
   // this ends.
-  final previews = ref.read(openPreviewProvider(repo.id).notifier);
+  final adds = shown.request.action == PreviewAction.addTo;
+  final previews = ref.read(
+    (adds ? openAdditionProvider : openPreviewProvider)(repo.id).notifier,
+  );
   final reader = ref.read(branchPreviewReaderProvider);
   final reads = ref.read(gitReadOperationsProvider);
   final actions = ref.read(gitActionsControllerProvider);
@@ -68,7 +73,7 @@ Future<void> confirmPreview(
         return;
       }
     }
-    final changed = request.action == PreviewAction.rebase
+    final changed = request.changed == request.source
         ? tips.source
         : tips.target;
     final HistoryState history;
@@ -79,7 +84,11 @@ Future<void> confirmPreview(
       feedback.showActionFailure(error.message);
       return;
     }
-    final branch = request.changed.isLocal ? request.changed.ref : null;
+    final branch = adds
+        ? tips.branch
+        : request.changed.isLocal
+        ? request.changed.ref
+        : null;
     if (history.head != changed || history.branch != branch) {
       previews.tellMoved();
       return;
@@ -97,6 +106,11 @@ Future<void> confirmPreview(
         history,
       ),
       PreviewAction.cherryPick => actions.cherryPick(repo, tips.source),
+      PreviewAction.addTo => actions.addToCommit(
+        repo,
+        tips.target,
+        sign: sign,
+      ),
     };
     previews.close();
     if (result.outcome != ActionOutcome.success) return;

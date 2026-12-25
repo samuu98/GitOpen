@@ -38,6 +38,12 @@ final openPreviewProvider =
       PreviewController.new,
     );
 
+/// The card of Changes, about adding what is staged to a commit.
+final openAdditionProvider =
+    NotifierProvider.family<PreviewController, OpenPreview?, RepoId>(
+      PreviewController.new,
+    );
+
 class PreviewController extends Notifier<OpenPreview?> {
   PreviewController(RepoId _);
 

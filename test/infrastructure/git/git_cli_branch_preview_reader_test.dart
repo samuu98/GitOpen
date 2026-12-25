@@ -130,6 +130,7 @@ void main() {
         repo,
         CommitSha(source.ref),
       ),
+      PreviewAction.addTo => fail('add_to_commit_preview_test.dart does this'),
     };
     expect(
       runner.ran,

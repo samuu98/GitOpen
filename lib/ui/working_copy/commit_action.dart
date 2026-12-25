@@ -52,6 +52,18 @@ class CommitAction extends Notifier<Set<RepoId>> {
     }
   }
 
+  /// Runs [body], which makes commits out of what is taken: until it ends, no
+  /// commit starts and nothing is taken or given back.
+  Future<void> hold(RepoLocation repo, Future<void> Function() body) async {
+    if (state.contains(repo.id)) return;
+    state = {...state, repo.id};
+    try {
+      await body();
+    } finally {
+      if (ref.mounted) state = {...state}..remove(repo.id);
+    }
+  }
+
   Future<bool> _commit(RepoLocation repo) async {
     // What was just taken belongs to this commit.
     if (!await ref.read(stagingProvider(repo).notifier).settled) {

@@ -781,6 +781,53 @@ final class GitActionsService {
     },
   );
 
+  /// Folds the staged changes into the commit [target] of the current branch,
+  /// and makes the commits after it again. Everything else stays as it is, and
+  /// comes back when it fails. Conflict-bearing like [rebase].
+  Future<ActionResult> addToCommit(
+    RepoLocation repo,
+    CommitSha target, {
+    required bool sign,
+  }) async {
+    final Addition addition;
+    switch (await _write.readAddition(repo, target)) {
+      case GitFailure(:final message):
+        return _refused(message);
+      case GitSuccess(:final value):
+        addition = value;
+    }
+    switch (await _restorePoints.captureConfirmed(
+      repo,
+      'Add to ${target.short()}',
+      RestoreWriteSet(
+        head: true,
+        index: RestoreScope.changed,
+        files: RestoreScope.changed,
+        target: (addition.onto ?? target).value,
+        paths: addition.paths,
+        stashList: true,
+        bytes: true,
+      ),
+    )) {
+      case GitFailure(:final message):
+        return _refused(message);
+      case GitSuccess(value: final point):
+        return _rebaseStep(
+          repo,
+          (onEnded) async => _rebaseResult(
+            await _write.addToCommit(
+              repo,
+              addition,
+              sign: sign,
+              point: point,
+              onEnded: onEnded,
+            ),
+            'Add to commit',
+          ),
+        );
+    }
+  }
+
   /// Runs [start] behind a restore point, which stays open while the rebase
   /// is in progress. Nothing runs when the history is not the [expected] one,
   /// and the [typed] messages come back.
@@ -826,7 +873,34 @@ final class GitActionsService {
     RebaseEnd? ended;
     final result = await step((end) => ended = end);
     if (ended?.point case final point?) {
-      await _restorePoints.complete(repo, point);
+      if (ended!.putBack == PutBack.all) {
+        final back = await _restorePoints.takeBack(repo, point);
+        if (back case GitFailure(:final message)) {
+          return _refused(
+            [
+              ?result.message,
+              'What was there before could not be put back: $message',
+              'It is saved under Recover.',
+            ].join('\n'),
+          );
+        }
+      } else {
+        if (ended!.putBack == PutBack.bytes) {
+          await _restorePoints.keepBytes(repo, point);
+        }
+        await _restorePoints.complete(repo, point);
+      }
+    }
+    if (result.outcome == ActionOutcome.success &&
+        (ended?.stashed ?? false)) {
+      return const ActionResult(
+        ActionOutcome.success,
+        message:
+            'The commits are made, but your unstaged changes do not fit on '
+            'them. They are in the stash list: solve what the files show, or '
+            'undo this action.',
+        severity: MessageSeverity.error,
+      );
     }
     return ActionResult(
       result.outcome,

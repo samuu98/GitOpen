@@ -8,6 +8,7 @@ import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/application/git/rebase_plan.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/infrastructure/git/commit_addition.dart';
 import 'package:gitopen/infrastructure/git/diff_parser.dart';
 import 'package:gitopen/infrastructure/git/git_cli_log_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_ref_writer.dart';
@@ -47,7 +48,8 @@ List<int> withoutConflictList(List<int> message) => latin1.encode(
 );
 
 /// Commits to replay on `onto`, oldest first, and the lines to replay them by.
-typedef _Plan = ({String onto, List<String> commits, List<String> todo});
+/// Without `onto`, they are the whole history.
+typedef _Plan = ({String? onto, List<String> commits, List<String> todo});
 
 /// The conflict-bearing sequencing commands (merge, rebase, cherry-pick,
 /// revert) plus their abort/continue flow control and the merge preview.
@@ -166,19 +168,7 @@ final class GitCliSequencerWriter {
       '$onto..${expected.head.value}',
       '--',
     ]);
-    final out = await _git.runner.runWithStdin(r.path, [
-      'diff-tree',
-      '--stdin',
-      '-r',
-      '-z',
-      '--name-only',
-      '--no-renames',
-      '--no-commit-id',
-      '--root',
-    ], commits);
-    return GitSuccess(
-      out.split('\x00').where((path) => path.isNotEmpty).toSet().toList(),
-    );
+    return GitSuccess(await readChangedPaths(_git.runner, r.path, commits));
   });
 
   Future<GitResult<RebaseOutcome>> rebase(
@@ -296,6 +286,107 @@ final class GitCliSequencerWriter {
     plan: () => _from(r, sha, 'edit'),
   );
 
+  Future<GitResult<Addition>> readAdditionTo(
+    RepoLocation r,
+    CommitSha target,
+  ) => _guard(() => readAddition(_git.runner, r, target));
+
+  Future<GitResult<RebaseOutcome>> addToCommit(
+    RepoLocation r,
+    Addition addition,
+    String? point,
+    OnRebaseEnded? onEnded, {
+    required bool sign,
+  }) async {
+    final Addition(:target, :history, :onto, :commits) = addition;
+    var started = false;
+    var waits = false;
+    RebaseEnd? ended;
+    final result = await _guard<RebaseOutcome>(() async {
+      if (await readHistory(_git.runner, r) != history) return historyChanged;
+      if (await readStaged(_git.runner, r.path) != addition.staged) {
+        throw _Refused.because('What is taken changed: try again.');
+      }
+      final args = ['commit', if (sign) '-S', '--fixup=${target.value}'];
+      started = true;
+      final made = await _git.capture(r.path, args);
+      if (made.exitCode != 0) {
+        throw GitProcessException(
+          args,
+          made.exitCode,
+          // A hook can explain itself on either.
+          '${made.stderr}${made.stdout}',
+        );
+      }
+      final added = await _git.head(r);
+      waits = true;
+      final result = await _scriptedRebase(
+        r,
+        HistoryState(
+          worktree: history.worktree,
+          branch: history.branch,
+          head: CommitSha(added),
+        ),
+        point,
+        (end) => ended = end,
+        messages: const [],
+        added: added,
+        sign: sign,
+        plan: () async => (
+          onto: onto?.value,
+          commits: [for (final commit in commits) commit.value, added],
+          // The list `--autosquash` would make, by commit and not by subject:
+          // another commit can have the same one.
+          todo: [
+            'pick ${target.value}',
+            'fixup $added',
+            for (final commit in commits.skip(1)) 'pick ${commit.value}',
+          ],
+        ),
+      );
+      if (result case GitSuccess(value: RebaseApplied(newHead: final head))) {
+        // A change the target already has makes no difference there, and the
+        // commits after it take it away again.
+        final trees = await _git.runner.run(r.path, [
+          'rev-parse',
+          '${head.value}^{tree}',
+          '$added^{tree}',
+        ]);
+        if (const LineSplitter().convert(trees).toSet().length > 1) {
+          throw _Refused.because(additionLost(target));
+        }
+      }
+      if (result case GitFailure(:final kind, :final rawOutput?)
+          when ended == null) {
+        final aborted = await _nextStep(r, 'abort', (end) => ended = end);
+        return GitFailure(
+          kind,
+          aborted is GitSuccess
+              ? rawOutput
+              : '$rawOutput\nThe rebase could not be aborted: abort it in the '
+                    'banner above.',
+          rawOutput,
+        );
+      }
+      return result;
+    });
+    if (!waits || ended != null) {
+      onEnded?.call(
+        RebaseEnd(
+          point: point,
+          // Refused before it began: what changed meanwhile is somebody else's.
+          putBack: !started
+              ? null
+              : result is GitSuccess
+              ? PutBack.bytes
+              : PutBack.all,
+          stashed: ended?.stashed ?? false,
+        ),
+      );
+    }
+    return result;
+  }
+
   /// Runs [verb] on [sha] and picks every commit after it.
   Future<_Plan> _from(RepoLocation r, CommitSha sha, String verb) async {
     final [_, ...parents] = (await _git.runner.run(r.path, [
@@ -374,10 +465,13 @@ final class GitCliSequencerWriter {
     OnRebaseEnded? onEnded, {
     required List<PlannedMessage> messages,
     required Future<_Plan> Function() plan,
+    String? added,
+    bool sign = false,
   }) => _guard(() async {
     final folder = await Directory.systemTemp.createTemp('gitopen-rebase-');
     final stage = RebaseStage(folder);
     var kept = false;
+    var stashed = false;
     try {
       final gitDir = await _gitDir(r);
       if (rebaseFolder(gitDir) != null) return _rebaseInProgress;
@@ -387,7 +481,7 @@ final class GitCliSequencerWriter {
           'log',
           '--encoding=UTF-8',
           '--format=%B',
-          '$onto..HEAD',
+          if (onto == null) 'HEAD' else '$onto..HEAD',
           '--',
         ]),
         for (final message in messages) message.text,
@@ -411,6 +505,7 @@ final class GitCliSequencerWriter {
         ownCleanup: cleanup.exitCode == 0,
         messages: messages,
         point: point,
+        added: added,
       );
       if (await readHistory(_git.runner, r) != expected) return historyChanged;
 
@@ -425,13 +520,15 @@ final class GitCliSequencerWriter {
         // another branch.
         '--no-fork-point',
         '--no-autosquash',
-        '--no-autostash',
+        if (added == null) '--no-autostash' else '--autostash',
         '--no-rebase-merges',
         '--reapply-cherry-picks',
         '--keep-empty',
-        '--',
-        onto,
+        if (added != null) '--empty=drop',
+        if (sign) '--gpg-sign',
+        if (onto == null) '--root' else ...['--', onto],
       ];
+      final stash = added == null ? null : await _lastStash(r);
       final result = await _git.capture(
         r.path,
         args,
@@ -439,6 +536,7 @@ final class GitCliSequencerWriter {
       );
       final out = result.stdout.toString();
       final err = result.stderr.toString();
+      stashed = added != null && await _lastStash(r) != stash;
       if (stage.refused) return historyChanged;
       final exc = GitProcessException(args, result.exitCode, err);
       final rebase = stage.accepted ? rebaseFolder(gitDir) : null;
@@ -486,6 +584,7 @@ final class GitCliSequencerWriter {
               for (final PlannedMessage(:commit, :text) in messages)
                 if (!stage.applied(commit)) UnappliedMessage(commit, text),
             ],
+            stashed: stashed,
           ),
         );
       }
@@ -570,6 +669,16 @@ final class GitCliSequencerWriter {
     OnRebaseEnded? onEnded,
     AuthSpec? auth,
   ) => _goOn(r, () async {
+    final gitDir = await _gitDir(r);
+    final waiting = File(p.join(gitDir, 'REBASE_HEAD'));
+    if (RebaseNotes.of(gitDir)?.added case final added?
+        when waiting.existsSync() &&
+            waiting.readAsStringSync().trim() == added) {
+      throw _Refused.because(
+        'These are the changes you are adding: without them, no commit would '
+        'have them. Resolve them and continue, or abort the rebase.',
+      );
+    }
     if (await _losesFoldTarget(r)) {
       throw _Refused.because(
         'Later commits are squashed into this one. Without it, Git would '
@@ -603,6 +712,7 @@ final class GitCliSequencerWriter {
     final gitDir = await _gitDir(r);
     final notes = RebaseNotes.of(gitDir);
     final point = notes?.point;
+    final adds = notes?.added != null;
     final unapplied = notes?.unapplied ?? const [];
     final marks = await Directory.systemTemp.createTemp('gitopen-rebase-');
     try {
@@ -610,6 +720,7 @@ final class GitCliSequencerWriter {
           notes?.step(marks) ??
           (config: const <String>[], environment: const <String, String>{});
       final args = [...config, 'rebase', '--$step'];
+      final stash = adds ? await _lastStash(r) : null;
       final result = await _git.capture(
         r.path,
         args,
@@ -629,6 +740,12 @@ final class GitCliSequencerWriter {
                 ).existsSync())
                   message,
             ],
+            putBack: !adds
+                ? null
+                : step == 'abort'
+                ? PutBack.all
+                : PutBack.bytes,
+            stashed: adds && await _lastStash(r) != stash,
           ),
         );
       }
@@ -744,6 +861,12 @@ final class GitCliSequencerWriter {
       await _git.runner.run(r.path, ['log', '-1', '--format=%B', head, '--']),
     );
   }
+
+  /// Git adds a stash when it cannot put local changes back after a rebase.
+  Future<String> _lastStash(RepoLocation r) async => (await _git.capture(
+    r.path,
+    ['rev-parse', '-q', '--verify', 'refs/stash'],
+  )).stdout.toString();
 
   Future<String> _gitDir(RepoLocation r) async =>
       (await WorktreeSnapshotReader(_git.runner).gitDirs(r.path)).own;

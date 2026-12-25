@@ -11,6 +11,7 @@ import 'package:gitopen/ui/common/skeleton.dart';
 import 'package:gitopen/ui/common/skeleton_handoff.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/ui/working_copy/add_to_commit.dart';
 import 'package:gitopen/ui/working_copy/changes_reader.dart';
 import 'package:gitopen/ui/working_copy/changes_sheet.dart';
 import 'package:gitopen/ui/working_copy/commit_box.dart';
@@ -68,12 +69,23 @@ class _WorkingCopyPanelState extends ConsumerState<WorkingCopyPanel> {
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               Expanded(
-                                child: _Paper(
-                                  child: CommitBox(
-                                    repo: repo,
-                                    inFlight: inFlight,
-                                    landing: _landing,
-                                  ),
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  clipBehavior: Clip.none,
+                                  children: [
+                                    _Paper(
+                                      child: CommitBox(
+                                        repo: repo,
+                                        inFlight: inFlight,
+                                        landing: _landing,
+                                      ),
+                                    ),
+                                    // Next to the commits it is about.
+                                    Align(
+                                      alignment: Alignment.bottomRight,
+                                      child: AdditionCard(repo: repo),
+                                    ),
+                                  ],
                                 ),
                               ),
                               SizedBox(height: gap),
@@ -213,6 +225,7 @@ class _KeyHints extends ConsumerWidget {
               ('Space', 'take a line'),
               ('Shift+Space', 'take the block'),
               if (commit != null) (shortcutLabel(commit), 'commit'),
+              ('Drag', 'what is taken onto a commit to add it there'),
             ]) ...[
               TextSpan(text: keys, style: key),
               TextSpan(text: ' $what      '),

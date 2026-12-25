@@ -102,6 +102,7 @@ final class RebaseStage {
     required bool ownCleanup,
     required List<PlannedMessage> messages,
     required String? point,
+    String? added,
   }) {
     _write('head-name', '${branch ?? 'detached HEAD'}\n');
     _write('commits', commits.map((sha) => '$sha\n').join());
@@ -119,6 +120,7 @@ final class RebaseStage {
     ];
     _write('keep/config', settings.join('\n'));
     if (point != null) _write('keep/point', point);
+    if (added != null) _write('keep/added', added);
     for (final PlannedMessage(:commit, :text, :folds) in messages) {
       _write('keep/message-${commit.value}', '$text\n');
       for (final sha in folds) {
@@ -172,6 +174,9 @@ final class RebaseNotes {
   final Directory _folder;
 
   String? get point => _read('point');
+
+  /// The commit whose changes this rebase adds to another one.
+  String? get added => _read('added');
 
   /// Options and environment of a later step, whose applied messages are
   /// noted in [marks].
