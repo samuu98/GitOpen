@@ -754,8 +754,8 @@ final class GitCliRestorePoints implements RestorePoints {
     );
   }
 
-  /// [before] with those of the [others] that the rebase moved too, and that are
-  /// still where it put them in [found].
+  /// [before] with those of the [others] that the rebase moved too, and that
+  /// are still where it put them in [found].
   Future<_Snapshot> _withRebased(
     RepoLocation repo,
     _Snapshot before,
@@ -1332,12 +1332,13 @@ final class GitCliRestorePoints implements RestorePoints {
     final same = await _reader.sameBranch(repo.path);
     final trees = await _worktrees(repo);
     final current = before.tree == null ? null : after.tree!.branch;
+    String place(int i) =>
+        i == 0 ? 'main worktree' : 'worktree ${trees[i].path}';
     return [
       for (final name in moved) ...[
         for (final (i, tree) in trees.indexed)
           if (same(tree.branch ?? '', name) && !goesAlong(tree.path))
-            '"$name" is checked out in the '
-                '${i == 0 ? 'main worktree' : 'worktree ${tree.path}'}',
+            '"$name" is checked out in the ${place(i)}',
         // Git keeps the current branch out of any other use.
         if ('$_heads$name' != current)
           if (await _reader.branchUse(repo.path, name) case final use?)
