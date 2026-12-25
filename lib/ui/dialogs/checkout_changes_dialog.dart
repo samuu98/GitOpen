@@ -9,12 +9,13 @@ enum CheckoutAction { discard, stash, keep }
 
 /// Shown before a checkout when the working tree is dirty. Asks the user
 /// what to do with the pending changes: discard, stash, or keep (attempt
-/// checkout as-is; git will refuse if files would be overwritten).
+/// checkout as-is). When git refuses to keep them, it asks again without that.
 class CheckoutChangesDialog extends StatelessWidget {
   const CheckoutChangesDialog({
     required this.targetRef,
     required this.changed,
     this.undiscardable = const [],
+    this.inTheWay,
     super.key,
   });
   final String targetRef;
@@ -26,11 +27,15 @@ class CheckoutChangesDialog extends StatelessWidget {
   /// while there are any.
   final List<String> undiscardable;
 
+  /// The files that git refused to keep the changes of, or null before.
+  final List<String>? inTheWay;
+
   static Future<CheckoutAction?> show(
     BuildContext context,
     String targetRef, {
     required List<String> changed,
     List<String> undiscardable = const [],
+    List<String>? inTheWay,
   }) async {
     return showDialog<CheckoutAction>(
       context: context,
@@ -38,22 +43,39 @@ class CheckoutChangesDialog extends StatelessWidget {
         targetRef: targetRef,
         changed: changed,
         undiscardable: undiscardable,
+        inTheWay: inTheWay,
       ),
     );
+  }
+
+  String get _question {
+    final refused = inTheWay;
+    if (refused == null) {
+      return 'You have uncommitted changes in '
+          '${changed.length == 1 ? '1 file' : '${changed.length} files'}:\n'
+          '${shortList(changed, separator: '\n')}\n\n'
+          'What would you like to do with them?';
+    }
+    final files = refused.isEmpty ? changed : refused;
+    return 'These changes cannot be kept: '
+        '${files.length == 1 ? 'the file is' : 'the files are'} different on '
+        '"$targetRef".\n'
+        '${shortList(files, separator: '\n')}\n\n'
+        'Nothing has moved. Stash puts all your changes aside, and you can '
+        'bring them back later.';
   }
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final typography = AppTypography.of(context);
+    final canKeep = inTheWay == null;
+    void stash() => Navigator.pop(context, CheckoutAction.stash);
     return AppDialog(
       title: 'Switch to "$targetRef"',
       width: AppDialog.wide,
       content: Text(
-        'You have uncommitted changes in '
-        '${changed.length == 1 ? '1 file' : '${changed.length} files'}:\n'
-        '${shortList(changed, separator: '\n')}\n\n'
-        'What would you like to do with them?'
+        '$_question'
         '${undiscardable.isEmpty ? '' : '\n\nThey cannot be discarded, '
                   'because this could not be undone for a submodule or a '
                   'nested repository:\n${undiscardable.join('\n')}'}',
@@ -70,15 +92,19 @@ class CheckoutChangesDialog extends StatelessWidget {
           label: 'Cancel',
           onPressed: () => Navigator.pop(context),
         ),
-        AppButton.secondary(
-          label: 'Stash',
-          onPressed: () => Navigator.pop(context, CheckoutAction.stash),
-        ),
-        AppButton.primary(
-          label: 'Keep & switch',
-          autofocus: true,
-          onPressed: () => Navigator.pop(context, CheckoutAction.keep),
-        ),
+        if (canKeep) ...[
+          AppButton.secondary(label: 'Stash', onPressed: stash),
+          AppButton.primary(
+            label: 'Keep & switch',
+            autofocus: true,
+            onPressed: () => Navigator.pop(context, CheckoutAction.keep),
+          ),
+        ] else
+          AppButton.primary(
+            label: 'Stash',
+            autofocus: true,
+            onPressed: stash,
+          ),
       ],
     );
   }

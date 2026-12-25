@@ -78,6 +78,59 @@ void main() {
     expect(semantics.flagsCollection.isSelected, Tristate.isTrue);
   });
 
+  testWidgets('a sign that would come says so, and cannot be checked out', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    var checkedOut = 0;
+    await tester.pumpWidget(
+      _host(
+        CommitRow(
+          node: _node(),
+          layout: const GraphLayout(graphWidth: 64),
+          now: ValueNotifier(DateTime(2026, 6, 13, 12)),
+          refs: const [
+            RefDecoration(
+              name: 'main',
+              isRemote: false,
+              isTag: false,
+              isCurrent: false,
+              isForecast: true,
+            ),
+            RefDecoration(
+              name: 'side',
+              isRemote: false,
+              isTag: false,
+              isCurrent: true,
+            ),
+          ],
+          isSelected: false,
+          onTap: () {},
+          onRefDoubleTap: (_) => checkedOut++,
+        ),
+      ),
+    );
+
+    expect(
+      find.bySemanticsLabel(
+        RegExp(', refs side, main would move here'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byTooltip('main would move here. Nothing has moved yet.'),
+      findsOneWidget,
+    );
+    // The current branch is alone on the commit: no tick to tell them apart.
+    expect(find.byIcon(Icons.check), findsNothing);
+    await tester.tap(find.text('main'));
+    await tester.pump(kDoubleTapMinTime);
+    await tester.tap(find.text('main'));
+    await tester.pumpAndSettle();
+    expect(checkedOut, 0);
+    semantics.dispose();
+  });
+
   testWidgets('ref pill renders and double-tap reports the ref', (
     tester,
   ) async {

@@ -94,6 +94,11 @@ class _StackCardState extends State<StackCard> {
                 fontWeight: pushed > 0 ? FontWeight.w600 : null,
               ),
             ),
+            if (ready)
+              Text(
+                nothingMovedYet,
+                style: typography.meta.copyWith(color: palette.fg2),
+              ),
           ],
           if (ready) ...[
             const SizedBox(height: 10),

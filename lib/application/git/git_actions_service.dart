@@ -56,6 +56,7 @@ final class ActionResult {
     this.restorePoint,
     this.unapplied = const [],
     this.moved = const {},
+    this.inTheWay,
   });
 
   /// What happened.
@@ -82,6 +83,10 @@ final class ActionResult {
   /// The branches the update of a stack moved, and where they are now.
   final Map<String, String> moved;
 
+  /// The files whose changes a switch would have overwritten, as far as git
+  /// named them. Null when it did not refuse for that.
+  final List<String>? inTheWay;
+
   /// The same result, carrying [id] as its unfinished progress record.
   ActionResult withOperation(String? id) => ActionResult(
     outcome,
@@ -91,6 +96,7 @@ final class ActionResult {
     restorePoint: restorePoint,
     unapplied: unapplied,
     moved: moved,
+    inTheWay: inTheWay,
   );
 }
 
@@ -1057,10 +1063,23 @@ final class GitActionsService {
       paths: [...?discard?.restored.keys, ...?discard?.deleted.keys],
     );
     if (discard == null) {
-      return _simple(
-        'Checkout',
-        _restorePoints.offerUndo(repo, action, writes, move),
-      );
+      final moved = await _restorePoints.offerUndo(repo, action, writes, move);
+      if (moved case GitFailure(
+        kind: GitErrorKind.dirtyWorkingTree,
+        :final message,
+      )) {
+        return ActionResult(
+          ActionOutcome.failed,
+          message: 'Checkout failed: $message',
+          severity: MessageSeverity.error,
+          // Git lists them one on each line, after a tab.
+          inTheWay: [
+            for (final line in message.split('\n'))
+              if (line.startsWith('\t')) line.trim(),
+          ],
+        );
+      }
+      return _simple('Checkout', Future.value(moved));
     }
     final saved = await _restorePoints.captureConfirmed(
       repo,

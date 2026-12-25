@@ -12,7 +12,9 @@ import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:path/path.dart' as p;
 
 import '../../_helpers/app_window.dart';
@@ -56,6 +58,37 @@ void main() {
       await app.waitFor(find.byType(Navigator));
     }
   }
+
+  testWidgets('an error leaves the screen when another repository is opened', (
+    tester,
+  ) async {
+    final north = repoIn('north');
+    final south = repoIn('south');
+    app = await AppWindow.open(
+      tester,
+      size: const Size(1200, 800),
+      theme: AppTheme.light,
+      repoPath: north,
+    );
+    await app.waitFor(find.text('First tide in north'));
+    final feedback = app.container.read(actionFeedbackProvider)
+      ..showActionFailure('The tide is out.');
+    await tester.pump();
+    expect(find.text('The tide is out.'), findsOneWidget);
+
+    final other = (await tester.runAsync(
+      () => app.container.read(workspaceManagerProvider.notifier).open(south),
+    ))!;
+    app.container.read(activeWorkspaceIdProvider.notifier).state =
+        other.location.id;
+    await tester.pump();
+    expect(find.text('The tide is out.'), findsNothing);
+    feedback.showActionFailure('No wind here.');
+    await tester.pump();
+    expect(find.text('No wind here.'), findsOneWidget);
+    await app.waitFor(find.text('First tide in south'));
+    await app.close();
+  });
 
   testWidgets('a row of another repository names it, and its undo asks', (
     tester,
@@ -111,6 +144,42 @@ void main() {
     }
     expect(git(north, ['branch']), isNot(contains('neap')));
     expect(git(south, ['branch']), contains('spring'));
+
+    // The question, the name and the button agree for a redo and for the undo
+    // of a redo too.
+    Finder inQuestion(String text) => find.descendant(
+      of: find.byType(ConfirmDialog),
+      matching: find.textContaining(text),
+    );
+    await app.waitFor(find.text('Redo'));
+    await app.tap(find.text('Redo'));
+    await app.waitFor(find.text('Redo this action?'));
+    expect(inQuestion('Create branch neap'), findsOneWidget);
+    expect(
+      inQuestion('What the undo took back is put there again.'),
+      findsOneWidget,
+    );
+    expect(inQuestion('goes back'), findsNothing);
+    expect(inQuestion('Undo '), findsNothing);
+    await app.tap(inQuestion('Redo').last);
+    for (var i = 0; i < 200 && !git(north, ['branch']).contains('neap'); i++) {
+      await app.waitFor(find.byType(Navigator), brief: true);
+    }
+    expect(git(north, ['branch']), contains('neap'));
+
+    final again = find.textContaining('Done again: ', findRichText: true);
+    await app.waitFor(again);
+    await app.tap(
+      find.descendant(
+        of: find.ancestor(of: again, matching: find.byType(InkWell)).first,
+        matching: find.text('Undo'),
+      ),
+    );
+    await app.waitFor(find.text('Undo this action?'));
+    expect(inQuestion('Create branch neap'), findsOneWidget);
+    expect(inQuestion('Redo'), findsNothing);
+    expect(inQuestion('goes back to how it was before it'), findsOneWidget);
+    await app.tap(find.text('Cancel'));
     await app.close();
   });
 }

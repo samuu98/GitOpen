@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
+import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/refs/tag.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -45,6 +47,20 @@ void main() {
       ProviderScope(
         overrides: [
           gitActionsControllerProvider.overrideWithValue(actions),
+          localBranchesProvider(_repo).overrideWith(
+            (ref) async => [
+              for (final (name, tip) in [('main', 'b'), ('events', 'c')])
+                Branch(
+                  name: name,
+                  fullName: 'refs/heads/$name',
+                  isRemote: false,
+                  isCurrent: name == 'main',
+                  ahead: 0,
+                  behind: 0,
+                  tipSha: CommitSha(tip * 40),
+                ),
+            ],
+          ),
           sidebarDataProvider(_repo).overrideWith(
             (ref) async => SidebarData(
               [],
@@ -79,6 +95,19 @@ void main() {
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('says on which commit the tag goes', (tester) async {
+    await openDialog(tester, at: sha);
+    expect(find.text('On aaaaaaa'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await openDialog(tester, at: CommitSha('c' * 40));
+    expect(find.text('On ccccccc, the tip of events'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await openDialog(tester);
+    expect(find.text('On bbbbbbb, the tip of main'), findsOneWidget);
+  });
 
   testWidgets('makes an annotated tag from name + message', (tester) async {
     await openDialog(tester, at: sha);

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:gitopen/application/git/branch_preview.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/ui/commit_graph/graph_lines_painter.dart';
 import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
 import 'package:gitopen/ui/commit_graph/stack_mark.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
@@ -9,7 +10,8 @@ import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// A road sign with the name of a branch or tag, in the colour of its line.
-/// Local branches and tags are filled; branches on the server are outlined.
+/// Local branches and tags are filled; branches on the server are outlined,
+/// and where a preview would move one the outline is dashed.
 class RefSign extends StatelessWidget {
   const RefSign({
     required this.decoration,
@@ -82,7 +84,8 @@ class RefSign extends StatelessWidget {
     final spacing = AppSpacing.of(context);
     final radius = AppRadii.of(context).signRadius;
     final line = decoration.isTag ? palette.accentTag : color;
-    final outlined = decoration.isRemote || server != null;
+    final outlined =
+        decoration.isRemote || decoration.isForecast || server != null;
     final ink = outlined ? line : palette.onAccentCurrent;
     final ground = outlined ? palette.bg1 : line;
     final padding = EdgeInsets.fromLTRB(
@@ -124,6 +127,22 @@ class RefSign extends StatelessWidget {
           Text(' ↓${stack.missing ?? ''}', style: style),
       ],
     );
+
+    if (decoration.isForecast) {
+      return Tooltip(
+        message: '${decoration.name} would move here. Nothing has moved yet.',
+        child: CustomPaint(
+          foregroundPainter: _DashedEdge(line, radius),
+          child: Container(
+            height: spacing.graph.signHeight,
+            // The room a border takes.
+            padding: padding + const EdgeInsets.all(_border),
+            decoration: BoxDecoration(color: ground, borderRadius: radius),
+            child: content,
+          ),
+        ),
+      );
+    }
 
     final isCurrent = decoration.isCurrent && server == null;
     if (onTap == null && onDoubleTap == null) {
@@ -175,6 +194,34 @@ class RefSign extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The edge of a sign that is not there yet, dashed like the ring of a stop
+/// that is not there yet.
+class _DashedEdge extends CustomPainter {
+  const _DashedEdge(this.color, this.radius);
+
+  final Color color;
+  final BorderRadius radius;
+
+  @override
+  void paint(Canvas canvas, Size size) => canvas.drawPath(
+    GraphLinesPainter.dashes(
+      Path()..addRRect(
+        radius.toRRect(Offset.zero & size).deflate(RefSign._border / 2),
+      ),
+      GraphLinesPainter.stopDash,
+      GraphLinesPainter.stopDash,
+    ),
+    Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = RefSign._border
+      ..color = color,
+  );
+
+  @override
+  bool shouldRepaint(_DashedEdge old) =>
+      old.color != color || old.radius != radius;
 }
 
 /// Stands for the signs that do not fit: "+3" opens the full list.

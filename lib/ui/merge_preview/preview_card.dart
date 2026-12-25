@@ -235,14 +235,22 @@ class _PreviewCardState extends ConsumerState<PreviewCard> {
           if (widget.preview.hasError || preview?.refusal != null)
             const SizedBox.shrink()
           else
-            Text(
-              preview == null
-                  ? 'Working out what changes…'
-                  : previewChange(preview),
-              style: typography.body.copyWith(
-                color: pushed ? palette.accentWarn : palette.fg2,
-                fontWeight: pushed ? FontWeight.w600 : null,
-              ),
+            // One child: a control below that moved would lose the focus.
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  preview == null
+                      ? 'Working out what changes…'
+                      : previewChange(preview),
+                  style: typography.body.copyWith(
+                    color: pushed ? palette.accentWarn : palette.fg2,
+                    fontWeight: pushed ? FontWeight.w600 : null,
+                  ),
+                ),
+                if (ready && request.action != PreviewAction.addTo)
+                  Text(nothingMovedYet, style: small),
+              ],
             ),
           if (widget.open.chooses) ...[
             SizedBox(height: spacing.sm),

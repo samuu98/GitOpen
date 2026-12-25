@@ -307,6 +307,182 @@ void main() {
     await window.close();
   });
 
+  Future<void> discard(
+    ChangesWindow window,
+    RepoLocation repo,
+    String line, {
+    required String file,
+    required String says,
+    required String leaves,
+    String item = 'Discard line',
+  }) async {
+    await choose(window, _line(line), item);
+    await window.until(
+      () =>
+          find.text(HoldButton.heldLabel('Discard')).evaluate().isNotEmpty ||
+          window.failures.isNotEmpty,
+      'the question',
+    );
+    expect(window.failures, isEmpty);
+    expect(find.textContaining('In "$file", $says. '), findsOneWidget);
+    await holdToConfirm(window.tester, 'Discard');
+    await window.until(
+      () => read(repo.path, file) == leaves || window.failures.isNotEmpty,
+      'the discard of $line',
+    );
+    expect(window.failures, isEmpty);
+    expect(read(repo.path, file), leaves);
+    await window.until(
+      () => !window.container
+          .read(shownFilesProvider(repo))
+          .expand((file) => file.changes)
+          .any((change) => change.line.content == line),
+      'the sheet to be read again',
+    );
+  }
+
+  testWidgets('discarding a replaced line brings the old one back to its '
+      'place', (tester) async {
+    final repo = await throwawayRepo(tester, {
+      'a.txt': 'one\r\ntwo\r\nthree\r\nfour',
+    });
+    write(repo.path, 'a.txt', 'ONE\r\nTWO\r\nTHREE\r\nFOUR');
+    final window = await _open(tester, repo, first: 'TWO\r');
+    // The second of four in a row, from the side it has now.
+    await discard(
+      window,
+      repo,
+      'TWO\r',
+      file: 'a.txt',
+      says: '"TWO" goes away, and "two" comes back',
+      leaves: 'ONE\r\ntwo\r\nTHREE\r\nFOUR',
+    );
+    // From the side it had, at the end of a file without a last new line.
+    await discard(
+      window,
+      repo,
+      'four',
+      file: 'a.txt',
+      says: '"FOUR" goes away, and "four" comes back',
+      leaves: 'ONE\r\ntwo\r\nTHREE\r\nfour',
+    );
+    await window.close();
+  });
+
+  testWidgets('a discard keeps to its own line where some are taken, or where '
+      'more were added than removed', (tester) async {
+    final repo = await throwawayRepo(tester, {
+      'a.txt': 'one\ntwo\nthree\n',
+      'b.txt': 'b\n',
+    });
+    write(repo.path, 'a.txt', 'ONE\nTWO\nTHREE\n');
+    write(repo.path, 'b.txt', 'B\nmore\n');
+    final window = await _open(tester, repo);
+    // Only the side that goes away is taken, so git counts two for three.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.tap(_line('one'));
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await _settle(window, repo);
+    await discard(
+      window,
+      repo,
+      'THREE',
+      file: 'a.txt',
+      says: '"THREE" goes away, and "three" comes back',
+      leaves: 'ONE\nTWO\nthree\n',
+    );
+    await discard(
+      window,
+      repo,
+      'more',
+      file: 'b.txt',
+      says: '"more" goes away',
+      leaves: 'B\n',
+    );
+    await window.close();
+  });
+
+  testWidgets('chosen lines are discarded with the other side of each', (
+    tester,
+  ) async {
+    final repo = await menu(tester);
+    final window = await _open(tester, repo, first: 'Bread 3.50');
+    await window.press(LogicalKeyboardKey.arrowDown);
+    await window.press(LogicalKeyboardKey.arrowDown);
+    // From the new bread to the old cake: half of each.
+    await window.press(LogicalKeyboardKey.arrowDown, shift: true);
+    await discard(
+      window,
+      repo,
+      'Cake 2.00',
+      item: 'Discard 4 lines',
+      file: 'menu.txt',
+      says:
+          '"Bread 3.50" and "Cake 2.50" go away, and '
+          '"Bread 3.20" and "Cake 2.00" come back',
+      leaves: 'Bread 3.20\nCake 2.00\nMilk\nTea\n',
+    );
+    await window.close();
+  });
+
+  testWidgets('one side of a replaced line is discarded with Ctrl', (
+    tester,
+  ) async {
+    final repo = await menu(tester);
+    final window = await _open(tester, repo, first: 'Bread 3.50');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.tap(_line('Cake 2.00'), buttons: kSecondaryButton);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await window.untilShown(find.text('Discard one side'));
+    await tester.tap(find.text('Discard one side'));
+    await window.untilShown(find.text(HoldButton.heldLabel('Discard')));
+    expect(
+      find.textContaining('In "menu.txt", "Cake 2.00" comes back. '),
+      findsOneWidget,
+    );
+    await holdToConfirm(tester, 'Discard');
+    const both = 'Bread 3.50\nCake 2.00\nCake 2.50\nMilk\nTea\n';
+    await window.until(
+      () => read(repo.path, 'menu.txt') != 'Bread 3.50\nCake 2.50\nMilk\nTea\n',
+      'the discard',
+    );
+    expect(read(repo.path, 'menu.txt'), both);
+
+    // From the keys, on the new bread.
+    await tester.tapAt(tester.getCenter(find.textContaining('menu.txt').first));
+    await _settle(window, repo);
+    await tester.tapAt(tester.getCenter(find.textContaining('menu.txt').first));
+    await _settle(window, repo);
+    await window.press(LogicalKeyboardKey.arrowDown);
+    await window.press(LogicalKeyboardKey.arrowDown);
+    await window.press(LogicalKeyboardKey.contextMenu, control: true);
+    await window.untilShown(find.text('Discard one side'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(milliseconds: 400));
+    await window.press(LogicalKeyboardKey.contextMenu);
+    await window.untilShown(find.text('Discard line'));
+    await window.close();
+  });
+
+  testWidgets('a stashed line leaves its old side, and the others in place', (
+    tester,
+  ) async {
+    final repo = await menu(tester);
+    final window = await _open(tester, repo, first: 'Bread 3.50');
+    await choose(window, _line('Bread 3.50'), 'Stash line');
+    const left = 'Bread 3.20\nCake 2.50\nMilk\nTea\n';
+    await window.until(
+      () => read(repo.path, 'menu.txt') == left || window.failures.isNotEmpty,
+      'the stash',
+    );
+    expect(window.failures, isEmpty);
+    expect(
+      await window.git(repo, ['show', 'stash@{0}:menu.txt']),
+      'Bread 3.50\nCake 2.00\nMilk\n',
+    );
+    await window.close();
+  });
+
   testWidgets('a new file is deleted without the one beside it', (
     tester,
   ) async {

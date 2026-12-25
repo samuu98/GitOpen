@@ -1,4 +1,6 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
@@ -13,9 +15,12 @@ import 'package:gitopen/ui/dialogs/add_worktree_dialog.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/branch_create_dialog.dart';
 import 'package:gitopen/ui/dialogs/branch_rename_dialog.dart';
+import 'package:gitopen/ui/dialogs/tag_create_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+
+import '../../_helpers/screenshot.dart';
 
 const _repo = RepoLocation(RepoId('r'), '/r', 'r');
 
@@ -79,6 +84,9 @@ class _Worktrees implements GitWriteOperations {
 void main() {
   late _Actions actions;
   late _Worktrees worktrees;
+
+  // How many lines a message takes depends on the letters.
+  setUpAll(loadAppFonts);
 
   Future<void> open(
     WidgetTester tester,
@@ -165,6 +173,58 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(AppDialog), findsNothing);
   });
+
+  for (final (what, show) in <(String, Future<void> Function(BuildContext))>[
+    ('new branch', (c) => BranchCreateDialog.show(c, _repo)),
+    ('rename', (c) => BranchRenameDialog.show(c, _repo, 'events')),
+    ('tag', (c) => TagCreateDialog.show(c, _repo)),
+  ]) {
+    for (final scale in [1.0, 1.3]) {
+      testWidgets('$what at $scale: the buttons stay where they are', (
+        tester,
+      ) async {
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await open(tester, show);
+        final at = tester.getRect(find.text('Cancel'));
+        for (final name in ['main', 'summer menu', 'a..b', 'summer/']) {
+          await tester.enterText(find.byType(TextField).first, name);
+          await tester.pump();
+          expect(tester.getRect(find.text('Cancel')), at, reason: name);
+        }
+        await tester.enterText(
+          find.byType(TextField).first,
+          'summer menu ${'of the bakery ' * 6}',
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(tester.getRect(find.text('Cancel')), at);
+        await tester.tap(find.textContaining('Use summer-menu'));
+        await tester.pump();
+        expect(tester.getRect(find.text('Cancel')), at);
+      });
+    }
+
+    testWidgets('$what: a click outside keeps what was typed', (tester) async {
+      await open(tester, show);
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      expect(find.byType(AppDialog), findsNothing);
+
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'summer-menu');
+      await tester.pump();
+      await tester.tapAt(const Offset(5, 5), kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+      expect(find.text('summer-menu'), findsOneWidget);
+
+      // The keys still leave, also after that click.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(AppDialog), findsNothing);
+    });
+  }
 
   testWidgets('a rename follows the same rule', (tester) async {
     await open(tester, (c) => BranchRenameDialog.show(c, _repo, 'events'));

@@ -179,6 +179,10 @@ final class GitResultRunner {
 
   GitErrorKind classify(GitProcessException e) {
     final s = e.stderr.toLowerCase();
+    // First: what follows is a list of files, whose names can have any word.
+    if (s.contains('would be overwritten')) {
+      return GitErrorKind.dirtyWorkingTree;
+    }
     // Auth detection reuses the shared classifier's specific phrases, so the
     // old `contains('auth')` no longer matches the word "author" in commit
     // errors. Bare `401` is kept as an extra signal.
@@ -195,9 +199,6 @@ final class GitResultRunner {
       return GitErrorKind.nonFastForward;
     }
     if (s.contains('conflict')) return GitErrorKind.conflict;
-    if (s.contains('would be overwritten')) {
-      return GitErrorKind.dirtyWorkingTree;
-    }
     if (s.contains('unknown revision') ||
         s.contains('not a valid ref') ||
         s.contains('not a tree object') ||

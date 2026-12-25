@@ -173,6 +173,9 @@ Future<bool> checkoutPullRequest({
       return true;
     }
     final result = await controller.checkoutPullRequest(repo, request);
+    if (result case ActionResult(inTheWay: _?, :final message?)) {
+      feedback.showActionFailure(message);
+    }
     return result.outcome == ActionOutcome.success;
   }
   final chosen = request;
@@ -254,7 +257,7 @@ Future<bool> _staysOutOfTheWay(
 }
 
 /// Settles the uncommitted changes with the user, then runs [checkout] of
-/// [target].
+/// [target]. When git refuses to keep them, asks again.
 Future<bool> _leaveCurrent({
   required BuildContext context,
   required WidgetRef ref,
@@ -281,31 +284,44 @@ Future<bool> _leaveCurrent({
         e,
   ];
 
-  CheckoutAction? action;
-  if (changed.isNotEmpty &&
-      !await _staysOutOfTheWay(read, repo, changed, target)) {
-    if (!context.mounted) return false;
+  Future<CheckoutAction?> ask({List<String>? inTheWay}) async {
+    if (!context.mounted) return null;
     final undiscardable = await _valueOrReport(
       ref,
       ref.read(gitWriteOperationsProvider).undiscardablePaths(repo),
     );
-    if (undiscardable == null || !context.mounted) return false;
-    action = await CheckoutChangesDialog.show(
+    if (undiscardable == null || !context.mounted) return null;
+    return CheckoutChangesDialog.show(
       context,
       label,
       changed: {for (final entry in changed) entry.path}.toList(),
       undiscardable: undiscardable,
+      inTheWay: inTheWay,
     );
-    if (action == null) return false;
+  }
+
+  var action = CheckoutAction.keep;
+  if (changed.isNotEmpty &&
+      !await _staysOutOfTheWay(read, repo, changed, target)) {
+    final chosen = await ask();
+    if (chosen == null) return false;
+    action = chosen;
   }
 
   if (!context.mounted) return false;
+  if (action == CheckoutAction.keep) {
+    final result = await checkout(null);
+    final inTheWay = result.inTheWay;
+    if (inTheWay == null) return result.outcome == ActionOutcome.success;
+    final chosen = await ask(inTheWay: inTheWay);
+    if (chosen == null || !context.mounted) return false;
+    action = chosen;
+  }
+
   final controller = ref.read(gitActionsControllerProvider);
 
-  if (action == CheckoutAction.discard || action == CheckoutAction.stash) {
-    if (!await targetExists()) return false;
-    if (!context.mounted) return false;
-  }
+  if (!await targetExists()) return false;
+  if (!context.mounted) return false;
 
   DiscardSelection? discard;
   switch (action) {
@@ -339,12 +355,14 @@ Future<bool> _leaveCurrent({
       );
       if (stashRes.outcome != ActionOutcome.success) return false;
     case CheckoutAction.keep:
-    case null:
       break;
   }
 
   if (!context.mounted) return false;
   final result = await checkout(discard);
+  if (result case ActionResult(inTheWay: _?, :final message?)) {
+    ref.read(actionFeedbackProvider).showActionFailure(message);
+  }
   if (result.restorePoint case final id? when context.mounted) {
     final restore = await ConfirmDialog.show(
       context,

@@ -286,17 +286,21 @@ class AppButton extends StatelessWidget {
               ),
               SizedBox(width: spacing.xs),
             ],
-            Padding(
-              // Overpass sits high in its box.
-              padding: const EdgeInsets.only(top: 1),
-              child: MagneticLabel(
-                child: Text(
-                  label,
-                  style:
-                      (kind == AppButtonKind.secondary
-                              ? AppTypography.of(context).body
-                              : AppTypography.of(context).bodyStrong)
-                          .copyWith(color: visual.foreground),
+            Flexible(
+              child: Padding(
+                // Overpass sits high in its box.
+                padding: const EdgeInsets.only(top: 1),
+                child: MagneticLabel(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style:
+                        (kind == AppButtonKind.secondary
+                                ? AppTypography.of(context).body
+                                : AppTypography.of(context).bodyStrong)
+                            .copyWith(color: visual.foreground),
+                  ),
                 ),
               ),
             ),

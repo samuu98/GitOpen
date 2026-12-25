@@ -16,6 +16,7 @@ import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/magnetic.dart';
+import 'package:gitopen/ui/git/undo_actions.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -111,7 +112,10 @@ class CommitBox extends ConsumerStatefulWidget {
 }
 
 class _CommitBoxState extends ConsumerState<CommitBox> {
-  final _MessageController _message = _MessageController();
+  _MessageController _message = _MessageController();
+
+  /// Of the field since a commit emptied it; null before.
+  FieldHistory? _history;
   final FocusNode _focus = FocusNode(debugLabel: 'commit message');
 
   CommitDraft get _draft =>
@@ -146,18 +150,51 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
   @override
   void didUpdateWidget(CommitBox oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.repo != widget.repo) _show();
+    if (oldWidget.repo == widget.repo) return;
+    _forgetHistory();
+    _show();
   }
 
   @override
   void dispose() {
     _message.dispose();
+    _history?.dispose();
     _focus.dispose();
     super.dispose();
   }
 
   void _show() {
-    if (_message.text != _shown) _message.text = _shown;
+    if (_message.text == _shown) return;
+    // An undone commit brings its message back, over what a redo of the typing
+    // would bring.
+    _history == null ? _message.text = _shown : _startOver();
+  }
+
+  void _forgetHistory() {
+    final history = _history;
+    if (history == null) return;
+    _history = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) => history.dispose());
+  }
+
+  /// Shows the draft as it is after a commit or its undo. With another
+  /// controller the field forgets what was typed before, and keeps the focus.
+  void _startOver() {
+    final before = _message;
+    _forgetHistory();
+    _message = _MessageController()
+      ..text = _shown
+      ..addListener(_onText);
+    _history = FieldHistory(_message);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      before.dispose();
+      if (!mounted || _message.selection.isValid) return;
+      // With a selection this is where the new history starts.
+      _message.selection = TextSelection.collapsed(
+        offset: _message.text.length,
+      );
+    });
+    setState(() {});
   }
 
   void _onText() {
@@ -230,7 +267,13 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
         (_, _) => unawaited(_commit(thenPush: true)),
       )
       ..listen(commitTemplateProvider(widget.repo), (_, _) => _show())
-      ..listen(commitDraftsProvider, (_, _) => _show())
+      ..listen(commitDraftsProvider, (before, now) {
+        final id = widget.repo.id.value;
+        // Only a commit takes a draft away.
+        (before?.containsKey(id) ?? false) && !now.containsKey(id)
+            ? _startOver()
+            : _show();
+      })
       ..watch(commitDraftsProvider)
       ..watch(hasTakenProvider(widget.repo));
     final committing = ref.watch(commitActionProvider).contains(widget.repo.id);
@@ -299,6 +342,7 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
       },
       child: TextField(
         controller: _message,
+        undoController: _history,
         focusNode: _focus,
         readOnly: committing,
         maxLines: null,

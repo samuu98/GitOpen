@@ -36,15 +36,22 @@ class SheetMenus {
     unawaited(_actions.patch(context, file, lines, action, block: block));
   }
 
-  /// The menu of what is at [stop], and what is chosen in it.
-  Future<void> open(BuildContext context, SheetStop stop, Offset at) async {
+  /// The menu of what is at [stop], and what is chosen in it. It is about one
+  /// side of a replaced line only when asked for with [oneSide].
+  Future<void> open(
+    BuildContext context,
+    SheetStop stop,
+    Offset at, {
+    bool oneSide = false,
+  }) async {
     final file = stop.item.file!;
     final block = stop.block;
     final line = stop.line;
     if (block == null || !file.byLine) return _openFile(context, file, at);
     final lines = line == null
         ? block.changes.toList()
-        : _taking.together(file, line);
+        : _taking.together(file, line, oneSide: oneSide);
+    final isReplaced = line != null && file.whole(line).length > 1;
     bool areTaken(Iterable<SheetLine> lines) =>
         lines.every((line) => _staging.isTaken(file, line));
     final taken = areTaken(lines);
@@ -53,7 +60,9 @@ class SheetMenus {
       at,
       what: line == null
           ? 'block'
-          : lines.length == 1
+          : oneSide && isReplaced
+          ? 'one side'
+          : !_taking.isMarked(file, line) || lines.length == 1
           ? 'line'
           : '${lines.length} lines',
       taken: taken,
@@ -76,8 +85,12 @@ class SheetMenus {
       case LineChoice.block:
         _taking.toggleBlock(context, stop.item, block);
       case LineChoice.copy:
+        // The other side of a replaced line was not pointed at.
+        final copied = line == null || _taking.isMarked(file, line)
+            ? lines
+            : [line];
         await Clipboard.setData(
-          ClipboardData(text: lines.map((l) => l.line.content).join('\n')),
+          ClipboardData(text: copied.map((l) => l.line.content).join('\n')),
         );
       case LineChoice.stash:
         patch(context, file, lines, PatchAction.stash, block: line == null);

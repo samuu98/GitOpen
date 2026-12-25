@@ -104,7 +104,6 @@ class _State extends ConsumerState<AddWorktreeDialog> {
                 if (ready) unawaited(_create());
               },
             ),
-            SizedBox(height: spacing.md),
             TextField(
               controller: _refCtl,
               style: typography.body.copyWith(color: palette.fg0),

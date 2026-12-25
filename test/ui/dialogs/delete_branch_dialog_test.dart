@@ -59,6 +59,9 @@ class _Write implements GitWriteOperations {
   /// How long git takes.
   Duration pause = Duration.zero;
 
+  /// The branch git does not delete.
+  String? refused;
+
   @override
   Future<GitResult<void>> deleteBranchAt(
     RepoLocation repo,
@@ -68,6 +71,7 @@ class _Write implements GitWriteOperations {
   }) async {
     deletes.add('$name $sha');
     if (pause > Duration.zero) await Future<void>.delayed(pause);
+    if (name == refused) return const GitFailure(GitErrorKind.other, 'Held.');
     return const GitSuccess(null);
   }
 
@@ -481,7 +485,26 @@ void main() {
     await tester.tap(find.text('Delete'));
     await tester.pumpAndSettle();
     expect(write.deletes, ['feature shown']);
-    expect(find.text('Deleted 1 of 1 branches'), findsOneWidget);
+    expect(find.byType(DeleteBranchesDialog), findsNothing);
+  });
+
+  testWidgets('what was deleted and what was not is said when some are left', (
+    tester,
+  ) async {
+    final write = _Write()..refused = 'kept';
+    await _openBatch(
+      tester,
+      write,
+      branches: [_local('one'), _local('kept'), _local('two'), _local('main')],
+    );
+    await tester.tap(find.text('Delete 3 of 4 branches'));
+    await tester.pumpAndSettle();
+    expect(find.text('Deleted 2 of 3 branches'), findsOneWidget);
+    expect(find.text('Deleted: one, two'), findsOneWidget);
+    expect(find.text('Not deleted: kept. Held.'), findsOneWidget);
+    expect(find.textContaining('?'), findsNothing);
+    expect(find.byIcon(Icons.check_box_outline_blank), findsNothing);
+    expect(find.text('Close'), findsOneWidget);
   });
 
   testWidgets('a branch that moved is shown again, not deleted', (
@@ -495,10 +518,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(write.deletes, isEmpty);
     expect(find.textContaining('Nothing was deleted'), findsOneWidget);
+    expect(find.text('Branch not deleted'), findsOneWidget);
 
     await tester.tap(find.text('Delete'));
     await tester.pumpAndSettle();
     expect(write.deletes, ['feature moved']);
+    expect(find.byType(DeleteBranchesDialog), findsNothing);
   });
 
   testWidgets('closing it while the servers answer is quiet', (tester) async {
@@ -517,8 +542,12 @@ void main() {
   });
 
   for (final key in [LogicalKeyboardKey.enter, LogicalKeyboardKey.escape]) {
-    testWidgets('once it is done, ${key.keyLabel} closes it', (tester) async {
-      final write = _Write()..pause = const Duration(seconds: 1);
+    testWidgets('when it did not go, ${key.keyLabel} closes it', (
+      tester,
+    ) async {
+      final write = _Write()
+        ..pause = const Duration(seconds: 1)
+        ..refused = 'feature';
       await _openBatch(tester, write);
       await tester.tap(find.text('Delete'));
       await tester.pump(const Duration(milliseconds: 300));
@@ -532,7 +561,7 @@ void main() {
     });
   }
 
-  testWidgets('a refresh failure leaves the dialog on its result', (
+  testWidgets('a refresh failure is told by its toast only', (
     tester,
   ) async {
     final write = _Write();
@@ -540,7 +569,7 @@ void main() {
     await tester.tap(find.text('Delete'));
     await tester.pumpAndSettle();
     expect(write.deletes, ['feature shown']);
-    expect(find.text('Deleted 1 of 1 branches'), findsOneWidget);
+    expect(find.byType(DeleteBranchesDialog), findsNothing);
     expect(
       find.text(refreshFailureMessage),
       findsNothing,
@@ -614,6 +643,6 @@ void main() {
     await holdToConfirm(tester, 'Force delete');
     await tester.pumpAndSettle();
     expect(write.deletes, ['feature shown']);
-    expect(find.text('Deleted 1 of 1 branches'), findsOneWidget);
+    expect(find.byType(DeleteBranchesDialog), findsNothing);
   });
 }

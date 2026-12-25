@@ -5,6 +5,7 @@ import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/working_copy/change_sheet.dart';
 import 'package:gitopen/application/working_copy/ignore_pattern.dart';
 import 'package:gitopen/domain/diff/diff_line.dart';
 import 'package:gitopen/domain/diff/file_diff.dart';
@@ -24,6 +25,37 @@ enum PatchAction {
 
   const PatchAction(this.label);
   final String label;
+}
+
+/// What a discard of [selected] does to the file, line by line.
+String _whatChanges(Set<DiffLine> selected) {
+  String? say(DiffLineKind kind, String one, String many) {
+    const named = 3;
+    const longest = 60;
+    final lines = [
+      for (final line in selected)
+        if (line.kind == kind) line.content.trim(),
+    ];
+    if (lines.isEmpty) return null;
+    final names = [
+      for (final line in lines.take(lines.length == named + 1 ? 4 : named))
+        if (line.isEmpty)
+          'an empty line'
+        else if (line.characters.length > longest)
+          '"${line.characters.take(longest)}…"'
+        else
+          '"$line"',
+      if (lines.length > named + 1) '${lines.length - named} more',
+    ];
+    final last = names.removeLast();
+    return '${names.isEmpty ? '' : '${names.join(', ')} and '}$last '
+        '${lines.length == 1 ? one : many}';
+  }
+
+  return [
+    ?say(DiffLineKind.addition, 'goes away', 'go away'),
+    ?say(DiffLineKind.deletion, 'comes back', 'come back'),
+  ].join(', and ');
 }
 
 /// File and selection actions behind a working-copy row.
@@ -113,7 +145,7 @@ final class FileRowActions {
         context,
         title: 'Discard the $what?',
         body:
-            'What you changed in the $what of "$path" goes away. '
+            'In "$path", ${_whatChanges(selected)}. '
             '$restorePointNote',
         confirmLabel: 'Discard',
         hold: true,
@@ -127,14 +159,20 @@ final class FileRowActions {
     await _runWrite(repo, path, action.label, () async {
       try {
         final fresh = await read(repo, path, staged: false);
-        if (fresh == null || !matchesPatchDiff(shown, fresh)) {
+        final inOrder = fresh == null || !matchesPatchDiff(shown, fresh)
+            ? null
+            : besideWhatIsReplaced(
+                await read(repo, path, staged: true),
+                fresh,
+              );
+        if (inOrder == null) {
           return const GitFailure(
             GitErrorKind.invalidArgument,
             patchReviewMessage,
           );
         }
         final patch = buildSelectionPatch(
-          fresh,
+          inOrder,
           selected,
           reverse: action == PatchAction.discard,
         );
@@ -154,7 +192,7 @@ final class FileRowActions {
               [patch],
               'Selected changes in $path',
               worktreePatches: [
-                buildSelectionPatch(fresh, selected, reverse: true),
+                buildSelectionPatch(inOrder, selected, reverse: true),
               ],
             ),
           ),

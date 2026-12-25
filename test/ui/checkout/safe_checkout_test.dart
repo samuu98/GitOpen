@@ -120,6 +120,7 @@ class _Write implements GitWriteOperations {
 class _Actions implements GitActionsController {
   final calls = <Object?>[];
   ActionResult result = const ActionResult(ActionOutcome.success);
+  ActionResult? refusal;
 
   @override
   Future<ActionResult> fetchPullRequest(
@@ -148,7 +149,20 @@ class _Actions implements GitActionsController {
     Future<bool> Function(List<String> files)? confirmUncovered,
   }) async {
     calls.add((ref, discard));
-    return result;
+    final refused = refusal;
+    refusal = null;
+    return refused ?? result;
+  }
+
+  @override
+  Future<ActionResult> stashSave(
+    RepoLocation repo,
+    String message, {
+    bool includeUntracked = false,
+    List<String> paths = const [],
+  }) async {
+    calls.add('stash');
+    return const ActionResult(ActionOutcome.success);
   }
 
   @override
@@ -267,6 +281,34 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     expect(actions.calls, [('docs', null)]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('when git refuses to keep the changes, the question comes back '
+      'with the files in the way and what works', (tester) async {
+    actions.refusal = const ActionResult(
+      ActionOutcome.failed,
+      message: 'Checkout failed: error: Your local changes',
+      severity: MessageSeverity.error,
+      inTheWay: ['docs/edited.txt'],
+    );
+    await start(tester, toDocs);
+    await tap(tester, 'Keep & switch');
+    expect(find.byType(CheckoutChangesDialog), findsOneWidget);
+    expect(
+      find.textContaining('different on "docs".\ndocs/edited.txt\n'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Nothing has moved.'), findsOneWidget);
+    expect(find.text('Keep & switch'), findsNothing);
+    expect(find.text(HoldButton.heldLabel('Discard')), findsOneWidget);
+    expect(actions.calls, [('docs', null)]);
+
+    // Stash is the main button.
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(actions.calls, [('docs', null), 'stash', ('docs', null)]);
+    expect(find.byType(CheckoutChangesDialog), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

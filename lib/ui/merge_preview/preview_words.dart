@@ -17,6 +17,9 @@ String previewVerb(PreviewAction action) => switch (action) {
   PreviewAction.addTo => 'Add',
 };
 
+/// So that the forecast in the graph is not read as done.
+const nothingMovedYet = 'Nothing has moved yet';
+
 String countOf(int count, String thing) =>
     '$count $thing${count == 1 ? '' : 's'}';
 

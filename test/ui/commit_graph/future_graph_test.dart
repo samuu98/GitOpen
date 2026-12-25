@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/commit_graph/commit_node.dart';
 import 'package:gitopen/application/git/branch_preview.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/application/providers.dart';
@@ -124,6 +125,19 @@ void main() {
       ),
   ];
 
+  /// The commit each local branch is on, or would go to: its message, and
+  /// whether it is one that is not there yet.
+  Map<String, (String, bool)> places(
+    GraphData data, {
+    bool forecast = false,
+    Set<CommitSha> made = const {},
+  }) => {
+    for (final CommitNode(:commit) in data.nodes)
+      for (final ref in data.refsBySha[commit.sha.value] ?? <RefDecoration>[])
+        if (forecast ? ref.isForecast : ref.isBranchHere)
+          ref.name: (commit.summary, made.contains(commit.sha)),
+  };
+
   test('a merge is drawn where the real one will be', () async {
     final now = await graph();
     final preview = await foresee(PreviewAction.merge, _side, _main);
@@ -132,6 +146,11 @@ void main() {
 
     expect(future.data.nodes.first.commit.summary, 'Merge side');
     expect(future.ghosts.commits, {future.data.headSha});
+    expect(places(future.data), places(now));
+    expect(
+      places(future.data, forecast: true, made: future.ghosts.commits),
+      {'main': ('Merge side', true)},
+    );
     await git(dir, ['switch', '-q', 'main']);
     await git(dir, ['merge', '-q', '--no-edit', 'side']);
     expect(
@@ -154,8 +173,15 @@ void main() {
       future.data.nodes.map((n) => n.commit.summary),
       containsAllInOrder(['side 3', 'side 2', 'side 1', 'side 3', 'main 1']),
     );
+    expect(
+      places(future.data, forecast: true, made: future.ghosts.commits),
+      {'side': ('side 3', true)},
+    );
     await git(dir, ['rebase', '-q', 'main']);
-    expect(shape(future.data), shape(await graph()));
+    expect(
+      shape(future.data, signs: false),
+      shape(await graph(), signs: false),
+    );
   });
 
   test('a rebase takes along the branches the settings say', () async {
@@ -166,13 +192,21 @@ void main() {
     final preview = await foresee(PreviewAction.rebase, _side, _main);
     expect(preview.moving, ['also', 'old']);
 
-    final future = futureGraph(now, preview)!;
+    final FutureGraph(:data, :ghosts) = futureGraph(now, preview)!;
 
+    expect(places(data), places(now));
+    final would = places(data, forecast: true, made: ghosts.commits);
     await git(dir, ['rebase', '-q', 'main']);
-    expect(shape(future.data), shape(await graph()));
+    final after = places(await graph());
+    expect(would.keys, unorderedEquals(['side', 'also', 'old']));
+    expect(
+      {for (final MapEntry(:key, :value) in would.entries) key: value.$1},
+      {for (final name in would.keys) name: after[name]!.$1},
+    );
+    expect(would.values.every((place) => place.$2), isTrue);
   });
 
-  test('a rebase takes away what only it had', () async {
+  test('a rebase leaves in sight what goes only once confirmed', () async {
     final now = await graph();
     final preview = await foresee(PreviewAction.rebase, _side, _main);
 
@@ -182,11 +216,14 @@ void main() {
     expect(future.origins.values, {
       for (final name in ['side 1', 'side 2', 'side 3']) old[name]!.commit.sha,
     });
-    await git(dir, ['rebase', '-q', 'main']);
-    expect(shape(future.data), shape(await graph()));
+    expect(
+      future.data.nodes.map((n) => n.commit.sha),
+      containsAll(now.nodes.map((n) => n.commit.sha)),
+    );
+    expect(places(future.data), places(now));
   });
 
-  test('a fast-forward only moves the sign', () async {
+  test('a fast-forward leaves the sign, and says where it goes', () async {
     await git(dir, ['update-ref', 'refs/remotes/origin/old', 'side']);
     final now = await graph();
     final preview = await foresee(
@@ -199,9 +236,19 @@ void main() {
     final future = futureGraph(now, preview)!;
 
     expect(future.ghosts.commits, isEmpty);
+    expect(places(future.data), places(now));
+    expect(places(future.data, forecast: true), {'old': ('side 3', false)});
+    // It comes first, so that it is never behind a "+1".
+    expect(
+      future.data.refsBySha[future.data.headSha!.value]!.first.isForecast,
+      isTrue,
+    );
     await git(dir, ['switch', '-q', 'old']);
     await git(dir, ['merge', '-q', 'side']);
-    expect(shape(future.data), shape(await graph()));
+    expect(
+      shape(future.data, signs: false),
+      shape(await graph(), signs: false),
+    );
   });
 
   test('a cherry-pick adds one stop', () async {

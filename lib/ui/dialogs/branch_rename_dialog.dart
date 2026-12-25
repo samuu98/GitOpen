@@ -59,35 +59,32 @@ class _State extends ConsumerState<BranchRenameDialog> {
     final name = _ctl.text.trim();
     final ready =
         !_busy && name.isNotEmpty && refNameProblem(name, taken: taken) == null;
-    return AppDialog(
-      title: 'Rename branch',
-      width: AppDialog.narrow,
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          RefNameField(
-            controller: _ctl,
-            label: 'New name',
-            taken: taken,
-            onChanged: () => setState(() => _error = null),
-            onSubmitted: () {
-              if (ready) unawaited(_rename(name));
-            },
+    return KeepsTyped(
+      typed: name != widget.branch,
+      child: AppDialog(
+        title: 'Rename branch',
+        width: AppDialog.narrow,
+        content: RefNameField(
+          controller: _ctl,
+          label: 'New name',
+          taken: taken,
+          error: _error,
+          onChanged: () => setState(() => _error = null),
+          onSubmitted: () {
+            if (ready) unawaited(_rename(name));
+          },
+        ),
+        actions: [
+          AppButton.secondary(
+            label: 'Cancel',
+            onPressed: () => Navigator.pop(context),
           ),
-          if (_error case final error?) AppDialogError(error),
+          AppButton.primary(
+            label: 'Rename',
+            onPressed: ready ? () => _rename(name) : null,
+          ),
         ],
       ),
-      actions: [
-        AppButton.secondary(
-          label: 'Cancel',
-          onPressed: () => Navigator.pop(context),
-        ),
-        AppButton.primary(
-          label: 'Rename',
-          onPressed: ready ? () => _rename(name) : null,
-        ),
-      ],
     );
   }
 

@@ -19,7 +19,8 @@ import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
-/// Keeps confirmation, progress and per-branch failures in the same modal.
+/// Keeps confirmation, progress and per-branch failures in the same modal. When
+/// all went well it closes, and the notice of the action says it.
 class DeleteBranchesDialog extends ConsumerStatefulWidget {
   const DeleteBranchesDialog({
     required this.repo,
@@ -98,7 +99,9 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
   bool _forceBranch = false;
   int _done = 0;
   int _total = 0;
-  List<BranchDeleteResult>? _results;
+
+  /// How each branch of the runs so far ended, by its name.
+  Map<String, BranchDeleteResult>? _results;
   String? _error;
   RepositoryTips _tips = const RepositoryTips();
   MainBranch? _main;
@@ -365,21 +368,77 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
     return ticked == all ? '$all branches' : '$ticked of $all branches';
   }
 
+  String get _title {
+    if (_busy) return _total == 1 ? 'Deleting branch' : 'Deleting branches';
+    final results = _results;
+    if (results == null) return 'Delete $_what?';
+    final deleted = results.values.where((r) => r.error == null).length;
+    if (results.length == 1) return 'Branch not deleted';
+    return deleted == 0
+        ? 'No branch was deleted'
+        : 'Deleted $deleted of ${results.length} branches';
+  }
+
+  String? get _subtitle => _busy
+      ? 'Deleting $_done of $_total…'
+      : _results == null || _canRetry
+      ? 'Review each branch before deleting'
+      : null;
+
+  /// What a run that left something did, one paragraph for each reason.
+  List<Widget> _told(
+    Iterable<BranchDeleteResult> results,
+    AppTypography typography,
+    AppPalette palette,
+  ) {
+    final deleted = [
+      for (final result in results)
+        if (result.error == null) result.name,
+    ];
+    final left = <String, List<String>>{};
+    for (final BranchDeleteResult(:name, :error, :worktreeRemoved) in results) {
+      if (error == null) continue;
+      left
+          .putIfAbsent(
+            '${worktreeRemoved ? 'Worktree removed. ' : ''}$error',
+            () => [],
+          )
+          .add(name);
+    }
+    return [
+      if (deleted.isNotEmpty)
+        Text(
+          'Deleted: ${shortList(deleted)}',
+          style: typography.body.copyWith(color: palette.fg0),
+        ),
+      for (final MapEntry(key: reason, value: names) in left.entries)
+        AppDialogError('Not deleted: ${shortList(names)}. $reason'),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
     final typography = AppTypography.of(context);
+    final results = _results;
     final dialog = AppDialog(
-      title: 'Delete $_what?',
-      subtitle: 'Review each branch before deleting',
+      title: _title,
+      subtitle: _subtitle,
       width: AppDialog.wide,
       busy: _busy || _loading,
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          for (final entry in _entries) ...[
+          if (results != null) ...[
+            ..._told(results.values, typography, palette),
+            if (_canRetry) SizedBox(height: spacing.md),
+          ],
+          // Then only those that can be tried again.
+          for (final entry in _entries.where(
+            (e) => results == null || e.retry,
+          )) ...[
             AppCheckRow(
               label: entry.name,
               detail: _status(entry),
@@ -413,27 +472,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
                   ? null
                   : (v) => setState(() => _forceBranch = v),
             ),
-          if (_busy)
-            Text(
-              'Deleting $_done of $_total…',
-              style: typography.body.copyWith(color: palette.fg2),
-            ),
           if (_error case final error?) AppDialogError(error),
-          if (_results case final results?) ...[
-            SizedBox(height: spacing.sm),
-            Text(
-              'Deleted ${results.where((r) => r.error == null).length} '
-              'of ${results.length} branches',
-              style: typography.body.copyWith(color: palette.fg0),
-            ),
-            for (final result in results.where((r) => r.error != null))
-              Text(
-                '${result.name}: '
-                '${result.worktreeRemoved ? 'Worktree removed. ' : ''}'
-                '${result.error}',
-                style: typography.meta.copyWith(color: palette.accentErr),
-              ),
-          ],
         ],
       ),
       actions: [
@@ -519,7 +558,6 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
       _busy = true;
       _done = 0;
       _total = selected.length;
-      _results = null;
       _error = null;
     });
     final requests = [
@@ -545,6 +583,11 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
       return;
     }
     final results = run.value ?? const <BranchDeleteResult>[];
+    final all = {...?_results, for (final r in results) r.name: r};
+    // What the runs did is in their notices, with the Undo.
+    if (all.isNotEmpty && all.values.every((r) => r.error == null)) {
+      return Navigator.pop(context);
+    }
     for (final entry in _entries) {
       final result = results.where((r) => r.name == entry.name).firstOrNull;
       if (result == null) continue;
@@ -556,7 +599,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
     }
     setState(() {
       _busy = false;
-      _results = run.value;
+      if (all.isNotEmpty) _results = all;
       // A refresh failure is the runner's toast, not a second message here.
       if (run.status == ActionRunStatus.skipped) {
         _error = 'A deletion is already running.';

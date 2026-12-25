@@ -92,9 +92,15 @@ class CommitRow extends StatelessWidget {
     final typography = AppTypography.of(context);
     final author = node.commit.author;
     final when = author.when.toLocal();
-    final refLabel = refs.isEmpty
-        ? ''
-        : ', refs ${refs.map((r) => r.name).join(', ')}';
+    final here = [
+      for (final ref in refs)
+        if (!ref.isForecast) ref.name,
+    ];
+    final refLabel = [
+      if (here.isNotEmpty) ', refs ${here.join(', ')}',
+      for (final ref in refs)
+        if (ref.isForecast) ', ${ref.name} would move here',
+    ].join();
     final authorEmail = author.email.toLowerCase();
     final signs = _signs(context);
     final leastSign = MediaQuery.textScalerOf(
@@ -240,15 +246,21 @@ class CommitRow extends StatelessWidget {
         for (final server in ref.syncedRemotes) (ref, server),
       ],
     ];
-    final locals = refs.where((r) => !r.isRemote && !r.isTag).length;
+    final locals = refs.where((r) => r.isBranchHere).length;
     return [
       for (final (ref, server) in names.take(_maxSigns))
         RefSign(
           // One that takes the place of another does not fade into it.
-          key: ValueKey((ref.name, ref.isRemote, ref.isTag, server)),
+          key: ValueKey((
+            ref.name,
+            ref.isRemote,
+            ref.isTag,
+            ref.isForecast,
+            server,
+          )),
           decoration: ref,
           color: color,
-          commit: isPreview ? null : node.commit.sha,
+          commit: isPreview || ref.isForecast ? null : node.commit.sha,
           server: server,
           markCurrent: ref.isCurrent && server == null && locals > 1,
           onTap: onRefTap == null ? null : () => onRefTap!(ref),
@@ -272,7 +284,9 @@ class CommitRow extends StatelessWidget {
         for (final ref in refs)
           AppMenuItem(
             value: ref,
-            label: ref.isCurrent
+            label: ref.isForecast
+                ? '${ref.name} would move here'
+                : ref.isCurrent
                 ? '${_listName(ref)} (current)'
                 : 'Check out ${_listName(ref)}',
             icon: ref.isTag
@@ -280,7 +294,8 @@ class CommitRow extends StatelessWidget {
                 : ref.isRemote
                 ? Icons.cloud_outlined
                 : Icons.alt_route,
-            enabled: onRefDoubleTap != null && !ref.isCurrent,
+            enabled:
+                onRefDoubleTap != null && !ref.isCurrent && !ref.isForecast,
           ),
       ],
     );
