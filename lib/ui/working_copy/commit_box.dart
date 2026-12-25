@@ -18,6 +18,7 @@ import 'package:gitopen/ui/common/magnetic.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/ui/working_copy/add_to_commit.dart';
 import 'package:gitopen/ui/working_copy/commit_action.dart';
 import 'package:gitopen/ui/working_copy/commit_options.dart';
 import 'package:gitopen/ui/working_copy/flight.dart';
@@ -151,6 +152,12 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
   bool get _isCommitting =>
       ref.read(commitActionProvider).contains(widget.repo.id);
 
+  String _taken() => countTaken(
+    ref.read(shownFilesProvider(widget.repo)),
+    ref.read(stagingProvider(widget.repo)),
+    widget.inFlight,
+  );
+
   bool get _canCommit =>
       !_isCommitting &&
       (_draft.amend || (_message.text.trim().isNotEmpty && _hasTaken));
@@ -227,9 +234,13 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
           ),
           Expanded(
             key: widget.landing,
-            child: TakenLines(
-              repo: widget.repo,
-              inFlight: widget.inFlight,
+            child: TakenDrag(
+              enabled: _hasTaken && !committing,
+              words: _taken,
+              child: TakenLines(
+                repo: widget.repo,
+                inFlight: widget.inFlight,
+              ),
             ),
           ),
           _footer(context, committing: committing),

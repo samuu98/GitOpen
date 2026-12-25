@@ -7,12 +7,14 @@ String previewTitle(PreviewRequest request) => switch (request.action) {
   PreviewAction.merge => 'Merge into ${request.target.name}',
   PreviewAction.rebase => 'Move on top of ${request.target.name}',
   PreviewAction.cherryPick => 'Copy onto ${request.target.name}',
+  PreviewAction.addTo => 'Add to “${request.target.name}”',
 };
 
 String previewVerb(PreviewAction action) => switch (action) {
   PreviewAction.merge => 'Merge',
   PreviewAction.rebase => 'Rebase',
   PreviewAction.cherryPick => 'Cherry-pick',
+  PreviewAction.addTo => 'Add',
 };
 
 String countOf(int count, String thing) =>
@@ -33,7 +35,8 @@ String previewChange(BranchPreview preview) {
         '${target.name} already has everything from ${source.name}',
       PreviewAction.rebase =>
         '${source.name} is already on top of ${target.name}',
-      PreviewAction.cherryPick => '${target.name} already has this change',
+      PreviewAction.cherryPick ||
+      PreviewAction.addTo => '${target.name} already has this change',
     },
     PreviewResult.fastForward when action == PreviewAction.rebase =>
       'Moves ${source.name} forward by $commits, rewrites none',
@@ -58,14 +61,15 @@ String previewChange(BranchPreview preview) {
 /// What else the person should know before confirming.
 List<String> previewNotes(BranchPreview preview) {
   if (!preview.canConfirm) return const [];
-  final PreviewRequest(:changed, :source, :target) = preview.request;
+  final PreviewRequest(:action, :changed, :source, :target) = preview.request;
+  final adds = action == PreviewAction.addTo;
   return [
     if (preview.switches)
       preview.localChanges
           ? 'Switches to ${changed.name} first. You choose what happens to '
                 'your uncommitted changes.'
           : 'Switches to ${changed.name} first.',
-    if (changed.isHead)
+    if (adds ? preview.tips?.branch == null : changed.isHead)
       preview.result == PreviewResult.staged
           ? 'No branch is checked out.'
           : 'No branch is checked out: what this makes belongs to no branch '
@@ -74,10 +78,25 @@ List<String> previewNotes(BranchPreview preview) {
     if (preview.pushed > 0)
       'The server keeps the old commits until a force push replaces them.',
     if (preview.merges > 0) _flattened(preview.merges),
-    if (preview.dropped > 0 && preview.replayed.isNotEmpty)
+    if (preview.dropped > 0 && adds)
+      '${countOf(preview.dropped, 'commit')} '
+          '${preview.dropped == 1 ? 'goes' : 'go'} away: '
+          'what ${preview.dropped == 1 ? 'it changes' : 'they change'} would '
+          'be there already.'
+    else if (preview.dropped > 0 && preview.replayed.isNotEmpty)
       _left(preview.dropped, target.name),
+    if (preview.staying.isNotEmpty) _staying(preview.staying),
   ];
 }
+
+String _staying(List<String> branches) => switch (branches) {
+  [final branch] => '$branch does not move: it keeps the old commits.',
+  [final a, final b] => '$a and $b do not move: they keep the old commits.',
+  [final a, ...final rest] =>
+    '$a and ${rest.length} more branches do not move: they keep the old '
+        'commits.',
+  [] => '',
+};
 
 String _flattened(int merges) =>
     '${countOf(merges, 'merge commit')} ${merges == 1 ? 'goes' : 'go'} away: '
@@ -133,6 +152,8 @@ String doneWords(BranchPreview preview) {
     PreviewResult.mergeCommit when strategy == MergeStrategy.noCommit =>
       'Merge of ${source.name} prepared: commit to finish it',
     PreviewResult.mergeCommit => 'Merged ${source.name} into ${target.name}',
+    PreviewResult.rewritten when action == PreviewAction.addTo =>
+      'Added to “${target.name}”',
     PreviewResult.rewritten when preview.replayed.isEmpty =>
       'Moved ${source.name} to ${target.name}',
     PreviewResult.rewritten =>

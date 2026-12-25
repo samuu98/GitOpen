@@ -206,7 +206,7 @@ void main() {
     await tester.pump(); // run the tap handler / start the future
     await tester.pump(const Duration(milliseconds: 50)); // complete + toast
 
-    expect(find.textContaining('Merge conflict in 2 file(s)'), findsOneWidget);
+    expect(find.textContaining('Merge conflict in 2 files'), findsOneWidget);
     expect(find.byType(SnackBar), findsNothing);
   });
 

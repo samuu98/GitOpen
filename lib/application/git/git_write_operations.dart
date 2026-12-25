@@ -91,13 +91,63 @@ final class UnappliedMessage {
   final String text;
 }
 
+/// The staged changes to add to the commit [target], and what is made again
+/// for it.
+final class Addition {
+  const Addition({
+    required this.target,
+    required this.history,
+    required this.onto,
+    required this.commits,
+    required this.paths,
+    required this.staged,
+  });
+
+  final CommitSha target;
+  final HistoryState history;
+
+  /// The parent of [target], or null when it is the first commit.
+  final CommitSha? onto;
+
+  /// [target] and every commit after it, OLDEST-FIRST.
+  final List<CommitSha> commits;
+
+  /// What [commits] change.
+  final List<String> paths;
+
+  /// What is staged, as git names it.
+  final String staged;
+}
+
+/// What a restore point still has to put back after a rebase that ran over
+/// local changes.
+enum PutBack {
+  /// The bytes of the files git wrote again with the same content for it.
+  bytes,
+
+  /// Everything: what the rebase was for did not happen.
+  all,
+}
+
 /// How a rebase that is no longer in progress ended.
 final class RebaseEnd {
-  const RebaseEnd({this.point, this.unapplied = const []});
+  const RebaseEnd({
+    this.point,
+    this.unapplied = const [],
+    this.putBack,
+    this.stashed = false,
+  });
 
   /// Restore point taken before the rebase started.
   final String? point;
   final List<UnappliedMessage> unapplied;
+
+  /// Null when the rebase did not run over local changes.
+  final PutBack? putBack;
+
+  /// Whether the local changes did not fit on the result: git leaves them in
+  /// the stash list.
+  final bool stashed;
 }
 
 /// Called when a rebase step leaves no rebase in progress, even when it
@@ -702,6 +752,22 @@ abstract interface class GitWriteOperations {
     RepoLocation r,
     CommitSha sha,
     HistoryState expected, {
+    String? point,
+    OnRebaseEnded? onEnded,
+  });
+
+  /// What adding the staged changes to [target] starts from, or why it cannot
+  /// be done. Changes nothing.
+  Future<GitResult<Addition>> readAddition(RepoLocation r, CommitSha target);
+
+  /// Commits what is staged and folds it into the target of [addition], which
+  /// keeps its message, author and date, then makes the commits after it again.
+  /// Unstaged changes are put aside and back by git. A rebase that stops for
+  /// anything but a conflict is aborted.
+  Future<GitResult<RebaseOutcome>> addToCommit(
+    RepoLocation r,
+    Addition addition, {
+    bool sign = false,
     String? point,
     OnRebaseEnded? onEnded,
   });

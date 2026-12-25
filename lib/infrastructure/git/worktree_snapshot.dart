@@ -338,6 +338,10 @@ final class WorktreeSnapshotReader {
       index: paths(writes.index).where((path) => !path.endsWith('/')).toSet(),
       files: {...files, ...more}.difference(lossless),
       status: {
+        // What git reports nothing about is clean, and [read] saves the bytes
+        // of what it gets a status for.
+        if (writes.bytes)
+          for (final path in files) path: const PathStatus('.', file: true),
         for (final path in more) path: const PathStatus('?', untracked: true),
         ...reported,
       },

@@ -648,6 +648,86 @@ final class GitCliRestorePoints implements RestorePoints {
     }
   }
 
+  @override
+  Future<void> keepBytes(RepoLocation repo, String id) async {
+    final result = await _guard(() async {
+      final store = await _store(repo);
+      final before =
+          _open[id]?.before ??
+          _Snapshot.fromJson(
+            (await store.read(id))['before'] as Map<String, dynamic>,
+          );
+      final saved = before.tree;
+      if (saved == null) return;
+      final now = (await _read(repo, _scopeOf(before))).tree!;
+      final changed = {
+        for (final MapEntry(key: path, value: state) in saved.files.entries)
+          if (_bytes(state) case final bytes?
+              when saved.index[path] == now.index[path] &&
+                  !SavedFile.isStill(state, now.files[path]))
+            path: bytes,
+      };
+      if (changed.isEmpty) return;
+      final temporary = await store.temporary();
+      final same = <String, String>{};
+      try {
+        final extracted = await store.extract(
+          changed.values.toSet(),
+          temporary,
+        );
+        for (final MapEntry(key: path, value: bytes) in changed.entries) {
+          final untracked = (saved.index[path] ?? '').isEmpty;
+          final there = _bytes(now.files[path]!) != null;
+          if (now.files[path] == SavedFile.absent && untracked ||
+              there && await _isSame(now.path, path, extracted[bytes]!)) {
+            same[path] = saved.files[path]!;
+          }
+        }
+      } finally {
+        await temporary.delete(recursive: true);
+      }
+      if (same.isEmpty) return;
+      await WorktreeRestorer(_runner, store).files(now.path, same);
+      // Exits 1 when a file differs, which unstaged changes do.
+      await _runner.capture(now.path, ['update-index', '-q', '--refresh']);
+    });
+    if (result case GitFailure(:final message)) {
+      appLog.w('restore point $id: bytes not written back: $message');
+    }
+  }
+
+  /// The bytes of a file in [state], or null when it is not a file.
+  (String, bool)? _bytes(String state) => switch (state.split(' ')) {
+    [SavedFile.file, final sha, ...] => (sha, false),
+    [SavedFile.executable, final sha, ...] => (sha, true),
+    _ => null,
+  };
+
+  /// Whether [copy] is for git what the file at [path] of [dir] holds.
+  Future<bool> _isSame(String dir, String path, String copy) async {
+    final names = const LineSplitter().convert(
+      await _runner.run(dir, [
+        'hash-object',
+        '--path=$path',
+        '--',
+        copy,
+        p.join(dir, path),
+      ]),
+    );
+    return names.toSet().length == 1;
+  }
+
+  @override
+  Future<GitResult<void>> takeBack(RepoLocation repo, String id) =>
+      _guard(() async {
+        final store = await _store(repo);
+        if (await _complete(repo, store, id)) {
+          await _restoreIn(repo, id, null);
+        } else {
+          await store.delete({id});
+        }
+      });
+
   /// Writes what the action of point [id] left, and returns whether it changed
   /// anything.
   Future<bool> _complete(

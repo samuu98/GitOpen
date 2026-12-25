@@ -318,6 +318,19 @@ class GitActionsController {
     typed: [UnappliedMessage(sha, message)],
   );
 
+  /// Folds the staged changes into the commit [target].
+  Future<ActionResult> addToCommit(
+    RepoLocation repo,
+    CommitSha target, {
+    required bool sign,
+  }) => _runRewrite(
+    repo,
+    key: 'add:${target.value}',
+    () => _ref
+        .read(gitActionsServiceProvider)
+        .addToCommit(repo, target, sign: sign),
+  );
+
   /// Starts a rebase paused at [sha] for amending.
   Future<ActionResult> editAtCommit(
     RepoLocation repo,
@@ -727,8 +740,8 @@ class GitActionsController {
             ActionResult(
               ActionOutcome.conflict,
               message:
-                  'Local edits conflicted while restoring. Resolve in the '
-                  'conflicts panel. Your local edits remain in '
+                  'Local edits conflicted while restoring. Solve them '
+                  'in Changes. Your local edits remain in '
                   '${value.localStash}. '
                   'The target stash was kept.',
               severity: MessageSeverity.error,

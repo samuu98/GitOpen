@@ -6,8 +6,10 @@ import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/settings_open_provider.dart';
+import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/checkout/safe_checkout.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_search_field.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
@@ -30,7 +32,9 @@ import 'package:gitopen/ui/toolbar/git_toolbar.dart';
 import 'package:gitopen/ui/toolbar/open_dropdown.dart';
 import 'package:gitopen/ui/toolbar/repo_action.dart';
 import 'package:gitopen/ui/toolbar/stash_dropdown.dart';
+import 'package:gitopen/ui/working_copy/add_to_commit.dart';
 import 'package:gitopen/ui/working_copy/commit_box.dart';
+import 'package:gitopen/ui/working_copy/commit_chain.dart';
 import 'package:gitopen/ui/working_copy/working_copy_providers.dart';
 
 /// A single command-palette entry. [run] is executed by the caller with a
@@ -115,6 +119,35 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
           run: entry.value,
         ),
   ];
+
+  /// The commits not pushed yet that what is taken can go into.
+  Iterable<PaletteCommand> _additions(RepoLocation repo) {
+    final entries = ref.watch(repoStatusProvider(repo)).value?.entries;
+    if (!(entries?.any(_isTaken) ?? false)) return const [];
+    return [
+      for (final commit
+          in ref.watch(unpushedProvider(repo)).value?.commits ??
+              const <CommitInfo>[])
+        PaletteCommand(
+          label:
+              'Add what is taken to “${nameOfCommit(commit)}” '
+              '(${commit.sha.short()})',
+          category: 'Git',
+          icon: Icons.move_down,
+          run: (ctx, ref) {
+            showView(ref, MainView.changes);
+            return askToAdd(ref, repo, commit);
+          },
+        ),
+    ];
+  }
+
+  static bool _isTaken(WorkingFileEntry entry) => const {
+    WorkingFileState.added,
+    WorkingFileState.modified,
+    WorkingFileState.deleted,
+    WorkingFileState.renamed,
+  }.contains(entry.indexState);
 
   List<PaletteCommand> _allCommands() {
     final repo = _activeRepo;
@@ -219,6 +252,7 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
       run: (ctx, ref) => SyncActions(ctx, ref).push(repo),
     ),
     ..._menu('Git', pushActions(repo)),
+    ..._additions(repo),
     PaletteCommand(
       label: 'Merge or move the current branch…',
       category: 'Git',

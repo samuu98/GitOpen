@@ -721,7 +721,7 @@ void main() {
           );
           expect(
             result.message,
-            startsWith('$label conflict in 1 file(s). Resolve'),
+            startsWith('$label conflict in 1 file. Solve it'),
           );
           expect((await stopped())!.subject, 'three');
           expect((await conflicts()).single.path, 'a.txt');

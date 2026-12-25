@@ -36,6 +36,7 @@ final class RestoreWriteSet {
     this.worktrees = const [],
     this.serverBranches = const {},
     this.losesNothing = false,
+    this.bytes = false,
   });
 
   /// `git reset --<mode>` to [to].
@@ -112,6 +113,10 @@ final class RestoreWriteSet {
   /// together with what the action left.
   final bool losesNothing;
 
+  /// Whether to save the bytes of the files git reports as clean as well. Git
+  /// can write them again with other line endings.
+  final bool bytes;
+
   RestoreWriteSet _losingNothing() => RestoreWriteSet(
     head: head,
     headOnRefs: headOnRefs,
@@ -127,6 +132,7 @@ final class RestoreWriteSet {
     worktrees: worktrees,
     serverBranches: serverBranches,
     losesNothing: true,
+    bytes: bytes,
   );
 }
 
@@ -208,7 +214,8 @@ final class RecoveredData {
 ///
 /// Not covered: ignored files, what is inside submodules, untracked nested
 /// repositories, and the untracked files the caller accepted as too large.
-/// Files git reports as clean are written again by git, not saved.
+/// Files git reports as clean are written again by git, not saved, unless
+/// [RestoreWriteSet.bytes] asks for them.
 abstract interface class RestorePoints {
   /// Saves everything in [writes]. When untracked files are too large to save
   /// and not all of them are in [acceptUncovered], nothing is saved and they
@@ -231,6 +238,15 @@ abstract interface class RestorePoints {
   /// Records the state the action left, whether it succeeded or not. Never
   /// throws: a point without that state can still be recovered.
   Future<void> complete(RepoLocation repo, String id);
+
+  /// Writes the bytes saved in point [id] back in the files that have the
+  /// same content for git, such as with other line endings, and in those the
+  /// action deleted on its way. Called before [complete]; never throws.
+  Future<void> keepBytes(RepoLocation repo, String id);
+
+  /// [complete] and [restore] in one, for an action that failed: afterwards
+  /// it leaves nothing to undo.
+  Future<GitResult<void>> takeBack(RepoLocation repo, String id);
 
   Future<GitResult<List<RestorePoint>>> list(RepoLocation repo);
 

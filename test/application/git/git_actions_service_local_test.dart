@@ -209,7 +209,7 @@ void main() {
       );
     final r = await service(write).merge(repo, 'feature', strategy);
     expect(r.outcome, ActionOutcome.conflict);
-    expect(r.message, contains('2 file(s)'));
+    expect(r.message, contains('2 files. Solve them'));
   });
 
   test('merge failure → failed + "Merge failed:" message', () async {
@@ -414,7 +414,7 @@ void main() {
         write,
       ).interactiveRebase(repo, start, const <RebaseTodoEntry>[]);
       expect(r.outcome, ActionOutcome.conflict);
-      expect(r.message, contains('2 file(s)'));
+      expect(r.message, contains('2 files. Solve them'));
     },
   );
 
@@ -508,7 +508,7 @@ void main() {
       );
     final r = await service(write).editAtCommit(repo, sha, history);
     expect(r.outcome, ActionOutcome.conflict);
-    expect(r.message, contains('1 file(s)'));
+    expect(r.message, contains('1 file. Solve it'));
   });
 
   test('takeConflictSide success → success', () async {

@@ -7,6 +7,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/misc.dart';
@@ -20,10 +21,15 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/main.dart';
 import 'package:gitopen/ui/common/diff_prefs.dart';
 import 'package:gitopen/ui/common/file_list_mode_toggle.dart';
+import 'package:gitopen/ui/conflicts/conflict_resolution_panel.dart';
+import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/merge_preview/preview_card.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/working_copy/commit_box.dart';
+import 'package:gitopen/ui/working_copy/commit_chain.dart';
 import 'package:gitopen/ui/working_copy/sheet_file.dart';
 import 'package:gitopen/ui/working_copy/sheet_lines.dart';
+import 'package:gitopen/ui/working_copy/taken_lines.dart';
 import 'package:gitopen/ui/working_copy/working_copy_panel.dart';
 
 import '../../_helpers/app_window.dart';
@@ -307,6 +313,106 @@ void main() {
   for (final theme in [AppTheme.light, AppTheme.dark]) {
     for (final size in const [Size(1000, 700), Size(1440, 900)]) {
       final on = '${size.width.toInt()}_${theme.name}';
+      scene(
+        'add_$on',
+        size,
+        theme,
+        (app) async {
+          final tester = app.tester;
+          Finder stop(String summary) => find.byWidgetPredicate(
+            (widget) => widget is ChainStop && widget.commit.summary == summary,
+          );
+          await app.waitFor(stop('Group wind samples'));
+          await app.waitFor(find.textContaining('lines taken'));
+          final drag = await tester.startGesture(
+            tester.getTopLeft(find.byType(TakenLines)) + const Offset(60, 20),
+            kind: PointerDeviceKind.mouse,
+          );
+          await drag.moveBy(const Offset(0, 40));
+          await tester.pump();
+          await drag.moveTo(tester.getCenter(stop('Group wind samples')));
+          await app.settle();
+          await _shoot(app, 'add_drag_$on');
+          await drag.up();
+          await app.waitFor(find.text('No conflicts expected'));
+          await app.settle();
+          await _shoot(app, 'add_card_$on');
+          await tester.tap(find.widgetWithText(AppButton, 'Cancel'));
+          await app.settle();
+          await tester.tap(
+            stop('Group wind samples'),
+            buttons: kSecondaryButton,
+          );
+          await app.settle();
+          await _shoot(app, 'add_menu_$on');
+          await tester.tap(find.text('Show in History'));
+          await app.settle();
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+          await tester.sendKeyEvent(LogicalKeyboardKey.keyP);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+          await app.settle();
+          await tester.enterText(find.byType(TextField).last, 'add what');
+          await app.waitFor(find.textContaining('Add what is taken to “Group'));
+          await app.settle();
+          await _shoot(app, 'add_palette_$on');
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await app.waitFor(find.byType(PreviewCard));
+        },
+        change: (dir) => sandbox.git(dir, ['add', 'src/wind/rose.ts']),
+      );
+      scene(
+        'add_conflict_$on',
+        size,
+        theme,
+        (app) async {
+          await app.waitFor(find.byType(ChainStop));
+          await app.tester.tap(
+            find.byType(ChainStop).last,
+            buttons: kSecondaryButton,
+          );
+          await app.settle();
+          await app.tester.tap(find.text('Add what is taken to this commit'));
+          await app.waitFor(find.textContaining('conflict expected'));
+          await app.settle();
+          await _shoot(app, 'add_conflict_$on');
+          await app.tester.tap(find.widgetWithText(AppButton, 'Add'));
+          await app.waitFor(find.byType(ConflictResolutionPanel));
+          await app.settle();
+          await _shoot(app, 'add_stopped_$on');
+        },
+        change: (dir) async {
+          await sandbox.git(dir, ['branch', 'wind-calm', 'HEAD~1']);
+          sandbox.write(dir, 'src/history.md', 'Read the averages of an hour');
+          await sandbox.git(dir, ['add', 'src/history.md']);
+        },
+      );
+      scene(
+        'add_refused_$on',
+        size,
+        theme,
+        (app) async {
+          await app.waitFor(find.text('No remote to push to yet'));
+          await app.tester.tap(
+            find.byType(ChainStop).last,
+            buttons: kSecondaryButton,
+          );
+          await app.settle();
+          await app.tester.tap(find.text('Add what is taken to this commit'));
+          await app.waitFor(find.textContaining('comes after it'));
+          await app.settle();
+          await _shoot(app, 'add_refused_$on');
+        },
+        change: (dir) async {
+          await sandbox.git(dir, ['remote', 'remove', 'origin']);
+          await sandbox.git(dir, ['checkout', '-q', '-b', 'calm', 'HEAD~1']);
+          await sandbox.commit(dir, {
+            'docs/calm.md': 'Calm\n',
+          }, 'Say what is calm');
+          await sandbox.git(dir, ['checkout', '-q', 'feature/wind-rose']);
+          await sandbox.git(dir, ['merge', '-q', '--no-edit', 'calm']);
+          await sandbox.git(dir, ['add', 'src/units.ts']);
+        },
+      );
       scene('split_$on', size, theme, (app) async {
         await app.waitFor(_lines);
         app.container.read(diffViewModeProvider.notifier).state =

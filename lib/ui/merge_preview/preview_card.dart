@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/git/branch_preview.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
@@ -182,7 +183,15 @@ class _PreviewCardState extends ConsumerState<PreviewCard> {
                         onSwap: _controller.swap,
                       ),
                     ],
-                    if (request.action != PreviewAction.cherryPick) ...[
+                    if (request.action == PreviewAction.addTo &&
+                        ready) ...[
+                      SizedBox(height: spacing.xs),
+                      _MadeAgain(commits: preview!.replayed),
+                    ],
+                    if (const {
+                      PreviewAction.merge,
+                      PreviewAction.rebase,
+                    }.contains(request.action)) ...[
                       const SizedBox(height: 10),
                       _choices(request),
                     ],
@@ -190,9 +199,11 @@ class _PreviewCardState extends ConsumerState<PreviewCard> {
                       _Strip(
                         ground: palette.warnBg,
                         ink: palette.accentWarn,
-                        text:
-                            'A branch moved in the meantime. This is how it is '
-                            'now: confirm again.',
+                        text: request.action == PreviewAction.addTo
+                            ? 'Something changed in the meantime. This is how '
+                                  'it is now: confirm again.'
+                            : 'A branch moved in the meantime. This is how it '
+                                  'is now: confirm again.',
                       ),
                     const SizedBox(height: 10),
                     _outcome(palette, preview),
@@ -418,6 +429,59 @@ class _Ends extends StatelessWidget {
             ],
           ],
         ),
+      ],
+    );
+  }
+}
+
+/// The commits that are made again, the target of the addition first.
+class _MadeAgain extends StatelessWidget {
+  const _MadeAgain({required this.commits});
+
+  final List<CommitInfo> commits;
+
+  /// How many fit without a scroll.
+  static const _most = 5;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
+    final style = typography.body.copyWith(color: palette.fg0);
+    final shown = commits.length > _most ? _most - 1 : commits.length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final commit in commits.take(shown))
+          Padding(
+            padding: EdgeInsets.only(top: spacing.xs),
+            child: Row(
+              children: [
+                Text(
+                  commit.sha.short(),
+                  style: typography.monoSmall.copyWith(color: palette.fg2),
+                ),
+                SizedBox(width: spacing.sm),
+                Expanded(
+                  child: Text(
+                    commit.summary.isEmpty ? 'No message' : commit.summary,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: style,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (shown < commits.length)
+          Padding(
+            padding: EdgeInsets.only(top: spacing.xs),
+            child: Text(
+              'and ${commits.length - shown} more commits after them',
+              style: typography.meta.copyWith(color: palette.fg2),
+            ),
+          ),
       ],
     );
   }

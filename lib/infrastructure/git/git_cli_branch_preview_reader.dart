@@ -5,12 +5,15 @@ import 'dart:io';
 import 'package:gitopen/application/git/branch_preview.dart';
 import 'package:gitopen/application/git/git_dir_probe.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
+import 'package:gitopen/application/git/git_result.dart';
+import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/commits/commit_signature.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/infrastructure/git/commit_addition.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 import 'package:gitopen/infrastructure/logging/app_logger.dart';
@@ -140,6 +143,9 @@ final class _Run {
       target: CommitSha(target),
       head: CommitSha(head),
       branch: branch == 'HEAD' ? null : branch,
+      staged: request.action == PreviewAction.addTo
+          ? await readStaged(_reader.runner, repo.path)
+          : '',
     );
   }
 
@@ -169,6 +175,18 @@ final class _Run {
       return tell(
         refuse('$operation is in progress: finish it or abort it first.', now),
       );
+    }
+    if (action == PreviewAction.addTo) {
+      switch (await readAddition(_reader.runner, repo, now.target)) {
+        case GitFailure(:final message):
+          return tell(refuse(message, now));
+        case GitSuccess(value: final addition):
+          final config = await _config();
+          final facts = await _add(now, addition, config);
+          tell(facts);
+          if (!facts.canConfirm) return;
+          return tell(await _withConflicts(facts, now, config));
+      }
     }
     final changed = request.changed;
     if (changed.isHead && now.branch != null) {
@@ -447,6 +465,77 @@ final class _Run {
     );
   }
 
+  /// What is staged, folded into a commit, and the commits after it.
+  Future<BranchPreview> _add(
+    PreviewTips now,
+    Addition addition,
+    _Config config,
+  ) async {
+    final target = addition.target.short();
+    final onto = addition.onto;
+    final (log, heads, changes) = await (
+      _read([
+        ..._log,
+        '--reverse',
+        '--topo-order',
+        if (onto != null) '^${onto.value}',
+        now.head.value,
+        '--',
+      ]),
+      _read([
+        'for-each-ref',
+        '--format=%(objectname) %(refname)',
+        '--contains=${now.target.value}',
+        'refs/heads',
+      ]),
+      _changes(ignoreSubmodules: 'dirty'),
+    ).wait;
+    final commits = [for (final commit in _parse(log)) commit.info];
+    final made = {for (final commit in commits) commit.sha.value};
+    final written = {
+      ...addition.paths,
+      for (final change in changes)
+        if (change.staged) change.path,
+    };
+    final inTheWay = [
+      for (final (:path, :staged, :tracked) in changes)
+        if (!staged && !tracked)
+          if (written.contains(path) ||
+              path.endsWith('/') && written.any(path.isPrefixOf))
+            path,
+    ];
+    return BranchPreview(
+      request: request,
+      tips: now,
+      result: PreviewResult.rewritten,
+      refusal: inTheWay.isEmpty
+          ? null
+          : 'A commit to make again has ${_list(inTheWay)}, which '
+                '${inTheWay.length == 1 ? 'is a file' : 'are files'} of yours '
+                'that Git does not know: move or take '
+                '${inTheWay.length == 1 ? 'it' : 'them'} first.',
+      replayed: commits,
+      mine: commits.every((c) => config.isMine(c.author.email)),
+      localChanges: changes.isNotEmpty,
+      commands: [
+        ['commit', '--fixup=$target'],
+        [
+          'rebase',
+          '--interactive',
+          '--autosquash',
+          '--autostash',
+          if (onto == null) '--root' else '$target^',
+        ],
+      ],
+      staying: [
+        for (final line in const LineSplitter().convert(heads))
+          if (line.split(' ') case [final sha, final ref]
+              when ref != now.branch && made.contains(sha))
+            ref.substring('refs/heads/'.length),
+      ],
+    );
+  }
+
   static const _log = [
     'log',
     '-z',
@@ -528,6 +617,11 @@ final class _Run {
       await _open(folder);
       await _findOwnMerges(now, config);
       final (preview, tree) = await switch (facts.result!) {
+        _ when request.action == PreviewAction.addTo => _foldIn(
+          facts,
+          now,
+          config,
+        ),
         PreviewResult.fastForward => Future.value((
           facts.copyWith(conflicts: const NoConflicts()),
           request.action == PreviewAction.merge
@@ -611,7 +705,10 @@ final class _Run {
     final sides = <Set<String>>[];
     for (final range in [
       '${now.target.value}...${now.source.value}',
-      '${now.source.value}...${now.target.value}',
+      if (request.action == PreviewAction.addTo)
+        '--cached'
+      else
+        '${now.source.value}...${now.target.value}',
     ]) {
       final args = ['diff', '--name-only', '--no-ext-diff', '-z', range, '--'];
       final changed = await _git(args);
@@ -677,6 +774,77 @@ final class _Run {
         ? const NoConflicts()
         : ConflictsExpected(merged.conflicts);
     return (facts.copyWith(conflicts: found), merged.tree);
+  }
+
+  /// Folds what is staged into the target, then makes the commits after it
+  /// again.
+  Future<(BranchPreview, String?)> _foldIn(
+    BranchPreview facts,
+    PreviewTips now,
+    _Config config,
+  ) async {
+    final [first, ...later] = facts.replayed;
+    final head = now.head.value;
+    final target = now.target.value;
+    // Git writes in the index it makes a tree of.
+    final index = File(p.join(_private['GIT_DIR']!, 'index'));
+    final own = index.copySync(p.join(_folder, 'index'));
+    final objects = _private;
+    _private = {...objects, 'GIT_INDEX_FILE': own.path};
+    final staged = (await _read(['write-tree'])).trim();
+    _private = objects;
+
+    Future<String> make(String tree, String parent) async => (await _read([
+      'commit-tree',
+      tree,
+      '-p',
+      parent,
+      '-m',
+      'preview',
+    ])).trim();
+    final folded = await _mergeTree(
+      await make('$target^{tree}', head),
+      await make(staged, head),
+      config,
+    );
+    if (folded.conflicts.isNotEmpty) {
+      return (
+        facts.copyWith(
+          conflicts: ConflictsExpected(
+            folded.conflicts,
+            at: first,
+            later: later.length,
+          ),
+        ),
+        null,
+      );
+    }
+    if (first.parentShas.firstOrNull case final parent?) {
+      final [before, old] = const LineSplitter().convert(
+        await _read(['rev-parse', '${parent.value}^{tree}', '$target^{tree}']),
+      );
+      if (folded.tree == before && old != before) {
+        return (facts.copyWith(refusal: additionEmpties(first.sha)), null);
+      }
+    }
+    final (preview, tree) = await _replayAll(
+      facts.copyWith(replayed: later),
+      PreviewTips(
+        source: now.source,
+        target: CommitSha(await make(folded.tree, target)),
+        head: now.head,
+      ),
+      config,
+    );
+    return (
+      preview.copyWith(
+        replayed: [first, ...preview.replayed],
+        refusal: preview.conflicts is NoConflicts && tree != staged
+            ? additionLost(first.sha)
+            : null,
+      ),
+      null,
+    );
   }
 
   /// Makes each commit again on the one before, as a rebase does: the change

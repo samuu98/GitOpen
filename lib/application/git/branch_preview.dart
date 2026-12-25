@@ -5,7 +5,15 @@ import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/commits/commit_signature.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 
-enum PreviewAction { merge, rebase, cherryPick }
+enum PreviewAction {
+  merge,
+  rebase,
+  cherryPick,
+
+  /// What is staged goes into a commit of the current branch: the source is
+  /// HEAD and the target that commit.
+  addTo,
+}
 
 /// One of the two things brought together: a branch, a commit, or HEAD while
 /// it is on no branch.
@@ -13,7 +21,9 @@ final class PreviewEnd extends Equatable {
   const PreviewEnd.local(this.name) : ref = 'refs/heads/$name';
   const PreviewEnd.remote(this.name) : ref = 'refs/remotes/$name';
   const PreviewEnd.head() : name = 'the current commit', ref = 'HEAD';
-  PreviewEnd.commit(CommitSha sha) : name = sha.short(), ref = sha.value;
+  PreviewEnd.commit(CommitSha sha, {String? name})
+    : name = name ?? sha.short(),
+      ref = sha.value;
 
   /// What git is given.
   final String ref;
@@ -48,8 +58,11 @@ final class PreviewRequest extends Equatable {
 
   /// The end the action changes: a rebase moves the branch dragged, the other
   /// actions add to the one it was dropped on.
-  PreviewEnd get changed => action == PreviewAction.rebase ? source : target;
-  PreviewEnd get other => action == PreviewAction.rebase ? target : source;
+  PreviewEnd get changed => _movesSource ? source : target;
+  PreviewEnd get other => _movesSource ? target : source;
+
+  bool get _movesSource =>
+      action == PreviewAction.rebase || action == PreviewAction.addTo;
 
   @override
   List<Object?> get props => [action, source, target, strategy];
@@ -60,6 +73,7 @@ String? whyNever(PreviewAction action, PreviewEnd source, PreviewEnd target) {
   final PreviewEnd(:name, :isRemote, :isCommit) = action == PreviewAction.rebase
       ? source
       : target;
+  if (action == PreviewAction.addTo) return null;
   if (source == target) return 'Choose another branch.';
   if (isRemote) return '$name is on the server: only a push changes it.';
   if (isCommit) return '$name is a commit: only a branch can change.';
@@ -73,6 +87,7 @@ final class PreviewTips extends Equatable {
     required this.target,
     required this.head,
     this.branch,
+    this.staged = '',
   });
 
   final CommitSha source;
@@ -82,8 +97,11 @@ final class PreviewTips extends Equatable {
   /// Full name of the branch HEAD is on, or null when it is on none.
   final String? branch;
 
+  /// What is staged, as git names it, when the action takes it.
+  final String staged;
+
   @override
-  List<Object?> get props => [source, target, head, branch];
+  List<Object?> get props => [source, target, head, branch, staged];
 }
 
 enum PreviewResult {
@@ -155,6 +173,7 @@ final class BranchPreview {
     this.localChanges = false,
     this.author,
     this.commands = const [],
+    this.staying = const [],
   });
 
   final PreviewRequest request;
@@ -205,6 +224,9 @@ final class BranchPreview {
   /// The arguments of each git command that will run, in order.
   final List<List<String>> commands;
 
+  /// Other local branches on one of [replayed], which keep the old commits.
+  final List<String> staying;
+
   bool get canConfirm =>
       refusal == null && result != null && result != PreviewResult.upToDate;
 
@@ -231,6 +253,7 @@ final class BranchPreview {
     localChanges: localChanges,
     author: author,
     commands: commands,
+    staying: staying,
   );
 }
 

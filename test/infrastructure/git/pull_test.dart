@@ -155,7 +155,7 @@ void main() {
     await box.onServer(_master, second, {'a.txt': 'theirs\n'});
     final conflict = await pull(PullStrategy.merge);
     expect(conflict.outcome, ActionOutcome.conflict);
-    expect(conflict.message, contains('Pull conflict in 1 file(s).'));
+    expect(conflict.message, contains('Pull conflict in 1 file.'));
     expect(conflict.message, isNot(contains('git ')));
 
     // With the resolution on record, git stops with no file in conflict.
