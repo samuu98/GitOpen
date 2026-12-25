@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/commit_graph/commit_graph_layout.dart';
+import 'package:gitopen/application/commit_graph/commit_node.dart';
 import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -145,6 +146,15 @@ void main() {
     expect(stopped.data.nodes.last.bottomSegments, hasLength(2));
     // Two lines never look like one, wherever the commits are.
     expect(lineColors(more.nodes, [_sha(9), _sha(1), null]), [1, 0, 2]);
+    // The graph has eight colours, and starts over.
+    final ninth = CommitNode(
+      commit: more.nodes.last.commit,
+      lane: 0,
+      color: 8,
+      topSegments: const [],
+      bottomSegments: const [],
+    );
+    expect(lineColors([ninth], [ninth.commit.sha, null]), [8, 1]);
     final both = stoppedGraph(more, _stop(1, merged: [9])).data.nodes.first;
     expect([for (final line in both.bottomSegments) line.color], [0, 1]);
     // On a hidden branch: there is nowhere to go.

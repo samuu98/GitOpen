@@ -183,17 +183,21 @@ StoppedCommit stoppedCommit(
   );
 }
 
+/// How many colours the lines of the graph have, in every theme.
+const _colors = 8;
+
 /// The colour of the line of each of [shas] in [nodes]. One that is not there
-/// gets a colour none of the others has.
+/// gets a colour none of the others has, while there are any: the graph has
+/// [_colors] and starts over.
 List<int> lineColors(List<CommitNode> nodes, List<CommitSha?> shas) {
   final colors = {
     for (final node in nodes)
       if (shas.contains(node.commit.sha)) node.commit.sha: node.color,
   };
-  final taken = colors.values.toSet();
+  final taken = {for (final color in colors.values) color % _colors};
   int free() {
     var color = 0;
-    while (!taken.add(color)) {
+    while (color < _colors && !taken.add(color)) {
       color++;
     }
     return color;

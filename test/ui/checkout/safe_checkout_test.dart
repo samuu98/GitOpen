@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -122,6 +124,9 @@ class _Actions implements GitActionsController {
   ActionResult result = const ActionResult(ActionOutcome.success);
   ActionResult? refusal;
 
+  /// What a checkout waits for, if anything.
+  Completer<void>? answer;
+
   @override
   Future<ActionResult> fetchPullRequest(
     BuildContext context,
@@ -149,6 +154,7 @@ class _Actions implements GitActionsController {
     Future<bool> Function(List<String> files)? confirmUncovered,
   }) async {
     calls.add((ref, discard));
+    await answer?.future;
     final refused = refusal;
     refusal = null;
     return refused ?? result;
@@ -310,6 +316,55 @@ void main() {
     expect(actions.calls, [('docs', null), 'stash', ('docs', null)]);
     expect(find.byType(CheckoutChangesDialog), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a file that git ignores stops the switch before a stash that '
+      'would leave it there', (tester) async {
+    actions.refusal = const ActionResult(
+      ActionOutcome.failed,
+      message: 'Checkout failed: error: untracked files',
+      severity: MessageSeverity.error,
+      inTheWay: ['docs/edited.txt', '.env'],
+    );
+    await start(tester, toDocs);
+    await tap(tester, 'Keep & switch');
+    expect(find.byType(CheckoutChangesDialog), findsNothing);
+    expect(actions.calls, [('docs', null)]);
+    expect(
+      operations.state.single.errorMessage,
+      'Nothing has moved. "docs" has its own copy of this file, which would '
+      'replace what is here:\n.env\nMove or rename it first.',
+    );
+  });
+
+  testWidgets('a refusal is told also when the view that asked is gone', (
+    tester,
+  ) async {
+    actions
+      ..refusal = const ActionResult(
+        ActionOutcome.failed,
+        message: 'Checkout failed: error: Your local changes',
+        severity: MessageSeverity.error,
+        inTheWay: ['docs/edited.txt'],
+      )
+      ..answer = Completer<void>();
+    await start(tester, toDocs);
+    await tap(tester, 'Keep & switch');
+    unawaited(
+      tester
+          .state<NavigatorState>(find.byType(Navigator))
+          .pushReplacement(
+            MaterialPageRoute<void>(builder: (_) => const SizedBox()),
+          ),
+    );
+    await tester.pumpAndSettle();
+    actions.answer!.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(CheckoutChangesDialog), findsNothing);
+    expect(
+      operations.state.single.errorMessage,
+      'Checkout failed: error: Your local changes',
+    );
   });
 
   testWidgets('new files that the branch has no place for are not a question', (

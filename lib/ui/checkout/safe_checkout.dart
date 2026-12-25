@@ -256,6 +256,12 @@ Future<bool> _staysOutOfTheWay(
   }
 }
 
+/// Whether [path] is what [entry] is about, or in the new folder it is about.
+bool _holds(WorkingFileEntry entry, String path) =>
+    entry.path == path ||
+    entry.oldPath == path ||
+    entry.path.endsWith('/') && path.startsWith(entry.path);
+
 /// Settles the uncommitted changes with the user, then runs [checkout] of
 /// [target]. When git refuses to keep them, asks again.
 Future<bool> _leaveCurrent({
@@ -268,6 +274,8 @@ Future<bool> _leaveCurrent({
   required Future<ActionResult> Function(DiscardSelection? discard) checkout,
 }) async {
   final read = ref.read(gitReadOperationsProvider);
+  // What asked may be gone by the time git refuses.
+  final feedback = ref.read(actionFeedbackProvider);
   final RepoStatus status;
   try {
     status = await read.getStatus(repo);
@@ -313,6 +321,25 @@ Future<bool> _leaveCurrent({
     final result = await checkout(null);
     final inTheWay = result.inTheWay;
     if (inTheWay == null) return result.outcome == ActionOutcome.success;
+    if (!context.mounted) {
+      feedback.showActionFailure(result.message!);
+      return false;
+    }
+    // Neither a stash nor a discard moves a file that git ignores.
+    final staying = [
+      for (final path in inTheWay)
+        if (!changed.any((entry) => _holds(entry, path))) path,
+    ];
+    if (staying.isNotEmpty) {
+      feedback.showActionFailure(
+        'Nothing has moved. "$label" has its own '
+        '${staying.length == 1 ? 'copy of this file' : 'copies of these files'}'
+        ', which would replace what is here:\n'
+        '${shortList(staying, separator: '\n')}\n'
+        'Move or rename ${staying.length == 1 ? 'it' : 'them'} first.',
+      );
+      return false;
+    }
     final chosen = await ask(inTheWay: inTheWay);
     if (chosen == null || !context.mounted) return false;
     action = chosen;
@@ -361,7 +388,7 @@ Future<bool> _leaveCurrent({
   if (!context.mounted) return false;
   final result = await checkout(discard);
   if (result case ActionResult(inTheWay: _?, :final message?)) {
-    ref.read(actionFeedbackProvider).showActionFailure(message);
+    feedback.showActionFailure(message);
   }
   if (result.restorePoint case final id? when context.mounted) {
     final restore = await ConfirmDialog.show(
