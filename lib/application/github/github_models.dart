@@ -204,6 +204,7 @@ final class PullRequestDetail extends Equatable {
     required this.htmlUrl,
     required this.createdAt,
     required this.updatedAt,
+    this.isMerged = false,
   });
 
   final int number;
@@ -221,6 +222,9 @@ final class PullRequestDetail extends Equatable {
   final String htmlUrl;
   final DateTime createdAt;
   final DateTime updatedAt;
+
+  /// GitHub calls it closed too, and does not reopen it.
+  final bool isMerged;
 
   bool get isOpen => state == 'open';
 
@@ -272,6 +276,7 @@ final class PullRequestDetail extends Equatable {
     htmlUrl,
     createdAt,
     updatedAt,
+    isMerged,
   ];
 }
 
@@ -386,6 +391,19 @@ final class IssueCommentInfo extends Equatable {
 
   @override
   List<Object?> get props => [id, user, body, createdAt, updatedAt, htmlUrl];
+}
+
+/// What the account said on a pull request itself: a review, with its [state],
+/// or a comment in the conversation, without one.
+final class OwnPost extends Equatable {
+  const OwnPost({required this.id, required this.body, this.state});
+
+  final String id;
+  final String body;
+  final String? state;
+
+  @override
+  List<Object?> get props => [id, body, state];
 }
 
 final class CreatePullRequestRequest extends Equatable {

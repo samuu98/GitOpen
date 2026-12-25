@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
+import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/diff/diff_line.dart';
@@ -17,17 +19,17 @@ import '../../_helpers/diff_view_harness.dart';
 /// render budget now start collapsed (header only) and expand on demand, and
 /// what is far from the viewport is not built.
 FileDiff _file(String path, int lines) => fileDiffFixture(
-      path,
-      linesAdded: lines,
-      lines: [
-        for (var i = 0; i < lines; i++)
-          DiffLine(
-            kind: DiffLineKind.addition,
-            content: 'line $i of $path',
-            newLine: i + 1,
-          ),
-      ],
-    );
+  path,
+  linesAdded: lines,
+  lines: [
+    for (var i = 0; i < lines; i++)
+      DiffLine(
+        kind: DiffLineKind.addition,
+        content: 'line $i of $path',
+        newLine: i + 1,
+      ),
+  ],
+);
 
 Future<void> _scrollToEnd(WidgetTester tester) async {
   final position = tester
@@ -38,12 +40,14 @@ Future<void> _scrollToEnd(WidgetTester tester) async {
 }
 
 void main() {
-  testWidgets('a many-file commit does not build every diff line upfront',
-      (tester) async {
+  testWidgets('a many-file commit does not build every diff line upfront', (
+    tester,
+  ) async {
     const fileCount = 120;
     const linesPerFile = 100; // 12 000 lines in total
     final diff = diffOf([
-      for (var i = 0; i < fileCount; i++) _file('lib/file_$i.dart', linesPerFile),
+      for (var i = 0; i < fileCount; i++)
+        _file('lib/file_$i.dart', linesPerFile),
     ]);
 
     await tester.pumpWidget(
@@ -64,7 +68,8 @@ void main() {
     expect(
       rendered.length,
       lessThanOrEqualTo(2500),
-      reason: 'diff lines must be bounded by the render budget, not by the '
+      reason:
+          'diff lines must be bounded by the render budget, not by the '
           'size of the commit',
     );
     expect(rendered, isNotEmpty, reason: 'the first files still render');
@@ -138,6 +143,53 @@ void main() {
 
     expect(container.read(revealFilePathProvider), isNull);
     expect(find.textContaining('line 0 of lib/file_50.dart'), findsOneWidget);
+  });
+
+  testWidgets('says why the full diff cannot be read, and tries again', (
+    tester,
+  ) async {
+    final part = _file('lib/a.dart', 5);
+    final read = FakeDiffReadOps(
+      diffOf([
+        FileDiff(
+          path: part.path,
+          changeKind: part.changeKind,
+          isBinary: false,
+          linesAdded: part.linesAdded,
+          linesDeleted: 0,
+          hunks: part.hunks,
+          truncated: true,
+        ),
+      ]),
+    )..fileError = const GitReadException(GitErrorKind.other, 'bad object');
+    await tester.pumpWidget(
+      wrapWithApp(
+        DiffView(repo: testRepo(), sha: CommitSha('a' * 40)),
+        overrides: [gitReadOperationsProvider.overrideWithValue(read)],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Load full diff'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(seconds: 5));
+    expect(find.textContaining('bad object'), findsOneWidget);
+    expect(find.textContaining('line 0 of lib/a.dart'), findsOneWidget);
+    expect(read.getDiffForFileCalls, 1, reason: 'not again by itself');
+
+    read
+      ..fileError = null
+      ..fileResult = diffOf([]);
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('no changes'), findsOneWidget);
+
+    read.fileResult = diffOf([_file('lib/a.dart', 9)]);
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('line 8 of lib/a.dart'), findsOneWidget);
+    expect(find.text('Retry'), findsNothing);
+    expect(find.text('Load full diff'), findsNothing);
   });
 
   testWidgets('a small commit is fully expanded, as before', (tester) async {

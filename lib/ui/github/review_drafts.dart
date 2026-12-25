@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/github/github_api.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/domain/diff/diff_hunk.dart';
 import 'package:gitopen/ui/github/github_providers.dart';
 
 typedef PullRequestId = ({RepoSlug slug, int number});
@@ -30,7 +31,7 @@ final class ReviewDraft extends Equatable {
     required this.text,
     this.threadId,
     this.anchor,
-    this.written = const [],
+    this.diff = const [],
     this.phase = DraftPhase.writing,
     this.error,
     this.before,
@@ -44,12 +45,12 @@ final class ReviewDraft extends Equatable {
         text: TextEditingController(),
       );
 
-  ReviewDraft.onLines(String path, DiffAnchor anchor, List<String> written)
+  ReviewDraft.onLines(String path, DiffAnchor anchor, List<DiffHunk> diff)
     : this._(
         id: 'lines $path ${anchor.props.join(' ')}',
         path: path,
         anchor: anchor,
-        written: written,
+        diff: diff,
         text: TextEditingController(),
       );
 
@@ -64,9 +65,10 @@ final class ReviewDraft extends Equatable {
   /// The thread it answers, or null when it opens one.
   final String? threadId;
 
-  /// The lines it was put on, and what they read. Null on a whole file.
+  /// The lines it was put on, and the [diff] they were in. Null on a whole
+  /// file.
   final DiffAnchor? anchor;
-  final List<String> written;
+  final List<DiffHunk> diff;
   final TextEditingController text;
   final DraftPhase phase;
   final String? error;
@@ -83,7 +85,7 @@ final class ReviewDraft extends Equatable {
         path: path,
         threadId: threadId,
         anchor: anchor,
-        written: written,
+        diff: diff,
         text: text,
         phase: phase,
         error: error,
@@ -93,6 +95,33 @@ final class ReviewDraft extends Equatable {
   @override
   List<Object?> get props => [id, phase, error, before];
 }
+
+/// A review or a comment on the pull request itself that GitHub never answered
+/// for: it may have gone through.
+final class _Try {
+  _Try(this.body, this.before, {this.state, this.commitSha});
+
+  final String body;
+
+  /// The posts of the account before it.
+  final Set<String> before;
+
+  /// What GitHub calls a review like it. Null for a comment.
+  final String? state;
+  final String? commitSha;
+
+  bool isIn(List<OwnPost> posts) =>
+      // An answer to a thread is such a review too, so it proves nothing.
+      !(state == 'COMMENTED' && body.isEmpty) &&
+      posts.any(
+        (post) =>
+            post.state == state &&
+            !before.contains(post.id) &&
+            _plain(post.body) == _plain(body),
+      );
+}
+
+String _plain(String body) => body.replaceAll('\r\n', '\n').trim();
 
 /// How resolving or reopening a thread goes: under way when it has no error.
 typedef ThreadChange = ({String? error});
@@ -134,8 +163,9 @@ class ReviewDrafts extends Notifier<ReviewDraftsState> {
   final TextEditingController summary = TextEditingController();
   final TextEditingController conversation = TextEditingController();
 
-  /// As [ReviewDraft.before], for a review.
-  Set<String>? _reviewBefore;
+  /// Until one is known to have gone through.
+  final List<_Try> _reviews = [];
+  final List<_Try> _comments = [];
 
   @override
   ReviewDraftsState build() => const ReviewDraftsState();
@@ -247,50 +277,152 @@ class ReviewDrafts extends Notifier<ReviewDraftsState> {
     if (ref.mounted) discard(id);
   }
 
-  /// Sends [request] with the comments of [queued], and lets go of what it said
-  /// once it is on screen. Throws when GitHub does not take it.
+  /// Sends [request], whose comments are those of [queued] in their order, and
+  /// lets go of what it said once it is on screen. What an earlier try without
+  /// an answer brought to GitHub is not sent again. Throws when GitHub does not
+  /// take it.
   Future<void> sendReview(
     SubmitReviewRequest request,
     List<ReviewDraft> queued, {
     required String token,
   }) async {
     final key = _key(token);
-    final api = ref.read(gitHubApiProvider);
     _reviewFailed(null);
     try {
-      final before = _reviewBefore;
-      var isTaken = false;
-      if (before != null && queued.isNotEmpty) {
-        final threads = await _reload(key);
-        isTaken = queued.every((draft) => isSent(draft, threads, before));
-      }
-      if (!isTaken) {
-        final now = _mine(ref.read(githubReviewThreadsProvider(key)).value);
-        try {
-          await api.createReview(
-            pull.slug,
-            pull.number,
-            request,
-            token: token,
-          );
-        } on Object catch (e) {
-          _reviewBefore = _isUnanswered(e) ? now : null;
-          rethrow;
+      final posts = await _posts(token);
+      final threads = queued.isEmpty ? null : await _reload(key);
+      final unsent = <(ReviewDraft, DraftReviewComment)>[];
+      for (final (i, draft) in queued.indexed) {
+        final before = draft.before;
+        if (before != null && isSent(draft, threads!, before)) {
+          _letGo(draft.id);
+        } else {
+          unsent.add((draft, request.comments[i]));
         }
+      }
+      if (_missing(request, posts, [for (final (_, c) in unsent) c])
+          case final missing?) {
+        await _createReview(missing, posts, _mine(threads), [
+          for (final (draft, _) in unsent) draft.id,
+        ], token: token);
         await _reloadQuietly(key);
+      }
+      if (!ref.mounted) return;
+      _reviews.clear();
+      if (summary.text.trim() == request.body) summary.clear();
+      for (final (draft, _) in unsent) {
+        _letGo(draft.id);
       }
     } on Object catch (e) {
       if (ref.mounted) _reviewFailed('$e');
       rethrow;
     }
-    _reviewBefore = null;
-    if (!ref.mounted) return;
-    if (summary.text.trim() == request.body) summary.clear();
-    for (final draft in queued) {
-      // Unless somebody went on writing it meanwhile.
-      if (state.drafts[draft.id]?.phase == DraftPhase.queued) discard(draft.id);
+  }
+
+  /// Discards a queued draft, unless somebody went on writing it meanwhile.
+  void _letGo(String id) {
+    if (state.drafts[id]?.phase == DraftPhase.queued) discard(id);
+  }
+
+  /// What of [request] is not on GitHub yet, with the [comments] left to send.
+  /// Null when nothing is.
+  SubmitReviewRequest? _missing(
+    SubmitReviewRequest request,
+    List<OwnPost> posts,
+    List<DraftReviewComment> comments,
+  ) {
+    final taken = _reviews.where((review) => review.isIn(posts)).toList();
+    final isSaid =
+        request.body.isNotEmpty &&
+        taken.any((review) => _plain(review.body) == _plain(request.body));
+    final isThere = taken.any(
+      (review) =>
+          review.state == _stateOf(request.event) &&
+          _plain(review.body) == _plain(request.body) &&
+          // An approval is of the code it was given for.
+          (request.event != 'APPROVE' || review.commitSha == request.commitSha),
+    );
+    final missing = SubmitReviewRequest(
+      event: isThere ? 'COMMENT' : request.event,
+      body: isSaid ? '' : request.body,
+      comments: comments,
+      commitSha: request.commitSha,
+    );
+    if (missing.body.isNotEmpty || missing.event == 'APPROVE') return missing;
+    if (missing.event == 'COMMENT' && comments.isNotEmpty) return missing;
+    if (!isSaid || isThere) return null;
+    throw const GitHubApiException(
+      GitHubApiErrorKind.validation,
+      'The review before this one did reach GitHub, with the same words. '
+      'Write what this one adds.',
+    );
+  }
+
+  Future<void> _createReview(
+    SubmitReviewRequest request,
+    List<OwnPost> posts,
+    Set<String> threadsBefore,
+    List<String> drafts, {
+    required String token,
+  }) async {
+    try {
+      await ref
+          .read(gitHubApiProvider)
+          .createReview(pull.slug, pull.number, request, token: token);
+    } on Object catch (e) {
+      if (_isUnanswered(e) && ref.mounted) {
+        _reviews.add(
+          _Try(
+            request.body,
+            {for (final post in posts) post.id},
+            state: _stateOf(request.event),
+            commitSha: request.commitSha,
+          ),
+        );
+        for (final id in drafts) {
+          if (state.drafts[id] case final draft?) {
+            _put(
+              draft._in(draft.phase, error: draft.error, before: threadsBefore),
+            );
+          }
+        }
+      }
+      rethrow;
     }
   }
+
+  static String _stateOf(String event) => switch (event) {
+    'APPROVE' => 'APPROVED',
+    'REQUEST_CHANGES' => 'CHANGES_REQUESTED',
+    _ => 'COMMENTED',
+  };
+
+  /// Puts [conversation] on the pull request itself, unless an earlier try
+  /// without an answer did.
+  Future<void> sendComment({required String token}) async {
+    final body = conversation.text.trim();
+    final posts = await _posts(token);
+    if (!_comments.any(
+      (comment) => _plain(comment.body) == _plain(body) && comment.isIn(posts),
+    )) {
+      try {
+        await ref
+            .read(gitHubApiProvider)
+            .createIssueComment(pull.slug, pull.number, body, token: token);
+      } on Object catch (e) {
+        if (_isUnanswered(e)) {
+          _comments.add(_Try(body, {for (final post in posts) post.id}));
+        }
+        rethrow;
+      }
+    }
+    _comments.clear();
+    if (conversation.text.trim() == body) conversation.clear();
+  }
+
+  Future<List<OwnPost>> _posts(String token) => ref
+      .read(gitHubApiProvider)
+      .listOwnPosts(pull.slug, pull.number, token: token);
 
   Future<void> setResolved(
     ReviewThread thread, {
@@ -349,8 +481,7 @@ class ReviewDrafts extends Notifier<ReviewDraftsState> {
 /// Whether [threads] hold the comment of [draft], which was not among those
 /// of the account [before].
 bool isSent(ReviewDraft draft, ReviewThreads threads, Set<String> before) {
-  String plain(String body) => body.replaceAll('\r\n', '\n').trim();
-  final body = plain(draft.body);
+  final body = _plain(draft.body);
   return threads.threads
       .where(
         (thread) => draft.threadId == null
@@ -365,6 +496,6 @@ bool isSent(ReviewDraft draft, ReviewThreads threads, Set<String> before) {
         (comment) =>
             comment.isMine &&
             !before.contains(comment.id) &&
-            plain(comment.body) == body,
+            _plain(comment.body) == body,
       );
 }

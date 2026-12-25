@@ -35,6 +35,9 @@ class _Reader implements FileHistoryReader, BlobReader {
   final int? renamedAt;
   Exception? failure;
 
+  /// Where it begins for the commit it was asked at.
+  FileHistoryStart startsAt = FileHistoryStart.asked;
+
   /// Held back until completed.
   Completer<void>? versionsWait;
   Completer<void>? blobWait;
@@ -74,6 +77,7 @@ class _Reader implements FileHistoryReader, BlobReader {
       path: 'lib/new.txt',
       versions: [for (var i = 0; i < contents.length; i++) _version(i)],
       start: math.max(0, contents.length - 1),
+      startsAt: startsAt,
     );
   }
 
@@ -142,13 +146,19 @@ void main() {
     _Reader reader, {
     bool still = false,
     Size size = const Size(1000, 700),
+    CommitSha? at,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    const request = FileHistoryRequest(
-      repo: RepoLocation(RepoId('repo'), 'C:/work/meridian', 'meridian'),
+    final request = FileHistoryRequest(
+      repo: const RepoLocation(
+        RepoId('repo'),
+        'C:/work/meridian',
+        'meridian',
+      ),
       path: 'lib/new.txt',
+      at: at,
       back: MainView.changes,
     );
     container = ProviderContainer(
@@ -168,7 +178,7 @@ void main() {
           theme: ThemeData(extensions: [AppPalette.dark()]),
           home: MediaQuery(
             data: MediaQueryData(size: size, disableAnimations: still),
-            child: const Scaffold(body: FileHistoryView(request: request)),
+            child: Scaffold(body: FileHistoryView(request: request)),
           ),
         ),
       ),
@@ -214,6 +224,37 @@ void main() {
     }
     expect(find.text('1 line added, 1 line removed'), findsOneWidget);
   });
+
+  for (final (startsAt, says) in [
+    (FileHistoryStart.asked, null),
+    (
+      FileHistoryStart.unchanged,
+      'Commit abcdef1 did not change this file. This is the version it has.',
+    ),
+    (
+      FileHistoryStart.missing,
+      'The version of commit abcdef1 was not found. This is the newest one.',
+    ),
+  ]) {
+    testWidgets('opened at a commit, ${startsAt.name}', (tester) async {
+      await open(
+        tester,
+        _Reader([
+          _text(['a']),
+          _text(['b']),
+        ])..startsAt = startsAt,
+        at: CommitSha('abcdef1'.padRight(40, '0')),
+      );
+      await rest(tester);
+      final note = find.textContaining('abcdef1');
+      expect(note, says == null ? findsNothing : findsOneWidget);
+      if (says != null) expect(find.text(says), findsOneWidget);
+      // It is about where the history began.
+      await key(tester, LogicalKeyboardKey.arrowLeft);
+      await rest(tester);
+      expect(note, findsNothing);
+    });
+  }
 
   testWidgets('lines arrive, leave and move on the way', (tester) async {
     await open(

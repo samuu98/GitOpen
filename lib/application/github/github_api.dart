@@ -173,6 +173,14 @@ abstract interface class GitHubApi {
     required String token,
   });
 
+  /// The latest reviews and comments of the account on the pull request itself,
+  /// to know whether one that was never answered went through.
+  Future<List<OwnPost>> listOwnPosts(
+    RepoSlug slug,
+    int number, {
+    required String token,
+  });
+
   Future<void> replyToReviewThread(
     String threadId,
     String body, {

@@ -452,6 +452,46 @@ void main() {
     );
   });
 
+  test('reads what the account wrote on the pull request itself', () async {
+    final (api, asked) = _recorded([
+      {
+        'data': {
+          'repository': {
+            'pullRequest': {
+              'reviews': {
+                'nodes': [
+                  {
+                    'id': 'r1',
+                    'body': 'Good work',
+                    'state': 'APPROVED',
+                    'viewerDidAuthor': true,
+                  },
+                  {
+                    'id': 'r2',
+                    'body': '',
+                    'state': 'COMMENTED',
+                    'viewerDidAuthor': false,
+                  },
+                ],
+              },
+              'comments': {
+                'nodes': [
+                  {'id': 'c1', 'body': 'Hello', 'viewerDidAuthor': true},
+                ],
+              },
+            },
+          },
+        },
+      },
+    ]);
+
+    expect(await api.listOwnPosts(_slug, 7, token: 't'), const [
+      OwnPost(id: 'r1', body: 'Good work', state: 'APPROVED'),
+      OwnPost(id: 'c1', body: 'Hello'),
+    ]);
+    expect(asked, hasLength(1));
+  });
+
   test('counts the open pull requests in one request', () async {
     final (api, asked) = _recorded([
       {

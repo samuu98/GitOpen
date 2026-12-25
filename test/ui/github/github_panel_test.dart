@@ -34,9 +34,9 @@ final class _FakeApi implements GitHubApi {
   });
   final GitHubApiException? error;
   final bool detailDraft;
-  final String detailMergeStateStatus;
+  String detailMergeStateStatus;
   final String runStatus;
-  final Error? updateError;
+  Error? updateError;
   final bool emptyPr;
   CreatePullRequestRequest? createdRequest;
   UpdatePullRequestRequest? updatedRequest;
@@ -48,6 +48,10 @@ final class _FakeApi implements GitHubApi {
   String headSha = 'a' * 40;
   GitHubApiException? mergeError;
   int filesCalls = 0;
+  Completer<void>? filesGate;
+  bool merged = false;
+  Exception? createError;
+  Completer<void>? createGate;
   List<WorkflowJob> jobs = const [];
   String jobLog = '';
   int? rerunRunId;
@@ -73,6 +77,13 @@ final class _FakeApi implements GitHubApi {
     int number, {
     required String token,
   }) async => threads;
+
+  @override
+  Future<List<OwnPost>> listOwnPosts(
+    RepoSlug slug,
+    int number, {
+    required String token,
+  }) async => const [];
 
   @override
   Future<void> replyToReviewThread(
@@ -211,7 +222,8 @@ final class _FakeApi implements GitHubApi {
       title: 'Improve the widget',
       body: 'Detailed body',
       author: 'ada',
-      state: updatedRequest?.state ?? 'open',
+      state: merged ? 'closed' : updatedRequest?.state ?? 'open',
+      isMerged: merged,
       isDraft: detailDraft && !markedReady,
       mergeable: true,
       mergeStateStatus: detailMergeStateStatus,
@@ -231,6 +243,7 @@ final class _FakeApi implements GitHubApi {
     required String token,
   }) async {
     filesCalls++;
+    await filesGate?.future;
     return const [
       PullRequestFile(
         filename: 'lib/widget.dart',
@@ -270,6 +283,8 @@ final class _FakeApi implements GitHubApi {
     CreatePullRequestRequest request, {
     required String token,
   }) async {
+    await createGate?.future;
+    if (createError case final error?) throw error;
     createdRequest = request;
     return getPullRequest(slug, 13, token: token);
   }
@@ -309,6 +324,7 @@ final class _FakeApi implements GitHubApi {
     mergedRequest = request;
     final error = mergeError;
     if (error != null) throw error;
+    merged = true;
   }
 
   @override
@@ -676,6 +692,145 @@ void main() {
     expect(api.createdRequest?.base, 'main');
   });
 
+  testWidgets('what a pull request says stays until GitHub takes it', (
+    tester,
+  ) async {
+    final api = _FakeApi()
+      ..createGate = Completer<void>()
+      ..createError = const GitHubApiException(
+        GitHubApiErrorKind.validation,
+        'No commits between main and feat/widget.',
+      );
+    await _pump(tester, repo: repo, api: api, profile: profile);
+    await tester.tap(find.text('Create PR'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('create-pr-title')), 'New PR');
+    await tester.enterText(find.byKey(const Key('create-pr-body')), 'Reasons');
+    await tester.enterText(
+      find.byKey(const Key('create-pr-head')),
+      'feat/widget',
+    );
+    await tester.tap(find.text('Create'));
+    await tester.pump();
+
+    // Not closed on the way either, nor sent twice.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Reasons'), findsOneWidget);
+    expect(find.text('Create'), findsNothing);
+
+    api.createGate!.complete();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('No commits between main'), findsOneWidget);
+    expect(find.text('New PR'), findsOneWidget);
+    expect(find.text('Reasons'), findsOneWidget);
+
+    api.createError = null;
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    expect(api.createdRequest?.body, 'Reasons');
+    expect(find.byKey(const Key('create-pr-title')), findsNothing);
+    expect(find.text('Detailed body'), findsOneWidget, reason: 'it opens');
+  });
+
+  testWidgets('an edit stays until GitHub takes it', (tester) async {
+    final api = _FakeApi(updateError: StateError('Could not update'));
+    await _pump(tester, repo: repo, api: api, profile: profile);
+    await tester.tap(find.text('Improve the widget'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Title'),
+      'Widen the widget',
+    );
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(find.text('Widen the widget'), findsOneWidget);
+    expect(find.textContaining('Could not update'), findsOneWidget);
+
+    api.updateError = null;
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(api.updatedRequest?.title, 'Widen the widget');
+    expect(find.text('Save'), findsNothing);
+    expect(find.textContaining('Could not update'), findsNothing);
+  });
+
+  testWidgets('a merged pull request says so, and cannot be reopened', (
+    tester,
+  ) async {
+    final api = _FakeApi(detailDraft: false);
+    await _pump(tester, repo: repo, api: api, profile: profile);
+    await tester.tap(find.text('Improve the widget'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Merge'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Confirm merge'));
+    await tester.pumpAndSettle();
+    expect(find.text('Merged'), findsOneWidget);
+    expect(find.text('Closed'), findsNothing);
+    expect(find.text('Reopen'), findsNothing);
+    expect(find.text('Close'), findsNothing);
+  });
+
+  testWidgets('waits for GitHub to know whether it can be merged', (
+    tester,
+  ) async {
+    final api = _FakeApi(detailDraft: false, detailMergeStateStatus: 'unknown');
+    await _pump(tester, repo: repo, api: api, profile: profile);
+    await tester.tap(find.text('Improve the widget'));
+    await tester.pumpAndSettle();
+    final checking = find.text(
+      'GitHub is still checking if this can be merged',
+    );
+    expect(checking, findsOneWidget);
+
+    // Each read after a longer pause than the one before.
+    final pauses = <int>[];
+    var seconds = 0;
+    var calls = api.detailCalls;
+    for (var i = 0; i < 600; i++) {
+      await tester.pump(const Duration(seconds: 1));
+      seconds++;
+      if (api.detailCalls == calls) continue;
+      calls = api.detailCalls;
+      pauses.add(seconds);
+      seconds = 0;
+    }
+    expect(pauses.length, inInclusiveRange(3, 8));
+    expect(pauses.toSet().toList()..sort(), pauses);
+    expect(checking, findsOneWidget);
+
+    // Asked again by hand, it waits again, and says when it is known.
+    await tester.tap(find.byTooltip('Read this pull request again'));
+    await tester.pumpAndSettle();
+    api.detailMergeStateStatus = 'clean';
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(checking, findsNothing);
+    calls = api.detailCalls;
+    await tester.pump(const Duration(minutes: 5));
+    expect(api.detailCalls, calls);
+  });
+
+  testWidgets('stops waiting for the merge check once closed', (tester) async {
+    final api = _FakeApi(detailDraft: false, detailMergeStateStatus: 'unknown');
+    await _pump(tester, repo: repo, api: api, profile: profile);
+    await tester.tap(find.text('Improve the widget'));
+    await tester.pumpAndSettle();
+    var calls = api.detailCalls;
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(api.detailCalls, greaterThan(calls));
+    calls = api.detailCalls;
+    await tester.tap(find.byTooltip('All pull requests'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(minutes: 5));
+    expect(api.detailCalls, calls);
+  });
+
   testWidgets('Merge PR dialog calls mergePullRequest', (tester) async {
     // A draft PR can't be merged (mirrors GitHub) — use a ready one here.
     final api = _FakeApi(detailDraft: false);
@@ -705,7 +860,7 @@ void main() {
     await _pump(tester, repo: repo, api: api, profile: profile);
     await tester.tap(find.text('Improve the widget'));
     await tester.pumpAndSettle();
-    expect((api.detailCalls, api.filesCalls), (1, 1));
+    expect(api.filesCalls, 1);
 
     // The author pushes while the merge dialog is open.
     await tester.tap(find.text('Merge'));
@@ -716,7 +871,7 @@ void main() {
 
     expect(api.mergedRequest?.toJson()['sha'], 'a' * 40);
     expect(find.text('head moved'), findsOneWidget);
-    expect((api.detailCalls, api.filesCalls), (2, 2));
+    expect(api.filesCalls, 2);
 
     // Merging again is a new decision, on the head now on screen.
     api.mergeError = null;
@@ -779,17 +934,19 @@ void main() {
   testWidgets('PR mutation remains pending until refreshed detail resolves', (
     tester,
   ) async {
-    final api = _FakeApi()..detailGate = Completer<void>();
+    final api = _FakeApi();
     await _pump(tester, repo: repo, api: api, profile: profile);
     await tester.tap(find.text('Improve the widget'));
     await tester.pumpAndSettle();
+    api.detailGate = Completer<void>();
+    final calls = api.detailCalls;
     await tester.tap(find.text('Ready'));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Working…'), findsOneWidget);
     await tester.tap(find.text('Working…'));
     expect(api.markedReady, isTrue);
     expect(api.readyCalls, 1);
-    expect(api.detailCalls, 2);
+    expect(api.detailCalls, greaterThan(calls));
     api.detailGate!.complete();
     await tester.pumpAndSettle();
     expect(find.text('Ready'), findsNothing);
@@ -899,6 +1056,23 @@ void main() {
     );
     expect(find.text('Please adjust'), findsNothing);
     expect(find.text('Looks close'), findsNothing);
+  });
+
+  testWidgets('a review goes on the commit its lines were read for', (
+    tester,
+  ) async {
+    final api = _FakeApi();
+    await openWithQueued(tester, api);
+    api
+      ..headSha = 'b' * 40
+      ..filesGate = Completer<void>();
+    await tester.tap(find.byTooltip('Read this pull request again'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Comment'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(api.submittedReview?.commitSha, 'a' * 40);
+    api.filesGate!.complete();
+    await tester.pumpAndSettle();
   });
 
   testWidgets('a review that went through unanswered is not sent twice', (

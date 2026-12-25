@@ -15,11 +15,18 @@ void main() {
             body: Column(
               children: [
                 TextButton(
-                  onPressed: () => showCreatePullRequestDialog(context),
+                  onPressed: () => showCreatePullRequestDialog(
+                    context,
+                    send: (_) async => _detail,
+                  ),
                   child: const Text('Create PR'),
                 ),
                 TextButton(
-                  onPressed: () => showEditPullRequestDialog(context, _detail),
+                  onPressed: () => showEditPullRequestDialog(
+                    context,
+                    _detail,
+                    send: (_) async => _detail,
+                  ),
                   child: const Text('Edit PR'),
                 ),
                 TextButton(

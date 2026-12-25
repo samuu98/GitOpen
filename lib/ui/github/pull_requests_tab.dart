@@ -143,8 +143,13 @@ class _PullRequestsTabState extends ConsumerState<PullRequestsTab> {
 
   Future<void> _createPullRequest() async {
     if (_creating) return;
-    final result = await showCreatePullRequestDialog(context);
-    if (result == null || !mounted) return;
+    final api = ref.read(gitHubApiProvider);
+    final created = await showCreatePullRequestDialog(
+      context,
+      send: (request) =>
+          api.createPullRequest(widget.slug, request, token: widget.token),
+    );
+    if (created == null || !mounted) return;
     setState(() => _creating = true);
     try {
       final outcome = await runGitHubMutation<PullRequestDetail>(
@@ -155,13 +160,7 @@ class _PullRequestsTabState extends ConsumerState<PullRequestsTab> {
         token: widget.token,
         createdNumber: (created) => created.number,
         successMessage: 'Pull request created.',
-        action: () => ref
-            .read(gitHubApiProvider)
-            .createPullRequest(
-              widget.slug,
-              result.request,
-              token: widget.token,
-            ),
+        action: () async => created,
       );
       if (mounted && outcome.value != null) {
         setState(() => _select(outcome.value!.number));

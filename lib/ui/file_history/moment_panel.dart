@@ -22,6 +22,7 @@ class MomentPanel extends StatelessWidget {
     required this.onCompare,
     required this.onBringBack,
     required this.cannotBringBack,
+    this.note,
     super.key,
   });
   final List<FileVersion> versions;
@@ -39,6 +40,9 @@ class MomentPanel extends StatelessWidget {
   final VoidCallback? onBringBack;
   final String? cannotBringBack;
 
+  /// Why this version is on show for the commit that was asked for.
+  final String? note;
+
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
@@ -54,7 +58,10 @@ class MomentPanel extends StatelessWidget {
           Semantics(
             container: true,
             liveRegion: true,
-            label: describeVersion(versions, announced),
+            label: [
+              describeVersion(versions, announced),
+              if (announced == index) ?note,
+            ].join('. '),
             child: ExcludeSemantics(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -92,6 +99,13 @@ class MomentPanel extends StatelessWidget {
                     'version ${index + 1} of ${versions.length}',
                     style: quiet,
                   ),
+                  if (note case final note?) ...[
+                    SizedBox(height: spacing.sm),
+                    Text(
+                      note,
+                      style: typography.body.copyWith(color: palette.fg0),
+                    ),
+                  ],
                 ],
               ),
             ),

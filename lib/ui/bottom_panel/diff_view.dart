@@ -30,6 +30,7 @@ import 'package:gitopen/ui/common/skeleton.dart';
 import 'package:gitopen/ui/common/skeleton_handoff.dart';
 import 'package:gitopen/ui/common/truncated_diff_banner.dart';
 import 'package:gitopen/ui/common/windowed_column.dart';
+import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -64,16 +65,70 @@ final _fullFileProvider = FutureProvider.family
         String path,
         bool ignoreWhitespace,
       })
-    >((ref, key) async {
-      final git = ref.watch(gitReadOperationsProvider);
-      final result = await git.getDiffForFile(
-        key.repo,
-        DiffSpecCommitVsParent(key.sha),
-        key.path,
-        ignoreWhitespace: key.ignoreWhitespace,
-      );
-      return result.files.isEmpty ? null : result.files.first;
-    });
+    >(
+      (ref, key) async {
+        final git = ref.watch(gitReadOperationsProvider);
+        final result = await git.getDiffForFile(
+          key.repo,
+          DiffSpecCommitVsParent(key.sha),
+          key.path,
+          ignoreWhitespace: key.ignoreWhitespace,
+        );
+        return result.files.isEmpty ? null : result.files.first;
+      },
+      // The person does, from the reason shown.
+      retry: (_, _) => null,
+    );
+
+/// In place of [TruncatedDiffBanner] when the rest of a file cannot be read.
+class _FullDiffFailure extends StatelessWidget {
+  const _FullDiffFailure({required this.reason, required this.onRetry});
+
+  final String reason;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    return Semantics(
+      liveRegion: true,
+      container: true,
+      child: Container(
+        padding: EdgeInsets.symmetric(
+          horizontal: spacing.md,
+          vertical: spacing.xxs,
+        ),
+        color: palette.warnBg,
+        child: Row(
+          children: [
+            Icon(
+              Icons.warning_amber,
+              size: spacing.regularIconSize,
+              color: palette.accentWarn,
+            ),
+            SizedBox(width: spacing.sm),
+            Expanded(
+              child: Text(
+                'The full diff could not be read. $reason',
+                style: AppTypography.of(
+                  context,
+                ).meta.copyWith(color: palette.accentWarn),
+              ),
+            ),
+            SizedBox(width: spacing.sm),
+            AppButton.secondary(
+              label: 'Retry',
+              icon: Icons.refresh,
+              onPressed: onRetry,
+              compact: true,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 class DiffView extends ConsumerStatefulWidget {
   const DiffView({
@@ -236,16 +291,13 @@ class _DiffViewState extends ConsumerState<DiffView> {
     var at = top;
     for (final file in diff.files) {
       final collapsed = _isCollapsed(file.path);
-      final full = _full.contains(file.path)
-          ? ref.watch(
-              _fullFileProvider((
-                repo: widget.repo,
-                sha: widget.sha,
-                path: file.path,
-                ignoreWhitespace: ref.watch(ignoreWhitespaceProvider),
-              )),
-            )
-          : null;
+      final whole = _fullFileProvider((
+        repo: widget.repo,
+        sha: widget.sha,
+        path: file.path,
+        ignoreWhitespace: ref.watch(ignoreWhitespaceProvider),
+      ));
+      final full = _full.contains(file.path) ? ref.watch(whole) : null;
       final shown = full?.value ?? file;
       final hunks = <double>[];
       Widget? tail;
@@ -261,7 +313,13 @@ class _DiffViewState extends ConsumerState<DiffView> {
           hunks.add(hunkHeader + rows.rows.length * line);
           height += hunks.last;
         }
-        tail = _tail(context, file, full, truncated: shown.truncated);
+        tail = _tail(
+          context,
+          file,
+          full,
+          truncated: shown.truncated,
+          onRetry: () => ref.invalidate(whole),
+        );
         if (tail != null) height += _tails[file.path] ?? 40;
       }
       files.add(
@@ -286,6 +344,7 @@ class _DiffViewState extends ConsumerState<DiffView> {
     FileDiff file,
     AsyncValue<FileDiff?>? full, {
     required bool truncated,
+    required VoidCallback onRetry,
   }) {
     if (file.isBinary) {
       return isImagePath(file.path)
@@ -317,6 +376,14 @@ class _DiffViewState extends ConsumerState<DiffView> {
             child: CircularProgressIndicator(strokeWidth: 2),
           ),
         ),
+      );
+    }
+    if (full != null && full.value == null) {
+      return _FullDiffFailure(
+        reason: full.hasError
+            ? '${full.error}'
+            : 'Git gives no changes for this file.',
+        onRetry: onRetry,
       );
     }
     return truncated && full == null

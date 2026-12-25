@@ -27,17 +27,24 @@ final class GitCliFileHistoryReader implements FileHistoryReader {
     String? committedPath,
     Future<void>? cancel,
   }) => _guard(() async {
-    final head = await _runner.capture(repo.path, [
-      'rev-parse',
-      '--quiet',
-      '--verify',
-      'HEAD^{commit}',
-    ], cancel: cancel);
-    final from = [if (head.exitCode == 0) 'HEAD', ?at?.value];
-    if (from.isEmpty) return FileHistory(path: path, versions: const []);
-
+    var from = ['HEAD', ?at?.value];
     var name = committedPath ?? path;
-    var versions = await _log(repo, from, name, cancel);
+    List<FileVersion> versions;
+    try {
+      versions = await _log(repo, from, name, cancel);
+    } on GitProcessException {
+      // Asked only now: before the first commit there is no HEAD to read.
+      final head = await _runner.capture(repo.path, [
+        'rev-parse',
+        '--quiet',
+        '--verify',
+        'HEAD^{commit}',
+      ]);
+      if (head.exitCode == 0) rethrow;
+      if (at == null) return FileHistory(path: path, versions: const []);
+      from = [at.value];
+      versions = await _log(repo, from, name, cancel);
+    }
     // A file asked for by an old name goes on under the new one.
     final names = {name};
     while (versions.isNotEmpty &&
@@ -48,23 +55,29 @@ final class GitCliFileHistoryReader implements FileHistoryReader {
       versions = await _log(repo, from, name, cancel);
     }
     versions = versions.reversed.toList();
+    final (start, startsAt) = at == null
+        ? (versions.length - 1, FileHistoryStart.asked)
+        : await _startOf(repo, at, path, versions, cancel);
     return FileHistory(
       path: committedPath == null ? name : path,
       versions: versions,
-      start: at == null
-          ? versions.length - 1
-          : await _startOf(repo, at, path, versions, cancel),
+      start: start,
+      startsAt: startsAt,
     );
   });
 
   /// The version commit [at] has of [path]: the last one made up to it.
-  Future<int> _startOf(
+  Future<(int, FileHistoryStart)> _startOf(
     RepoLocation repo,
     CommitSha at,
     String path,
     List<FileVersion> versions,
     Future<void>? cancel,
   ) async {
+    int find(String sha) =>
+        versions.indexWhere((version) => version.sha.value == sha);
+    final asked = find(at.value);
+    if (asked >= 0) return (asked, FileHistoryStart.asked);
     final last = (await _runner.run(repo.path, [
       '--literal-pathspecs',
       'log',
@@ -74,9 +87,24 @@ final class GitCliFileHistoryReader implements FileHistoryReader {
       '--',
       path,
     ], cancel: cancel)).trim();
-    final index = versions.indexWhere((version) => version.sha.value == last);
-    return index < 0 ? versions.length - 1 : index;
+    final index = find(last);
+    return index < 0
+        ? (versions.length - 1, FileHistoryStart.missing)
+        : (index, FileHistoryStart.unchanged);
   }
+
+  /// What [parseFileVersions] reads. A merge is a version when its result
+  /// differs from every parent, and gives the name in each of them.
+  static const _asVersions = [
+    '-c',
+    '--combined-all-paths',
+    '-M',
+    '-z',
+    '--raw',
+    '--no-abbrev',
+    '--encoding=UTF-8',
+    '--format=%x01%H%x00%an%x00%ae%x00%at%x00%s',
+  ];
 
   /// Newest first.
   Future<List<FileVersion>> _log(
@@ -84,24 +112,109 @@ final class GitCliFileHistoryReader implements FileHistoryReader {
     List<String> from,
     String path,
     Future<void>? cancel,
-  ) async => parseFileVersions(
-    await _runner.run(repo.path, [
+  ) async {
+    // Git follows one name at a time, and is silent about a merge with another
+    // name in a parent: this one is asked for those around a rename by every
+    // name. It waits for them from now on, as git takes longer to start than
+    // to answer.
+    const args = [
       '--literal-pathspecs',
       'log',
-      '--follow',
-      // By date alone, commits of one second come out in any order.
-      '--topo-order',
-      '-M',
-      '-z',
-      '--raw',
-      '--no-abbrev',
-      '--encoding=UTF-8',
-      '--format=%x01%H%x00%an%x00%ae%x00%at%x00%s',
-      ...from,
-      '--',
-      path,
-    ], cancel: cancel),
-  );
+      '--no-walk=unsorted',
+      '--stdin',
+      ..._asVersions,
+    ];
+    final byNames = await _runner.start(repo.path, args);
+    unawaited(cancel?.then((_) => byNames.kill()));
+    final answer = (
+      byNames.stdout.transform(gitOutputDecoder).join(),
+      byNames.stderr.transform(gitOutputDecoder).join(),
+      byNames.exitCode,
+    ).wait;
+    final List<FileVersion> versions;
+    var asked = const <String, int>{};
+    var question = '';
+    IOException? unsent;
+    try {
+      final merges = <String, int>{};
+      versions = parseFileVersions(
+        await _runner.run(repo.path, [
+          '--literal-pathspecs',
+          'log',
+          '--follow',
+          // By date alone, commits of one second come out in any order.
+          '--topo-order',
+          ..._asVersions,
+          ...from,
+          '--',
+          path,
+        ], cancel: cancel),
+        merges: merges,
+      );
+      asked = _aroundRenames(path, versions, merges);
+      if (asked.isNotEmpty) {
+        final names = {
+          path,
+          for (final version in versions) ...[
+            version.path,
+            ?version.previousPath,
+          ],
+        };
+        question = '${[...asked.keys, '--', ...names].join('\n')}\n';
+      }
+    } finally {
+      // Without a question it ends by itself.
+      unsent = await writeGitInput(byNames, utf8.encode(question));
+      await answer;
+    }
+    if (asked.isEmpty) return versions;
+
+    final (out, err, exit) = await answer;
+    if (exit != 0 || unsent != null) {
+      throw GitProcessException(args, exit, exit != 0 ? err : '$unsent');
+    }
+    final found = <int, List<FileVersion>>{};
+    for (final version in parseFileVersions(out)) {
+      final at = asked[version.sha.value]!;
+      if (version.path == _nameBefore(at, versions, path)) {
+        (found[at] ??= []).add(version);
+      }
+    }
+    return [
+      for (var i = 0; i <= versions.length; i++) ...[
+        ...?found[i],
+        if (i < versions.length) versions[i],
+      ],
+    ];
+  }
+
+  /// The [merges] newer than the oldest rename among [versions].
+  static Map<String, int> _aroundRenames(
+    String path,
+    List<FileVersion> versions,
+    Map<String, int> merges,
+  ) {
+    var oldest = versions.length;
+    while (oldest > 0 &&
+        versions[oldest - 1].previousPath == null &&
+        versions[oldest - 1].path == _nameBefore(oldest - 1, versions, path)) {
+      oldest--;
+    }
+    return {
+      for (final MapEntry(:key, :value) in merges.entries)
+        if (value < oldest) key: value,
+    };
+  }
+
+  /// The name the file had just before the first [count] of [versions], which
+  /// has the name [path] now.
+  static String _nameBefore(
+    int count,
+    List<FileVersion> versions,
+    String path,
+  ) => count == 0
+      ? path
+      : versions[count - 1].previousPath ?? versions[count - 1].path;
 
   /// The name [path] got in the commit [sha] that took it away.
   Future<String?> _renamedTo(
@@ -113,6 +226,7 @@ final class GitCliFileHistoryReader implements FileHistoryReader {
     final fields = (await _runner.run(repo.path, [
       'diff-tree',
       '-r',
+      '-m',
       '-M',
       '-z',
       '--raw',
@@ -207,9 +321,14 @@ final class GitCliFileHistoryReader implements FileHistoryReader {
   }
 }
 
-/// Parses `log -z --raw` with a leading `\x01` before the sha of each commit.
-/// A commit without a raw line, as a merge that took one side, has no version.
-List<FileVersion> parseFileVersions(String stdout) {
+/// Parses `log -c --combined-all-paths -z --raw` with a leading `\x01` before
+/// the sha of each commit. A commit without a raw line, as a merge that took
+/// one side, has no version: [merges] gets its sha, and how many versions are
+/// before it.
+List<FileVersion> parseFileVersions(
+  String stdout, {
+  Map<String, int>? merges,
+}) {
   final fields = stdout.split('\x00');
   final versions = <FileVersion>[];
   for (var i = 0; i + 4 < fields.length;) {
@@ -219,42 +338,74 @@ List<FileVersion> parseFileVersions(String stdout) {
     }
     final [sha, name, email, seconds, summary] = fields.sublist(i, i + 5);
     i += 5;
-    if (i + 1 >= fields.length || !fields[i].startsWith('\n:')) continue;
-    // ":<old mode> <new mode> <old blob> <new blob> <status>"
-    final raw = fields[i++].substring(2).split(' ');
-    final status = raw[4][0];
-    final before = fields[i++];
-    final moved = status == 'R' || status == 'C';
-    final deleted = status == 'D';
-    versions.add(
-      FileVersion(
-        sha: CommitSha(sha.substring(1)),
-        path: moved ? fields[i++] : before,
-        previousPath: moved ? before : null,
-        change: switch (status) {
-          'A' => FileChangeKind.added,
-          'D' => FileChangeKind.deleted,
-          'R' => FileChangeKind.renamed,
-          'C' => FileChangeKind.copied,
-          'T' => FileChangeKind.typeChanged,
-          _ => FileChangeKind.modified,
-        },
-        blob: deleted ? null : raw[3],
-        kind: switch (raw[deleted ? 0 : 1]) {
-          '100755' => FileVersionKind.executable,
-          '120000' => FileVersionKind.symlink,
-          '160000' => FileVersionKind.submodule,
-          _ => FileVersionKind.file,
-        },
-        summary: summary,
-        authorName: name,
-        authorEmail: email,
-        when: DateTime.fromMillisecondsSinceEpoch(
-          int.parse(seconds) * 1000,
-          isUtc: true,
+    // An empty field comes before the raw lines of a merge, a line feed before
+    // that of any other commit.
+    if (i < fields.length && fields[i].isEmpty) i++;
+    final before = versions.length;
+    while (i < fields.length && fields[i].trimLeft().startsWith(':')) {
+      // ":<old mode> <new mode> <old blob> <new blob> <status>", and with a
+      // colon, a mode, a blob and a letter for each parent in a merge.
+      final line = fields[i].trimLeft();
+      final parents = line.length - line.replaceFirst(RegExp('^:+'), '').length;
+      final raw = line.substring(parents).split(' ');
+      final status = raw.last;
+      final isMerge = parents > 1;
+      final moved = !isMerge && (status[0] == 'R' || status[0] == 'C');
+      final names = isMerge ? parents + 1 : (moved ? 2 : 1);
+      if (i + names >= fields.length) break;
+      final paths = fields.sublist(i + 1, i + 1 + names);
+      i += 1 + names;
+      final path = paths.last;
+      // In the parents of a merge that have the file.
+      final from = [
+        for (var p = 0; isMerge && p < parents; p++)
+          if (status[p] != 'A') paths[p],
+      ];
+      final change = !isMerge
+          ? switch (status[0]) {
+              'A' => FileChangeKind.added,
+              'D' => FileChangeKind.deleted,
+              'R' => FileChangeKind.renamed,
+              'C' => FileChangeKind.copied,
+              'T' => FileChangeKind.typeChanged,
+              _ => FileChangeKind.modified,
+            }
+          : status.contains('D')
+          ? FileChangeKind.deleted
+          : from.isEmpty
+          ? FileChangeKind.added
+          : from.contains(path)
+          ? FileChangeKind.modified
+          : FileChangeKind.renamed;
+      final deleted = change == FileChangeKind.deleted;
+      versions.add(
+        FileVersion(
+          sha: CommitSha(sha.substring(1)),
+          path: path,
+          previousPath: moved
+              ? paths.first
+              : change == FileChangeKind.renamed
+              ? from.first
+              : null,
+          change: change,
+          blob: deleted ? null : raw[2 * parents + 1],
+          kind: switch (raw[deleted ? 0 : parents]) {
+            '100755' => FileVersionKind.executable,
+            '120000' => FileVersionKind.symlink,
+            '160000' => FileVersionKind.submodule,
+            _ => FileVersionKind.file,
+          },
+          summary: summary,
+          authorName: name,
+          authorEmail: email,
+          when: DateTime.fromMillisecondsSinceEpoch(
+            int.parse(seconds) * 1000,
+            isUtc: true,
+          ),
         ),
-      ),
-    );
+      );
+    }
+    if (versions.length == before) merges?[sha.substring(1)] = before;
   }
   return versions;
 }

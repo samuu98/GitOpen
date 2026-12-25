@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/ui/common/app_check_row.dart';
@@ -6,40 +8,33 @@ import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
-final class PullRequestCreateFormResult {
-  const PullRequestCreateFormResult(this.request);
-
-  final CreatePullRequestRequest request;
-}
-
-final class PullRequestEditFormResult {
-  const PullRequestEditFormResult(this.request);
-
-  final UpdatePullRequestRequest request;
-}
-
 final class PullRequestMergeFormResult {
   const PullRequestMergeFormResult(this.request);
 
   final MergePullRequestRequest request;
 }
 
-Future<PullRequestCreateFormResult?> showCreatePullRequestDialog(
-  BuildContext context,
-) {
-  return showDialog<PullRequestCreateFormResult>(
+/// The pull request [send] made, or null when it was given up. Open, with what
+/// was typed and why it failed, until [send] succeeds.
+Future<PullRequestDetail?> showCreatePullRequestDialog(
+  BuildContext context, {
+  required Future<PullRequestDetail> Function(CreatePullRequestRequest) send,
+}) {
+  return showDialog<PullRequestDetail>(
     context: context,
-    builder: (_) => const _CreatePullRequestDialog(),
+    builder: (_) => _CreatePullRequestDialog(send: send),
   );
 }
 
-Future<PullRequestEditFormResult?> showEditPullRequestDialog(
+/// As [showCreatePullRequestDialog], for the changes to [detail].
+Future<PullRequestDetail?> showEditPullRequestDialog(
   BuildContext context,
-  PullRequestDetail detail,
-) {
-  return showDialog<PullRequestEditFormResult>(
+  PullRequestDetail detail, {
+  required Future<PullRequestDetail> Function(UpdatePullRequestRequest) send,
+}) {
+  return showDialog<PullRequestDetail>(
     context: context,
-    builder: (_) => _EditPullRequestDialog(detail: detail),
+    builder: (_) => _EditPullRequestDialog(detail: detail, send: send),
   );
 }
 
@@ -53,21 +48,46 @@ Future<PullRequestMergeFormResult?> showMergePullRequestDialog(
   );
 }
 
+/// A form that stays open until GitHub has taken it.
+mixin _SendsPullRequest<T extends StatefulWidget> on State<T> {
+  bool _isSending = false;
+  String? _error;
+
+  Future<void> _send(Future<PullRequestDetail> Function() send) async {
+    setState(() {
+      _isSending = true;
+      _error = null;
+    });
+    try {
+      final sent = await send();
+      if (mounted) Navigator.of(context).pop(sent);
+    } on Object catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isSending = false;
+        _error = '$e';
+      });
+    }
+  }
+}
+
 class _CreatePullRequestDialog extends StatefulWidget {
-  const _CreatePullRequestDialog();
+  const _CreatePullRequestDialog({required this.send});
+
+  final Future<PullRequestDetail> Function(CreatePullRequestRequest) send;
 
   @override
   State<_CreatePullRequestDialog> createState() =>
       _CreatePullRequestDialogState();
 }
 
-class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog> {
+class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog>
+    with _SendsPullRequest {
   final _title = TextEditingController();
   final _body = TextEditingController();
   final _base = TextEditingController(text: 'main');
   final _head = TextEditingController();
   bool _draft = false;
-  String? _error;
 
   @override
   void dispose() {
@@ -80,59 +100,69 @@ class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AppDialog(
-      title: 'Create PR',
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          TextField(
-            key: const Key('create-pr-title'),
-            controller: _title,
-            style: _fieldStyle(context),
-            decoration: appInputDecoration(context, label: 'Title'),
+    return PopScope(
+      canPop: !_isSending,
+      child: AppDialog(
+        title: 'Create PR',
+        busy: _isSending,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              key: const Key('create-pr-title'),
+              controller: _title,
+              readOnly: _isSending,
+              style: _fieldStyle(context),
+              decoration: appInputDecoration(context, label: 'Title'),
+            ),
+            const _Gap(),
+            TextField(
+              key: const Key('create-pr-body'),
+              controller: _body,
+              readOnly: _isSending,
+              style: _fieldStyle(context),
+              minLines: 2,
+              maxLines: 5,
+              decoration: appInputDecoration(context, label: 'Body'),
+            ),
+            const _Gap(),
+            TextField(
+              key: const Key('create-pr-base'),
+              controller: _base,
+              readOnly: _isSending,
+              style: _fieldStyle(context),
+              decoration: appInputDecoration(context, label: 'Base branch'),
+            ),
+            const _Gap(),
+            TextField(
+              key: const Key('create-pr-head'),
+              controller: _head,
+              readOnly: _isSending,
+              style: _fieldStyle(context),
+              decoration: appInputDecoration(context, label: 'Head branch'),
+            ),
+            const _Gap(),
+            AppCheckRow(
+              label: 'Draft',
+              value: _draft,
+              onChanged: _isSending
+                  ? null
+                  : (value) => setState(() => _draft = value),
+            ),
+            if (_error case final error?) AppDialogError(error),
+          ],
+        ),
+        actions: [
+          AppButton.secondary(
+            onPressed: _isSending ? null : () => Navigator.of(context).pop(),
+            label: 'Cancel',
           ),
-          const _Gap(),
-          TextField(
-            key: const Key('create-pr-body'),
-            controller: _body,
-            style: _fieldStyle(context),
-            minLines: 2,
-            maxLines: 5,
-            decoration: appInputDecoration(context, label: 'Body'),
+          AppButton.primary(
+            onPressed: _isSending ? null : _submit,
+            label: _isSending ? 'Creating…' : 'Create',
           ),
-          const _Gap(),
-          TextField(
-            key: const Key('create-pr-base'),
-            controller: _base,
-            style: _fieldStyle(context),
-            decoration: appInputDecoration(context, label: 'Base branch'),
-          ),
-          const _Gap(),
-          TextField(
-            key: const Key('create-pr-head'),
-            controller: _head,
-            style: _fieldStyle(context),
-            decoration: appInputDecoration(context, label: 'Head branch'),
-          ),
-          const _Gap(),
-          AppCheckRow(
-            label: 'Draft',
-            value: _draft,
-            onChanged: (value) => setState(() => _draft = value),
-          ),
-          if (_error case final error?) AppDialogError(error),
         ],
       ),
-      actions: [
-        AppButton.secondary(
-          onPressed: () => Navigator.of(context).pop(),
-          label: 'Cancel',
-        ),
-        AppButton.primary(
-          onPressed: _submit,
-          label: 'Create',
-        ),
-      ],
     );
   }
 
@@ -144,34 +174,32 @@ class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog> {
       setState(() => _error = 'Title, base, and head are required.');
       return;
     }
-    Navigator.of(context).pop(
-      PullRequestCreateFormResult(
-        CreatePullRequestRequest(
-          title: title,
-          body: _body.text.trim(),
-          head: head,
-          base: base,
-          draft: _draft,
-        ),
-      ),
+    final request = CreatePullRequestRequest(
+      title: title,
+      body: _body.text.trim(),
+      head: head,
+      base: base,
+      draft: _draft,
     );
+    unawaited(_send(() => widget.send(request)));
   }
 }
 
 class _EditPullRequestDialog extends StatefulWidget {
-  const _EditPullRequestDialog({required this.detail});
+  const _EditPullRequestDialog({required this.detail, required this.send});
 
   final PullRequestDetail detail;
+  final Future<PullRequestDetail> Function(UpdatePullRequestRequest) send;
 
   @override
   State<_EditPullRequestDialog> createState() => _EditPullRequestDialogState();
 }
 
-class _EditPullRequestDialogState extends State<_EditPullRequestDialog> {
+class _EditPullRequestDialogState extends State<_EditPullRequestDialog>
+    with _SendsPullRequest {
   late final _title = TextEditingController(text: widget.detail.title);
   late final _body = TextEditingController(text: widget.detail.body);
   late final _base = TextEditingController(text: widget.detail.baseRef);
-  String? _error;
 
   @override
   void dispose() {
@@ -183,43 +211,50 @@ class _EditPullRequestDialogState extends State<_EditPullRequestDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AppDialog(
-      title: 'Edit PR',
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          TextField(
-            controller: _title,
-            style: _fieldStyle(context),
-            decoration: appInputDecoration(context, label: 'Title'),
+    return PopScope(
+      canPop: !_isSending,
+      child: AppDialog(
+        title: 'Edit PR',
+        busy: _isSending,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _title,
+              readOnly: _isSending,
+              style: _fieldStyle(context),
+              decoration: appInputDecoration(context, label: 'Title'),
+            ),
+            const _Gap(),
+            TextField(
+              controller: _body,
+              readOnly: _isSending,
+              style: _fieldStyle(context),
+              minLines: 2,
+              maxLines: 5,
+              decoration: appInputDecoration(context, label: 'Body'),
+            ),
+            const _Gap(),
+            TextField(
+              controller: _base,
+              readOnly: _isSending,
+              style: _fieldStyle(context),
+              decoration: appInputDecoration(context, label: 'Base branch'),
+            ),
+            if (_error case final error?) AppDialogError(error),
+          ],
+        ),
+        actions: [
+          AppButton.secondary(
+            onPressed: _isSending ? null : () => Navigator.of(context).pop(),
+            label: 'Cancel',
           ),
-          const _Gap(),
-          TextField(
-            controller: _body,
-            style: _fieldStyle(context),
-            minLines: 2,
-            maxLines: 5,
-            decoration: appInputDecoration(context, label: 'Body'),
+          AppButton.primary(
+            onPressed: _isSending ? null : _submit,
+            label: _isSending ? 'Saving…' : 'Save',
           ),
-          const _Gap(),
-          TextField(
-            controller: _base,
-            style: _fieldStyle(context),
-            decoration: appInputDecoration(context, label: 'Base branch'),
-          ),
-          if (_error case final error?) AppDialogError(error),
         ],
       ),
-      actions: [
-        AppButton.secondary(
-          onPressed: () => Navigator.of(context).pop(),
-          label: 'Cancel',
-        ),
-        AppButton.primary(
-          onPressed: _submit,
-          label: 'Save',
-        ),
-      ],
     );
   }
 
@@ -230,15 +265,12 @@ class _EditPullRequestDialogState extends State<_EditPullRequestDialog> {
       setState(() => _error = 'Title and base are required.');
       return;
     }
-    Navigator.of(context).pop(
-      PullRequestEditFormResult(
-        UpdatePullRequestRequest(
-          title: title,
-          body: _body.text.trim(),
-          base: base,
-        ),
-      ),
+    final request = UpdatePullRequestRequest(
+      title: title,
+      body: _body.text.trim(),
+      base: base,
     );
+    unawaited(_send(() => widget.send(request)));
   }
 }
 

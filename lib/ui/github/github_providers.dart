@@ -30,11 +30,37 @@ final githubPullRequestDetailProvider = FutureProvider.family
       retry: _retry,
     );
 
+/// The changed files, and the head commit they are the changes of.
+typedef PullRequestFiles = ({String headSha, List<PullRequestFile> files});
+
+/// Read again when the pull request has another head. GitHub does not say what
+/// head it answers for, so the head is the same before and after.
 final githubPullRequestFilesProvider = FutureProvider.family
-    .autoDispose<List<PullRequestFile>, GitHubPrKey>(
-      (ref, key) => ref
-          .watch(gitHubApiProvider)
-          .listPullRequestFiles(key.slug, key.number, token: key.token),
+    .autoDispose<PullRequestFiles, GitHubPrKey>(
+      (ref, key) async {
+        final api = ref.watch(gitHubApiProvider);
+        final detail = githubPullRequestDetailProvider(key);
+        var headSha = await ref.watch(
+          detail.selectAsync((detail) => detail.headSha),
+        );
+        while (true) {
+          final files = await api.listPullRequestFiles(
+            key.slug,
+            key.number,
+            token: key.token,
+          );
+          final now = await api.getPullRequest(
+            key.slug,
+            key.number,
+            token: key.token,
+          );
+          if (now.headSha == headSha || !ref.mounted) {
+            return (headSha: headSha, files: files);
+          }
+          headSha = now.headSha;
+          ref.invalidate(detail);
+        }
+      },
       retry: _retry,
     );
 

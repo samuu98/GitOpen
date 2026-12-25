@@ -121,6 +121,7 @@ class _FileHistoryViewState extends ConsumerState<FileHistoryView> {
               key: ValueKey(key),
               repo: request.repo,
               history: history,
+              at: request.at,
               focusNode: _focus,
               inset: inset,
               onBack: _back,
@@ -347,6 +348,7 @@ class _Moments extends ConsumerStatefulWidget {
   const _Moments({
     required this.repo,
     required this.history,
+    required this.at,
     required this.focusNode,
     required this.inset,
     required this.onBack,
@@ -355,6 +357,9 @@ class _Moments extends ConsumerStatefulWidget {
   });
   final RepoLocation repo;
   final FileHistory history;
+
+  /// The commit it was opened at.
+  final CommitSha? at;
   final FocusNode focusNode;
 
   /// Room for the list of files, above the ruler.
@@ -403,6 +408,18 @@ class _MomentsState extends ConsumerState<_Moments> {
 
   List<FileVersion> get _versions => widget.history.versions;
   String get _now => widget.history.path;
+
+  /// Why the history does not begin at a version of the commit asked for.
+  String? get _startNote {
+    final commit = widget.at?.short();
+    return switch (widget.history.startsAt) {
+      FileHistoryStart.asked => null,
+      FileHistoryStart.unchanged =>
+        'Commit $commit did not change this file. This is the version it has.',
+      FileHistoryStart.missing =>
+        'The version of commit $commit was not found. This is the newest one.',
+    };
+  }
 
   @override
   void initState() {
@@ -727,6 +744,9 @@ class _MomentsState extends ConsumerState<_Moments> {
                                   ? null
                                   : _bringBack,
                               cannotBringBack: _cannotBringBack,
+                              note: _index == widget.history.start
+                                  ? _startNote
+                                  : null,
                             ),
                           ),
                         ],

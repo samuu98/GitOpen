@@ -500,11 +500,15 @@ class ReviewDraftView extends ConsumerWidget {
       onLeave();
     }
 
+    final written = isLost
+        ? linesOf(draft.diff, draft.anchor!).map((line) => line.content)
+        : const <String>[];
+
     final children = <Widget>[
       if (isLost) ...[
         ReasonLine(
-          'The lines this was about have changed: '
-          '"${draft.written.join(' ').trim()}". '
+          'The lines this was about, or those around them, have changed: '
+          '"${written.join(' ').trim()}". '
           'It can still go on the whole file.',
         ),
         SizedBox(height: spacing.sm),

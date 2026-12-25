@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/application/github/github_pr_diff.dart';
 import 'package:gitopen/application/github/review_thread_lines.dart';
-import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/github/comment_composer.dart';
@@ -29,6 +28,8 @@ class PullRequestReviewDrawer extends ConsumerStatefulWidget {
   final RepoSlug slug;
   final String token;
   final int number;
+
+  /// Of the pull request, for a review sent before its files are there.
   final String headSha;
 
   @override
@@ -166,8 +167,10 @@ class _PullRequestReviewDrawerState
   }
 
   /// The queued comments where their lines are now, or null when some are gone.
-  List<DraftReviewComment>? _comments(Iterable<ReviewDraft> queued) {
-    final files = ref.read(githubPullRequestFilesProvider(_key)).value;
+  List<DraftReviewComment>? _comments(
+    Iterable<ReviewDraft> queued,
+    List<PullRequestFile>? files,
+  ) {
     final comments = <DraftReviewComment>[];
     for (final draft in queued) {
       final patch = files
@@ -177,7 +180,7 @@ class _PullRequestReviewDrawerState
       final anchor = followAnchor(
         parseGitHubPatch(patch ?? ''),
         draft.anchor!,
-        draft.written,
+        draft.diff,
       );
       if (anchor == null) return null;
       comments.add(
@@ -191,7 +194,8 @@ class _PullRequestReviewDrawerState
     final drafts = ref.read(reviewDraftsProvider(_pull).notifier);
     final queued = ref.read(reviewDraftsProvider(_pull)).queued.toList();
     final body = drafts.summary.text.trim();
-    final comments = _comments(queued);
+    final changes = ref.read(githubPullRequestFilesProvider(_key)).value;
+    final comments = _comments(queued, changes?.files);
     // GitHub refuses it, and says so in worse words.
     final refused = comments == null
         ? 'A comment of the review is on lines that have changed. '
@@ -209,7 +213,8 @@ class _PullRequestReviewDrawerState
       event: event,
       body: body,
       comments: comments!,
-      commitSha: widget.headSha,
+      // The commit of the lines on screen, also while a newer one loads.
+      commitSha: changes?.headSha ?? widget.headSha,
     );
     try {
       await runGitHubMutation<void>(
@@ -230,13 +235,9 @@ class _PullRequestReviewDrawerState
   }
 
   Future<void> _addIssueComment() async {
-    final conversation = ref
-        .read(reviewDraftsProvider(_pull).notifier)
-        .conversation;
-    final body = conversation.text.trim();
-    if (body.isEmpty) return;
+    final drafts = ref.read(reviewDraftsProvider(_pull).notifier);
+    if (drafts.conversation.text.trim().isEmpty) return;
     setState(() => _error = null);
-    final api = ref.read(gitHubApiProvider);
     try {
       await runGitHubMutation<void>(
         ref,
@@ -247,15 +248,7 @@ class _PullRequestReviewDrawerState
         pullRequest: widget.number,
         reviewData: true,
         successMessage: 'Comment added.',
-        action: () async {
-          await api.createIssueComment(
-            widget.slug,
-            widget.number,
-            body,
-            token: widget.token,
-          );
-          conversation.clear();
-        },
+        action: () => drafts.sendComment(token: widget.token),
       );
     } on Object catch (e) {
       if (mounted) setState(() => _error = '$e');
