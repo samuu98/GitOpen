@@ -199,34 +199,104 @@ void main() {
 
   group('a draft follows its lines', () {
     const anchor = DiffAnchor(line: 4, side: 'RIGHT', startLine: 3);
-    const written = ['THREE', 'extra'];
-
     test('where they were', () {
-      expect(followAnchor(_hunks, anchor, written), anchor);
+      expect(followAnchor(_hunks, anchor, _hunks), anchor);
     });
 
     test('where they moved', () {
       final moved = parseGitHubPatch(
-        '@@ -1,2 +1,5 @@\n+zero\n+zero\n one\n+THREE\n+extra',
+        '@@ -1,2 +1,7 @@\n+zero\n one\n-two\n-three\n+TWO\n+THREE\n+extra\n'
+        ' four',
       );
       expect(
-        followAnchor(moved, anchor, written),
+        followAnchor(moved, anchor, _hunks),
         const DiffAnchor(line: 5, side: 'RIGHT', startLine: 4),
       );
     });
 
     test('nowhere, once they are gone or in two places', () {
       expect(
-        followAnchor(parseGitHubPatch('@@ -1 +1 @@\n one'), anchor, written),
+        followAnchor(parseGitHubPatch('@@ -1 +1 @@\n one'), anchor, _hunks),
         isNull,
       );
       expect(
         followAnchor(
-          parseGitHubPatch('@@ -1 +1,4 @@\n+}\n+a\n+}\n+b'),
+          parseGitHubPatch('@@ -1 +1,6 @@\n+a\n+}\n+b\n+a\n+}\n+b'),
           const DiffAnchor(line: 9, side: 'RIGHT'),
-          ['}'],
+          parseGitHubPatch('@@ -7 +8,3 @@\n+a\n+}\n+b'),
         ),
         isNull,
+      );
+    });
+
+    const brace = DiffAnchor(line: 3, side: 'RIGHT');
+    final functions = parseGitHubPatch(
+      '@@ -1 +1,6 @@\n+int low() {\n+  return 1;\n+}\n'
+      '+int high() {\n+  return 9;\n+}',
+    );
+
+    test('not to another line that reads the same in its place', () {
+      // The function it closed is gone, and the next one moved up.
+      expect(
+        followAnchor(
+          parseGitHubPatch('@@ -1 +1,3 @@\n+int high() {\n+  return 9;\n+}'),
+          brace,
+          functions,
+        ),
+        isNull,
+      );
+    });
+
+    test('by the lines around it, when others read the same', () {
+      expect(
+        followAnchor(
+          parseGitHubPatch(
+            '@@ -1 +1,9 @@\n+int none() {\n+  return 0;\n+}\n'
+            '+int low() {\n+  return 1;\n+}\n'
+            '+int high() {\n+  return 9;\n+}',
+          ),
+          brace,
+          functions,
+        ),
+        const DiffAnchor(line: 6, side: 'RIGHT'),
+      );
+    });
+
+    test('in a hunk that did not change, however often it reads the same', () {
+      const twice = '@@ -1 +1,6 @@\n+a\n+}\n+b\n+a\n+}\n+b';
+      const anchor = DiffAnchor(line: 2, side: 'RIGHT');
+      expect(
+        followAnchor(
+          parseGitHubPatch('$twice\n@@ -20 +25,2 @@\n+new\n+more'),
+          anchor,
+          parseGitHubPatch(twice),
+        ),
+        anchor,
+      );
+    });
+
+    test('over lines of both sides', () {
+      const both = DiffAnchor(
+        line: 3,
+        side: 'RIGHT',
+        startLine: 3,
+        startSide: 'LEFT',
+      );
+      expect(
+        followAnchor(
+          parseGitHubPatch(
+            '@@ -1,4 +1,6 @@\n+zero\n one\n-two\n-three\n+TWO\n+THREE\n'
+            '+extra\n four',
+          ),
+          both,
+          _hunks,
+        ),
+        const DiffAnchor(
+          line: 4,
+          side: 'RIGHT',
+          startLine: 3,
+          startSide: 'LEFT',
+        ),
       );
     });
   });

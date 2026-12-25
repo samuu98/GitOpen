@@ -52,7 +52,6 @@ Future<ProviderContainer> _pump(
             slug: reviewSlug,
             token: reviewToken,
             number: reviewNumber,
-            headSha: 'head',
           ),
         ),
       ),
@@ -405,6 +404,120 @@ void main() {
     );
     expect(find.text('All of it', findRichText: true), findsOneWidget);
     expect(find.byType(TextField), findsNothing);
+  });
+
+  testWidgets('drawing over the numbers ends where the pointer is let go', (
+    tester,
+  ) async {
+    final api = FakeReviewApi()..files = [_long(900)];
+    await _pump(tester, api, size: const Size(1000, 480));
+    Offset numbers(String line) => Offset(
+      tester.getRect(find.byType(ReviewDiff)).left + 10,
+      tester.getCenter(find.text(line)).dy,
+    );
+    final mouse = await tester.startGesture(
+      numbers('entry 2'),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    await mouse.moveTo(numbers('entry 4'));
+    await tester.pump();
+
+    // The line it began on is not built any more.
+    tester
+        .stateList<ScrollableState>(
+          find.descendant(
+            of: find.byType(ReviewDiff),
+            matching: find.byType(Scrollable),
+          ),
+        )
+        .firstWhere((s) => s.position.axis == Axis.vertical)
+        .position
+        .jumpTo(6000);
+    await tester.pumpAndSettle();
+    expect(find.text('entry 2'), findsNothing);
+    final last = tester
+        .widgetList<Text>(find.textContaining(RegExp(r'^entry \d+$')))
+        .map((text) => text.data ?? text.textSpan!.toPlainText())
+        .firstWhere(
+          (line) => tester.getCenter(find.text(line)).dy > 250,
+        );
+    await mouse.moveTo(numbers(last));
+    await tester.pump();
+    await mouse.up();
+    await tester.pumpAndSettle();
+    expect(
+      _field('Comment on lines 2 to ${last.split(' ').last}'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a drag taken away by the system writes nothing', (tester) async {
+    await _pump(tester, FakeReviewApi());
+    final mouse = await tester.startGesture(
+      _numbersOf(tester, 'Between two'),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    await mouse.moveTo(_numbersOf(tester, '_around(time)'));
+    await tester.pump();
+    await mouse.cancel();
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNothing);
+  });
+
+  testWidgets('a comment goes on the commit its lines were read for', (
+    tester,
+  ) async {
+    final api = FakeReviewApi();
+    // The author pushes after the pull request is read, before its files are.
+    api.onFiles = () async => api.headSha = 'new';
+    await _pump(tester, api);
+    await tester.tapAt(_numbersOf(tester, '_cosine(before'));
+    await tester.pumpAndSettle();
+    await tester.enterText(_field('Comment on line 14'), 'Why?');
+    await tester.pump();
+    await tester.tap(find.text('Comment'));
+    await tester.pumpAndSettle();
+    expect(api.sent.single, endsWith('on new: Why?'));
+  });
+
+  testWidgets('a comment asks when a line only reads like its own', (
+    tester,
+  ) async {
+    PullRequestFile file(List<String> lines) => PullRequestFile(
+      filename: 'lib/close.dart',
+      status: 'added',
+      additions: lines.length,
+      deletions: 0,
+      changes: lines.length,
+      patch: [
+        '@@ -0,0 +1,${lines.length} @@',
+        for (final line in lines) '+$line',
+      ].join('\n'),
+    );
+    final api = FakeReviewApi()
+      ..files = [
+        file(['low() {', '  slow;', '}', 'high() {', '  fast;', '}']),
+      ];
+    final container = await _pump(tester, api);
+    await tester.tapAt(
+      Offset(
+        tester.getRect(find.byType(ReviewDiff)).left + 10,
+        tester.getCenter(find.text('}').first).dy,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(_field('Comment on line 3'), 'Closes low');
+    await tester.pump();
+
+    api.files = [
+      file(['high() {', '  fast;', '}']),
+    ];
+    container.invalidate(githubPullRequestFilesProvider(_key));
+    await tester.pumpAndSettle();
+    expect(find.text('Closes low'), findsOneWidget);
+    expect(find.textContaining('have changed'), findsOneWidget);
   });
 
   testWidgets('the keyboard picks lines, writes and sends', (tester) async {

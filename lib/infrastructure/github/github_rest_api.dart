@@ -642,6 +642,39 @@ query ThreadComments(\$id: ID!, \$after: String) {
       };
 
   @override
+  Future<List<OwnPost>> listOwnPosts(
+    RepoSlug slug,
+    int number, {
+    required String token,
+  }) async {
+    final data = await _graphql(
+      token,
+      query: r'''
+query OwnPosts($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      reviews(last: 100) { nodes { id body state viewerDidAuthor } }
+      comments(last: 100) { nodes { id body viewerDidAuthor } }
+    }
+  }
+}
+''',
+      variables: {'owner': slug.owner, 'repo': slug.repo, 'number': number},
+    );
+    final pull = _mapOf(_mapOf(data['repository'])['pullRequest']);
+    return [
+      for (final kind in ['reviews', 'comments'])
+        for (final post in _nodesOf(_mapOf(pull[kind])))
+          if (post['viewerDidAuthor'] == true)
+            OwnPost(
+              id: post['id'] as String,
+              body: post['body'] as String? ?? '',
+              state: post['state'] as String?,
+            ),
+    ];
+  }
+
+  @override
   Future<void> replyToReviewThread(
     String threadId,
     String body, {
@@ -750,6 +783,7 @@ query OpenPullRequests($owner: String!, $repo: String!) {
       body: pr['body'] as String? ?? '',
       author: (pr['user'] as Map<String, dynamic>?)?['login'] as String? ?? '',
       state: pr['state'] as String? ?? '',
+      isMerged: pr['merged'] as bool? ?? false,
       isDraft: pr['draft'] as bool? ?? false,
       mergeable: pr['mergeable'] as bool?,
       mergeStateStatus:

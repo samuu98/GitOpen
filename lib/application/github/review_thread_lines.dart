@@ -149,41 +149,60 @@ List<DiffLine> suggestedChange(ReviewThread thread, String code) {
   ];
 }
 
-/// Where [anchor], put on lines reading [written], is in a diff that may have
-/// changed since. Null when those lines are gone or are there more than once.
+/// Lines on each side of a comment that tell its lines from others that read
+/// the same: as many as git shows around a change.
+const _linesAround = 3;
+
+/// Where [anchor], put on the diff [was], is in a diff that may have changed
+/// since. Null when that is not sure: its lines or those around them have
+/// changed, or are there more than once.
 DiffAnchor? followAnchor(
   List<DiffHunk> hunks,
   DiffAnchor anchor,
-  List<String> written,
+  List<DiffHunk> was,
 ) {
-  bool reads(Iterable<DiffLine> lines) {
-    var i = 0;
-    for (final line in lines) {
-      if (i >= written.length || line.content != written[i++]) return false;
-    }
-    return i == written.length;
-  }
+  final found = findAnchor(was, anchor);
+  if (found == null) return null;
+  final (h, first, last) = found;
+  if (hunks.contains(was[h])) return anchor;
 
-  if (reads(linesOf(hunks, anchor))) return anchor;
-  final side = anchor.side;
-  if (anchor.startSide != side || written.isEmpty) return null;
-  DiffAnchor? found;
+  final isOneSide = anchor.startSide == anchor.side;
+  List<DiffLine> read(DiffHunk hunk) => [
+    for (final line in hunk.lines)
+      if (!isOneSide || lineNumberOn(anchor.side, line) != null) line,
+  ];
+  bool isSame(DiffLine a, DiffLine b) =>
+      a.content == b.content && (isOneSide || a.kind == b.kind);
+
+  final before = read(was[h]);
+  final from = math.max(0, before.indexOf(was[h].lines[first]));
+  final to = before.indexOf(was[h].lines[last]);
+  DiffAnchor? place;
+  var isSure = false;
   for (final hunk in hunks) {
-    final lines = [
-      for (final line in hunk.lines)
-        if (lineNumberOn(side, line) != null) line,
-    ];
-    for (var at = 0; at + written.length <= lines.length; at++) {
-      if (!reads(lines.getRange(at, at + written.length))) continue;
-      if (found != null) return null;
-      found = DiffAnchor(
-        line: lineNumberOn(side, lines[at + written.length - 1])!,
-        side: side,
-        startLine: written.length == 1 ? null : lineNumberOn(side, lines[at]),
+    final now = read(hunk);
+    for (var at = 0; at + to - from < now.length; at++) {
+      var fits = true;
+      var hasNeighbour = false;
+      for (var i = from - _linesAround; fits && i <= to + _linesAround; i++) {
+        final j = i + at - from;
+        // The diff does not go that far.
+        if (i < 0 || i >= before.length || j < 0 || j >= now.length) continue;
+        fits = isSame(before[i], now[j]);
+        hasNeighbour |= (i < from || i > to) && before[i].content.trim() != '';
+      }
+      if (!fits) continue;
+      if (place != null) return null;
+      isSure = hasNeighbour;
+      place = DiffAnchor(
+        line: lineNumberOn(anchor.side, now[at + to - from])!,
+        side: anchor.side,
+        startLine: from == to ? null : lineNumberOn(anchor.startSide, now[at]),
+        startSide: anchor.startSide,
       );
     }
   }
-  return found;
+  return isSure ? place : null;
 }
 
 /// "line 12", "lines 9 to 12", or "old line 4" for a line that is taken away.

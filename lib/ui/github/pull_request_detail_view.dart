@@ -59,21 +59,70 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
   /// Null until asked: then it is open where there is room for it.
   bool? _isReviewOpen;
 
+  /// Before each new read while GitHub checks if it can be merged. After the
+  /// last one it is up to the person.
+  static const _pauses = [
+    Duration(seconds: 2),
+    Duration(seconds: 4),
+    Duration(seconds: 8),
+    Duration(seconds: 16),
+    Duration(seconds: 30),
+  ];
+  Timer? _nextRead;
+  int _reads = 0;
+
   GitHubPrKey get _key =>
       (slug: widget.slug, token: widget.token, number: widget.number);
 
   @override
+  void dispose() {
+    _nextRead?.cancel();
+    super.dispose();
+  }
+
+  /// Reads the pull request again after a while, for as long as it [isChecking]
+  /// and there are pauses left.
+  void _followCheck({required bool isChecking}) {
+    if (!isChecking) {
+      _nextRead?.cancel();
+      _nextRead = null;
+      _reads = 0;
+    } else if (_nextRead == null && _reads < _pauses.length) {
+      _nextRead = Timer(_pauses[_reads++], _readAgain);
+    }
+  }
+
+  /// Not through the provider: a read nobody asked for must not put its error
+  /// in place of the pull request.
+  Future<void> _readAgain() async {
+    MergeBlock? block;
+    try {
+      final now = await ref
+          .read(gitHubApiProvider)
+          .getPullRequest(widget.slug, widget.number, token: widget.token);
+      block = now.mergeBlock;
+    } on Object {
+      block = null;
+    }
+    // Another read by hand may have taken its place.
+    if (!mounted || _nextRead == null || _nextRead!.isActive) return;
+    _nextRead = null;
+    if (block == null || block == MergeBlock.checking) {
+      _followCheck(isChecking: true);
+    } else {
+      ref.invalidate(githubPullRequestDetailProvider(_key));
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final key = _key;
-    // The merge sends the head sha of the detail, so the files on screen must
-    // belong to that same head.
+    // The files follow the head by themselves.
     ref.listen(githubPullRequestDetailProvider(key), (previous, next) {
       final before = previous?.value?.headSha;
       final after = next.value?.headSha;
       if (before != null && after != null && before != after) {
-        ref
-          ..invalidate(githubPullRequestFilesProvider(key))
-          ..invalidate(githubReviewThreadsProvider(key));
+        ref.invalidate(githubReviewThreadsProvider(key));
       }
     });
     final pending = githubMutationPending(
@@ -82,6 +131,9 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
       'pr/${widget.number}',
     );
     final detailAsync = ref.watch(githubPullRequestDetailProvider(key));
+    _followCheck(
+      isChecking: detailAsync.value?.mergeBlock == MergeBlock.checking,
+    );
     return SkeletonHandoff(
       skeleton: const _DetailSkeleton(),
       child: detailAsync.when(
@@ -152,7 +204,6 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
       slug: widget.slug,
       token: widget.token,
       number: widget.number,
-      headSha: detail.headSha,
     );
     if (!isReviewOpen) return files;
     final drawer = PullRequestReviewDrawer(
@@ -186,10 +237,13 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
     );
   }
 
-  void _reload() => ref
-    ..invalidate(githubPullRequestDetailProvider(_key))
-    ..invalidate(githubPullRequestFilesProvider(_key))
-    ..invalidate(githubReviewThreadsProvider(_key));
+  void _reload() {
+    _followCheck(isChecking: false);
+    ref
+      ..invalidate(githubPullRequestDetailProvider(_key))
+      ..invalidate(githubPullRequestFilesProvider(_key))
+      ..invalidate(githubReviewThreadsProvider(_key));
+  }
 
   Future<void> _close() async {
     final confirmed = await ConfirmDialog.show(
@@ -208,9 +262,19 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
   }
 
   Future<void> _edit(PullRequestDetail detail) async {
-    final result = await showEditPullRequestDialog(context, detail);
-    if (result == null || !mounted) return;
-    await _update(result.request, successMessage: 'Pull request updated.');
+    final api = ref.read(gitHubApiProvider);
+    final edited = await showEditPullRequestDialog(
+      context,
+      detail,
+      send: (request) => api.updatePullRequest(
+        widget.slug,
+        widget.number,
+        request,
+        token: widget.token,
+      ),
+    );
+    if (edited == null || !mounted) return;
+    await _runMutation(() async {}, successMessage: 'Pull request updated.');
   }
 
   Future<void> _update(
@@ -471,7 +535,7 @@ class _PullRequestHeader extends StatelessWidget {
                         compact: true,
                         onPressed: pending ? null : onClose,
                       )
-                    else
+                    else if (!detail.isMerged)
                       AppButton.secondary(
                         icon: Icons.refresh,
                         label: 'Reopen',

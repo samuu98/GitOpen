@@ -102,6 +102,13 @@ class FakeReviewApi implements GitHubApi {
   final List<String> sent = [];
   int reads = 0;
 
+  /// The reviews and comments of the account on the pull request itself.
+  List<OwnPost> posts = [];
+  String headSha = 'head';
+
+  /// Goes on before the files are given.
+  Future<void> Function()? onFiles;
+
   Future<void> _change(String what, void Function() change) async {
     sent.add(what);
     await gate?.future;
@@ -117,7 +124,10 @@ class FakeReviewApi implements GitHubApi {
     RepoSlug slug,
     int number, {
     required String token,
-  }) async => files;
+  }) async {
+    await onFiles?.call();
+    return files;
+  }
 
   @override
   Future<ReviewThreads> listReviewThreads(
@@ -128,6 +138,112 @@ class FakeReviewApi implements GitHubApi {
     reads++;
     if (readError case final error?) throw error;
     return ReviewThreads(threads, gap: gap, closed: closed);
+  }
+
+  @override
+  Future<List<OwnPost>> listOwnPosts(
+    RepoSlug slug,
+    int number, {
+    required String token,
+  }) async {
+    if (readError case final error?) throw error;
+    return posts;
+  }
+
+  @override
+  Future<PullRequestDetail> getPullRequest(
+    RepoSlug slug,
+    int number, {
+    required String token,
+  }) async => PullRequestDetail(
+    number: number,
+    nodeId: 'PR_7',
+    title: 'Follow the tide',
+    body: '',
+    author: 'ada',
+    state: 'open',
+    isDraft: false,
+    mergeable: true,
+    mergeStateStatus: 'clean',
+    baseRef: 'main',
+    headRef: 'feature/tide-curve',
+    headSha: headSha,
+    htmlUrl: 'https://github.com/meridian/station/pull/7',
+    createdAt: DateTime.utc(2026, 6, 11),
+    updatedAt: DateTime.utc(2026, 6, 11),
+  );
+
+  @override
+  Future<PullRequestReview> createReview(
+    RepoSlug slug,
+    int number,
+    SubmitReviewRequest request, {
+    required String token,
+  }) async {
+    await _change(
+      'review ${request.event} on ${request.commitSha}: ${request.body} '
+      '${[for (final c in request.comments) c.body]}',
+      () {
+        posts = [
+          ...posts,
+          OwnPost(
+            id: 'p${sent.length}',
+            body: request.body,
+            state: switch (request.event) {
+              'APPROVE' => 'APPROVED',
+              'REQUEST_CHANGES' => 'CHANGES_REQUESTED',
+              _ => 'COMMENTED',
+            },
+          ),
+        ];
+        threads = [
+          ...threads,
+          for (final (i, c) in request.comments.indexed)
+            ReviewThread(
+              id: 'r${sent.length}_$i',
+              path: c.path,
+              anchor: c.anchor,
+              comments: [
+                reviewComment(
+                  'r${sent.length}_${i}c',
+                  c.body,
+                  author: 'ada',
+                  isMine: true,
+                ),
+              ],
+            ),
+        ];
+      },
+    );
+    return PullRequestReview(
+      id: sent.length,
+      user: 'ada',
+      state: request.event,
+      body: request.body,
+      submittedAt: DateTime.utc(2026, 6, 11),
+      htmlUrl: '',
+    );
+  }
+
+  @override
+  Future<IssueCommentInfo> createIssueComment(
+    RepoSlug slug,
+    int number,
+    String body, {
+    required String token,
+  }) async {
+    await _change(
+      'say $body',
+      () => posts = [...posts, OwnPost(id: 'p${sent.length}', body: body)],
+    );
+    return IssueCommentInfo(
+      id: sent.length,
+      user: 'ada',
+      body: body,
+      createdAt: DateTime.utc(2026, 6, 11),
+      updatedAt: DateTime.utc(2026, 6, 11),
+      htmlUrl: '',
+    );
   }
 
   @override

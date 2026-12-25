@@ -8,6 +8,13 @@ typedef GitHubState = ({IconData icon, String words, Color color});
 
 GitHubState pullRequestState(PullRequestDetail detail, AppPalette palette) {
   if (detail.isOpen) return openPullRequestState(palette, detail.isDraft);
+  if (detail.isMerged) {
+    return (
+      icon: Icons.merge_type,
+      words: 'Merged',
+      color: palette.accentRemote,
+    );
+  }
   return (
     icon: Icons.do_not_disturb_on_outlined,
     words: 'Closed',

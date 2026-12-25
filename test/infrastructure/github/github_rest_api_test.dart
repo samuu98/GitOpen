@@ -230,6 +230,19 @@ void main() {
       expect(detail.baseRef, 'main');
       expect(detail.headRef, 'feat/x');
       expect(detail.headSha, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+      expect(detail.isMerged, isFalse);
+    });
+
+    test('getPullRequest tells a merged one from a closed one', () async {
+      final client = MockClient(
+        (_) async => http.Response(
+          jsonEncode({..._detailJson(), 'state': 'closed', 'merged': true}),
+          200,
+        ),
+      );
+      final detail = await _api(client).getPullRequest(_slug, 7, token: 't');
+      expect(detail.isOpen, isFalse);
+      expect(detail.isMerged, isTrue);
     });
 
     test('listPullRequestFiles parses file patches', () async {

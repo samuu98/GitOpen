@@ -56,12 +56,26 @@ final class FileVersion extends Equatable {
   ];
 }
 
+/// How a history answers for the commit it was asked at.
+enum FileHistoryStart {
+  /// It begins at the version of that commit, or no commit was asked for.
+  asked,
+
+  /// The commit did not change the file: it begins at the version it has.
+  unchanged,
+
+  /// The version of the commit is not among those found: it begins at the
+  /// newest one.
+  missing,
+}
+
 /// Every version of a file, oldest first.
 final class FileHistory {
   const FileHistory({
     required this.path,
     required this.versions,
     this.start = 0,
+    this.startsAt = FileHistoryStart.asked,
   });
 
   /// The name the file has now, which a rename may have changed since the
@@ -71,6 +85,7 @@ final class FileHistory {
 
   /// Index of the version to begin at.
   final int start;
+  final FileHistoryStart startsAt;
 }
 
 /// The file on disk, as git sees it right now.

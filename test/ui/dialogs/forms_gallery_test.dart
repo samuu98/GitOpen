@@ -323,7 +323,13 @@ class _Tour {
         currentProfileId: 'a',
       ),
     );
-    await dialog('pull_request', () => showCreatePullRequestDialog(shell));
+    await dialog(
+      'pull_request',
+      () => showCreatePullRequestDialog(
+        shell,
+        send: (_) => throw UnimplementedError(),
+      ),
+    );
     TestGesture? held;
     await dialog(
       'hold',

@@ -27,16 +27,12 @@ class PullRequestFilesView extends ConsumerStatefulWidget {
     required this.slug,
     required this.token,
     required this.number,
-    required this.headSha,
     super.key,
   });
 
   final RepoSlug slug;
   final String token;
   final int number;
-
-  /// What the files on screen are the changes of.
-  final String headSha;
 
   @override
   ConsumerState<PullRequestFilesView> createState() =>
@@ -74,9 +70,10 @@ class _PullRequestFilesViewState extends ConsumerState<PullRequestFilesView> {
 
   Widget _content(
     BuildContext context,
-    List<PullRequestFile> files,
+    PullRequestFiles changes,
     AsyncValue<ReviewThreads> async,
   ) {
+    final (:headSha, :files) = changes;
     final palette = AppPalette.of(context);
     final pull = (slug: widget.slug, number: widget.number);
     final byPath = <String, List<ReviewThread>>{};
@@ -130,7 +127,7 @@ class _PullRequestFilesViewState extends ConsumerState<PullRequestFilesView> {
       closed: async.value?.closed,
       pull: pull,
       token: widget.token,
-      commitSha: widget.headSha,
+      commitSha: headSha,
       reveal: _reveal,
     );
     return CallbackShortcuts(

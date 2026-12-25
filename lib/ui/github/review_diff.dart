@@ -342,11 +342,7 @@ class _ReviewDiffState extends ConsumerState<ReviewDiff> {
     final pick = _pick;
     if (pick == null) return;
     final anchor = anchorOf(_hunks[pick.hunk].lines, pick.from, pick.to);
-    _open(
-      ReviewDraft.onLines(widget.path, anchor, [
-        for (final line in linesOf(_hunks, anchor)) line.content,
-      ]),
-    );
+    _open(ReviewDraft.onLines(widget.path, anchor, _hunks));
   }
 
   void _open(ReviewDraft draft) {
@@ -380,12 +376,19 @@ class _ReviewDiffState extends ConsumerState<ReviewDiff> {
         // The pointer may be on another line before this counts as a drag.
         if (_hovered case final now?) _take(now, extend: true);
       },
-      onEnd: () {
-        _isDragging = false;
-        _write();
-      },
+      onEnd: _write,
       child: child,
     );
+  }
+
+  void _endDrag({required bool write}) {
+    if (!_isDragging) return;
+    _isDragging = false;
+    if (write) {
+      _write();
+    } else {
+      setState(() => _pick = null);
+    }
   }
 
   static DiffAnchor _anchorAt(DiffLine line) {
@@ -467,7 +470,7 @@ class _ReviewDiffState extends ConsumerState<ReviewDiff> {
       if (draft.threadId != null || draft.path != widget.path) continue;
       final anchor = draft.anchor == null
           ? null
-          : followAnchor(_hunks, draft.anchor!, draft.written);
+          : followAnchor(_hunks, draft.anchor!, draft.diff);
       final found = anchor == null ? null : findAnchor(_hunks, anchor);
       place(
         found == null ? null : (found.$1, found.$3),
@@ -574,9 +577,15 @@ class _ReviewDiffState extends ConsumerState<ReviewDiff> {
                     focusNode: node,
                     child: SelectionContainer(
                       delegate: _selection,
-                      child: SingleChildScrollView(
-                        controller: _scroll,
-                        child: _lines(context),
+                      // Not on the lines: the one a drag began on may be out
+                      // of sight, and not built any more, when it ends.
+                      child: Listener(
+                        onPointerUp: (_) => _endDrag(write: true),
+                        onPointerCancel: (_) => _endDrag(write: false),
+                        child: SingleChildScrollView(
+                          controller: _scroll,
+                          child: _lines(context),
+                        ),
                       ),
                     ),
                   ),
@@ -899,7 +908,6 @@ class _PickableLineState extends State<_PickableLine> {
                       widget.onEnd();
                     },
                     onPanStart: (_) => widget.onDragStart(),
-                    onPanEnd: (_) => widget.onEnd(),
                     child: _isHovered
                         ? Align(
                             alignment: Alignment.centerLeft,

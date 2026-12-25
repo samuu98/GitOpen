@@ -110,6 +110,175 @@ void main() {
     expect(history.versions.single.sha.value, side);
   });
 
+  group('a merge', () {
+    /// Merges side into main without committing. A conflict fails it: the test
+    /// says what comes of that.
+    Future<void> merge() => git(dir, [
+      'merge',
+      '-q',
+      '--no-commit',
+      '--no-ff',
+      'side',
+    ]).onError<StateError>((_, _) => '');
+
+    /// Commits [files] as the result of the merge.
+    Future<String> settle(Map<String, String> files) =>
+        commit(dir, files, 'merge');
+
+    Future<void> side(Future<void> Function() work) async {
+      await git(dir, ['switch', '-q', '-c', 'side']);
+      await work();
+      await git(dir, ['switch', '-q', '-']);
+    }
+
+    String ten({String one = '1', String five = '5', String last = '10'}) =>
+        _ten
+            .replaceFirst('1\n', '$one\n')
+            .replaceFirst('5\n', '$five\n')
+            .replaceFirst('10\n', '$last\n');
+
+    test('that resolved a conflict is a version', () async {
+      await commit(dir, {'a.txt': _ten}, 'add');
+      await side(() => commit(dir, {'a.txt': ten(five: 'side')}, 'side'));
+      await commit(dir, {'a.txt': ten(five: 'main')}, 'main');
+      await merge();
+      final merged = await settle({'a.txt': ten(five: 'both')});
+      final after = await commit(dir, {'a.txt': '${_ten}11\n'}, 'after');
+      final other = await commit(dir, {'b.txt': 'b\n'}, 'elsewhere');
+
+      final history = await reader.versions(
+        repo,
+        'a.txt',
+        at: CommitSha(merged),
+      );
+      final version = history.versions[history.start];
+      expect(version.sha.value, merged);
+      expect(version.blob, await sha(dir, '$merged:a.txt'));
+      expect(version.change, FileChangeKind.modified);
+      expect(version.previousPath, isNull);
+      expect(history.startsAt, FileHistoryStart.asked);
+      expect(
+        history.versions.map((v) => v.summary),
+        containsAllInOrder(['add', 'merge', 'after']),
+      );
+      expect(history.versions, hasLength(5));
+
+      final later = await reader.versions(repo, 'a.txt', at: CommitSha(other));
+      expect(later.versions[later.start].sha.value, after);
+      expect(later.startsAt, FileHistoryStart.unchanged);
+    });
+
+    test(
+      'that put two changes together is one, that took a side is not',
+      () async {
+        await commit(dir, {'a.txt': _ten, 'b.txt': _ten}, 'add');
+        await side(
+          () => commit(dir, {
+            'a.txt': ten(last: 'side'),
+            'b.txt': ten(last: 'side'),
+          }, 'side'),
+        );
+        await commit(dir, {'a.txt': ten(one: 'main')}, 'main');
+        await merge();
+        final merged = await settle({'c.txt': 'c\n'});
+
+        final both = await reader.versions(
+          repo,
+          'a.txt',
+          at: CommitSha(merged),
+        );
+        expect(both.versions[both.start].sha.value, merged);
+        final one = await reader.versions(repo, 'b.txt', at: CommitSha(merged));
+        expect(one.versions.map((v) => v.summary), ['add', 'side']);
+        expect(one.start, 1);
+        expect(one.startsAt, FileHistoryStart.unchanged);
+      },
+    );
+
+    test('that adds or takes away the file is one', () async {
+      await commit(dir, {'a.txt': _ten}, 'add');
+      await side(() => commit(dir, {'a.txt': ten(five: 'side')}, 'side'));
+      await commit(dir, {'a.txt': ten(five: 'main')}, 'main');
+      await merge();
+      write(dir, 'new.txt', 'new\n');
+      await git(dir, ['add', 'new.txt']);
+      await git(dir, ['rm', '-q', '-f', 'a.txt']);
+      final merged = await settle({'c.txt': 'c\n'});
+
+      final gone = (await reader.versions(repo, 'a.txt')).versions.last;
+      expect(gone.sha.value, merged);
+      expect(gone.change, FileChangeKind.deleted);
+      expect(gone.blob, isNull);
+      final added = (await reader.versions(repo, 'new.txt')).versions.single;
+      expect(added.sha.value, merged);
+      expect(added.change, FileChangeKind.added);
+      expect(added.blob, await sha(dir, '$merged:new.txt'));
+    });
+
+    for (final renamer in ['side', 'main']) {
+      test('is one also when $renamer renamed the file', () async {
+        await commit(dir, {'a.txt': _ten}, 'add');
+        await side(
+          () => renamer == 'side'
+              ? rename('a.txt', 'z.txt')
+              : commit(dir, {'a.txt': ten(last: 'side')}, 'edit'),
+        );
+        renamer == 'main'
+            ? await rename('a.txt', 'z.txt')
+            : await commit(dir, {'a.txt': ten(one: 'main')}, 'edit');
+        await merge();
+        final merged = await settle({'c.txt': 'c\n'});
+        await commit(dir, {'z.txt': '${_ten}after\n'}, 'after');
+
+        final history = await reader.versions(
+          repo,
+          'z.txt',
+          at: CommitSha(merged),
+        );
+        expect(history.startsAt, FileHistoryStart.asked);
+        final version = history.versions[history.start];
+        expect(version.sha.value, merged);
+        expect(version.path, 'z.txt');
+        expect(version.blob, await sha(dir, '$merged:z.txt'));
+        expect(history.versions.last.summary, 'after');
+        expect(history.versions.first.summary, 'add');
+        expect(
+          history.versions.map((v) => v.sha).toSet(),
+          hasLength(history.versions.length),
+        );
+      });
+    }
+
+    test('that renames the file is followed from the old name', () async {
+      await commit(dir, {'a.txt': _ten}, 'add');
+      await side(() => commit(dir, {'a.txt': ten(last: 'side')}, 'side'));
+      await commit(dir, {'a.txt': ten(one: 'main')}, 'main');
+      await merge();
+      await git(dir, ['mv', '-f', 'a.txt', 'z.txt']);
+      final merged = await settle({'c.txt': 'c\n'});
+
+      for (final name in ['a.txt', 'z.txt']) {
+        final history = await reader.versions(repo, name);
+        expect(history.path, 'z.txt', reason: name);
+        final version = history.versions.last;
+        expect(version.sha.value, merged);
+        expect(version.previousPath, 'a.txt');
+        expect(version.change, FileChangeKind.renamed);
+        expect(history.versions.first.summary, 'add');
+      }
+    });
+  });
+
+  test('says when the version of a commit is not among those found', () async {
+    final first = await commit(dir, {'a.txt': _ten}, 'add');
+    final other = await commit(dir, {'c.txt': 'c'}, 'other');
+    await rename('a.txt', 'b.txt');
+    final added = await reader.versions(repo, 'b.txt', at: CommitSha(first));
+    expect((added.start, added.startsAt), (0, FileHistoryStart.asked));
+    final history = await reader.versions(repo, 'b.txt', at: CommitSha(other));
+    expect((history.start, history.startsAt), (1, FileHistoryStart.missing));
+  });
+
   test('puts a commit after its parent whatever their dates', () async {
     Future<String> at(int seconds, String text) async {
       write(dir, 'a.txt', text);
