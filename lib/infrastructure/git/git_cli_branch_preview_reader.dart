@@ -17,6 +17,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/commit_addition.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
+import 'package:gitopen/infrastructure/git/worktree_snapshot.dart';
 import 'package:gitopen/infrastructure/logging/app_logger.dart';
 import 'package:path/path.dart' as p;
 
@@ -244,7 +245,8 @@ final class _Run {
 
   static const _settings =
       r'^(user\.(name|email)|merge\.(ff|autostash)|merge\..*\.driver'
-      r'|rebase\.(autostash|rebasemerges))$';
+      r'|branch\..*\.mergeoptions'
+      r'|rebase\.(autostash|rebasemerges|updaterefs))$';
 
   Future<_Config> _config() async {
     final result = await _git([
@@ -293,12 +295,25 @@ final class _Run {
     final behind =
         (base.stdout as String).trim() == now.target.value &&
         brought.isNotEmpty;
+    // Git calls it HEAD when no branch is checked out.
+    final branch = request.changed.isHead ? 'HEAD' : request.changed.name;
+    final options = (config['branch.$branch.mergeoptions'] ?? '').trim();
+    final words = options.split(RegExp(r'\s+'))..remove('');
+    final ownOptions =
+        words.every(const {'--ff', '--no-ff', '--ff-only'}.contains)
+        ? null
+        : options;
+    // The last one counts, and any of them before merge.ff.
+    final ff = words.lastOrNull ?? config.fastForward;
     final forward =
         behind &&
+        ownOptions == null &&
         strategy == MergeStrategy.defaultStrategy &&
-        config['merge.ff'] != 'false';
+        ff != '--no-ff';
     final result = brought.isEmpty
         ? PreviewResult.upToDate
+        : ownOptions != null
+        ? PreviewResult.staged
         : forward
         ? PreviewResult.fastForward
         : strategy == MergeStrategy.squash
@@ -311,15 +326,17 @@ final class _Run {
     ];
     final refusal = switch (result) {
       PreviewResult.upToDate => null,
+      _ when ownOptions != null => null,
       _ when unrelated =>
         '${request.source.name} and ${request.target.name} share no history: '
             'Git does not merge them.',
       _
           when !behind &&
               strategy == MergeStrategy.defaultStrategy &&
-              config['merge.ff'] == 'only' =>
-        'Your Git settings only allow a fast-forward (merge.ff), and '
-            '${request.target.name} has commits of its own.',
+              ff == '--ff-only' =>
+        'Your Git settings only allow a fast-forward '
+            '(${words.isEmpty ? 'merge.ff' : 'branch.$branch.mergeOptions'}), '
+            'and ${request.target.name} has commits of its own.',
       _
           when !switches &&
               !behind &&
@@ -334,12 +351,15 @@ final class _Run {
       tips: now,
       result: result,
       refusal: refusal,
-      conflicts: forward && (switches || changes.isEmpty)
+      conflicts: ownOptions != null
+          ? ConflictsUnknown('They depend on branch.$branch.mergeOptions.')
+          : forward && (switches || changes.isEmpty)
           ? const NoConflicts()
           : const ConflictsPending(),
+      ownOptions: ownOptions,
       commits: brought.length,
       mine: brought.every(config.isMine),
-      unrelated: unrelated,
+      unrelated: unrelated && ownOptions == null,
       switches: switches,
       localChanges: changes.isNotEmpty,
       author: CommitSignature(
@@ -458,6 +478,14 @@ final class _Run {
               CommitSha(sha),
           });
     }
+    final moving = result == PreviewResult.rewritten && config.updatesRefs
+        ? await _takenAlong(now, {
+            for (final c in all)
+              if (!c.isThere &&
+                  (config.keepsMerges || c.info.parentShas.length < 2))
+                c.info.sha.value,
+          })
+        : const <String>[];
     return BranchPreview(
       request: request,
       tips: now,
@@ -480,7 +508,39 @@ final class _Run {
       switches: switches,
       localChanges: changes.isNotEmpty,
       commands: commands,
+      moving: moving,
     );
+  }
+
+  /// The local branches on one of [commits], which git moves when it makes
+  /// those again, but for the ones another folder needs where they are.
+  Future<List<String>> _takenAlong(PreviewTips now, Set<String> commits) async {
+    final heads = await _read([
+      'for-each-ref',
+      '--format=%(objectname) %(refname) %(symref) %(worktreepath)',
+      'refs/heads',
+    ]);
+    final worktrees = WorktreeSnapshotReader(_reader.runner);
+    final names = <String>[];
+    for (final line in const LineSplitter().convert(heads)) {
+      // An alias goes where its branch goes.
+      if (line.split(' ') case [
+        final sha,
+        final ref,
+        '',
+        final folder,
+        ...,
+      ] when commits.contains(sha) && ref != request.changed.ref) {
+        final name = ref.substring('refs/heads/'.length);
+        // This folder leaves its branch to rebase the other one.
+        if (ref == now.branch ||
+            folder.isEmpty &&
+                await worktrees.branchUse(repo.path, name) == null) {
+          names.add(name);
+        }
+      }
+    }
+    return names;
   }
 
   /// What is staged, folded into a commit, and the commits after it.
@@ -1106,13 +1166,21 @@ final class _Config {
         _values['${action.name}.autostash']?.toLowerCase(),
       );
 
-  bool get keepsMerges => !const {
-    null,
-    'false',
-    'no',
-    'off',
-    '0',
-  }.contains(_values['rebase.rebasemerges']?.toLowerCase());
+  static const _off = {null, '', 'false', 'no', 'off', '0'};
+
+  bool get keepsMerges =>
+      !_off.contains(_values['rebase.rebasemerges']?.toLowerCase());
+
+  /// A rebase takes along the branches on the commits it makes again.
+  bool get updatesRefs =>
+      !_off.contains(_values['rebase.updaterefs']?.toLowerCase());
+
+  /// `merge.ff`, as the option that says the same.
+  String get fastForward => switch (_values['merge.ff']) {
+    'only' => '--ff-only',
+    final ff? when _off.contains(ff.toLowerCase()) => '--no-ff',
+    _ => '--ff',
+  };
 
   bool isMine(String email) =>
       email.toLowerCase() == _values['user.email']?.toLowerCase();

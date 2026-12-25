@@ -169,6 +169,77 @@ void main() {
     await app.close();
   });
 
+  testWidgets(
+    'with rebase.updateRefs it names the branches that move, and Undo '
+    'puts them back',
+    (tester) async {
+      await open(tester, clash: false);
+      repo
+        ..git(['config', 'rebase.updateRefs', 'true'])
+        ..git(['branch', 'sectors', '${PreviewRepo.wind}~1']);
+      final before = repo.git(['for-each-ref', 'refs/heads']);
+      await join(tester);
+      await app.tap(find.descendant(of: card, matching: find.text('Rebase')));
+      await app.waitFor(inCard('No conflicts expected'));
+      expect(
+        find.descendant(
+          of: card,
+          matching: find.bySemanticsLabel(RegExp('^sectors moves too: ')),
+        ),
+        findsOneWidget,
+      );
+      await app.tap(confirm('Rebase'));
+      final done = find.text('Moved 3 commits on top of main');
+      await app.waitFor(done, brief: true);
+      expect(repo.sha('sectors'), repo.sha('${PreviewRepo.wind}~1'));
+      expect(repo.sha('${PreviewRepo.wind}~3'), repo.sha('main'));
+
+      await tester.tap(
+        find.descendant(
+          of: find.ancestor(of: done, matching: find.byType(Row)),
+          matching: find.text('Undo'),
+        ),
+      );
+      String now() => repo.git(['for-each-ref', 'refs/heads']);
+      for (var i = 0; i < 400 && now() != before; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(now(), before);
+      await app.close();
+    },
+  );
+
+  testWidgets('a branch with merge options of its own promises nothing', (
+    tester,
+  ) async {
+    await open(tester);
+    repo.git(['config', 'branch.main.mergeOptions', '--squash']);
+    await drag(
+      tester,
+      tester.getCenter(sign(PreviewRepo.wind)),
+      tester.getCenter(sign('main').first),
+    );
+    await app.waitFor(inCard('main has its own merge options (--squash)'));
+    expect(inCard('Conflicts cannot be foreseen'), findsOneWidget);
+    expect(inCard('No conflicts expected'), findsNothing);
+    expect(find.text('preview'), findsNothing);
+    final main = repo.sha('main');
+    await app.tap(confirm('Merge'));
+    await app.waitFor(
+      find.text(
+        'Ran the merge of feature/wind-rose with the options of main '
+        '(--squash)',
+      ),
+      brief: true,
+    );
+    expect(repo.sha('main'), main);
+    expect(repo.git(['diff', '--cached', '--name-only']), isNotEmpty);
+    await app.close();
+  });
+
   testWidgets('a conflict opens where conflicts are solved', (tester) async {
     await open(tester);
     await join(tester);

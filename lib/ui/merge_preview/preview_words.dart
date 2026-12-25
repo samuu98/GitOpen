@@ -28,6 +28,11 @@ String previewChange(BranchPreview preview) {
       ? 'the ${preview.commits} you made'
       : 'the ${preview.commits} of ${source.name}';
   final rewritten = preview.replayed.length;
+  if (preview.ownOptions case final options?
+      when preview.result != PreviewResult.upToDate) {
+    return '${target.name} has its own merge options ($options): the result of '
+        'merging $commits cannot be foreseen';
+  }
   return switch (preview.result) {
     null => '',
     PreviewResult.upToDate => switch (action) {
@@ -86,6 +91,7 @@ List<String> previewNotes(BranchPreview preview) {
     else if (preview.dropped > 0 && preview.replayed.isNotEmpty)
       _left(preview.dropped, target.name),
     if (preview.staying.isNotEmpty) _staying(preview.staying),
+    if (preview.moving.isNotEmpty) _moving(preview.moving),
   ];
 }
 
@@ -95,6 +101,18 @@ String _staying(List<String> branches) => switch (branches) {
   [final a, ...final rest] =>
     '$a and ${rest.length} more branches do not move: they keep the old '
         'commits.',
+  [] => '',
+};
+
+String _moving(List<String> branches) => switch (branches) {
+  [final branch] =>
+    '$branch moves too: your Git settings take it along (rebase.updateRefs).',
+  [final a, final b] =>
+    '$a and $b move too: your Git settings take them along '
+        '(rebase.updateRefs).',
+  [final a, ...final rest] =>
+    '$a and ${rest.length} more branches move too: your Git settings take '
+        'them along (rebase.updateRefs).',
   [] => '',
 };
 
@@ -145,6 +163,10 @@ String? conflictPlace(ConflictsExpected conflicts) {
 String doneWords(BranchPreview preview) {
   final PreviewRequest(:action, :source, :target, :strategy) = preview.request;
   final commits = countOf(preview.commits, 'commit');
+  if (preview.ownOptions case final options?) {
+    return 'Ran the merge of ${source.name} with the options of '
+        '${target.name} ($options)';
+  }
   return switch (preview.result!) {
     PreviewResult.fastForward =>
       'Moved ${preview.request.changed.name} forward by $commits',

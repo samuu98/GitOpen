@@ -37,6 +37,8 @@ BranchPreview _preview(
   bool switches = false,
   bool localChanges = false,
   bool unrelated = false,
+  List<String> moving = const [],
+  String? ownOptions,
 }) => BranchPreview(
   request: PreviewRequest(
     action: action,
@@ -55,6 +57,8 @@ BranchPreview _preview(
   switches: switches,
   localChanges: localChanges,
   unrelated: unrelated,
+  moving: moving,
+  ownOptions: ownOptions,
 );
 
 void main() {
@@ -135,6 +139,43 @@ void main() {
     expect(notes(merges: 2).single, startsWith('2 merge commits go away'));
     expect(notes(dropped: 1).single, startsWith('1 commit is left out'));
     expect(notes(unrelated: true).single, contains('share no history'));
+  });
+
+  test('a rebase names the branches it takes along', () {
+    for (final (moving, words) in [
+      (['a'], 'a moves too: '),
+      (['a', 'b'], 'a and b move too: '),
+      (['a', 'b', 'c'], 'a and 2 more branches move too: '),
+    ]) {
+      final note = previewNotes(
+        _preview(
+          PreviewAction.rebase,
+          PreviewResult.rewritten,
+          replayed: 3,
+          moving: moving,
+        ),
+      ).single;
+      expect(note, startsWith(words));
+      expect(note, contains('rebase.updateRefs'));
+    }
+  });
+
+  test('a merge with options of the branch promises nothing', () {
+    final preview = _preview(
+      PreviewAction.merge,
+      PreviewResult.staged,
+      ownOptions: '--squash --log',
+    );
+    expect(
+      previewChange(preview),
+      'main has its own merge options (--squash --log): the result of merging '
+      '3 commits cannot be foreseen',
+    );
+    expect(
+      doneWords(preview),
+      'Ran the merge of feature/wind-rose with the options of main '
+      '(--squash --log)',
+    );
   });
 
   test('an addition names its commit, and the branches that stay', () {
