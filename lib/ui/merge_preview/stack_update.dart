@@ -51,8 +51,15 @@ final stackPreviewProvider = StreamProvider.autoDispose
         ..watch(repoStatusProvider(repo).select((status) => status.value))
         ..watch(repoStateProvider(repo).select((state) => state.value));
       final reader = ref.watch(stackPreviewReaderProvider);
-      final plan = await ref.watch(branchStacksProvider).plan(repo, branch);
-      yield* reader.foreseeStack(repo, plan);
+      final stacks = ref.watch(branchStacksProvider);
+      final plan = await stacks.plan(repo, branch);
+      yield* reader.foreseeStack(
+        repo,
+        plan,
+        without: plan.hasDropped
+            ? await stacks.plan(repo, branch, keepDropped: false)
+            : null,
+      );
     }, retry: (_, _) => null);
 
 /// Opens the card about the stack [branch] is in, or the current one.

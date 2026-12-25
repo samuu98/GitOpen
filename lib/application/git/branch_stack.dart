@@ -132,6 +132,9 @@ final class BranchStack extends Equatable {
   List<Object?> get props => [trunk, branches];
 }
 
+/// A commit the parent of a branch had once and no longer has.
+typedef DroppedCommit = ({String sha, String subject});
+
 /// One branch an update moves onto the new tip of its parent.
 final class StackStep extends Equatable {
   const StackStep({
@@ -140,6 +143,8 @@ final class StackStep extends Equatable {
     required this.base,
     required this.tip,
     this.landed = false,
+    this.dropped = const [],
+    this.keepsDropped = true,
   });
 
   final String branch;
@@ -155,8 +160,29 @@ final class StackStep extends Equatable {
   /// merge: no commit is moved.
   final bool landed;
 
+  /// The commits before [base] that no branch would have after the move, the
+  /// oldest first.
+  final List<DroppedCommit> dropped;
+
+  /// Whether the branch takes [dropped] along.
+  final bool keepsDropped;
+
+  /// The commits moved before those after [base].
+  List<String> get kept => [
+    if (keepsDropped)
+      for (final commit in dropped) commit.sha,
+  ];
+
   @override
-  List<Object?> get props => [branch, parent, base, tip, landed];
+  List<Object?> get props => [
+    branch,
+    parent,
+    base,
+    tip,
+    landed,
+    dropped,
+    keepsDropped,
+  ];
 }
 
 /// An update of a stack, worked out before anything changes.
@@ -166,6 +192,7 @@ final class StackPlan extends Equatable {
     required this.trunk,
     this.steps = const [],
     this.refusal,
+    this.keepsDropped = true,
   });
 
   /// The branch it was asked for.
@@ -178,10 +205,15 @@ final class StackPlan extends Equatable {
   /// Why it cannot start.
   final String? refusal;
 
+  /// Whether the branches take along the commits their parents dropped.
+  final bool keepsDropped;
+
   bool get canStart => refusal == null && steps.isNotEmpty;
 
+  bool get hasDropped => steps.any((step) => step.dropped.isNotEmpty);
+
   @override
-  List<Object?> get props => [branch, trunk, steps, refusal];
+  List<Object?> get props => [branch, trunk, steps, refusal, keepsDropped];
 }
 
 /// What moving the branch of one [step] would do.
@@ -215,10 +247,14 @@ final class StackStepPreview {
 }
 
 final class StackPreview {
-  const StackPreview(this.plan, [this.steps = const []]);
+  const StackPreview(this.plan, [this.steps = const [], this.without]);
 
   final StackPlan plan;
   final List<StackStepPreview> steps;
+
+  /// The same update when the commits the parents dropped are left out, if
+  /// there are any.
+  final StackPreview? without;
 }
 
 /// How far a stack update went.
@@ -228,10 +264,14 @@ sealed class StackProgress {
 
 /// Every branch is on the new tip of its parent.
 final class StackUpdated extends StackProgress {
-  const StackUpdated(this.moved);
+  const StackUpdated(this.moved, {this.untouched = const []});
 
   /// The branches that are not where they were, and where they are now.
   final Map<String, String> moved;
+
+  /// The branches left as they are: they, or the ones they stand on, were
+  /// renamed or deleted meanwhile.
+  final List<String> untouched;
 }
 
 /// It waits at [branch] for the person.
@@ -247,7 +287,9 @@ final class StackPlace extends Equatable {
     required this.branches,
     required this.index,
     required this.point,
+    required this.head,
     this.rebasing = false,
+    this.added = 0,
   });
 
   /// The branches it moves, in order.
@@ -263,10 +305,16 @@ final class StackPlace extends Equatable {
   /// between two branches, because that rebase ended without it.
   final bool rebasing;
 
+  /// The commit checked out before it started.
+  final String head;
+
+  /// How many commits [branch] has that the update did not make.
+  final int added;
+
   String get branch => branches[index];
 
   @override
-  List<Object?> get props => [branches, index, point, rebasing];
+  List<Object?> get props => [branches, index, point, rebasing, head, added];
 }
 
 /// Name of the file, in the git folder of a worktree, of an unfinished update.
@@ -313,8 +361,13 @@ abstract interface class BranchStackOperations {
     Map<String, RecordedParent?> parents,
   );
 
-  /// The update of the stack [branch] is in.
-  Future<StackPlan> plan(RepoLocation repo, String branch);
+  /// The update of the stack [branch] is in. With [keepDropped] a branch takes
+  /// along the commits its parent no longer has, when nothing else has them.
+  Future<StackPlan> plan(
+    RepoLocation repo,
+    String branch, {
+    bool keepDropped = true,
+  });
 
   /// Paths the update in [plan] can change, for its restore point.
   Future<GitResult<List<String>>> pathsOf(RepoLocation repo, StackPlan plan);
@@ -330,8 +383,9 @@ abstract interface class BranchStackOperations {
   /// Goes on with an update that stopped, once no rebase is in progress.
   Future<GitResult<StackProgress>> resume(RepoLocation repo);
 
-  /// Puts every branch of an unfinished update back.
-  Future<GitResult<void>> abort(RepoLocation repo);
+  /// Puts every branch of an unfinished update back, and names those it left
+  /// alone because they were changed or removed meanwhile.
+  Future<GitResult<List<String>>> abort(RepoLocation repo);
 
   /// The unfinished update in the worktree of [repo], if any.
   Future<StackPlace?> place(RepoLocation repo);
@@ -340,8 +394,13 @@ abstract interface class BranchStackOperations {
 /// Foresees the update of a stack without touching the files or the branches.
 // ignore: one_member_abstracts, it is a port.
 abstract interface class StackPreviewReader {
-  /// First which branches move, then the same with the conflicts.
-  Stream<StackPreview> foreseeStack(RepoLocation repo, StackPlan plan);
+  /// First which branches move, then the same with the conflicts. [without] is
+  /// the plan that leaves out what the parents dropped, foreseen next to it.
+  Stream<StackPreview> foreseeStack(
+    RepoLocation repo,
+    StackPlan plan, {
+    StackPlan? without,
+  });
 }
 
 /// The branches [stacks] has on one of [names]; none when they are not known.

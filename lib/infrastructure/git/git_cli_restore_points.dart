@@ -729,12 +729,13 @@ final class GitCliRestorePoints implements RestorePoints {
       });
 
   /// Writes what the action of point [id] left, and returns whether it changed
-  /// anything.
+  /// anything. [stored] are the stashes an undo brought back.
   Future<bool> _complete(
     RepoLocation repo,
     RestorePointStore store,
-    String id,
-  ) async {
+    String id, {
+    List<StashEntry>? stored,
+  }) async {
     final open = _open.remove(id);
     final summary = open?.summary ?? (await store.summaries())[id]!;
     final saved =
@@ -772,6 +773,7 @@ final class GitCliRestorePoints implements RestorePoints {
           'version': 1,
           'before': before.toJson()..remove('others'),
           'after': after.toJson(),
+          if (stored != null) 'stored': [for (final entry in stored) entry.sha],
         },
         files: _savedFiles(before).isEmpty ? const {} : null,
       );
@@ -1113,6 +1115,14 @@ final class GitCliRestorePoints implements RestorePoints {
     }
     final before = _Snapshot.fromJson(state['before'] as Map<String, dynamic>);
     final after = _Snapshot.fromJson(state['after'] as Map<String, dynamic>);
+    final made = await _madeStashes(
+      repo,
+      id,
+      summary['action'] as String,
+      before,
+      after,
+      (state['stored'] as List?)?.cast(),
+    );
     if (before.trees.any((tree) => tree.rebasing)) {
       throw const _Refused(
         'A rebase was in progress, and its state is not saved. The saved data '
@@ -1149,6 +1159,7 @@ final class GitCliRestorePoints implements RestorePoints {
         summary['action'] as String,
         target,
         after,
+        made,
         dirs.own,
         lock,
         record,
@@ -1157,6 +1168,79 @@ final class GitCliRestorePoints implements RestorePoints {
       lock?.release();
     }
   }
+
+  /// The stashes of [after] the action made itself. Another folder of the
+  /// repository can make one while it runs, and that one stays.
+  Future<List<StashEntry>> _madeStashes(
+    RepoLocation repo,
+    String id,
+    String action,
+    _Snapshot before,
+    _Snapshot after,
+    List<String>? stored,
+  ) async {
+    final added = _missing(after.stashes ?? const [], before.stashes ?? []);
+    if (stored != null) {
+      return [
+        for (final entry in added)
+          if (stored.contains(entry.sha)) entry,
+      ];
+    }
+    // Undos of older versions did not note what they brought back.
+    if (action.startsWith('Undo ') || action.startsWith('Redo ')) return added;
+    final tree = before.tree;
+    if (tree == null) {
+      // A stash is dropped, or one from before the action is brought back.
+      if (_missing(before.stashes ?? [], after.stashes ?? []).isNotEmpty) {
+        return const [];
+      }
+      final start = _time(id)!.millisecondsSinceEpoch ~/ 1000;
+      return [
+        for (final entry in added)
+          if (await _madeAt(repo, entry) case final at? when at <= start) entry,
+      ];
+    }
+    final branch = tree.branch?.substring(_heads.length) ?? '(no branch)';
+    final made = <StashEntry>[];
+    for (final entry in added) {
+      final result = await _runner.capture(repo.path, [
+        'log',
+        '-1',
+        '--no-show-signature',
+        '--format=%H%x00%P%x00%s',
+        '${entry.sha}^1',
+        '--',
+      ]);
+      if (result.exitCode != 0) continue;
+      final [base, parents, subject, ...] = (result.stdout as String).split(
+        '\x00',
+      );
+      final own = entry.message == 'autostash'
+          // Git put away what was not staged after the app made this commit.
+          ? parents == tree.sha && subject.startsWith('fixup! ')
+          : base == tree.sha &&
+                after.tree?.sha == tree.sha &&
+                (_stashedOn.firstMatch(entry.message)?[1] ?? branch) == branch;
+      if (own) made.add(entry);
+    }
+    return made;
+  }
+
+  /// When git made [entry], in seconds.
+  Future<int?> _madeAt(RepoLocation repo, StashEntry entry) async {
+    final result = await _runner.capture(repo.path, [
+      'log',
+      '-1',
+      '--no-show-signature',
+      '--format=%ct',
+      entry.sha,
+      '--',
+    ]);
+    return int.tryParse((result.stdout as String).trim());
+  }
+
+  /// The branch git names in the message of a stash.
+  static final _stashedOn = RegExp('^(?:WIP on|On) ([^:]+): ');
 
   static String _undoing(String action) => action.startsWith('Undo ')
       ? 'Redo ${action.substring(5)}'
@@ -1170,6 +1254,7 @@ final class GitCliRestorePoints implements RestorePoints {
     String action,
     _Snapshot before,
     _Snapshot after,
+    List<StashEntry> made,
     String gitDir,
     IndexLock? lock,
     ActionRecord? record,
@@ -1180,7 +1265,7 @@ final class GitCliRestorePoints implements RestorePoints {
     final changed = [
       ..._differences(after, now, _reconfigured(before, after)),
       if (before.stashes case final stashes?) ...[
-        for (final entry in _missing(after.stashes!, stashes))
+        for (final entry in made)
           if (!now.stashes!.contains(entry)) 'stash ${entry.message}',
         for (final entry in _missing(stashes, after.stashes!))
           if (now.stashes!.contains(entry) && !after.stashes!.contains(entry))
@@ -1205,6 +1290,7 @@ final class GitCliRestorePoints implements RestorePoints {
       );
     }
 
+    final stored = _missing(before.stashes ?? [], after.stashes ?? const []);
     final undoes = _undoing(action);
     final redo = await _save(repo, store, undoes, (
       refs: scope.refs,
@@ -1273,12 +1359,12 @@ final class GitCliRestorePoints implements RestorePoints {
           );
         }
       }
-      if (before.stashes case final stashes?) {
+      if (before.stashes != null) {
         await step('stashes', () async {
-          for (final entry in _missing(stashes, after.stashes!).reversed) {
+          for (final entry in stored.reversed) {
             await _stashes.store(repo.path, entry);
           }
-          for (final entry in _missing(after.stashes!, stashes)) {
+          for (final entry in made) {
             await _stashes.drop(repo.path, entry.sha);
           }
         });
@@ -1290,7 +1376,7 @@ final class GitCliRestorePoints implements RestorePoints {
         'is kept in restore point $redo.',
       );
     }
-    await _complete(repo, store, redo);
+    await _complete(repo, store, redo, stored: stored);
     return redo;
   }
 

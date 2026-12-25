@@ -356,8 +356,10 @@ final class GitCliSequencerWriter {
           throw _Refused.because(additionLost(target));
         }
       }
-      if (result case GitFailure(:final kind, :final rawOutput?)
-          when ended == null) {
+      if (result case GitFailure(
+        :final kind,
+        :final rawOutput?,
+      ) when ended == null) {
         final aborted = await _nextStep(r, 'abort', (end) => ended = end);
         return GitFailure(
           kind,
@@ -528,7 +530,6 @@ final class GitCliSequencerWriter {
         if (sign) '--gpg-sign',
         if (onto == null) '--root' else ...['--', onto],
       ];
-      final stash = added == null ? null : await _lastStash(r);
       final result = await _git.capture(
         r.path,
         args,
@@ -536,7 +537,7 @@ final class GitCliSequencerWriter {
       );
       final out = result.stdout.toString();
       final err = result.stderr.toString();
-      stashed = added != null && await _lastStash(r) != stash;
+      stashed = added != null && await _isStashed(r, added);
       if (stage.refused) return historyChanged;
       final exc = GitProcessException(args, result.exitCode, err);
       final rebase = stage.accepted ? rebaseFolder(gitDir) : null;
@@ -712,7 +713,7 @@ final class GitCliSequencerWriter {
     final gitDir = await _gitDir(r);
     final notes = RebaseNotes.of(gitDir);
     final point = notes?.point;
-    final adds = notes?.added != null;
+    final added = notes?.added;
     final unapplied = notes?.unapplied ?? const [];
     final marks = await Directory.systemTemp.createTemp('gitopen-rebase-');
     try {
@@ -720,7 +721,6 @@ final class GitCliSequencerWriter {
           notes?.step(marks) ??
           (config: const <String>[], environment: const <String, String>{});
       final args = [...config, 'rebase', '--$step'];
-      final stash = adds ? await _lastStash(r) : null;
       final result = await _git.capture(
         r.path,
         args,
@@ -740,12 +740,12 @@ final class GitCliSequencerWriter {
                 ).existsSync())
                   message,
             ],
-            putBack: !adds
+            putBack: added == null
                 ? null
                 : step == 'abort'
                 ? PutBack.all
                 : PutBack.bytes,
-            stashed: adds && await _lastStash(r) != stash,
+            stashed: added != null && await _isStashed(r, added),
           ),
         );
       }
@@ -863,10 +863,13 @@ final class GitCliSequencerWriter {
   }
 
   /// Git adds a stash when it cannot put local changes back after a rebase.
-  Future<String> _lastStash(RepoLocation r) async => (await _git.capture(
-    r.path,
-    ['rev-parse', '-q', '--verify', 'refs/stash'],
-  )).stdout.toString();
+  /// It is the one that starts at the commit [added], which was HEAD then.
+  Future<bool> _isStashed(RepoLocation r, String added) async =>
+      const LineSplitter()
+          .convert(
+            await _git.runner.run(r.path, ['stash', 'list', '--format=%P']),
+          )
+          .any((parents) => parents.startsWith(added));
 
   Future<String> _gitDir(RepoLocation r) async =>
       (await WorktreeSnapshotReader(_git.runner).gitDirs(r.path)).own;

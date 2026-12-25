@@ -608,6 +608,36 @@ void main() {
       });
     }
 
+    test(
+      'a git that does not know rebase.updateRefs moves no branch',
+      () async {
+        await git(dir, ['config', 'rebase.updateRefs', 'true']);
+        await commit(dir, {'one.txt': '1'}, 'one');
+        await git(dir, ['branch', 'one']);
+        await commit(dir, {'two.txt': '1'}, 'two');
+        await git(dir, ['switch', '-q', 'main']);
+        await commit(dir, {'c.txt': 'c'}, 'main 1');
+        for (final (version, moving) in const [
+          ('2.37.7', <String>[]),
+          ('2.38.0.windows.1', ['one']),
+          ('3.0.0', ['one']),
+        ]) {
+          final runner = _Runner(
+            instead: (args) => args.join() == 'version'
+                ? ['-c', 'a.b=git version $version', 'config', 'a.b']
+                : null,
+          );
+          final preview = await foresee(
+            PreviewAction.rebase,
+            _side,
+            _main,
+            runner: runner,
+          );
+          expect(preview.moving, moving, reason: version);
+        }
+      },
+    );
+
     test('is not foreseen when git makes the merges again', () async {
       await git(dir, ['switch', '-q', '-c', 'twig']);
       await commit(dir, {'e.txt': 'e'}, 'twig');

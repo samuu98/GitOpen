@@ -94,8 +94,11 @@ final class StoppedOperation extends Equatable {
   String get summary {
     final at = commit == null ? '' : ' at $commitLabel';
     if (stack case final stack? when !stack.rebasing) {
+      final added = stack.added == 1 ? '1 commit' : '${stack.added} commits';
       return '$label paused at ${stack.branch}. Continue moves it and the '
-          'branches after it, abort puts all of them back.';
+          'branches after it, abort puts all of them back.'
+          '${stack.added == 0 ? '' : ' ${stack.branch} has $added that the '
+                    'update did not make: undo the abort to get them back.'}';
     }
     return switch (op) {
       InProgressOp.merge => 'Merge in progress: ready to be committed.',

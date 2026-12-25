@@ -18,6 +18,7 @@ import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/application/operations/action_record.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_cli_restore_points.dart';
@@ -67,6 +68,28 @@ final class _FullDisk implements RestorePoints {
     RestoreWriteSet writes, {
     List<String> acceptUncovered = const [],
   }) async => const GitFailure(GitErrorKind.other, 'No space left on device');
+}
+
+/// Lets [meanwhile] happen right after the stash is made.
+final class _SlowStash implements GitWriteOperations {
+  _SlowStash(this.meanwhile);
+  final Future<void> Function() meanwhile;
+
+  @override
+  Future<GitResult<void>> stashSave(
+    RepoLocation r,
+    String message, {
+    bool includeUntracked = false,
+    bool stagedOnly = false,
+    List<String> paths = const [],
+  }) async {
+    final result = await GitCliWriteOperations().stashSave(r, message);
+    await meanwhile();
+    return result;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 GitActionsService _app(RestorePoints points) => GitActionsService(
@@ -293,6 +316,69 @@ void main() {
       expect(await sha(dir, 'main'), isNot(await sha(dir, 'origin/main')));
     });
   });
+
+  test('undo of a stash keeps the one another folder made meanwhile', () async {
+    final linked = p.join(root.path, 'linked');
+    await git(dir, ['worktree', 'add', '-q', '-b', 'linked', linked]);
+    write(linked, 'a.txt', 'theirs\n');
+    write(dir, 'a.txt', 'mine\n');
+    final slow = GitActionsService(
+      write: _SlowStash(
+        () => git(linked, ['stash', 'push', '-q', '-m', 'theirs']),
+      ),
+      restorePoints: points,
+      resolveProfile: (_) async => null,
+      errorText: (e) => '$e',
+    );
+    final record = ActionRecord();
+    await record.record(() => slow.stashSave(repo, 'mine'));
+    Future<String> stashes() => git(dir, ['stash', 'list', '--format=%gs']);
+    expect(await stashes(), 'On linked: theirs\nOn main: mine\n');
+
+    final undo = ActionRecord();
+    await undo.record(() => app.restorePoint(repo, record.point!));
+    expect(await stashes(), 'On linked: theirs\n');
+    expect(read(dir, 'a.txt'), 'mine\n');
+
+    final redo = ActionRecord();
+    await redo.record(() => app.restorePoint(repo, undo.point!));
+    expect(await stashes(), 'On main: mine\nOn linked: theirs\n');
+    await app.restorePoint(repo, redo.point!);
+    expect(await stashes(), 'On linked: theirs\n');
+  });
+
+  test(
+    'a dropped stash and one brought back are undone and done again',
+    () async {
+      write(dir, 'a.txt', 'mine\n');
+      await git(dir, ['stash', 'push', '-q', '-m', 'mine']);
+      final sha = (await git(dir, ['rev-parse', 'stash@{0}'])).trim();
+      final before = await state();
+      await undoAndRedo(
+        () => app.stashDrop(
+          repo,
+          Stash(
+            index: 0,
+            sha: CommitSha(sha),
+            message: 'mine',
+            createdAt: DateTime(2026),
+          ),
+        ),
+      );
+      await undoAndRedo(
+        () => points.protect(
+          repo,
+          'Bring back',
+          const RestoreWriteSet.stashDrop(),
+          () async {
+            await git(dir, ['stash', 'store', '-m', 'On main: mine', sha]);
+            return const GitSuccess<void>(null);
+          },
+        ),
+      );
+      expect(await state(), before);
+    },
+  );
 
   test('an action that changes nothing takes no point', () async {
     await app.merge(repo, 'feature', MergeStrategy.defaultStrategy);

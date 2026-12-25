@@ -347,6 +347,64 @@ void main() {
     expect(await git(dir, ['stash', 'list']), '');
   });
 
+  group('a stash somebody else makes meanwhile stays:', () {
+    /// Two commits, a linked worktree with a change at the same commit, and an
+    /// addition that waits at its conflict over local changes.
+    Future<void> waits({required bool fits}) async {
+      final (first, _) = await clash();
+      await git(dir, ['worktree', 'add', '-q', '-b', 'linked', '../linked']);
+      write(p.join(root.path, 'linked'), 'shared.txt', 'theirs\n');
+      write(dir, 'shared.txt', '1\n2\n3\n4\nmine\n6\n7\n8\n9\n');
+      await git(dir, ['add', 'shared.txt']);
+      write(
+        dir,
+        'shared.txt',
+        fits
+            ? '1\n2\n3\n4\nmine\n6\n7\n8\nunstaged\n'
+            : '1\n2\n3\n4\nmine and more\n6\n7\n8\n9\n',
+      );
+      expect((await add(first)).outcome, ActionOutcome.conflict);
+    }
+
+    Future<void> stash() => git(p.join(root.path, 'linked'), [
+      'stash', 'push', '-q', '-m', 'theirs', //
+    ]);
+
+    Future<List<String>> stashes() async => const LineSplitter().convert(
+      await git(dir, ['stash', 'list', '--format=%gs']),
+    );
+
+    test('after an abort', () async {
+      await waits(fits: true);
+      await stash();
+      final aborted = await _app().rebaseAbort(repo);
+      expect(aborted.outcome, ActionOutcome.success, reason: aborted.message);
+      expect(await stashes(), ['On linked: theirs']);
+    });
+
+    test('after an undo, which takes its own away', () async {
+      await waits(fits: false);
+      await stash();
+      ActionResult result;
+      var i = 0;
+      do {
+        write(dir, 'shared.txt', '1\n2\n3\n4\nsolved $i\n6\n7\n8\n9\n');
+        await git(dir, ['add', 'shared.txt']);
+        result = await _app().rebaseContinue(repo);
+      } while (result.outcome == ActionOutcome.conflict && ++i < 3);
+      expect(result.outcome, ActionOutcome.success, reason: result.message);
+      expect(await stashes(), ['autostash', 'On linked: theirs']);
+      final undo = ActionRecord();
+      final undone = await undo.record(
+        () async => _app().restorePoint(repo, await point()),
+      );
+      expect(undone.outcome, ActionOutcome.success, reason: undone.message);
+      expect(await stashes(), ['On linked: theirs']);
+      await _app().restorePoint(repo, undo.point!);
+      expect(await stashes(), ['autostash', 'On linked: theirs']);
+    });
+  });
+
   group('refused when something changed meanwhile, which stays:', () {
     for (final (what, args) in [
       ('a commit', ['commit', '-q', '-m', 'from a terminal']),
