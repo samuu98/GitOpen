@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git/conflict_text.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
+import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/diff/merge_conflict.dart';
@@ -119,6 +120,11 @@ class _ConflictFileViewState extends ConsumerState<ConflictFileView> {
       return;
     }
     final git = ref.read(gitReadOperationsProvider);
+    ConflictDraft? now() => _draft ?? _drafts.of(_repo, _path, widget.stop);
+    if (now() == null) {
+      await _drafts.restore(_repo, _path, widget.stop);
+      if (!mounted) return;
+    }
     final Uint8List? bytes;
     final int markerSize;
     try {
@@ -129,13 +135,13 @@ class _ConflictFileViewState extends ConsumerState<ConflictFileView> {
       setState(() {
         final message = 'Could not read file: ${error.message}';
         _loaded ? _error = message : _refusal = message;
-        _draft ??= _drafts.of(_repo, _path, widget.stop);
+        _draft ??= now();
         _loaded = true;
       });
       return;
     }
     if (!mounted || _busy) return;
-    final before = _draft ?? _drafts.of(_repo, _path, widget.stop);
+    final before = now();
     const same = ListEquality<int>();
     if (before != null && same.equals(bytes, before.bytes)) {
       setState(() {
@@ -442,7 +448,9 @@ class _ConflictFileViewState extends ConsumerState<ConflictFileView> {
             'Keep what I wrote',
             () => setState(() {
               // The user saw it: it may be written over.
-              _draft!.bytes = bytes;
+              _draft!
+                ..bytes = bytes
+                ..onChanged?.call();
               _onDisk = null;
             }),
           ),
@@ -511,8 +519,7 @@ class _ConflictFileViewState extends ConsumerState<ConflictFileView> {
                     line: _goLine,
                     safety: switch (widget.stopped) {
                       final stopped? => safetyLine(
-                        ref.watch(operationsProvider),
-                        widget.repo,
+                        ref.watch(waitingPointProvider(widget.repo)).value,
                         stopped,
                       ),
                       null => null,

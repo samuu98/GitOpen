@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git/branch_preview.dart';
 import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -196,7 +197,10 @@ class _StackCardState extends State<StackCard> {
       return [
         if (widget.preview.hasError) ...[
           const SizedBox(height: 10),
-          warn('This cannot be worked out: ${widget.preview.error}'),
+          warn(
+            'This cannot be worked out: '
+            '${errorSentence(widget.preview.error!)}',
+          ),
         ],
       ];
     }

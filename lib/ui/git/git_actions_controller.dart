@@ -13,6 +13,7 @@ import 'package:gitopen/application/git/rebase_plan.dart';
 import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/git/stash_safety_operations.dart';
 import 'package:gitopen/application/git/stopped_operation.dart';
+import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -513,7 +514,14 @@ class GitActionsController {
       );
       final made = await _ref
           .read(gitActionsServiceProvider)
-          .createBranch(repo, name, at: work.sha);
+          .createBranch(
+            repo,
+            name,
+            at: work.sha,
+            configure: work.kind == LostKind.branch
+                ? () => lost.restoreSettings(repo, work, name)
+                : null,
+          );
       return made.outcome == ActionOutcome.success
           ? ActionResult(
               ActionOutcome.success,
@@ -839,8 +847,8 @@ class GitActionsController {
             ActionResult(
               ActionOutcome.conflict,
               message:
-                  'Local edits conflicted while restoring. Solve them '
-                  'in Changes. Your local edits remain in '
+                  'Local edits conflicted while restoring. Solve them. '
+                  'Your local edits remain in '
                   '${value.localStash}. '
                   'The target stash was kept.',
               severity: MessageSeverity.error,
@@ -1108,7 +1116,16 @@ class GitActionsController {
   }) {
     final result = run.value;
     if (result == null) return const ActionResult(ActionOutcome.failed);
-    final message = result.message;
+    final message = switch (result) {
+      // These two show it by themselves.
+      ActionResult(outcome: ActionOutcome.conflict, message: final text?)
+          when !const {
+            MainView.changes,
+            MainView.graph,
+          }.contains(_ref.read(mainViewProvider)) =>
+        '$text Changes shows the conflict.',
+      _ => result.message,
+    };
     if (message != null && run.status != ActionRunStatus.stale) {
       final feedback = _ref.read(actionFeedbackProvider);
       final shown = shownByCaller?.call() ?? false;

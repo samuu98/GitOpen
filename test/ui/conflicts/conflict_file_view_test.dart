@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/git/conflict_draft_store.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
@@ -112,6 +113,27 @@ class _FakeWrite implements GitWriteOperations {
       throw UnimplementedError('${invocation.memberName} is not faked');
 }
 
+final class _Store implements ConflictDraftStore {
+  KeptDraft? kept;
+
+  @override
+  Future<({String? versions, KeptDraft? draft})> read(
+    RepoLocation repo,
+    String path,
+  ) async => (versions: 'same', draft: kept);
+
+  @override
+  Future<void> write(
+    RepoLocation repo,
+    String path,
+    String versions,
+    KeptDraft? draft,
+  ) async => kept = draft;
+
+  @override
+  Future<void> clear(RepoLocation repo) async => kept = null;
+}
+
 Widget _host(
   _FakeRead read,
   _FakeWrite write, {
@@ -126,7 +148,7 @@ Widget _host(
     overrides: [
       gitReadOperationsProvider.overrideWithValue(read),
       gitWriteOperationsProvider.overrideWithValue(write),
-      if (drafts != null) conflictDraftsProvider.overrideWithValue(drafts),
+      conflictDraftsProvider.overrideWithValue(drafts ?? ConflictDrafts()),
     ],
     child: MaterialApp(
       theme: ThemeData(extensions: [AppPalette.dark()]),
@@ -754,6 +776,67 @@ void main() {
       drafts.of(const RepoLocation(RepoId('t'), '', ''), _path, null),
       isNull,
     );
+  });
+
+  testWidgets('what is written comes back at the next start', (tester) async {
+    final store = _Store();
+    final read = _FakeRead('top\n$_conflictText');
+    final write = _FakeWrite(read);
+    Future<void> start() async {
+      await tester.pumpWidget(const SizedBox());
+      final drafts = ConflictDrafts(store: store);
+      addTearDown(drafts.dispose);
+      await tester.pumpWidget(_host(read, write, drafts: drafts));
+    }
+
+    await start();
+    await _pumpUntil(tester, _keepOurs);
+    expect(store.kept, isNull);
+    await tester.tap(_keepOurs);
+    await tester.pump(const Duration(seconds: 1));
+    expect(store.kept!.choices, hasLength(1));
+    await type(tester, 'typed');
+    await tester.pump(const Duration(seconds: 1));
+
+    await start();
+    await _pumpUntil(tester, find.text('typed'));
+    expect(find.text('typed'), findsOneWidget);
+
+    // Something else changed the file while the app was closed.
+    read.bytes = utf8.encode('new\n$_conflictText');
+    await start();
+    await _pumpUntil(tester, find.textContaining('changed on disk after'));
+    await tester.tap(find.text('Keep what I wrote'));
+    await tester.pump(const Duration(seconds: 1));
+    await start();
+    await _pumpUntil(tester, find.text('typed'));
+    expect(find.textContaining('changed on disk after'), findsNothing);
+
+    await tester.tap(_finish);
+    await tester.pumpAndSettle();
+    expect(write.wroteContent, contains('typed\n'));
+    expect(store.kept, isNull);
+  });
+
+  testWidgets('what was kept for another text is left alone', (tester) async {
+    final store = _Store()
+      ..kept = (
+        source: utf8.encode(_conflictText),
+        disk: utf8.encode(_conflictText),
+        markerSize: 7,
+        current: 0,
+        choices: const {},
+        typed: const {
+          40: ['typed\n'],
+        },
+      );
+    final drafts = ConflictDrafts(store: store);
+    addTearDown(drafts.dispose);
+    final read = _FakeRead(_conflictText);
+    await tester.pumpWidget(_host(read, _FakeWrite(read), drafts: drafts));
+    await _pumpUntil(tester, _keepOurs);
+    expect(find.text('typed'), findsNothing);
+    await tester.pump(const Duration(seconds: 1));
   });
 
   for (final keep in [true, false]) {

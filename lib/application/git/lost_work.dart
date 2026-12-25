@@ -81,6 +81,14 @@ abstract interface class LostWorkOperations {
 
   /// Puts the lost stash [work] on top of the list.
   Future<GitResult<void>> storeStash(RepoLocation repo, LostWork work);
+
+  /// Gives the branch [name], where [work] was brought back, the settings a
+  /// restore point holds of it, unless it has some.
+  Future<GitResult<void>> restoreSettings(
+    RepoLocation repo,
+    LostWork work,
+    String name,
+  );
 }
 
 /// [wanted], or the first of `wanted-2`, `wanted-3`… that git accepts next to

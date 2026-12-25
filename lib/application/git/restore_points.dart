@@ -236,8 +236,17 @@ abstract interface class RestorePoints {
   });
 
   /// Records the state the action left, whether it succeeded or not. Never
-  /// throws: a point without that state can still be recovered.
+  /// throws: a point without that state can still be recovered. When the action
+  /// stopped at a conflict, the point stays open: see [waiting].
   Future<void> complete(RepoLocation repo, String id);
+
+  /// The point of the start of the operation that waits for the person in the
+  /// worktree of [repo], or null.
+  Future<RestorePoint?> waiting(RepoLocation repo);
+
+  /// Completes the point that waited, once a step ended its operation or the
+  /// last conflict of a stash is solved. Never throws.
+  Future<void> settle(RepoLocation repo);
 
   /// Writes the bytes saved in point [id] back in the files that have the
   /// same content for git, such as with other line endings, and in those the

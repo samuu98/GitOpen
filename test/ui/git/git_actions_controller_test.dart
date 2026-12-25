@@ -12,6 +12,7 @@ import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/application/git/stash_safety_operations.dart';
+import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -206,8 +207,34 @@ void main() {
     await tester.pump(); // run the tap handler / start the future
     await tester.pump(const Duration(milliseconds: 50)); // complete + toast
 
-    expect(find.textContaining('Merge conflict in 2 files'), findsOneWidget);
+    // The graph shows the conflict by itself.
+    expect(
+      find.text('Merge conflict in 2 files. Solve them to go on.'),
+      findsOneWidget,
+    );
     expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets('a conflict says where it is to a person who is elsewhere', (
+    tester,
+  ) async {
+    final write = _FakeWrite()
+      ..mergeResult = const GitSuccess<MergeOutcome>(MergeConflict(['a.txt']));
+    final container = containerWith([
+      gitActionsServiceProvider.overrideWithValue(service(write)),
+    ]);
+    container.read(mainViewProvider.notifier).state = MainView.activity;
+    await tester.pumpWidget(host(container, mergeButton()));
+    await tester.tap(find.text('merge'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(
+      find.text(
+        'Merge conflict in 1 file. Solve it to go on. Changes shows the '
+        'conflict.',
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets('merge success shows no message at all', (tester) async {

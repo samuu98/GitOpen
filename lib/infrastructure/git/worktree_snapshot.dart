@@ -8,6 +8,7 @@ import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 import 'package:gitopen/infrastructure/git/junction.dart';
 import 'package:gitopen/infrastructure/git/restore_point_store.dart';
+import 'package:gitopen/infrastructure/git/waiting_point.dart';
 import 'package:path/path.dart' as p;
 
 /// Untracked files saved with a restore point, in total.
@@ -21,6 +22,7 @@ const operationFiles = [
   'MERGE_MODE',
   'CHERRY_PICK_HEAD',
   'REVERT_HEAD',
+  WaitingPoint.file,
 ];
 
 const _emptyBlobs = {

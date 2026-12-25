@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/git/git_command.dart';
+import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
@@ -149,6 +150,15 @@ class _Row extends ConsumerWidget {
       final repo? => ref.watch(otherRepoNameProvider(repo)),
       null => null,
     };
+    // The start of an operation that stopped at a conflict and still waits.
+    final waiting = switch (op) {
+      RunningOperation(point: null, :final repo?, finishedAt: final end?) =>
+        switch (ref.watch(waitingPointProvider(repo)).value?.createdAt) {
+          final at? => !at.isBefore(op.startedAt) && !at.isAfter(end),
+          null => false,
+        },
+      _ => false,
+    };
     final (icon, color) = switch (op.status) {
       OperationStatus.running ||
       OperationStatus.pending => (Icons.refresh, palette.accentRemote),
@@ -186,6 +196,10 @@ class _Row extends ConsumerWidget {
                   ),
                   if (op.undone) ...[
                     Text(op.isUndo ? 'Done again' : 'Undone', style: caption),
+                    SizedBox(width: spacing.md),
+                  ],
+                  if (waiting) ...[
+                    Text('Abort takes it back', style: caption),
                     SizedBox(width: spacing.md),
                   ],
                   if (op.canUndo) ...[

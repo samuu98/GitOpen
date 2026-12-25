@@ -149,7 +149,7 @@ void main() {
   });
 
   testWidgets('a preview that fails says why', (tester) async {
-    await pump(tester, const AsyncError('git is gone', StackTrace.empty));
+    await pump(tester, AsyncError(Exception('git is gone'), StackTrace.empty));
     expect(
       find.text('This cannot be worked out: git is gone'),
       findsOneWidget,

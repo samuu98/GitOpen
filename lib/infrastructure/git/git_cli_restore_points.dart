@@ -10,11 +10,14 @@ import 'package:gitopen/application/operations/action_record.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/worktree.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/infrastructure/git/git_cli_branch_stacks.dart';
 import 'package:gitopen/infrastructure/git/git_cli_ref_reader.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 import 'package:gitopen/infrastructure/git/restore_point_store.dart';
+import 'package:gitopen/infrastructure/git/scripted_rebase.dart';
 import 'package:gitopen/infrastructure/git/stash_list.dart';
+import 'package:gitopen/infrastructure/git/waiting_point.dart';
 import 'package:gitopen/infrastructure/git/worktree_restorer.dart';
 import 'package:gitopen/infrastructure/git/worktree_snapshot.dart';
 import 'package:gitopen/infrastructure/logging/app_logger.dart';
@@ -33,6 +36,7 @@ final class _Snapshot {
     required this.worktrees,
     this.tags = const {},
     this.others = const {},
+    this.held = const {},
   });
 
   factory _Snapshot.fromJson(Map<String, dynamic> json) => _Snapshot(
@@ -59,6 +63,7 @@ final class _Snapshot {
       (path, value) => MapEntry(path, _tree(value)),
     ),
     others: (json['others'] as Map? ?? const {}).cast(),
+    held: (json['held'] as Map? ?? const {}).cast(),
   );
 
   static WorktreeSnapshot? _tree(dynamic json) => json == null
@@ -91,6 +96,10 @@ final class _Snapshot {
   /// moves become part of [refs] when it ends.
   final Map<String, String> others;
 
+  /// The files outside of [tree] with changes of the person when the action
+  /// stopped at a conflict. Those that end up in its commit become part of it.
+  final Map<String, String> held;
+
   /// The branches of which only the settings count.
   Iterable<String> get settingsOnly => branchConfig.keys
       .map((name) => '$_heads$name')
@@ -118,6 +127,7 @@ final class _Snapshot {
     'tree': tree?.toJson(),
     'worktrees': worktrees.map((path, tree) => MapEntry(path, tree?.toJson())),
     if (others.isNotEmpty) 'others': others,
+    if (held.isNotEmpty) 'held': held,
   };
 }
 
@@ -167,6 +177,7 @@ final class GitCliRestorePoints implements RestorePoints {
       >{};
 
   WorktreeSnapshotReader get _reader => WorktreeSnapshotReader(_runner);
+  GitResultRunner get _git => GitResultRunner(_runner);
   StashList get _stashes => StashList(_runner);
 
   Future<RestorePointStore> _store(RepoLocation repo) async {
@@ -187,7 +198,7 @@ final class GitCliRestorePoints implements RestorePoints {
       return GitFailure(GitErrorKind.other, error.message);
     } on GitProcessException catch (error) {
       return GitFailure(
-        GitResultRunner(_runner).classify(error),
+        _git.classify(error),
         error.stderr,
         error.stderr,
       );
@@ -376,16 +387,18 @@ final class GitCliRestorePoints implements RestorePoints {
 
   /// The contents point [before] holds, and whether each is executable.
   Set<(String, bool)> _savedFiles(_Snapshot before) => {
-    for (final tree in before.trees) ...[
+    for (final tree in before.trees)
       for (final blob in tree.blobs) (blob, false),
-      for (final state in tree.files.values)
-        if (state.split(' ') case [
-          SavedFile.file || SavedFile.executable,
-          final sha,
-          ...,
-        ])
-          (sha, state.startsWith(SavedFile.executable)),
-    ],
+    for (final state in [
+      for (final tree in before.trees) ...tree.files.values,
+      ...before.held.values,
+    ])
+      if (state.split(' ') case [
+        SavedFile.file || SavedFile.executable,
+        final sha,
+        ...,
+      ])
+        (sha, state.startsWith(SavedFile.executable)),
   };
 
   Future<_Snapshot> _read(
@@ -625,7 +638,8 @@ final class GitCliRestorePoints implements RestorePoints {
   Future<void> complete(RepoLocation repo, String id) async {
     final result = await _guard(() async {
       final store = await _store(repo);
-      final changed = await _complete(repo, store, id);
+      if (await _hold(repo, store, id)) return false;
+      final changed = await _complete(repo, store, id, noteConflict: true);
       final oldest = DateTime.now().subtract(restorePointLifetime);
       if (store.ids()?.any((id) => _time(id)?.isBefore(oldest) ?? false) ??
           true) {
@@ -645,6 +659,141 @@ final class GitCliRestorePoints implements RestorePoints {
         ActionRecord.current?.point = id;
       case GitSuccess():
         break;
+    }
+  }
+
+  /// Leaves the point [id] open when its action stopped at something the person
+  /// has to solve, and notes it with the operation.
+  Future<bool> _hold(
+    RepoLocation repo,
+    RestorePointStore store,
+    String id,
+  ) async {
+    final open = _open[id];
+    final tree = open?.before.tree;
+    if (tree == null ||
+        tree.rebasing ||
+        tree.operation.keys.any(WaitingPoint.heads.contains)) {
+      return false;
+    }
+    final own = p.normalize(p.join(_common[repo.path]!, tree.gitDir));
+    final rebase = rebaseFolder(own);
+    final operation = WaitingPoint.operationHead(own);
+    if (rebase != null) {
+      if (RebaseNotes.of(own)?.point == null) RebaseNotes.keepPoint(rebase, id);
+    } else if (operation == null ||
+        // A merge that was only asked not to commit.
+        operation.startsWith('MERGE_HEAD') &&
+            (await _git.listUnmergedPaths(repo)).isEmpty) {
+      return false;
+    } else {
+      WaitingPoint(
+        point: id,
+        head: (await _reader.head(tree.path)).sha,
+        operation: operation,
+      ).write(own, WaitingPoint.file);
+    }
+    final all = await _reader.resolve(tree.path, _wholeWorktree);
+    // What is staged comes from the action: it does not start next to that.
+    final files = {
+      for (final path in all.files)
+        if (!tree.files.containsKey(path) &&
+            const ['.', '?'].contains(all.status[path]?.index))
+          path,
+    };
+    final paths = (index: <String>{}, files: files, status: all.status);
+    final held = files.isEmpty
+        ? null
+        : await _reader.read(
+            tree.path,
+            paths,
+            uncovered: _reader.uncovered(tree.path, paths).toSet(),
+            store: store,
+          );
+    final before = _Snapshot.fromJson({
+      ...open!.before.toJson(),
+      'held': {
+        for (final MapEntry(key: path, value: state)
+            in (held?.files ?? const <String, String>{}).entries)
+          if (state != SavedFile.uncovered && state != SavedFile.submodule)
+            path: state,
+      },
+    });
+    await store.write(
+      id,
+      summary: open.summary,
+      state: {'version': 1, 'before': before.toJson(), 'after': null},
+      files: _savedFiles(before),
+    );
+    _open.remove(id);
+    return true;
+  }
+
+  @override
+  Future<RestorePoint?> waiting(RepoLocation repo) async {
+    final result = await _guard(() async {
+      final own = (await _reader.gitDirs(repo.path)).own;
+      final id =
+          stackPoint(own) ??
+          RebaseNotes.of(own)?.point ??
+          await _waitingPoint(repo, own);
+      final summary = id == null
+          ? null
+          : (await (await _store(repo)).summaries())[id];
+      return summary == null ? null : _point(id!, summary);
+    });
+    return switch (result) {
+      GitSuccess(:final value) => value,
+      GitFailure() => null,
+    };
+  }
+
+  /// The point noted with the merge, the cherry-pick or the revert in progress.
+  /// One of an operation that ended or went on elsewhere is forgotten.
+  Future<String?> _waitingPoint(RepoLocation repo, String own) async {
+    final noted = WaitingPoint.read(own, WaitingPoint.file);
+    if (noted == null) return null;
+    if (noted.operation == WaitingPoint.operationHead(own) &&
+        noted.head == (await _reader.head(repo.path)).sha) {
+      return noted.point;
+    }
+    WaitingPoint.delete(own, WaitingPoint.file);
+    return null;
+  }
+
+  @override
+  Future<void> settle(RepoLocation repo) async {
+    final result = await _guard(() async {
+      final own = (await _reader.gitDirs(repo.path)).own;
+      final head = (await _reader.head(repo.path)).sha;
+      final over = <String>[];
+      if (WaitingPoint.read(own, WaitingPoint.file) case final noted?) {
+        if (WaitingPoint.operationHead(own) case final operation?) {
+          WaitingPoint(
+            point: noted.point,
+            head: head,
+            operation: operation,
+          ).write(own, WaitingPoint.file);
+        } else {
+          WaitingPoint.delete(own, WaitingPoint.file);
+          over.add(noted.point);
+        }
+      }
+      if (WaitingPoint.read(own, WaitingPoint.stashFile) case final noted?
+          when (await _git.listUnmergedPaths(repo)).isEmpty) {
+        WaitingPoint.delete(own, WaitingPoint.stashFile);
+        if (noted.head == head) over.add(noted.point);
+      }
+      final summaries = await (await _store(repo)).summaries();
+      return over.where(summaries.containsKey).toList();
+    });
+    switch (result) {
+      case GitFailure(:final message):
+        appLog.w('the point that waits is not completed: $message');
+      case GitSuccess(value: final over):
+        for (final id in over) {
+          await complete(repo, id);
+        }
     }
   }
 
@@ -729,12 +878,15 @@ final class GitCliRestorePoints implements RestorePoints {
       });
 
   /// Writes what the action of point [id] left, and returns whether it changed
-  /// anything. [stored] are the stashes an undo brought back.
+  /// anything. [stored] are the stashes an undo brought back. With
+  /// [noteConflict] a stash in conflict is noted, to complete it again once it
+  /// is solved.
   Future<bool> _complete(
     RepoLocation repo,
     RestorePointStore store,
     String id, {
     List<StashEntry>? stored,
+    bool noteConflict = false,
   }) async {
     final open = _open.remove(id);
     final summary = open?.summary ?? (await store.summaries())[id]!;
@@ -760,6 +912,17 @@ final class GitCliRestorePoints implements RestorePoints {
       await found,
     );
     if (before != saved) after = await _read(repo, _scopeOf(before));
+    if (after.tree case final tree?
+        when noteConflict &&
+            !_conflicted(saved.tree!) &&
+            _conflicted(tree) &&
+            !tree.operation.keys.any(WaitingPoint.heads.contains) &&
+            !tree.rebasing) {
+      WaitingPoint(point: id, head: tree.sha).write(
+        p.normalize(p.join(_common[repo.path]!, tree.gitDir)),
+        WaitingPoint.stashFile,
+      );
+    }
     final changed = await _changed(before, after);
     if (!kept && !changed) {
       await store.delete({id});
@@ -771,7 +934,9 @@ final class GitCliRestorePoints implements RestorePoints {
         summary: {...summary, 'complete': true},
         state: {
           'version': 1,
-          'before': before.toJson()..remove('others'),
+          'before': before.toJson()
+            ..remove('others')
+            ..remove('held'),
           'after': after.toJson(),
           if (stored != null) 'stored': [for (final entry in stored) entry.sha],
         },
@@ -793,9 +958,13 @@ final class GitCliRestorePoints implements RestorePoints {
     return changed;
   }
 
+  static bool _conflicted(WorktreeSnapshot tree) =>
+      tree.index.values.any(RegExp(r' [1-3]$', multiLine: true).hasMatch);
+
   /// [before] with the paths the action wrote that were not foreseen, such as a
   /// new file git put in a folder that was renamed. They were as in the commit
-  /// of [before]: git does not write over anything else.
+  /// of [before], because git does not write over anything else, or as the
+  /// person had them when it stopped.
   Future<_Snapshot> _withMoved(_Snapshot before, _Snapshot after) async {
     final from = before.tree;
     final to = after.tree;
@@ -828,9 +997,11 @@ final class GitCliRestorePoints implements RestorePoints {
         'files': {
           ...from.files,
           for (final MapEntry(key: path, value: entry) in moved.entries)
-            path: entry == null
-                ? SavedFile.absent
-                : '${SavedFile.clean} $entry',
+            path:
+                before.held[path] ??
+                (entry == null
+                    ? SavedFile.absent
+                    : '${SavedFile.clean} $entry'),
         },
       }),
     );
@@ -952,19 +1123,29 @@ final class GitCliRestorePoints implements RestorePoints {
         final summaries = await (await _store(repo)).summaries();
         final ids = summaries.keys.toList()..sort((a, b) => b.compareTo(a));
         return [
-          for (final id in ids)
-            if (_time(id) case final time?)
-              RestorePoint(
-                id: id,
-                action: summaries[id]!['action'] as String,
-                createdAt: time,
-                complete: summaries[id]!['complete'] as bool,
-                serverBranches: (summaries[id]!['server'] as Map).cast(),
-              ),
+          for (final id in ids) ?_point(id, summaries[id]!),
         ];
       });
 
-  DateTime? _time(String id) => DateTime.tryParse(id.split('-').first);
+  RestorePoint? _point(String id, Map<String, dynamic> summary) =>
+      switch (_time(id)) {
+        null => null,
+        final time => RestorePoint(
+          id: id,
+          action: summary['action'] as String,
+          createdAt: time,
+          complete: summary['complete'] as bool,
+          serverBranches: (summary['server'] as Map).cast(),
+        ),
+      };
+
+  DateTime? _time(String id) {
+    final [second, ...rest] = id.split('-');
+    final micros = RegExp(r'^\d{6}').stringMatch(rest.firstOrNull ?? '');
+    return DateTime.tryParse(
+      second,
+    )?.add(Duration(microseconds: int.parse(micros ?? '0')));
+  }
 
   @override
   Future<GitResult<void>> prune(
@@ -1106,6 +1287,13 @@ final class GitCliRestorePoints implements RestorePoints {
       throw const _Refused('This restore point no longer exists.');
     }
     record?.action = _undoing(summary['action'] as String);
+    // Nothing ends a stash in conflict but solving its files, so it can be
+    // taken back with part of them solved.
+    final own = (await _reader.gitDirs(repo.path)).own;
+    final waits = WaitingPoint.read(own, WaitingPoint.stashFile)?.point == id;
+    if (waits && (await _git.listUnmergedPaths(repo)).isNotEmpty) {
+      await _complete(repo, store, id);
+    }
     final state = await store.read(id);
     if (state['after'] == null) {
       throw const _Refused(
@@ -1153,7 +1341,7 @@ final class GitCliRestorePoints implements RestorePoints {
     );
     final lock = tree == null ? null : IndexLock.acquire(dirs.own);
     try {
-      return await _restore(
+      final undo = await _restore(
         repo,
         store,
         summary['action'] as String,
@@ -1164,6 +1352,8 @@ final class GitCliRestorePoints implements RestorePoints {
         lock,
         record,
       );
+      if (waits) WaitingPoint.delete(own, WaitingPoint.stashFile);
+      return undo;
     } finally {
       lock?.release();
     }

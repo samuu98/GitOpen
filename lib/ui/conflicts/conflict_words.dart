@@ -1,6 +1,5 @@
+import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/git/stopped_operation.dart';
-import 'package:gitopen/application/operations/running_operation.dart';
-import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 
 /// The two sides as the cards call them: [conflictSides], with the words git
@@ -58,32 +57,14 @@ String stepLine(StoppedOperation stopped, OperationStep step) {
   };
 }
 
-/// Says that the operation in progress in [repo] can be taken back whole, when
-/// [operations], newest first, hold the restore point of its start.
-String? safetyLine(
-  List<RunningOperation> operations,
-  RepoLocation repo,
-  StoppedOperation stopped,
-) {
+/// Says that the operation in progress can be taken back whole, when [waiting]
+/// is the restore point of its start.
+String? safetyLine(RestorePoint? waiting, StoppedOperation stopped) {
   // The point of a stack stays open until its last branch.
   if (stopped.stack != null) {
     return 'A safety copy of every branch was saved before the update';
   }
-  // The steps of the operation have points of their own.
-  final step = RegExp('^(Resolve|Continue|Skip) ');
-  final start = operations
-      .where(
-        (operation) =>
-            operation.repo?.id == repo.id &&
-            operation.point != null &&
-            !step.hasMatch(operation.label),
-      )
-      .firstOrNull;
-  if (start == null ||
-      start.status != OperationStatus.failed ||
-      start.label.startsWith('Abort ')) {
-    return null;
-  }
+  if (waiting == null) return null;
   return switch (stopped.op) {
     InProgressOp.merge =>
       'A safety copy of both branches was saved before the merge',

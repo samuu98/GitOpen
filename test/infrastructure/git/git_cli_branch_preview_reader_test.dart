@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/git/branch_preview.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -936,6 +937,28 @@ void main() {
         contains('Git 2.38'),
       );
       expect(preview.canConfirm, isTrue);
+    });
+
+    test('a command that fails gives the words of git alone', () async {
+      await diverge();
+      await expectLater(
+        foresee(
+          PreviewAction.rebase,
+          _side,
+          _main,
+          runner: _Runner(
+            instead: (args) =>
+                args.contains('log') ? ['rev-parse', '--verify', 'gone'] : null,
+          ),
+        ),
+        throwsA(
+          isA<GitReadException>().having(
+            (e) => e.message,
+            'message',
+            'fatal: Needed a single revision',
+          ),
+        ),
+      );
     });
 
     test('a failure and a slow repository still leave the rest', () async {

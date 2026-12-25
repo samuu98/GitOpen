@@ -71,7 +71,7 @@ final class GitCliBranchPreviewReader
       } on _Stopped {
         // Nobody listens any more.
       } on Object catch (error, stack) {
-        events.addError(error, stack);
+        events.addError(GitResultRunner(runner).readError(error), stack);
       }
       unawaited(events.close());
     }

@@ -13,6 +13,7 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
+import 'package:gitopen/ui/conflicts/conflict_draft.dart';
 import 'package:gitopen/ui/conflicts/conflict_file_view.dart';
 import 'package:gitopen/ui/conflicts/conflict_side_card.dart';
 import 'package:gitopen/ui/conflicts/result_editor.dart';
@@ -79,6 +80,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            conflictDraftsProvider.overrideWithValue(ConflictDrafts()),
             gitReadOperationsProvider.overrideWithValue(
               _Read(_file(lines: lines, conflicts: conflicts)),
             ),
