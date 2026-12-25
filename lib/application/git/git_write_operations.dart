@@ -169,6 +169,7 @@ final class ForcePushTarget extends Equatable {
     required this.hasUpstream,
     this.tracking,
     this.expected,
+    this.named = false,
   });
 
   /// Short name and commit of the local branch.
@@ -187,6 +188,9 @@ final class ForcePushTarget extends Equatable {
   final String? tracking;
   final String? expected;
 
+  /// Asked for by its name, whether it is checked out or not.
+  final bool named;
+
   String get destination => ref.replaceFirst('refs/heads/', '');
 
   @override
@@ -199,6 +203,7 @@ final class ForcePushTarget extends Equatable {
     hasUpstream,
     tracking,
     expected,
+    named,
   ];
 }
 
@@ -526,7 +531,10 @@ abstract interface class GitWriteOperations {
   });
 
   /// Where a force push of the current branch goes with the settings of now.
-  Future<GitResult<ForcePushTarget>> resolveForcePush(RepoLocation r);
+  Future<GitResult<ForcePushTarget>> resolveForcePush(
+    RepoLocation r, {
+    String? branch,
+  });
 
   /// Refuses when [target] is not what [resolveForcePush] gives any more.
   /// Returns the commits of the server branch the local one does not know.

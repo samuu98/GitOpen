@@ -673,25 +673,37 @@ final class GitCliSyncWriter {
   }
 
   Future<GitResult<ForcePushTarget>> resolveForcePush(
-    RepoLocation r,
-  ) => _git.guard(() async {
+    RepoLocation r, {
+    String? branch,
+  }) => _git.guard(() async {
     GitFailure<ForcePushTarget> refuse(String reason) =>
         GitFailure(GitErrorKind.other, reason);
-    final head = await _reader.head(r.path);
-    final source = head.branch;
-    final sha = head.sha;
+    final String? source;
+    final String? sha;
+    if (branch != null) {
+      source = '$_heads$branch';
+      sha = (await _runner.run(r.path, [
+        'rev-parse',
+        '--verify',
+        '$source^{commit}',
+      ])).trim();
+    } else {
+      final head = await _reader.head(r.path);
+      source = head.branch;
+      sha = head.sha;
+    }
     if (source == null || !source.startsWith(_heads) || sha == null) {
       return refuse('You are not on a branch with commits.');
     }
-    final branch = source.substring(_heads.length);
+    final name = source.substring(_heads.length);
     final config = await _config(r);
     final upstreamRemote =
-        config['branch.$branch.remote']?.last ?? _defaultRemote(config);
+        config['branch.$name.remote']?.last ?? _defaultRemote(config);
     final remote =
-        config['branch.$branch.pushremote']?.last ??
+        config['branch.$name.pushremote']?.last ??
         config['remote.pushdefault']?.last ??
         upstreamRemote;
-    final upstream = config['branch.$branch.merge']?.last;
+    final upstream = config['branch.$name.merge']?.last;
     final String ref;
     if (config.containsKey('remote.$remote.push')) {
       // Only git knows where the configured refspecs send the branch.
@@ -701,7 +713,7 @@ final class GitCliSyncWriter {
         source,
       ])).trim();
       if (ref.isEmpty) {
-        return refuse('The push settings of "$remote" leave out "$branch".');
+        return refuse('The push settings of "$remote" leave out "$name".');
       }
     } else {
       final sameRemote = remote == upstreamRemote;
@@ -710,7 +722,7 @@ final class GitCliSyncWriter {
           return refuse('push.default is "nothing", so git pushes nothing.');
         case 'upstream' || 'tracking':
           if (!sameRemote || upstream == null) {
-            return refuse('"$branch" has no upstream on "$remote".');
+            return refuse('"$name" has no upstream on "$remote".');
           }
           ref = upstream;
         case 'current' || 'matching':
@@ -718,7 +730,7 @@ final class GitCliSyncWriter {
         default:
           if (sameRemote && upstream != null && upstream != source) {
             return refuse(
-              '"$branch" follows "$upstream", which has another name. Set '
+              '"$name" follows "$upstream", which has another name. Set '
               'push.default to choose where it goes.',
             );
           }
@@ -739,7 +751,7 @@ final class GitCliSyncWriter {
     }
     return GitSuccess(
       ForcePushTarget(
-        branch: branch,
+        branch: name,
         sha: sha,
         remote: remote,
         urls: known
@@ -757,6 +769,7 @@ final class GitCliSyncWriter {
         hasUpstream: upstream != null,
         tracking: expected == null ? null : tracking,
         expected: expected,
+        named: branch != null,
       ),
     );
   });
@@ -765,7 +778,8 @@ final class GitCliSyncWriter {
     RepoLocation r,
     ForcePushTarget target,
   ) => _git.guard(() async {
-    switch (await resolveForcePush(r)) {
+    final named = target.named ? target.branch : null;
+    switch (await resolveForcePush(r, branch: named)) {
       case GitFailure(:final kind, :final message, :final rawOutput):
         return GitFailure(kind, message, rawOutput);
       case GitSuccess(:final value) when value != target:

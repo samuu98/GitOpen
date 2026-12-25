@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:gitopen/application/git/branch_preview.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
+import 'package:gitopen/ui/commit_graph/stack_mark.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/merge_preview/sign_drag.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -38,10 +39,16 @@ class RefSign extends StatelessWidget {
 
   static const double _border = 1.5;
 
-  /// Room the tick takes from the name.
-  static double tickWidth(BuildContext context) {
+  /// Its place in a stack is said once, on the local sign.
+  StackMark? get _stack => server == null ? decoration.stack : null;
+
+  /// Room the tick and the place in a stack take from the name.
+  double besideName(BuildContext context) {
     final spacing = AppSpacing.of(context);
-    return spacing.compactIconSize + spacing.xxs;
+    final scale = MediaQuery.textScalerOf(context);
+    return (markCurrent ? spacing.compactIconSize + spacing.xxs : 0) +
+        (_stack?.step == null ? 0 : scale.scale(20)) +
+        (_stack?.isBehind ?? false ? scale.scale(26) : 0);
   }
 
   /// Invoked when the user single-clicks the sign.
@@ -86,6 +93,8 @@ class RefSign extends StatelessWidget {
       0,
     );
 
+    final stack = _stack;
+    final style = AppTypography.of(context).sign.copyWith(color: ink);
     final content = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -93,15 +102,26 @@ class RefSign extends StatelessWidget {
           Icon(Icons.check, size: spacing.compactIconSize, color: ink),
           SizedBox(width: spacing.xxs),
         ],
+        if (stack?.step case final step?) ...[
+          Text('$step', style: style),
+          Container(
+            width: 1,
+            height: spacing.graph.signHeight / 2,
+            margin: EdgeInsets.fromLTRB(5, 0, 5, spacing.xxs / 2),
+            color: ink,
+          ),
+        ],
         Flexible(
           child: Text(
             server ?? decoration.name,
             maxLines: 1,
             softWrap: false,
             overflow: TextOverflow.ellipsis,
-            style: AppTypography.of(context).sign.copyWith(color: ink),
+            style: style,
           ),
         ),
+        if (stack != null && stack.isBehind)
+          Text(' ↓${stack.missing ?? ''}', style: style),
       ],
     );
 
@@ -123,11 +143,12 @@ class RefSign extends StatelessWidget {
         ? 'remote branch'
         : 'branch';
     final name = '$kind ${decoration.name}';
-    final tooltip = onDoubleTap == null
+    final action = onDoubleTap == null
         ? 'Select $name'
         : onTap == null
         ? 'Double-click to check out $name'
         : 'Select $name · double-click to check out';
+    final tooltip = stack == null ? action : '$action\n${stack.words}';
     return GestureDetector(
       onDoubleTap: onDoubleTap,
       child: AppInteractiveSurface(

@@ -55,8 +55,10 @@ class _Write implements GitWriteOperations {
   GitResult<ForcePushTarget> target = const GitSuccess(_target);
 
   @override
-  Future<GitResult<ForcePushTarget>> resolveForcePush(RepoLocation r) async =>
-      target;
+  Future<GitResult<ForcePushTarget>> resolveForcePush(
+    RepoLocation r, {
+    String? branch,
+  }) async => target;
 
   @override
   dynamic noSuchMethod(Invocation i) =>

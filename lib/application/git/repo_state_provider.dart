@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/git/bisect_state.dart';
+import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/application/git/git_dir_probe.dart';
 import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/application/providers.dart';
@@ -10,8 +11,8 @@ export 'package:gitopen/application/git/stopped_operation.dart'
 
 final bisectStateProvider = FutureProvider.family
     .autoDispose<BisectState?, RepoLocation>((ref, repo) {
-  return ref.watch(gitReadOperationsProvider).getBisectState(repo);
-});
+      return ref.watch(gitReadOperationsProvider).getBisectState(repo);
+    });
 
 final repoStateProvider = FutureProvider.family
     .autoDispose<InProgressOp, RepoLocation>(
@@ -41,6 +42,8 @@ InProgressOp inProgressOpOf(GitDirProbe probe, RepoLocation repo) {
     case 'revert':
       return InProgressOp.revert;
   }
+  // The rebase of one of its branches ended outside of the app.
+  if (probe.fileExists(repo, stackStateFile)) return InProgressOp.rebase;
   if (probe.fileExists(repo, 'BISECT_LOG') ||
       probe.fileExists(repo, 'BISECT_START')) {
     return InProgressOp.bisect;

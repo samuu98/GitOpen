@@ -6,6 +6,7 @@ import 'package:gitopen/application/github/github_api.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/commit_graph/action_band.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/relative_time.dart';
 import 'package:gitopen/ui/common/skeleton.dart';
@@ -22,6 +23,7 @@ import 'package:gitopen/ui/github/github_state.dart';
 import 'package:gitopen/ui/github/pull_request_files_view.dart';
 import 'package:gitopen/ui/github/pull_request_forms.dart';
 import 'package:gitopen/ui/github/pull_request_review_drawer.dart';
+import 'package:gitopen/ui/github/stacked_pull_requests.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -126,6 +128,7 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
                   onReady: detail.isDraft ? () => _ready(detail) : null,
                   onMerge: () => _merge(detail),
                 ),
+                if (detail.isOpen) ?_retarget(detail, pending: pending),
                 Expanded(
                   child: _body(
                     context,
@@ -139,6 +142,40 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
           },
         ),
       ),
+    );
+  }
+
+  /// Offers to follow the branch this one goes into, once that is merged.
+  Widget? _retarget(PullRequestDetail detail, {required bool pending}) {
+    final merged = ref
+        .watch(
+          mergedParentProvider((
+            repo: widget.repo,
+            slug: widget.slug,
+            token: widget.token,
+            head: detail.headRef,
+            base: detail.baseRef,
+          )),
+        )
+        .value;
+    if (merged == null) return null;
+    final (:number, :base) = merged;
+    return ActionBand(
+      text:
+          '#$number merged ${detail.baseRef} into $base, and this pull request '
+          'still goes into ${detail.baseRef}.',
+      actions: [
+        AppButton.secondary(
+          compact: true,
+          label: 'Change base to $base',
+          onPressed: pending
+              ? null
+              : () => _update(
+                  UpdatePullRequestRequest(base: base),
+                  successMessage: 'Pull request now goes into $base.',
+                ),
+        ),
+      ],
     );
   }
 

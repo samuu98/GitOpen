@@ -108,17 +108,19 @@ class HeldGit implements GitWriteOperations {
   );
 
   @override
-  Future<GitResult<ForcePushTarget>> resolveForcePush(RepoLocation r) async =>
-      const GitSuccess(
-        ForcePushTarget(
-          branch: 'main',
-          sha: '1111111111111111111111111111111111111111',
-          remote: 'origin',
-          urls: ['https://example.com/one.git'],
-          ref: 'refs/heads/main',
-          hasUpstream: true,
-        ),
-      );
+  Future<GitResult<ForcePushTarget>> resolveForcePush(
+    RepoLocation r, {
+    String? branch,
+  }) async => const GitSuccess(
+    ForcePushTarget(
+      branch: 'main',
+      sha: '1111111111111111111111111111111111111111',
+      remote: 'origin',
+      urls: ['https://example.com/one.git'],
+      ref: 'refs/heads/main',
+      hasUpstream: true,
+    ),
+  );
 
   @override
   Future<GitResult<UnknownCommits?>> checkForcePush(

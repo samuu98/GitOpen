@@ -2,9 +2,11 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/commit_graph/stack_mark.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/common/expanding_search.dart';
@@ -195,6 +197,19 @@ class _SidebarState extends ConsumerState<Sidebar> {
         .where((b) => pinnedSet.contains(b.fullName))
         .toList();
 
+    // The filter looks for names, wherever they stand.
+    final byName = {for (final b in localBranches) b.name: b};
+    final parents =
+        ref.watch(branchParentsProvider(repo)).value ??
+        const BranchParents.none();
+    final marks = ref.watch(stackMarksProvider(repo));
+    final stacks = [
+      if (!filtering)
+        for (final stack in parents.stacks)
+          if (stack.branches.every(byName.containsKey)) stack,
+    ];
+    final stacked = {for (final stack in stacks) ...stack.branches};
+
     final counts = {
       DrawerSection.local: data.branches.length,
       DrawerSection.remotes: data.remotes.length,
@@ -248,6 +263,8 @@ class _SidebarState extends ConsumerState<Sidebar> {
                   ),
               ],
               repo: repo,
+              parents: parents,
+              marks: marks,
             ),
           ),
         if (!filtering || data.branches.isNotEmpty)
@@ -262,11 +279,37 @@ class _SidebarState extends ConsumerState<Sidebar> {
               ),
               BranchDropdown(repo: repo),
             ],
-            sliver: BranchTreeView(
-              nodes: BranchTree.build(data.branches),
-              repo: repo,
-              filter: filter,
-              firstBranchFocus: firstOf(DrawerSection.local),
+            sliver: SliverMainAxisGroup(
+              slivers: [
+                for (final stack in stacks) ...[
+                  SliverToBoxAdapter(child: _StackHeader(stack.trunk)),
+                  BranchTreeView(
+                    key: ValueKey(stack.branches.first),
+                    nodes: [
+                      for (final name in stack.branches)
+                        BranchTreeNode(
+                          name: name,
+                          fullPath: name,
+                          branch: byName[name],
+                        ),
+                    ],
+                    repo: repo,
+                    isStack: true,
+                    parents: parents,
+                    marks: marks,
+                  ),
+                ],
+                BranchTreeView(
+                  nodes: BranchTree.build(
+                    data.branches.where((b) => !stacked.contains(b.name)),
+                  ),
+                  repo: repo,
+                  filter: filter,
+                  firstBranchFocus: firstOf(DrawerSection.local),
+                  parents: parents,
+                  marks: marks,
+                ),
+              ],
             ),
           ),
         if (!filtering || data.remotes.isNotEmpty)
@@ -363,6 +406,26 @@ class _SidebarState extends ConsumerState<Sidebar> {
       ],
     );
   }
+}
+
+/// Says what the line under it stands on.
+class _StackHeader extends StatelessWidget {
+  const _StackHeader(this.trunk);
+
+  final String trunk;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(kSidebarRowGlyphIndent, 4, 5, 2),
+    child: Text(
+      'Stack on $trunk',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: AppTypography.of(
+        context,
+      ).meta.copyWith(color: AppPalette.of(context).fg2),
+    ),
+  );
 }
 
 String _sectionKey(RepoLocation repo, DrawerSection section) =>

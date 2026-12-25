@@ -18,6 +18,7 @@ import 'package:gitopen/ui/file_history/file_history_navigation.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/git/undo_actions.dart';
 import 'package:gitopen/ui/merge_preview/open_preview.dart';
+import 'package:gitopen/ui/merge_preview/stack_update.dart';
 import 'package:gitopen/ui/shell/branch_drawer.dart';
 import 'package:gitopen/ui/shell/repo_selector.dart';
 import 'package:gitopen/ui/shell/repo_tree_popover.dart';
@@ -223,6 +224,12 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
       category: 'Git',
       icon: Icons.merge_type,
       run: (ctx, ref) => openBranchPreview(ref, repo),
+    ),
+    PaletteCommand(
+      label: 'Update the stack of the current branch…',
+      category: 'Git',
+      icon: Icons.layers_outlined,
+      run: (ctx, ref) => openStackUpdate(ref, repo),
     ),
     PaletteCommand(
       label: 'Commit',

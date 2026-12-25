@@ -3,6 +3,7 @@ import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/ui/common/app_check_row.dart';
 import 'package:gitopen/ui/common/segmented_choice.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/github/stacked_pull_requests.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -24,12 +25,16 @@ final class PullRequestMergeFormResult {
   final MergePullRequestRequest request;
 }
 
+/// Starts from [head], and puts a branch of [stacked] into the one it stands
+/// on.
 Future<PullRequestCreateFormResult?> showCreatePullRequestDialog(
-  BuildContext context,
-) {
+  BuildContext context, {
+  Map<String, StackedHead> stacked = const {},
+  String? head,
+}) {
   return showDialog<PullRequestCreateFormResult>(
     context: context,
-    builder: (_) => const _CreatePullRequestDialog(),
+    builder: (_) => _CreatePullRequestDialog(stacked: stacked, head: head),
   );
 }
 
@@ -54,7 +59,10 @@ Future<PullRequestMergeFormResult?> showMergePullRequestDialog(
 }
 
 class _CreatePullRequestDialog extends StatefulWidget {
-  const _CreatePullRequestDialog();
+  const _CreatePullRequestDialog({required this.stacked, this.head});
+
+  final Map<String, StackedHead> stacked;
+  final String? head;
 
   @override
   State<_CreatePullRequestDialog> createState() =>
@@ -64,10 +72,26 @@ class _CreatePullRequestDialog extends StatefulWidget {
 class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog> {
   final _title = TextEditingController();
   final _body = TextEditingController();
-  final _base = TextEditingController(text: 'main');
-  final _head = TextEditingController();
+  late final _head = TextEditingController(text: widget.head);
+  late final _base = TextEditingController(text: _baseOfHead);
   bool _draft = false;
+
+  /// The person wrote the base, so it stays.
+  bool _isBaseChosen = false;
   String? _error;
+
+  StackedHead? get _stacked => widget.stacked[_head.text.trim()];
+
+  String get _baseOfHead => _stacked?.base ?? 'main';
+
+  /// Why the base is what it is, for a branch that stands on another one.
+  String? get _baseReason => switch (_stacked) {
+    (:final parent, :final base?) when base == _base.text.trim() =>
+      'The base is $parent, the branch this one stands on.',
+    (:final parent, base: null) =>
+      'This branch stands on $parent, which is not on the server.',
+    _ => null,
+  };
 
   @override
   void dispose() {
@@ -106,11 +130,28 @@ class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog> {
             controller: _base,
             style: _fieldStyle(context),
             decoration: appInputDecoration(context, label: 'Base branch'),
+            onChanged: (_) => setState(() => _isBaseChosen = true),
           ),
+          if (_baseReason case final reason?)
+            Padding(
+              padding: EdgeInsets.only(top: AppSpacing.of(context).xs),
+              child: SizedBox(
+                width: double.infinity,
+                child: Text(
+                  reason,
+                  style: AppTypography.of(
+                    context,
+                  ).meta.copyWith(color: AppPalette.of(context).fg2),
+                ),
+              ),
+            ),
           const _Gap(),
           TextField(
             key: const Key('create-pr-head'),
             controller: _head,
+            onChanged: (_) => setState(() {
+              if (!_isBaseChosen) _base.text = _baseOfHead;
+            }),
             style: _fieldStyle(context),
             decoration: appInputDecoration(context, label: 'Head branch'),
           ),

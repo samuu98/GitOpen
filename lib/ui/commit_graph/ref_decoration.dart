@@ -1,3 +1,5 @@
+import 'package:gitopen/ui/commit_graph/stack_mark.dart';
+
 /// Pre-computed decoration for a single ref pill in the commit row.
 ///
 /// When a local branch and one (or more) of its remote-tracking branches
@@ -12,6 +14,7 @@ class RefDecoration {
     required this.isTag,
     required this.isCurrent,
     this.syncedRemotes = const [],
+    this.stack,
   });
   final String name;
   final bool isRemote;
@@ -19,10 +22,24 @@ class RefDecoration {
   final bool isCurrent;
   final List<String> syncedRemotes;
 
+  /// Its place on the branch it stands on, if any.
+  final StackMark? stack;
+
   bool get isSynced => syncedRemotes.isNotEmpty;
 
+  bool get isBranchHere => !isRemote && !isTag;
+
   /// Whether this is the local branch [name].
-  bool isLocal(String name) => !isRemote && !isTag && this.name == name;
+  bool isLocal(String name) => isBranchHere && this.name == name;
+
+  RefDecoration on(StackMark? stack) => RefDecoration(
+    name: name,
+    isRemote: isRemote,
+    isTag: isTag,
+    isCurrent: isCurrent,
+    syncedRemotes: syncedRemotes,
+    stack: stack,
+  );
 }
 
 /// The order of the signs of a commit: the current branch, then the other

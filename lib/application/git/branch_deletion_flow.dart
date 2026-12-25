@@ -1,3 +1,4 @@
+import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/restore_points.dart';
@@ -203,11 +204,15 @@ class BranchDeletionFlow {
     required this.inspector,
     required this.write,
     required this.restorePoints,
+    this.stacks,
   });
 
   final BranchDeletionInspector inspector;
   final GitWriteOperations write;
   final RestorePoints restorePoints;
+
+  /// Puts the children of a deleted branch on its parent.
+  final BranchStackOperations? stacks;
 
   /// Commits that would be left without any name if [request] is deleted
   /// together with [deleting].
@@ -274,6 +279,10 @@ class BranchDeletionFlow {
       }
       running.addAll(requests.where((r) => !results.containsKey(r)));
       if (running.isEmpty) return all('');
+      final children = await childrenOf(stacks, repo, {
+        for (final r in running)
+          if (!r.remote && !r._worktreeOnly) r.name,
+      });
       final saved = await restorePoints.captureConfirmed(
         repo,
         running.length == 1
@@ -283,6 +292,7 @@ class BranchDeletionFlow {
           refs: {
             for (final r in running)
               if (!r.remote && !r._worktreeOnly) 'refs/heads/${r.name}',
+            for (final child in children) 'refs/heads/$child',
           },
           worktrees: [
             for (final r in running)
@@ -434,14 +444,23 @@ class BranchDeletionFlow {
     if (!request._worktreeOnly) {
       final error = await step(
         'branch $name',
-        () async => _error(
-          await write.deleteBranchAt(
-            repo,
-            name,
-            request.sha!,
-            worktree: worktree?.path,
-          ),
-        ),
+        () async {
+          final above = await stacks?.parentsWithout(repo, name) ?? const {};
+          final error = _error(
+            await write.deleteBranchAt(
+              repo,
+              name,
+              request.sha!,
+              worktree: worktree?.path,
+            ),
+          );
+          if (error == null && above.isNotEmpty) {
+            // The branch is gone all the same, and a parent that is gone
+            // counts as none.
+            await stacks?.reparent(repo, above);
+          }
+          return error;
+        },
       );
       if (error != null) return BranchDeleteResult(name, error);
     }

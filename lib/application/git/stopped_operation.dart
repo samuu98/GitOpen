@@ -1,4 +1,5 @@
 import 'package:equatable/equatable.dart';
+import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 
@@ -22,6 +23,7 @@ final class StoppedOperation extends Equatable {
     this.resolved = const [],
     this.start,
     this.paths = const [],
+    this.stack,
   });
 
   final InProgressOp op;
@@ -59,6 +61,9 @@ final class StoppedOperation extends Equatable {
   /// Files the commits of a [sequence] still to come can change.
   final List<String> paths;
 
+  /// The update of a stack this rebase is one step of.
+  final StackPlace? stack;
+
   /// `rebase --continue` drops a commit without changes and says nothing, so
   /// that is a choice of its own.
   List<OperationStep> get steps => [
@@ -73,6 +78,7 @@ final class StoppedOperation extends Equatable {
   ];
 
   String get label => switch (op) {
+    _ when stack != null => 'Stack update',
     InProgressOp.merge => 'Merge',
     InProgressOp.cherryPick => 'Cherry-pick',
     InProgressOp.revert => 'Revert',
@@ -87,6 +93,10 @@ final class StoppedOperation extends Equatable {
   /// What the operation waits for, when no file is in conflict.
   String get summary {
     final at = commit == null ? '' : ' at $commitLabel';
+    if (stack case final stack? when !stack.rebasing) {
+      return '$label paused at ${stack.branch}. Continue moves it and the '
+          'branches after it, abort puts all of them back.';
+    }
     return switch (op) {
       InProgressOp.merge => 'Merge in progress: ready to be committed.',
       _ when waiting && empty =>
@@ -110,6 +120,7 @@ final class StoppedOperation extends Equatable {
     resolved,
     start,
     paths,
+    stack,
   ];
 }
 

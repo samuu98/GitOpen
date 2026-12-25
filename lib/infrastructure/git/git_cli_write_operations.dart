@@ -566,8 +566,10 @@ final class GitCliWriteOperations implements GitWriteOperations {
   );
 
   @override
-  Future<GitResult<ForcePushTarget>> resolveForcePush(RepoLocation r) =>
-      _sync.resolveForcePush(r);
+  Future<GitResult<ForcePushTarget>> resolveForcePush(
+    RepoLocation r, {
+    String? branch,
+  }) => _sync.resolveForcePush(r, branch: branch);
 
   @override
   Future<GitResult<UnknownCommits?>> checkForcePush(

@@ -93,6 +93,45 @@ void main() {
     expect((await push(target)).outcome, ActionOutcome.success);
   });
 
+  test('a branch asked by its name goes without being checked out', () async {
+    await git(box.dir, ['switch', '-q', '-c', 'topic']);
+    await commit(box.dir, {'a.txt': '1\n'});
+    await git(box.dir, ['push', '-q', 'origin', 'topic']);
+    await git(box.dir, ['fetch', '-q', 'origin']);
+    final old = await onServer('topic');
+    await git(box.dir, ['commit', '-q', '--amend', '-m', 'amended']);
+    final mine = await sha(box.dir, 'topic');
+    await git(box.dir, ['switch', '-q', 'master']);
+
+    Future<ForcePushTarget> named() async =>
+        (await box.service.resolveForcePush(box.repo, branch: 'topic')
+                as GitSuccess<ForcePushTarget>)
+            .value;
+    final target = await named();
+    expect(
+      (target.branch, target.destination, target.sha, target.expected),
+      ('topic', 'topic', mine, old),
+    );
+
+    // The branch moved after the confirmation.
+    await git(box.dir, ['branch', '-q', '-f', 'topic', base]);
+    expect((await push(target)).outcome, ActionOutcome.failed);
+    expect(await onServer('topic'), old);
+
+    // Somebody else moved it on the server.
+    await git(box.dir, ['branch', '-q', '-f', 'topic', mine]);
+    final theirs = await box.onServer('refs/heads/topic', old, {
+      'b.txt': '2\n',
+    });
+    expect((await push(await named())).outcome, ActionOutcome.failed);
+    expect(await onServer('topic'), theirs);
+
+    await git(box.server, ['update-ref', 'refs/heads/topic', old]);
+    expect((await push(await named())).outcome, ActionOutcome.success);
+    expect(await onServer('topic'), mine);
+    expect(await onServer('master'), base);
+  });
+
   test("a colleague's commits are not deleted, fetched or not", () async {
     await commit(box.dir, {'a.txt': '1\n'});
     final theirs = await box.onServer('refs/heads/master', base, {

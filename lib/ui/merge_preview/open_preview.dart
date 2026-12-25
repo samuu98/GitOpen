@@ -203,16 +203,6 @@ Future<void> openBranchPreview(
   PreviewAction? action,
 }) async {
   final branches = await ref.read(branchesProvider(repo).future);
-  // Conflicts to solve take the place of the graph.
-  final running = await ref.read(repoStateProvider(repo).future);
-  if (running != InProgressOp.none && running != InProgressOp.bisect) {
-    ref
-        .read(actionFeedbackProvider)
-        .showActionFailure(
-          'Another operation is in progress: finish it or abort it first.',
-        );
-    return;
-  }
   final current = switch (branches.where((b) => b.isCurrent).firstOrNull) {
     final branch? => endOf(branch),
     null => const PreviewEnd.head(),
@@ -225,10 +215,7 @@ Future<void> openBranchPreview(
         .showActionFailure('There is no other branch in this repository.');
     return;
   }
-  if (!ref.read(appSettingsProvider).branchDrawerPinned) {
-    ref.read(branchDrawerRequestProvider.notifier).state = false;
-  }
-  showView(ref, MainView.graph);
+  if (!await showGraphForPreview(ref, repo)) return;
   ref
       .read(openPreviewProvider(repo.id).notifier)
       .open(
@@ -239,6 +226,24 @@ Future<void> openBranchPreview(
         ),
         chooses: true,
       );
+}
+
+/// Goes to History, unless an operation in progress takes its place.
+Future<bool> showGraphForPreview(WidgetRef ref, RepoLocation repo) async {
+  final running = await ref.read(repoStateProvider(repo).future);
+  if (running != InProgressOp.none && running != InProgressOp.bisect) {
+    ref
+        .read(actionFeedbackProvider)
+        .showActionFailure(
+          'Another operation is in progress: finish it or abort it first.',
+        );
+    return false;
+  }
+  if (!ref.read(appSettingsProvider).branchDrawerPinned) {
+    ref.read(branchDrawerRequestProvider.notifier).state = false;
+  }
+  showView(ref, MainView.graph);
+  return true;
 }
 
 /// A merge, unless only a rebase can join the two.

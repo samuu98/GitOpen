@@ -265,6 +265,13 @@ final class _FakeApi implements GitHubApi {
   }) async => const [];
 
   @override
+  Future<MergedPullRequest?> mergedPullRequestOf(
+    RepoSlug slug,
+    String branch, {
+    required String token,
+  }) async => null;
+
+  @override
   Future<PullRequestDetail> createPullRequest(
     RepoSlug slug,
     CreatePullRequestRequest request, {

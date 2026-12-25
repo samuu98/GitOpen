@@ -133,8 +133,8 @@ class CommitRow extends StatelessWidget {
               ],
               minWidths: [
                 for (final sign in signs)
-                  sign is RefSign && sign.markCurrent
-                      ? leastSign + RefSign.tickWidth(context)
+                  sign is RefSign
+                      ? leastSign + sign.besideName(context)
                       : leastSign,
                 for (final _ in bisectMarkers) leastSign,
               ],

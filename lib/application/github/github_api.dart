@@ -93,6 +93,14 @@ abstract interface class GitHubApi {
     required String token,
   });
 
+  /// The newest pull request that came from [branch] of [slug] itself, when it
+  /// is merged; null when it is still open or there is none.
+  Future<MergedPullRequest?> mergedPullRequestOf(
+    RepoSlug slug,
+    String branch, {
+    required String token,
+  });
+
   Future<List<PullRequestFile>> listPullRequestFiles(
     RepoSlug slug,
     int number, {

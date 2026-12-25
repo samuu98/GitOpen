@@ -5,6 +5,7 @@ import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/auth/remote_auth.dart';
 import 'package:gitopen/application/git/auth_failure_classifier.dart';
+import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_progress.dart';
 import 'package:gitopen/application/git/git_result.dart';
@@ -53,6 +54,7 @@ final class ActionResult {
     this.operationId,
     this.restorePoint,
     this.unapplied = const [],
+    this.moved = const {},
   });
 
   /// What happened.
@@ -76,6 +78,9 @@ final class ActionResult {
   /// Messages the user typed for a rebase that ended without them.
   final List<UnappliedMessage> unapplied;
 
+  /// The branches the update of a stack moved, and where they are now.
+  final Map<String, String> moved;
+
   /// The same result, carrying [id] as its unfinished progress record.
   ActionResult withOperation(String? id) => ActionResult(
     outcome,
@@ -84,6 +89,7 @@ final class ActionResult {
     operationId: id ?? operationId,
     restorePoint: restorePoint,
     unapplied: unapplied,
+    moved: moved,
   );
 }
 
@@ -102,9 +108,11 @@ final class GitActionsService {
     required RestorePoints restorePoints,
     required Future<RemoteAuth?> Function(RemoteRequest request) resolveProfile,
     required String Function(Object error) errorText,
+    BranchStackOperations? stacks,
     AuthFailureClassifier classifier = const AuthFailureClassifier(),
     LoggerPort? log,
   }) : _write = write,
+       _stacks = stacks,
        _restorePoints = restorePoints,
        _resolveProfile = resolveProfile,
        _errorText = errorText,
@@ -113,6 +121,9 @@ final class GitActionsService {
 
   final GitWriteOperations _write;
   final RestorePoints _restorePoints;
+
+  /// Without it, no branch has a parent.
+  final BranchStackOperations? _stacks;
   final Future<RemoteAuth?> Function(RemoteRequest request) _resolveProfile;
   final String Function(Object error) _errorText;
   final AuthFailureClassifier _classifier;
@@ -367,8 +378,10 @@ final class GitActionsService {
   }
 
   /// Where [forcePush] would send the current branch, for the confirmation.
-  Future<GitResult<ForcePushTarget>> resolveForcePush(RepoLocation repo) =>
-      _write.resolveForcePush(repo);
+  Future<GitResult<ForcePushTarget>> resolveForcePush(
+    RepoLocation repo, {
+    String? branch,
+  }) => _write.resolveForcePush(repo, branch: branch);
 
   /// Force-pushes the confirmed [target], and nothing when the branch or its
   /// push settings are not the confirmed ones any more. [confirmUnknown] is
@@ -1010,12 +1023,14 @@ final class GitActionsService {
     };
   }
 
-  /// `git branch <name>` (optionally at [at], optionally checked out).
+  /// `git branch <name>` (optionally at [at], optionally checked out). It
+  /// remembers [parent], the branch it was created on.
   Future<ActionResult> createBranch(
     RepoLocation repo,
     String name, {
     CommitSha? at,
     bool checkout = false,
+    String? parent,
   }) => _simple(
     'Create branch',
     _restorePoints.offerUndo(
@@ -1028,7 +1043,19 @@ final class GitActionsService {
         target: checkout ? at?.value : null,
         refs: {'refs/heads/$name'},
       ),
-      () => _write.createBranch(repo, name, at: at, checkout: checkout),
+      () async {
+        final created = await _write.createBranch(
+          repo,
+          name,
+          at: at,
+          checkout: checkout,
+        );
+        if (created is GitSuccess<void> && parent != null) {
+          // The branch is there all the same: its menu can set the parent.
+          await _stacks?.setParent(repo, name, parent);
+        }
+        return created;
+      },
     ),
   );
 
@@ -1037,19 +1064,127 @@ final class GitActionsService {
     RepoLocation repo,
     String oldName,
     String newName,
+  ) async {
+    final children = await childrenOf(_stacks, repo, {oldName});
+    return _simple(
+      'Rename branch',
+      _restorePoints.offerUndo(
+        repo,
+        'Rename $oldName to $newName',
+        // HEAD goes with the branch when it is on it.
+        RestoreWriteSet(
+          headOnRefs: true,
+          refs: {
+            'refs/heads/$oldName',
+            'refs/heads/$newName',
+            for (final child in children) 'refs/heads/$child',
+          },
+        ),
+        () async {
+          final renamed = await _write.renameBranch(repo, oldName, newName);
+          return renamed is GitSuccess<void> && children.isNotEmpty
+              ? _stacks!.renamed(repo, oldName, newName)
+              : renamed;
+        },
+      ),
+    );
+  }
+
+  /// Puts [branch] on [parent] in the stack, or on nothing. No commit moves.
+  Future<ActionResult> setParent(
+    RepoLocation repo,
+    String branch,
+    String? parent,
   ) => _simple(
-    'Rename branch',
+    'Set parent',
     _restorePoints.offerUndo(
       repo,
-      'Rename $oldName to $newName',
-      // HEAD goes with the branch when it is on it.
-      RestoreWriteSet(
-        headOnRefs: true,
-        refs: {'refs/heads/$oldName', 'refs/heads/$newName'},
-      ),
-      () => _write.renameBranch(repo, oldName, newName),
+      parent == null
+          ? 'Remove the parent of $branch'
+          : 'Set the parent of $branch to $parent',
+      RestoreWriteSet(refs: {'refs/heads/$branch'}),
+      () => _stacks!.setParent(repo, branch, parent),
     ),
   );
+
+  /// Moves every branch of [plan] onto the new tip of its parent, behind one
+  /// restore point, which stays open while a conflict waits.
+  Future<ActionResult> updateStack(RepoLocation repo, StackPlan plan) async {
+    final List<String> paths;
+    switch (await _stacks!.pathsOf(repo, plan)) {
+      case GitFailure(:final message):
+        return _refused(message);
+      case GitSuccess(:final value):
+        paths = value;
+    }
+    switch (await _restorePoints.captureConfirmed(
+      repo,
+      'Update the stack on ${plan.trunk}',
+      RestoreWriteSet(
+        head: true,
+        index: RestoreScope.changed,
+        files: RestoreScope.changed,
+        paths: paths,
+        refs: {for (final step in plan.steps) 'refs/heads/${step.branch}'},
+      ),
+    )) {
+      case GitFailure(:final message):
+        return _refused(message);
+      case GitSuccess(value: final point):
+        return _stackResult(
+          repo,
+          point,
+          await _stacks.start(repo, plan, point),
+        );
+    }
+  }
+
+  Future<ActionResult> _continueStack(
+    RepoLocation repo,
+    StackPlace stack,
+  ) async => _stackResult(repo, stack.point, await _stacks!.resume(repo));
+
+  Future<ActionResult> _abortStack(RepoLocation repo, StackPlace stack) async {
+    final result = await _simple(
+      'Abort stack update',
+      _stacks!.abort(repo),
+    );
+    await _completeStack(repo, stack.point);
+    return result;
+  }
+
+  /// Records in [point] what the update left, once it is over.
+  Future<void> _completeStack(RepoLocation repo, String point) async {
+    if (await _stacks!.place(repo) == null) {
+      await _restorePoints.complete(repo, point);
+    }
+  }
+
+  Future<ActionResult> _stackResult(
+    RepoLocation repo,
+    String point,
+    GitResult<StackProgress> result,
+  ) async {
+    await _completeStack(repo, point);
+    switch (result) {
+      case GitFailure(:final message):
+        return _refused(message);
+      case GitSuccess(value: StackUpdated(:final moved)):
+        return ActionResult(ActionOutcome.success, moved: moved);
+      case GitSuccess(value: StackStopped(:final branch, :final conflicts)):
+        final files = conflicts.length == 1
+            ? '1 file is in conflict'
+            : '${conflicts.length} files are in conflict';
+        return ActionResult(
+          ActionOutcome.conflict,
+          message:
+              'The update stopped at $branch: '
+              '${conflicts.isEmpty ? 'Git waits for you' : files}. '
+              'Continue goes on with the rest of the stack.',
+          severity: MessageSeverity.error,
+        );
+    }
+  }
 
   /// `git branch --set-upstream-to=<upstream> <branch>`.
   Future<ActionResult> setUpstream(
@@ -1267,7 +1402,14 @@ final class GitActionsService {
     OperationStep step, {
     Future<bool> Function(List<String> files)? confirmUncovered,
   }) async {
-    final run = switch ((step, stopped.op)) {
+    final stack = stopped.stack;
+    if (stack != null && !stack.rebasing) {
+      // Nothing is half done: every commit is in the point of the update.
+      return step == OperationStep.abort
+          ? _abortStack(repo, stack)
+          : _continueStack(repo, stack);
+    }
+    final runStep = switch ((step, stopped.op)) {
       (OperationStep.commitEmpty, _) => (RepoLocation repo) => commitEmpty(
         repo,
         stopped.label,
@@ -1282,8 +1424,24 @@ final class GitActionsService {
       (OperationStep.abort, InProgressOp.merge) => mergeAbort,
       (OperationStep.abort, InProgressOp.cherryPick) => cherryPickAbort,
       (OperationStep.abort, InProgressOp.revert) => revertAbort,
+      (OperationStep.abort, _) when stack != null =>
+        (RepoLocation repo) => _abortStack(repo, stack),
+      // No rebase is there, only a record of an update that cannot be read.
+      (OperationStep.abort, InProgressOp.rebase)
+          when _stacks != null && stopped.start == null =>
+        (RepoLocation repo) =>
+            _simple('Abort stack update', _stacks.abort(repo)),
       (OperationStep.abort, _) => rebaseAbort,
     };
+    Future<ActionResult> run(RepoLocation repo) async {
+      final result = await runStep(repo);
+      return stack != null &&
+              step != OperationStep.abort &&
+              result.outcome == ActionOutcome.success
+          ? _continueStack(repo, stack)
+          : result;
+    }
+
     if (step == OperationStep.resume || step == OperationStep.commitEmpty) {
       // A rebase has the point of its start. The list of the commits to come is
       // not in a point, so one inside a sequence could not be undone whole.

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:gitopen/application/git/branch_preview.dart';
+import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/application/git/git_dir_probe.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
@@ -19,7 +20,8 @@ import 'package:path/path.dart' as p;
 /// Works out previews with `git merge-tree`, which merges two commits without
 /// a worktree. What it writes goes to a private object folder, deleted at the
 /// end, so the repository stays as it was.
-final class GitCliBranchPreviewReader implements BranchPreviewReader {
+final class GitCliBranchPreviewReader
+    implements BranchPreviewReader, StackPreviewReader {
   GitCliBranchPreviewReader({
     required this.runner,
     required this.reads,
@@ -37,11 +39,24 @@ final class GitCliBranchPreviewReader implements BranchPreviewReader {
   @override
   Stream<BranchPreview> foresee(RepoLocation repo, PreviewRequest request) {
     final run = _Run(this, repo, request);
-    late final StreamController<BranchPreview> events;
+    return _events(run, run.go);
+  }
+
+  @override
+  Stream<StackPreview> foreseeStack(RepoLocation repo, StackPlan plan) {
+    final run = _Run(this, repo);
+    return _events(run, (tell) => run.goStack(plan, tell));
+  }
+
+  Stream<T> _events<T>(
+    _Run run,
+    Future<void> Function(void Function(T preview) tell) work,
+  ) {
+    late final StreamController<T> events;
     late final Future<void> going;
     Future<void> go() async {
       try {
-        await run.go(events.add);
+        await work(events.add);
       } on _Stopped {
         // Nobody listens any more.
       } on Object catch (error, stack) {
@@ -70,11 +85,14 @@ final class _Stopped implements Exception {
 }
 
 final class _Run {
-  _Run(this._reader, this.repo, this.request);
+  _Run(this._reader, this.repo, [this.asked]);
 
   final GitCliBranchPreviewReader _reader;
   final RepoLocation repo;
-  final PreviewRequest request;
+  final PreviewRequest? asked;
+
+  /// What is asked, unless it is the update of a stack.
+  PreviewRequest get request => asked!;
   final Completer<void> _stop = Completer();
   bool _tooLong = false;
 
@@ -512,12 +530,109 @@ final class _Run {
       ? '${paths.first} and ${paths.length - 1} more files'
       : paths.join(' and ');
 
+  // ---- A stack -------------------------------------------------------------
+
+  Future<void> goStack(
+    StackPlan plan,
+    void Function(StackPreview preview) tell,
+  ) async {
+    if (!plan.canStart) return tell(StackPreview(plan));
+    final facts = [
+      for (final step in plan.steps) await _stackStep(step),
+    ];
+    tell(StackPreview(plan, facts));
+    final config = await _config();
+    final found = await _apart(
+      () => _replayStack(facts, config),
+      (why) => [for (final step in facts) step.found(ConflictsUnknown(why))],
+    );
+    tell(StackPreview(plan, found));
+  }
+
+  Future<StackStepPreview> _stackStep(StackStep step) async {
+    final range = '${step.base}..${step.tip}';
+    final (log, local) = await (
+      _read([..._log, '--reverse', '--topo-order', range, '--']),
+      _read(['rev-list', '--count', range, '--not', '--remotes']),
+    ).wait;
+    final commits = [for (final c in _parse(log)) c.info];
+    return StackStepPreview(
+      step,
+      commits: commits,
+      published: commits.length - int.parse(local.trim()),
+    );
+  }
+
+  /// Every branch on what its parent becomes.
+  Future<List<StackStepPreview>> _replayStack(
+    List<StackStepPreview> steps,
+    _Config config,
+  ) async {
+    final become = <String, String>{};
+    final stopped = <String>{};
+    final found = <StackStepPreview>[];
+    for (final preview in steps) {
+      final StackStep(:branch, :parent, :tip) = preview.step;
+      if (stopped.contains(parent)) {
+        stopped.add(branch);
+        found.add(
+          preview.found(
+            ConflictsUnknown('Not known until "$parent" is solved.'),
+          ),
+        );
+        continue;
+      }
+      final under = PreviewEnd.local(parent).ref;
+      await _findOwnMerges(under, tip, config);
+      final commits = preview.commits;
+      final made = await _remake(become[parent] ?? under, commits, config);
+      if (made.conflicts.isNotEmpty) stopped.add(branch);
+      become[branch] = made.tree;
+      found.add(
+        preview.found(
+          made.conflicts.isEmpty
+              ? const NoConflicts()
+              : ConflictsExpected(
+                  made.conflicts,
+                  at: commits[made.done],
+                  later: commits.length - made.done - 1,
+                ),
+          commits: [...made.kept, ...commits.skip(made.done)],
+        ),
+      );
+    }
+    return found;
+  }
+
   // ---- Conflicts -----------------------------------------------------------
 
   Future<BranchPreview> _withConflicts(
     BranchPreview facts,
     PreviewTips now,
     _Config config,
+  ) => _apart(() async {
+    await _findOwnMerges(now.target.value, now.source.value, config);
+    final (preview, tree) = await switch (facts.result!) {
+      PreviewResult.fastForward => Future.value((
+        facts.copyWith(conflicts: const NoConflicts()),
+        request.action == PreviewAction.merge
+            ? now.source.value
+            : now.target.value,
+      )),
+      PreviewResult.rewritten ||
+      PreviewResult.picked => _replayAll(facts, now, config),
+      _ => _mergeOnce(facts, now, config),
+    };
+    return config.stashes(request.action)
+        ? preview
+        : await _overChanges(preview, now, tree);
+  }, (why) => facts.copyWith(conflicts: ConflictsUnknown(why)));
+
+  /// Runs [look] with a private object folder and little time, or says why
+  /// that did not work.
+  Future<T> _apart<T>(
+    Future<T> Function() look,
+    T Function(String why) unknown,
   ) async {
     final timer = Timer(_reader.limit, () {
       _tooLong = true;
@@ -526,41 +641,21 @@ final class _Run {
     final folder = Directory.systemTemp.createTempSync('gitopen-preview-');
     try {
       await _open(folder);
-      await _findOwnMerges(now, config);
-      final (preview, tree) = await switch (facts.result!) {
-        PreviewResult.fastForward => Future.value((
-          facts.copyWith(conflicts: const NoConflicts()),
-          request.action == PreviewAction.merge
-              ? now.source.value
-              : now.target.value,
-        )),
-        PreviewResult.rewritten ||
-        PreviewResult.picked => _replayAll(facts, now, config),
-        _ => _mergeOnce(facts, now, config),
-      };
-      return config.stashes(request.action)
-          ? preview
-          : await _overChanges(preview, now, tree);
+      return await look();
     } on _Stopped {
       if (!_tooLong) rethrow;
-      return facts.copyWith(
-        conflicts: const ConflictsUnknown('It takes too long here.'),
-      );
+      return unknown('It takes too long here.');
     } on _OwnMergeProgram catch (error) {
-      return facts.copyWith(
-        conflicts: ConflictsUnknown(
-          'This repository merges ${error.path} with a program of its own.',
-        ),
+      return unknown(
+        'This repository merges ${error.path} with a program of its own.',
       );
     } on GitProcessException catch (error) {
       appLog.w('preview: $error');
-      return facts.copyWith(
-        conflicts: ConflictsUnknown(
-          // A usage error: the option came with 2.38.
-          error.exitCode == 129
-              ? 'This needs Git 2.38 or later.'
-              : 'Git could not tell.',
-        ),
+      return unknown(
+        // A usage error: the option came with 2.38.
+        error.exitCode == 129
+            ? 'This needs Git 2.38 or later.'
+            : 'Git could not tell.',
       );
     } finally {
       timer.cancel();
@@ -606,13 +701,14 @@ final class _Run {
 
   /// Stops when both lines changed a file that the repository merges with a
   /// program of its own: it could write anywhere, so it does not run here.
-  Future<void> _findOwnMerges(PreviewTips now, _Config config) async {
+  Future<void> _findOwnMerges(
+    String ours,
+    String theirs,
+    _Config config,
+  ) async {
     if (config.drivers.isEmpty) return;
     final sides = <Set<String>>[];
-    for (final range in [
-      '${now.target.value}...${now.source.value}',
-      '${now.source.value}...${now.target.value}',
-    ]) {
+    for (final range in ['$ours...$theirs', '$theirs...$ours']) {
       final args = ['diff', '--name-only', '--no-ext-diff', '-z', range, '--'];
       final changed = await _git(args);
       // Lines without a common commit have no file in common either.
@@ -679,14 +775,54 @@ final class _Run {
     return (facts.copyWith(conflicts: found), merged.tree);
   }
 
-  /// Makes each commit again on the one before, as a rebase does: the change
-  /// from its parent, merged into the tree reached so far.
   Future<(BranchPreview, String?)> _replayAll(
     BranchPreview facts,
     PreviewTips now,
     _Config config,
   ) async {
     final commits = facts.replayed;
+    final made = await _remake(now.target.value, commits, config);
+    final (:kept, :done, :conflicts, :tree) = made;
+    if (conflicts.isNotEmpty) {
+      return (
+        facts.copyWith(
+          replayed: [...kept, ...commits.skip(done)],
+          dropped: facts.dropped + done - kept.length,
+          conflicts: ConflictsExpected(
+            conflicts,
+            at: commits[done],
+            later: commits.length - done - 1,
+          ),
+        ),
+        tree,
+      );
+    }
+    if (request.action == PreviewAction.cherryPick && kept.isEmpty) {
+      return (
+        facts.copyWith(
+          result: PreviewResult.upToDate,
+          conflicts: const NoConflicts(),
+        ),
+        null,
+      );
+    }
+    return (
+      facts.copyWith(
+        replayed: kept,
+        dropped: facts.dropped + commits.length - kept.length,
+        conflicts: const NoConflicts(),
+      ),
+      tree,
+    );
+  }
+
+  /// Makes each commit again on the one before, as a rebase does: the change
+  /// from its parent, merged into the tree reached so far, [onto] first. It
+  /// stops at the first commit with conflicts, after `done` of them.
+  Future<
+    ({List<CommitInfo> kept, int done, List<String> conflicts, String tree})
+  >
+  _remake(String onto, List<CommitInfo> commits, _Config config) async {
     final empty = commits.every((commit) => commit.parentShas.isNotEmpty)
         ? ''
         : (await _read(['mktree'])).trim();
@@ -694,7 +830,7 @@ final class _Run {
       await _read(
         ['cat-file', '--batch-check=%(objectname)'],
         input: [
-          '${now.target.value}^{tree}',
+          '$onto^{tree}',
           for (final commit in commits) ...[
             '${commit.sha.value}^{tree}',
             if (commit.parentShas.firstOrNull case final parent?)
@@ -722,41 +858,19 @@ final class _Run {
           'preview',
         ])).trim();
         final made = await _mergeTree(base, commit.sha.value, config);
-        if (made.conflicts.isNotEmpty) {
-          return (
-            facts.copyWith(
-              replayed: [...kept, ...commits.skip(i)],
-              dropped: facts.dropped + i - kept.length,
-              conflicts: ConflictsExpected(
-                made.conflicts,
-                at: commit,
-                later: commits.length - i - 1,
-              ),
-            ),
-            made.tree,
-          );
-        }
         tree = made.tree;
+        if (made.conflicts.isNotEmpty) {
+          return (kept: kept, done: i, conflicts: made.conflicts, tree: tree);
+        }
       }
       // A commit that has become empty is left out; one that always was stays.
       if (tree != before || own == parent) kept.add(commit);
     }
-    if (request.action == PreviewAction.cherryPick && kept.isEmpty) {
-      return (
-        facts.copyWith(
-          result: PreviewResult.upToDate,
-          conflicts: const NoConflicts(),
-        ),
-        null,
-      );
-    }
     return (
-      facts.copyWith(
-        replayed: kept,
-        dropped: facts.dropped + commits.length - kept.length,
-        conflicts: const NoConflicts(),
-      ),
-      tree,
+      kept: kept,
+      done: commits.length,
+      conflicts: const <String>[],
+      tree: tree,
     );
   }
 
