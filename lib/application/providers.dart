@@ -13,6 +13,7 @@ import 'package:gitopen/application/branch_visibility_provider.dart';
 import 'package:gitopen/application/file_history/file_history_reader.dart';
 import 'package:gitopen/application/git/branch_deletion_flow.dart';
 import 'package:gitopen/application/git/branch_preview.dart';
+import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_dir_probe.dart';
@@ -59,6 +60,7 @@ import 'package:gitopen/infrastructure/auth/github_user_service.dart';
 import 'package:gitopen/infrastructure/auth/secure_auth_profile_store.dart';
 import 'package:gitopen/infrastructure/git/git_cli_branch_deletion_inspector.dart';
 import 'package:gitopen/infrastructure/git/git_cli_branch_preview_reader.dart';
+import 'package:gitopen/infrastructure/git/git_cli_branch_stacks.dart';
 import 'package:gitopen/infrastructure/git/git_cli_commit_template_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_file_history_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_file_reader.dart';
@@ -117,6 +119,15 @@ final branchDeletionFlowProvider = Provider<BranchDeletionFlow>((ref) {
     ),
     write: ref.watch(gitWriteOperationsProvider),
     restorePoints: ref.watch(restorePointsProvider),
+    stacks: ref.watch(branchStacksProvider),
+  );
+});
+
+/// Which branch stands on which, and the update of a stack.
+final branchStacksProvider = Provider<BranchStackOperations>((ref) {
+  return GitCliBranchStacks(
+    runner: ref.watch(gitProcessRunnerProvider),
+    probe: ref.watch(gitDirProbeProvider),
   );
 });
 
@@ -311,6 +322,7 @@ GitActionsService _gitActions(Ref ref, GitWriteOperations write) =>
     GitActionsService(
       write: write,
       restorePoints: ref.read(restorePointsProvider),
+      stacks: ref.read(branchStacksProvider),
       resolveProfile: (request) =>
           ref.read(authResolverProvider).resolve(request),
       errorText: ref.read(gitErrorTextProvider),
@@ -397,6 +409,32 @@ final branchDivergenceProvider = FutureProvider.autoDispose
         return ref.watch(gitReadOperationsProvider).localBranchDivergence(repo);
       },
     );
+
+/// Which local branch stands on which, read with one git call for all of them
+/// while the branches load.
+final branchParentsProvider = FutureProvider.autoDispose
+    .family<BranchParents, RepoLocation>((ref, repo) async {
+      final (locals, recorded) = await (
+        ref.watch(localBranchesProvider(repo).future),
+        ref.watch(branchStacksProvider).recordedParents(repo),
+      ).wait;
+      return BranchParents(
+        recorded,
+        branches: {for (final branch in locals) branch.name},
+      );
+    });
+
+/// The branches that lack commits of their parent. Like the divergence, it
+/// fills in after the branches are on screen.
+final behindParentProvider = FutureProvider.autoDispose
+    .family<Map<String, int?>, RepoLocation>((ref, repo) async {
+      final parents = await ref.watch(branchParentsProvider(repo).future);
+      if (parents.children.isEmpty) return const {};
+      final locals = await ref.watch(localBranchesProvider(repo).future);
+      return ref.watch(branchStacksProvider).behind(repo, parents, {
+        for (final branch in locals) branch.name: ?branch.tipSha,
+      });
+    });
 
 /// Remote tracking branches — may take seconds (or time out at 3s on
 /// huge monorepos).  Loaded in parallel and consumed without `await` by
@@ -568,13 +606,20 @@ final fileHistoryReaderProvider = Provider<FileHistoryReader>(
 );
 
 /// Foresees a merge, a rebase or a cherry-pick without doing it.
-final branchPreviewReaderProvider = Provider<BranchPreviewReader>((ref) {
-  return GitCliBranchPreviewReader(
-    runner: ref.watch(gitProcessRunnerProvider),
-    reads: ref.watch(gitReadOperationsProvider),
-    probe: ref.watch(gitDirProbeProvider),
-  );
-});
+final branchPreviewReaderProvider = Provider<BranchPreviewReader>(
+  _previewReader,
+);
+
+/// Foresees the update of a stack without doing it.
+final stackPreviewReaderProvider = Provider<StackPreviewReader>(
+  _previewReader,
+);
+
+GitCliBranchPreviewReader _previewReader(Ref ref) => GitCliBranchPreviewReader(
+  runner: ref.watch(gitProcessRunnerProvider),
+  reads: ref.watch(gitReadOperationsProvider),
+  probe: ref.watch(gitDirProbeProvider),
+);
 
 /// Reads a repository that need not be open.
 final repoGlanceReaderProvider = Provider<RepoGlanceReader>((ref) {

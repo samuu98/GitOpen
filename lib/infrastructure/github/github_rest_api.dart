@@ -265,6 +265,33 @@ final class GitHubRestApi implements GitHubApi {
   }
 
   @override
+  Future<MergedPullRequest?> mergedPullRequestOf(
+    RepoSlug slug,
+    String branch, {
+    required String token,
+  }) async {
+    final body = await _get(
+      '/repos/${slug.owner}/${slug.repo}/pulls',
+      token,
+      query: {
+        'state': 'all',
+        'head': '${slug.owner}:$branch',
+        'sort': 'created',
+        'direction': 'desc',
+      },
+    );
+    for (final pr in (body as List<dynamic>).cast<Map<String, dynamic>>()) {
+      if (pr['state'] == 'open') return null;
+      if (pr['merged_at'] == null) continue;
+      return (
+        number: pr['number'] as int,
+        base: (pr['base'] as Map<String, dynamic>)['ref'] as String,
+      );
+    }
+    return null;
+  }
+
+  @override
   Future<List<PullRequestFile>> listPullRequestFiles(
     RepoSlug slug,
     int number, {

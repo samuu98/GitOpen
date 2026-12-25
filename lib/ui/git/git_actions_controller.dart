@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/git/branch_deletion_flow.dart';
+import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_result.dart';
@@ -22,6 +23,7 @@ import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_action_bridges.dart';
 import 'package:gitopen/ui/git/restore_point_prompt.dart';
+import 'package:gitopen/ui/git/stack_push.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 
 /// Exposes [GitActionsController] — the single UI entry point for git actions.
@@ -127,6 +129,39 @@ class GitActionsController {
           ),
     );
   }
+
+  /// The same for each of [targets], one after the other, until one fails.
+  Future<ActionResult> forcePushAll(
+    BuildContext context,
+    RepoLocation repo,
+    List<ForcePushTarget> targets,
+  ) => _run(
+    context,
+    repo,
+    key: 'push:force',
+    scopes: _refScopes,
+    (prompt, progress) async {
+      var result = const ActionResult(ActionOutcome.success);
+      for (final target in targets) {
+        // The last one is finished when the views show it.
+        if (result.operationId case final id?) {
+          _ref.read(operationsProvider.notifier).finishSuccess(id);
+        }
+        result = await _ref
+            .read(gitActionsServiceProvider)
+            .forcePush(
+              repo,
+              target,
+              confirmUnknown: (commits) =>
+                  _confirmUnknown(context, target, commits),
+              prompt: prompt,
+              progress: progress,
+            );
+        if (result.outcome != ActionOutcome.success) break;
+      }
+      return result;
+    },
+  );
 
   /// `git push` with progress + auth-retry; the optional knobs mirror
   /// [GitActionsService.push] (single ref, --tags).
@@ -491,20 +526,58 @@ class GitActionsController {
         ),
   );
 
-  /// `git branch <name>` (optionally at [at], optionally checked out).
+  /// `git branch <name>` (optionally at [at], optionally checked out), on top
+  /// of [parent].
   Future<ActionResult> createBranch(
     RepoLocation repo,
     String name, {
     CommitSha? at,
     bool checkout = false,
+    String? parent,
   }) => _runLocal(
     repo,
     key: 'branch-create:$name',
     scopes: checkout ? _fullScopes : _refScopes,
     () => _ref
         .read(gitActionsServiceProvider)
-        .createBranch(repo, name, at: at, checkout: checkout),
+        .createBranch(repo, name, at: at, checkout: checkout, parent: parent),
   );
+
+  /// Puts [branch] on [parent] in the stack, or on nothing with null.
+  Future<ActionResult> setParent(
+    RepoLocation repo,
+    String branch,
+    String? parent,
+  ) => _runLocal(
+    repo,
+    key: 'branch-parent:$branch',
+    scopes: _refScopes,
+    () => _ref.read(gitActionsServiceProvider).setParent(repo, branch, parent),
+  );
+
+  /// Moves the branches of [plan] onto the new tips of their parents.
+  Future<ActionResult> updateStack(RepoLocation repo, StackPlan plan) async =>
+      _keepMoved(
+        repo,
+        await _runLocal(
+          repo,
+          key: 'stack-update',
+          title: 'Update the stack on ${plan.trunk}',
+          scopes: _fullScopes,
+          () => _ref.read(gitActionsServiceProvider).updateStack(repo, plan),
+          busyLabel: 'Updating the stack…',
+        ),
+      );
+
+  /// The branches an update moved are offered for a push.
+  ActionResult _keepMoved(RepoLocation repo, ActionResult result) {
+    if (result.moved.isNotEmpty) {
+      _ref
+          .read(movedBranchesProvider(repo.id).notifier)
+          .update((before) => {...before, ...result.moved});
+    }
+    return result;
+  }
 
   /// `git branch -m <old> <new>`.
   Future<ActionResult> renameBranch(
@@ -857,24 +930,27 @@ class GitActionsController {
     StoppedOperation stopped,
     OperationStep step, {
     Future<bool> Function(List<String> files)? confirmUncovered,
-  }) => _runLocal(
+  }) async => _keepMoved(
     repo,
-    key: 'operation-step',
-    title: switch (step) {
-      OperationStep.resume ||
-      OperationStep.commitEmpty => 'Continue ${stopped.label.toLowerCase()}',
-      OperationStep.skip => 'Skip ${stopped.commitLabel}',
-      OperationStep.abort => 'Abort ${stopped.label.toLowerCase()}',
-    },
-    scopes: _fullScopes,
-    () => _ref
-        .read(gitActionsServiceProvider)
-        .operationStep(
-          repo,
-          stopped,
-          step,
-          confirmUncovered: confirmUncovered,
-        ),
+    await _runLocal(
+      repo,
+      key: 'operation-step',
+      title: switch (step) {
+        OperationStep.resume ||
+        OperationStep.commitEmpty => 'Continue ${stopped.label.toLowerCase()}',
+        OperationStep.skip => 'Skip ${stopped.commitLabel}',
+        OperationStep.abort => 'Abort ${stopped.label.toLowerCase()}',
+      },
+      scopes: _fullScopes,
+      () => _ref
+          .read(gitActionsServiceProvider)
+          .operationStep(
+            repo,
+            stopped,
+            step,
+            confirmUncovered: confirmUncovered,
+          ),
+    ),
   );
 
   /// Streamed network action: the progress record it starts stays running

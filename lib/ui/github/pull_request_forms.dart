@@ -5,6 +5,7 @@ import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/ui/common/app_check_row.dart';
 import 'package:gitopen/ui/common/segmented_choice.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/github/stacked_pull_requests.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -15,14 +16,18 @@ final class PullRequestMergeFormResult {
 }
 
 /// The pull request [send] made, or null when it was given up. Open, with what
-/// was typed and why it failed, until [send] succeeds.
+/// was typed and why it failed, until [send] succeeds. It starts from [head],
+/// and puts a branch of [stacked] into the one it stands on.
 Future<PullRequestDetail?> showCreatePullRequestDialog(
   BuildContext context, {
   required Future<PullRequestDetail> Function(CreatePullRequestRequest) send,
+  Map<String, StackedHead> stacked = const {},
+  String? head,
 }) {
   return showDialog<PullRequestDetail>(
     context: context,
-    builder: (_) => _CreatePullRequestDialog(send: send),
+    builder: (_) =>
+        _CreatePullRequestDialog(send: send, stacked: stacked, head: head),
   );
 }
 
@@ -72,9 +77,15 @@ mixin _SendsPullRequest<T extends StatefulWidget> on State<T> {
 }
 
 class _CreatePullRequestDialog extends StatefulWidget {
-  const _CreatePullRequestDialog({required this.send});
+  const _CreatePullRequestDialog({
+    required this.send,
+    required this.stacked,
+    this.head,
+  });
 
   final Future<PullRequestDetail> Function(CreatePullRequestRequest) send;
+  final Map<String, StackedHead> stacked;
+  final String? head;
 
   @override
   State<_CreatePullRequestDialog> createState() =>
@@ -85,9 +96,25 @@ class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog>
     with _SendsPullRequest {
   final _title = TextEditingController();
   final _body = TextEditingController();
-  final _base = TextEditingController(text: 'main');
-  final _head = TextEditingController();
+  late final _head = TextEditingController(text: widget.head);
+  late final _base = TextEditingController(text: _baseOfHead);
   bool _draft = false;
+
+  /// The person wrote the base, so it stays.
+  bool _isBaseChosen = false;
+
+  StackedHead? get _stacked => widget.stacked[_head.text.trim()];
+
+  String get _baseOfHead => _stacked?.base ?? 'main';
+
+  /// Why the base is what it is, for a branch that stands on another one.
+  String? get _baseReason => switch (_stacked) {
+    (:final parent, :final base?) when base == _base.text.trim() =>
+      'The base is $parent, the branch this one stands on.',
+    (:final parent, base: null) =>
+      'This branch stands on $parent, which is not on the server.',
+    _ => null,
+  };
 
   @override
   void dispose() {
@@ -132,12 +159,29 @@ class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog>
               readOnly: _isSending,
               style: _fieldStyle(context),
               decoration: appInputDecoration(context, label: 'Base branch'),
+              onChanged: (_) => setState(() => _isBaseChosen = true),
             ),
+            if (_baseReason case final reason?)
+              Padding(
+                padding: EdgeInsets.only(top: AppSpacing.of(context).xs),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Text(
+                    reason,
+                    style: AppTypography.of(
+                      context,
+                    ).meta.copyWith(color: AppPalette.of(context).fg2),
+                  ),
+                ),
+              ),
             const _Gap(),
             TextField(
               key: const Key('create-pr-head'),
               controller: _head,
               readOnly: _isSending,
+              onChanged: (_) => setState(() {
+                if (!_isBaseChosen) _base.text = _baseOfHead;
+              }),
               style: _fieldStyle(context),
               decoration: appInputDecoration(context, label: 'Head branch'),
             ),

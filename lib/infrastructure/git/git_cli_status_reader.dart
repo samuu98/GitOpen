@@ -6,6 +6,7 @@ import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
+import 'package:gitopen/infrastructure/git/git_cli_branch_stacks.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/scripted_rebase.dart';
 import 'package:gitopen/infrastructure/git/worktree_snapshot.dart';
@@ -254,6 +255,12 @@ final class GitCliStatusReader {
         };
 
     final rebasing = op == InProgressOp.rebase;
+    final stack = rebasing
+        ? await GitCliBranchStacks(runner: _runner).place(repo)
+        : null;
+    if (rebasing && rebaseFolder(dirs.own) == null) {
+      return StoppedOperation(op: op, stack: stack);
+    }
     final folder = p.basename(rebaseFolder(dirs.own)?.path ?? '');
     final commit = commitIn(switch (op) {
       InProgressOp.rebase => 'REBASE_HEAD',
@@ -306,6 +313,7 @@ final class GitCliStatusReader {
           ? commitIn('$folder/orig-head')
           : commitIn('sequencer/head'),
       paths: await _changedBy(repo, todo),
+      stack: stack,
     );
   }
 

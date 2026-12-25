@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/commit_graph/commit_node.dart';
+import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
@@ -35,6 +36,9 @@ void main() {
               return GraphData([], {}, 0, hasMore: false);
             }),
             bisectStateProvider(repo).overrideWith((ref) async => null),
+            branchParentsProvider(repo).overrideWith(
+              (ref) async => const BranchParents.none(),
+            ),
           ],
           child: MaterialApp(
             theme: ThemeData(extensions: [AppPalette.dark()]),
@@ -90,6 +94,9 @@ void main() {
                 GraphData([node], {}, 0, hasMore: false, isDetached: true),
           ),
           bisectStateProvider(repo).overrideWith((ref) async => null),
+          branchParentsProvider(repo).overrideWith(
+            (ref) async => const BranchParents.none(),
+          ),
           repoStatusProvider(repo).overrideWith((ref) => status.future),
         ],
         child: MaterialApp(
@@ -143,6 +150,9 @@ void main() {
                 GraphData([node], {}, 0, hasMore: false, headSha: sha),
           ),
           bisectStateProvider(repo).overrideWith((ref) async => null),
+          branchParentsProvider(repo).overrideWith(
+            (ref) async => const BranchParents.none(),
+          ),
         ],
         child: MaterialApp(
           theme: ThemeData(extensions: [AppPalette.dark()]),

@@ -49,6 +49,8 @@ String stepLine(StoppedOperation stopped, OperationStep step) {
     OperationStep.commitEmpty =>
       'Keeps the commit and its message, without changes$after',
     OperationStep.abort => switch (stopped.op) {
+      _ when stopped.stack != null =>
+        'Abort puts every branch of the stack back to where it was',
       InProgressOp.merge =>
         'Abort puts your branch and files back to how they were',
       _ => 'Abort puts your branch back to how it was before the $name',
@@ -77,6 +79,9 @@ String? safetyLine(
       start.status != OperationStatus.failed ||
       start.label.startsWith('Abort ')) {
     return null;
+  }
+  if (start.label.startsWith('Update the stack ')) {
+    return 'A safety copy of every branch was saved before the update';
   }
   return switch (op) {
     InProgressOp.merge =>

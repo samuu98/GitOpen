@@ -64,32 +64,34 @@ class PreviewCardPlace extends StatelessWidget {
   }
 }
 
-/// What would happen to the branches, before it does.
-class PreviewCard extends ConsumerStatefulWidget {
-  const PreviewCard({
-    required this.repo,
-    required this.open,
-    required this.preview,
-    required this.onConfirm,
+/// The card itself: it takes the keyboard, and Escape puts it away.
+class PreviewFrame extends StatefulWidget {
+  const PreviewFrame({
+    required this.label,
+    required this.startInside,
     required this.onClose,
+    required this.child,
+    required this.actions,
     super.key,
   });
 
   static const double width = 318;
 
-  final RepoLocation repo;
-  final OpenPreview open;
+  final String label;
 
-  /// Null while it is worked out.
-  final AsyncValue<BranchPreview> preview;
-  final ValueChanged<BranchPreview> onConfirm;
+  /// Opened with the keys: they start from its first control.
+  final bool startInside;
   final VoidCallback onClose;
+  final Widget child;
+
+  /// Always in sight, below what scrolls.
+  final Widget actions;
 
   @override
-  ConsumerState<PreviewCard> createState() => _PreviewCardState();
+  State<PreviewFrame> createState() => _PreviewFrameState();
 }
 
-class _PreviewCardState extends ConsumerState<PreviewCard> {
+class _PreviewFrameState extends State<PreviewFrame> {
   final FocusScopeNode _focus = FocusScopeNode(debugLabel: 'preview');
 
   @override
@@ -98,8 +100,7 @@ class _PreviewCardState extends ConsumerState<PreviewCard> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _focus.requestFocus();
-      // Opened with the keys: they start from its first control.
-      if (widget.open.chooses) _focus.nextFocus();
+      if (widget.startInside) _focus.nextFocus();
     });
   }
 
@@ -109,20 +110,9 @@ class _PreviewCardState extends ConsumerState<PreviewCard> {
     super.dispose();
   }
 
-  PreviewController get _controller =>
-      ref.read(openPreviewProvider(widget.repo.id).notifier);
-
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final spacing = AppSpacing.of(context);
-    final typography = AppTypography.of(context);
-    final request = widget.open.request;
-    final preview = widget.preview.value;
-    final ready = preview?.canConfirm ?? false;
-    final pushed = (preview?.pushed ?? 0) > 0;
-    final notes = preview == null ? const <String>[] : previewNotes(preview);
-    final small = typography.meta.copyWith(color: palette.fg2);
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): widget.onClose,
@@ -132,9 +122,9 @@ class _PreviewCardState extends ConsumerState<PreviewCard> {
         child: Semantics(
           container: true,
           explicitChildNodes: true,
-          label: 'Preview: ${previewTitle(request)}',
+          label: widget.label,
           child: Container(
-            width: PreviewCard.width,
+            width: PreviewFrame.width,
             decoration: BoxDecoration(
               color: palette.bg1,
               borderRadius: AppRadii.of(context).dialogRadius,
@@ -150,98 +140,149 @@ class _PreviewCardState extends ConsumerState<PreviewCard> {
             ),
             child: Material(
               type: MaterialType.transparency,
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      previewTitle(request),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: typography.title.copyWith(color: palette.fg0),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+                      child: widget.child,
                     ),
-                    const SizedBox(height: 4),
-                    if (widget.preview.hasError || preview?.refusal != null)
-                      const SizedBox.shrink()
-                    else
-                      Text(
-                        preview == null
-                            ? 'Working out what changes…'
-                            : previewChange(preview),
-                        style: typography.body.copyWith(
-                          color: pushed ? palette.accentWarn : palette.fg2,
-                          fontWeight: pushed ? FontWeight.w600 : null,
-                        ),
-                      ),
-                    if (widget.open.chooses) ...[
-                      SizedBox(height: spacing.sm),
-                      _Ends(
-                        request: request,
-                        onChoose: () => unawaited(_chooseTarget()),
-                        onSwap: _controller.swap,
-                      ),
-                    ],
-                    if (request.action == PreviewAction.addTo &&
-                        ready) ...[
-                      SizedBox(height: spacing.xs),
-                      _MadeAgain(commits: preview!.replayed),
-                    ],
-                    if (const {
-                      PreviewAction.merge,
-                      PreviewAction.rebase,
-                    }.contains(request.action)) ...[
-                      const SizedBox(height: 10),
-                      _choices(request),
-                    ],
-                    if (widget.open.moved)
-                      _Strip(
-                        ground: palette.warnBg,
-                        ink: palette.accentWarn,
-                        text: request.action == PreviewAction.addTo
-                            ? 'Something changed in the meantime. This is how '
-                                  'it is now: confirm again.'
-                            : 'A branch moved in the meantime. This is how it '
-                                  'is now: confirm again.',
-                      ),
-                    const SizedBox(height: 10),
-                    _outcome(palette, preview),
-                    for (final note in notes) ...[
-                      SizedBox(height: spacing.sm),
-                      Text(note, style: small),
-                    ],
-                    if (ready && preview!.commands.isNotEmpty) ...[
-                      SizedBox(height: spacing.sm),
-                      _Commands(commands: preview.commands),
-                    ],
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Magnetic(
-                            enabled: ready,
-                            child: AppButton.primary(
-                              label: previewVerb(request.action),
-                              onPressed: ready
-                                  ? () => widget.onConfirm(preview!)
-                                  : null,
-                            ),
-                          ),
-                        ),
-                        SizedBox(width: spacing.sm),
-                        AppButton.secondary(
-                          label: 'Cancel',
-                          onPressed: widget.onClose,
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                    child: widget.actions,
+                  ),
+                ],
               ),
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// What would happen to the branches, before it does.
+class PreviewCard extends ConsumerStatefulWidget {
+  const PreviewCard({
+    required this.repo,
+    required this.open,
+    required this.preview,
+    required this.onConfirm,
+    required this.onClose,
+    super.key,
+  });
+
+  final RepoLocation repo;
+  final OpenPreview open;
+
+  /// Null while it is worked out.
+  final AsyncValue<BranchPreview> preview;
+  final ValueChanged<BranchPreview> onConfirm;
+  final VoidCallback onClose;
+
+  @override
+  ConsumerState<PreviewCard> createState() => _PreviewCardState();
+}
+
+class _PreviewCardState extends ConsumerState<PreviewCard> {
+  PreviewController get _controller =>
+      ref.read(openPreviewProvider(widget.repo.id).notifier);
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
+    final request = widget.open.request;
+    final preview = widget.preview.value;
+    final ready = preview?.canConfirm ?? false;
+    final pushed = (preview?.pushed ?? 0) > 0;
+    final notes = preview == null ? const <String>[] : previewNotes(preview);
+    final small = typography.meta.copyWith(color: palette.fg2);
+    return PreviewFrame(
+      label: 'Preview: ${previewTitle(request)}',
+      startInside: widget.open.chooses,
+      onClose: widget.onClose,
+      actions: Row(
+        children: [
+          Expanded(
+            child: Magnetic(
+              enabled: ready,
+              child: AppButton.primary(
+                label: previewVerb(request.action),
+                onPressed: ready ? () => widget.onConfirm(preview!) : null,
+              ),
+            ),
+          ),
+          SizedBox(width: spacing.sm),
+          AppButton.secondary(label: 'Cancel', onPressed: widget.onClose),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            previewTitle(request),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: typography.title.copyWith(color: palette.fg0),
+          ),
+          const SizedBox(height: 4),
+          if (widget.preview.hasError || preview?.refusal != null)
+            const SizedBox.shrink()
+          else
+            Text(
+              preview == null
+                  ? 'Working out what changes…'
+                  : previewChange(preview),
+              style: typography.body.copyWith(
+                color: pushed ? palette.accentWarn : palette.fg2,
+                fontWeight: pushed ? FontWeight.w600 : null,
+              ),
+            ),
+          if (widget.open.chooses) ...[
+            SizedBox(height: spacing.sm),
+            _Ends(
+              request: request,
+              onChoose: () => unawaited(_chooseTarget()),
+              onSwap: _controller.swap,
+            ),
+          ],
+          if (request.action == PreviewAction.addTo && ready) ...[
+            SizedBox(height: spacing.xs),
+            _MadeAgain(commits: preview!.replayed),
+          ],
+          if (const {
+            PreviewAction.merge,
+            PreviewAction.rebase,
+          }.contains(request.action)) ...[
+            const SizedBox(height: 10),
+            _choices(request),
+          ],
+          if (widget.open.moved)
+            PreviewStrip(
+              ground: palette.warnBg,
+              ink: palette.accentWarn,
+              text: request.action == PreviewAction.addTo
+                  ? 'Something changed in the meantime. This is how it is '
+                        'now: confirm again.'
+                  : 'A branch moved in the meantime. This is how it is '
+                        'now: confirm again.',
+            ),
+          const SizedBox(height: 10),
+          _outcome(palette, preview),
+          for (final note in notes) ...[
+            SizedBox(height: spacing.sm),
+            Text(note, style: small),
+          ],
+          if (ready && preview!.commands.isNotEmpty) ...[
+            SizedBox(height: spacing.sm),
+            PreviewCommands(commands: preview.commands),
+          ],
+        ],
       ),
     );
   }
@@ -321,14 +362,14 @@ class _PreviewCardState extends ConsumerState<PreviewCard> {
   /// What git would meet on the way, or why it cannot start.
   Widget _outcome(AppPalette palette, BranchPreview? preview) {
     if (widget.preview.hasError && preview == null) {
-      return _Strip(
+      return PreviewStrip(
         ground: palette.warnBg,
         ink: palette.accentWarn,
         text: 'This cannot be worked out: ${widget.preview.error}',
       );
     }
     if (preview?.refusal case final refusal?) {
-      return _Strip(
+      return PreviewStrip(
         ground: palette.warnBg,
         ink: palette.accentWarn,
         text: refusal,
@@ -338,23 +379,23 @@ class _PreviewCardState extends ConsumerState<PreviewCard> {
       return const SizedBox.shrink();
     }
     return switch (preview?.conflicts ?? const ConflictsPending()) {
-      ConflictsPending() => _Strip(
+      ConflictsPending() => PreviewStrip(
         ground: palette.bg2,
         ink: palette.fg2,
         text: 'Looking for conflicts…',
       ),
-      NoConflicts() => _Strip(
+      NoConflicts() => PreviewStrip(
         ground: palette.addedBg,
         ink: palette.onAdded,
         text: 'No conflicts expected',
       ),
-      final ConflictsExpected conflicts => _Strip(
+      final ConflictsExpected conflicts => PreviewStrip(
         ground: palette.warnBg,
         ink: palette.accentWarn,
         text: conflictWords(conflicts),
         more: conflictPlace(conflicts),
       ),
-      ConflictsUnknown(:final reason) => _Strip(
+      ConflictsUnknown(:final reason) => PreviewStrip(
         ground: palette.bg2,
         ink: palette.fg0,
         text: 'Conflicts cannot be foreseen',
@@ -487,12 +528,14 @@ class _MadeAgain extends StatelessWidget {
   }
 }
 
-class _Strip extends StatelessWidget {
-  const _Strip({
+/// One thing to know before confirming.
+class PreviewStrip extends StatelessWidget {
+  const PreviewStrip({
     required this.ground,
     required this.ink,
     required this.text,
     this.more,
+    super.key,
   });
 
   final Color ground;
@@ -527,8 +570,8 @@ class _Strip extends StatelessWidget {
 }
 
 /// The commands git is given, to read or to copy.
-class _Commands extends StatelessWidget {
-  const _Commands({required this.commands});
+class PreviewCommands extends StatelessWidget {
+  const PreviewCommands({required this.commands, super.key});
 
   final List<List<String>> commands;
 

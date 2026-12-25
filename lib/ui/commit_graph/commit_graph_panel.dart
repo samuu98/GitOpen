@@ -10,6 +10,7 @@ import 'package:gitopen/application/commit_graph/graph_pages.dart';
 import 'package:gitopen/application/commit_search_provider.dart';
 import 'package:gitopen/application/git/bisect_state.dart';
 import 'package:gitopen/application/git/branch_preview.dart';
+import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
@@ -31,6 +32,8 @@ import 'package:gitopen/ui/commit_graph/graph_layout.dart';
 import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/commit_graph/graph_skeleton.dart';
 import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
+import 'package:gitopen/ui/commit_graph/stack_mark.dart';
+import 'package:gitopen/ui/commit_graph/stack_push_band.dart';
 import 'package:gitopen/ui/commit_graph/stopped_graph.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
@@ -48,6 +51,8 @@ import 'package:gitopen/ui/merge_preview/confirm_preview.dart';
 import 'package:gitopen/ui/merge_preview/open_preview.dart';
 import 'package:gitopen/ui/merge_preview/preview_card.dart';
 import 'package:gitopen/ui/merge_preview/sign_drag.dart';
+import 'package:gitopen/ui/merge_preview/stack_card.dart';
+import 'package:gitopen/ui/merge_preview/stack_update.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -105,6 +110,14 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
   /// What the preview makes of the graph, both in [_drawnFrom].
   FutureGraph? _future;
   (GraphData, BranchPreview)? _drawnFrom;
+
+  /// The last signs with their stacks, and what they were made from.
+  (
+    Map<String, List<RefDecoration>>,
+    Map<String, StackMark>,
+    Map<String, List<RefDecoration>>,
+  )?
+  _marked;
 
   /// For each commit that comes or goes with a preview, the one whose place it
   /// takes.
@@ -430,6 +443,21 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     ref.read(openPreviewProvider(widget.repo.id).notifier).close();
   }
 
+  void _closeStack() =>
+      ref.read(openStackProvider(widget.repo.id).notifier).close();
+
+  Future<void> _updateStack(StackPlan plan) async {
+    _closeStack();
+    final actions = ref.read(gitActionsControllerProvider);
+    final feedback = ref.read(actionFeedbackProvider);
+    final result = await actions.updateStack(widget.repo, plan);
+    if (result.outcome != ActionOutcome.success) return;
+    feedback.showActionSuccess(
+      'Moved ${namesOf(result.moved.keys.toList())}',
+      operation: result.operationId,
+    );
+  }
+
   Future<void> _confirm(BranchPreview shown) async {
     if (_confirming) return;
     _confirming = true;
@@ -609,11 +637,12 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     }
     final keyboard = HardwareKeyboard.instance;
     final focus = FocusManager.instance.primaryFocus;
-    if (ref.read(openPreviewProvider(widget.repo.id)) != null) {
+    final hasStack = ref.read(openStackProvider(widget.repo.id)) != null;
+    if (hasStack || ref.read(openPreviewProvider(widget.repo.id)) != null) {
       if (event.logicalKey != LogicalKeyboardKey.escape) {
         return KeyEventResult.ignored;
       }
-      _closePreview();
+      hasStack ? _closeStack() : _closePreview();
       return KeyEventResult.handled;
     }
     if (_nodes.isEmpty ||
@@ -736,7 +765,12 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       ..listen(commitGraphDataProvider(repo), (_, next) {
         _tellHeadLine(next.value);
       })
-      ..listen<OpenPreview?>(openPreviewProvider(repo.id), _onPreview);
+      ..listen<OpenPreview?>(openPreviewProvider(repo.id), _onPreview)
+      ..listen<String?>(openStackProvider(repo.id), (_, now) {
+        if (now == null && _rowsFocus.context != null) {
+          _rowsFocus.requestFocus();
+        }
+      });
     final drawn = ref.watch(drawnPreviewProvider(repo));
 
     final searchActive = !ref
@@ -767,6 +801,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
                 style: TextStyle(color: palette.accentErr),
               ),
             ),
+          StackPushBand(repo: repo),
           Expanded(
             child: _withPreview(
               SkeletonHandoff(
@@ -793,6 +828,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
                       _nodes = data.nodes;
                       _found.clear();
                     }
+                    final refsBySha = _withStacks(data.refsBySha);
                     final selected = ref.watch(selectedCommitShaProvider);
                     final opened = ref.watch(openedCommitProvider(repo.id));
                     final openRow = future == null ? _rowOf(opened) : -1;
@@ -849,7 +885,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
                               return _row(
                                 node,
                                 layout,
-                                refs: data.refsBySha[sha.value] ?? const [],
+                                refs: refsBySha[sha.value] ?? const [],
                                 bisect: bisectAsync.value,
                                 isPreview:
                                     sha == stopSha ||
@@ -905,7 +941,9 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
             child: SignDragLayer(
               key: _drag,
               controller: _controller,
-              enabled: () => ref.read(openPreviewProvider(repo.id)) == null,
+              enabled: () =>
+                  ref.read(openPreviewProvider(repo.id)) == null &&
+                  ref.read(openStackProvider(repo.id)) == null,
               onDrop: _dropped,
               onMenu: (place, at) => unawaited(
                 _showCommitContextMenu(
@@ -929,6 +967,18 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
               ),
               child: Consumer(
                 builder: (context, ref, _) {
+                  if (ref.watch(openStackProvider(repo.id)) case final stack?) {
+                    return PreviewCardPlace(
+                      onTapElsewhere: _closeStack,
+                      card: StackCard(
+                        key: ValueKey(stack),
+                        branch: stack,
+                        preview: ref.watch(stackPreviewProvider((repo, stack))),
+                        onConfirm: (plan) => unawaited(_updateStack(plan)),
+                        onClose: _closeStack,
+                      ),
+                    );
+                  }
                   final open = ref.watch(openPreviewProvider(repo.id));
                   return PreviewCardPlace(
                     onTapElsewhere: _closePreview,
@@ -951,6 +1001,34 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
         ],
       ),
     );
+  }
+
+  /// The signs, with the place of each branch in its stack.
+  Map<String, List<RefDecoration>> _withStacks(
+    Map<String, List<RefDecoration>> refs,
+  ) {
+    final marks = ref.watch(stackMarksProvider(widget.repo));
+    if (_marked case (
+      final from,
+      final by,
+      final marked,
+    ) when identical(from, refs) && identical(by, marks)) {
+      return marked;
+    }
+    // A row is built again when its list is another one.
+    final marked = marks.isEmpty
+        ? refs
+        : {
+            for (final MapEntry(key: sha, value: signs) in refs.entries)
+              sha: signs.any((r) => r.isBranchHere && marks.containsKey(r.name))
+                  ? [
+                      for (final r in signs)
+                        r.isBranchHere ? r.on(marks[r.name]) : r,
+                    ]
+                  : signs,
+          };
+    _marked = (refs, marks, marked);
+    return marked;
   }
 
   static const double _cardRight = 24;
@@ -1148,6 +1226,12 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
             label: 'Merge or move ${sign.end.name}…',
             icon: Icons.merge_type,
           ),
+          if (sign.end.isLocal && !sign.isTag)
+            ...stackMenu(
+              ref.read(branchParentsProvider(repo)).value ??
+                  const BranchParents.none(),
+              sign.end.name,
+            ),
           const AppMenuDivider(),
         ],
         const AppMenuItem(
@@ -1253,6 +1337,9 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     // the actions that rewrite history still have to say they did not run.
     final actions = ref.read(gitActionsControllerProvider);
 
+    if (selected.startsWith('stack_')) {
+      return runStackMenu(context, ref, repo, sign!.end.name, selected);
+    }
     switch (selected) {
       case 'bisect_start':
         await _startBisect(context, sha);
@@ -1339,7 +1426,14 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
         await ref.read(gitActionsControllerProvider).revert(repo, sha);
 
       case 'branch_here':
-        await BranchCreateDialog.show(context, repo, at: sha);
+        await BranchCreateDialog.show(
+          context,
+          repo,
+          at: sha,
+          on: sign != null && sign.end.isLocal && !sign.isTag
+              ? sign.end.name
+              : null,
+        );
 
       case 'tag_here':
         if (!context.mounted) return;

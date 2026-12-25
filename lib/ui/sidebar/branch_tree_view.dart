@@ -5,11 +5,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/branch_visibility_provider.dart';
 import 'package:gitopen/application/git/branch_preview.dart';
+import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/checkout/safe_checkout.dart';
+import 'package:gitopen/ui/commit_graph/stack_mark.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
@@ -20,6 +22,7 @@ import 'package:gitopen/ui/dialogs/delete_branch_dialog.dart';
 import 'package:gitopen/ui/dialogs/interactive_rebase_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/merge_preview/open_preview.dart';
+import 'package:gitopen/ui/merge_preview/stack_update.dart';
 import 'package:gitopen/ui/sidebar/branch_tree.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -38,6 +41,9 @@ class BranchTreeView extends ConsumerStatefulWidget {
     this.depth = 0,
     this.filter = '',
     this.firstBranchFocus,
+    this.isStack = false,
+    this.parents = const BranchParents.none(),
+    this.marks = const {},
   });
   final List<BranchTreeNode> nodes;
   final int depth;
@@ -49,6 +55,13 @@ class BranchTreeView extends ConsumerStatefulWidget {
 
   /// Goes to the row of the first branch.
   final FocusNode? firstBranchFocus;
+
+  /// [nodes] are the branches of one stack, in order, and drawn as its line.
+  final bool isStack;
+
+  /// Which local branch stands on which, and what to say of each.
+  final BranchParents parents;
+  final Map<String, StackMark> marks;
 
   @override
   ConsumerState<BranchTreeView> createState() => _BranchTreeViewState();
@@ -137,6 +150,8 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
           rows[i].$1,
           rows[i].$2,
           focusNode: i == firstBranch ? widget.firstBranchFocus : null,
+          before: i == 0 ? null : rows[i - 1].$1.branch?.name,
+          isLast: i == rows.length - 1,
         ),
       ),
     );
@@ -322,6 +337,10 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
         icon: Icons.compare_arrows,
       ),
       const AppMenuDivider(),
+      if (isLocal) ...[
+        ...stackMenu(widget.parents, branchName),
+        const AppMenuDivider(),
+      ],
       if (isLocal) ...const [
         AppMenuItem(
           value: 'rename',
@@ -353,6 +372,9 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
 
     if (selected == null || !context.mounted) return;
     final actions = ref.read(gitActionsControllerProvider);
+    if (selected.startsWith('stack_')) {
+      return runStackMenu(context, ref, widget.repo, branchName, selected);
+    }
 
     switch (selected) {
       case 'checkout':
@@ -511,7 +533,13 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
     return result;
   }
 
-  Widget _renderNode(BranchTreeNode n, int depth, {FocusNode? focusNode}) {
+  Widget _renderNode(
+    BranchTreeNode n,
+    int depth, {
+    required String? before,
+    required bool isLast,
+    FocusNode? focusNode,
+  }) {
     // Base indent puts a top-level row one step inside its section header;
     // each further level nests one more step. See sidebar_shared.dart.
     final indent = kSidebarRowGlyphIndent + depth * kSidebarIndentStep;
@@ -519,6 +547,9 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
       final branch = n.branch;
       final current = branch?.isCurrent ?? false;
       final fullName = branch?.fullName;
+      final mark = branch == null || branch.isRemote
+          ? null
+          : widget.marks[branch.name];
       final isHidden =
           fullName != null && ref.read(hiddenRefsProvider).contains(fullName);
       return Opacity(
@@ -534,6 +565,7 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
             details.globalPosition,
           ),
           onTap: branch == null ? null : () => _activate(branch),
+          tooltip: mark?.words,
           child: (context, visual) => Padding(
             // Leaf rows share the same column as a sibling folder's chevron
             // at this depth (a bullet-list hierarchy), so folderless branches
@@ -552,7 +584,9 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
                   // Match the folder chevron width so leaf names align with
                   // folder names too.
                   width: kSidebarGlyphColumnWidth,
-                  child: current
+                  child: widget.isStack
+                      ? StackSegment(isLast: isLast, filled: current)
+                      : current
                       ? Text(
                           '✓',
                           style: AppTypography.of(context).caption.copyWith(
@@ -562,9 +596,23 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
                       : null,
                 ),
                 const SizedBox(width: kSidebarGlyphGap),
+                if (widget.isStack)
+                  Padding(
+                    padding: const EdgeInsets.only(right: kSidebarGlyphGap),
+                    child: Text(
+                      '${mark?.step ?? ''}',
+                      style: AppTypography.of(context).bodyStrong.copyWith(
+                        color: AppPalette.of(context).fg2,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
                 Expanded(
                   child: Text(
-                    n.name,
+                    // Two branches can stand on the same one.
+                    widget.isStack && before != null && mark?.parent != before
+                        ? '${n.name}, on ${mark?.parent}'
+                        : n.name,
                     overflow: TextOverflow.ellipsis,
                     style: current
                         ? AppTypography.of(context).bodyStrong.copyWith(
@@ -575,6 +623,16 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
                           ).body.copyWith(color: visual.foreground),
                   ),
                 ),
+                if (mark != null && mark.isBehind)
+                  Padding(
+                    padding: const EdgeInsets.only(left: kSidebarGlyphGap),
+                    child: Text(
+                      mark.behindWords,
+                      style: AppTypography.of(
+                        context,
+                      ).meta.copyWith(color: AppPalette.of(context).fg2),
+                    ),
+                  ),
                 // Ahead/behind badge for local branches with an upstream.
                 if (branch != null && !branch.isRemote)
                   Consumer(

@@ -296,6 +296,45 @@ void main() {
       expect(pages, ['1', '2']);
     });
 
+    group('mergedPullRequestOf', () {
+      Future<MergedPullRequest?> ask(List<Map<String, Object?>> pulls) {
+        final client = MockClient((request) async {
+          expect(request.url.path, '/repos/o/r/pulls');
+          expect(request.url.queryParameters, {
+            'state': 'all',
+            'head': 'o:feat/x',
+            'sort': 'created',
+            'direction': 'desc',
+          });
+          return http.Response(jsonEncode(pulls), 200);
+        });
+        return _api(client).mergedPullRequestOf(_slug, 'feat/x', token: 't');
+      }
+
+      Map<String, Object?> pull(int number, String state, String? mergedAt) => {
+        'number': number,
+        'state': state,
+        'merged_at': mergedAt,
+        'base': {'ref': 'main'},
+      };
+
+      test('skips one that was closed without a merge', () async {
+        final merged = await ask([
+          pull(9, 'closed', null),
+          pull(8, 'closed', '2026-06-11T09:00:00Z'),
+        ]);
+        expect(merged, (number: 8, base: 'main'));
+      });
+
+      test('is null when the branch has a newer one open', () async {
+        final merged = await ask([
+          pull(9, 'open', null),
+          pull(8, 'closed', '2026-06-11T09:00:00Z'),
+        ]);
+        expect(merged, isNull);
+      });
+    });
+
     test('createPullRequest posts the expected body', () async {
       late Map<String, dynamic> body;
       final client = MockClient((request) async {

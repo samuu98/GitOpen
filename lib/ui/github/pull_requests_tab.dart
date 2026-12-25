@@ -19,6 +19,7 @@ import 'package:gitopen/ui/github/github_providers.dart';
 import 'package:gitopen/ui/github/github_state.dart';
 import 'package:gitopen/ui/github/pull_request_detail_view.dart';
 import 'package:gitopen/ui/github/pull_request_forms.dart';
+import 'package:gitopen/ui/github/stacked_pull_requests.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -52,6 +53,8 @@ class _PullRequestsTabState extends ConsumerState<PullRequestsTab> {
     final key = (slug: widget.slug, token: widget.token);
     final async = ref.watch(githubPullRequestsProvider(key));
     void reload() => ref.invalidate(githubPullRequestsProvider(key));
+    // Read ahead, for the form of a new one.
+    ref.watch(serverStacksProvider(widget.repo));
     return LayoutBuilder(
       builder: (context, constraints) {
         final selected = _selectedNumber;
@@ -143,9 +146,13 @@ class _PullRequestsTabState extends ConsumerState<PullRequestsTab> {
 
   Future<void> _createPullRequest() async {
     if (_creating) return;
+    final stacked = ref.read(serverStacksProvider(widget.repo)).heads;
+    final head = ref.read(repoStatusProvider(widget.repo)).value?.currentBranch;
     final api = ref.read(gitHubApiProvider);
     final created = await showCreatePullRequestDialog(
       context,
+      stacked: stacked,
+      head: stacked.containsKey(head) ? head : null,
       send: (request) =>
           api.createPullRequest(widget.slug, request, token: widget.token),
     );

@@ -187,6 +187,9 @@ enum PullRequestMergeMethod { merge, squash, rebase }
 /// branch-protection rules). [none] means it is mergeable.
 enum MergeBlock { none, notOpen, draft, conflicts, blocked, behind, checking }
 
+/// A pull request that is merged, and the branch it went into.
+typedef MergedPullRequest = ({int number, String base});
+
 final class PullRequestDetail extends Equatable {
   const PullRequestDetail({
     required this.number,
