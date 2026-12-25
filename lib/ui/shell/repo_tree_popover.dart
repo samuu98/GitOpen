@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
@@ -15,6 +16,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/dialogs/clone_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
+import 'package:gitopen/ui/repositories/no_history_dialog.dart';
 import 'package:gitopen/ui/shell/repo_tree_drag.dart';
 import 'package:gitopen/ui/shell/repo_tree_row.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -570,12 +572,15 @@ Future<void> openKnownRepository(
   final manager = ref.read(workspaceManagerProvider.notifier);
   final activeNotifier = ref.read(activeWorkspaceIdProvider.notifier);
   final viewNotifier = ref.read(mainViewProvider.notifier);
+  final awaited = askForRepository(ProviderScope.containerOf(ref.context));
   final ops = ref.read(operationsProvider.notifier);
   final opId = ops.start(OpKind.other, 'Open repository');
   try {
     final workspace = await manager.open(location.path);
-    activeNotifier.state = workspace.location.id;
-    if (show != null) viewNotifier.state = show;
+    if (awaited()) {
+      activeNotifier.state = workspace.location.id;
+      if (show != null) viewNotifier.state = show;
+    }
     ops.finishSuccess(opId);
   } on Object catch (error) {
     ops.finishFailure(opId, '$error');
@@ -588,16 +593,42 @@ Future<void> openRepository(WidgetRef ref) async {
   final organizer = ref.read(repoOrganizerProvider.notifier);
   final activeNotifier = ref.read(activeWorkspaceIdProvider.notifier);
   final ops = ref.read(operationsProvider.notifier);
-  final path = await picker.pickFolder('Open repository');
+  final write = ref.read(gitWriteOperationsProvider);
+  final container = ProviderScope.containerOf(ref.context);
+  final window = Navigator.of(ref.context, rootNavigator: true).context;
+  var path = await picker.pickFolder('Open repository');
   if (path == null) return;
-  final opId = ops.start(OpKind.other, 'Open repository');
-  try {
-    final ws = await manager.open(path);
-    await organizer.refresh();
-    activeNotifier.state = ws.location.id;
-    ops.finishSuccess(opId);
-  } on Object catch (error) {
-    ops.finishFailure(opId, '$error');
+  var start = false;
+  var awaited = askForRepository(container);
+  while (path != null) {
+    final opId = ops.start(
+      OpKind.other,
+      start ? 'Initialize repository' : 'Open repository',
+    );
+    try {
+      if (start) {
+        final result = await write.initRepo(path);
+        if (result case GitFailure(:final message)) throw StateError(message);
+      }
+      final ws = await manager.open(path);
+      await organizer.refresh();
+      if (awaited()) activeNotifier.state = ws.location.id;
+      ops.finishSuccess(opId);
+      return;
+    } on Object catch (error) {
+      final ask = lacksHistory(error);
+      ops.finishFailure(opId, '$error', quiet: ask);
+      if (!ask || !window.mounted) return;
+      final choice = await askFolderWithoutHistory(
+        window,
+        path: path,
+        error: error,
+      );
+      if (choice == null) return;
+      start = choice == FolderChoice.startHere;
+      if (!start) path = await picker.pickFolder('Open repository');
+      awaited = askForRepository(container);
+    }
   }
 }
 
@@ -608,8 +639,10 @@ Future<void> openReposFolder(WidgetRef ref) async {
   final organizer = ref.read(repoOrganizerProvider.notifier);
   final activeNotifier = ref.read(activeWorkspaceIdProvider.notifier);
   final feedback = ref.read(actionFeedbackProvider);
+  final container = ProviderScope.containerOf(ref.context);
   final parent = await picker.pickFolder('Open folder of repositories');
   if (parent == null) return;
+  final awaited = askForRepository(container);
   final paths = await scanner.findRepositories(parent);
   if (paths.isEmpty) {
     feedback.showActionFailure('No git repositories found in $parent');
@@ -625,7 +658,7 @@ Future<void> openReposFolder(WidgetRef ref) async {
     }
   }
   await organizer.refresh();
-  if (firstId != null) activeNotifier.state = firstId;
+  if (firstId != null && awaited()) activeNotifier.state = firstId;
 }
 
 Future<void> cloneRepository(BuildContext context, WidgetRef ref) async {

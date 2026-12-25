@@ -821,12 +821,12 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
                         _follow(now, searchActive ? null : drawn);
                     final future = _future;
                     if (data.nodes.isEmpty) {
-                      return AppEmptyState(
-                        icon: Icons.account_tree_outlined,
-                        title: searchActive
-                            ? 'No commits match the search'
-                            : 'No commits in this repository',
-                      );
+                      return searchActive
+                          ? const AppEmptyState(
+                              icon: Icons.account_tree_outlined,
+                              title: 'No commits match the search',
+                            )
+                          : _NoCommits(repo: repo);
                     }
                     if (!identical(data.nodes, _nodes)) {
                       _nodes = data.nodes;
@@ -1476,12 +1476,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
 
       case 'tag_here':
         if (!context.mounted) return;
-        final req = await TagCreateDialog.show(context);
-        if (req == null) return;
-        if (!context.mounted) return;
-        await ref
-            .read(gitActionsControllerProvider)
-            .createTag(repo, req.name, at: sha, message: req.message);
+        await TagCreateDialog.show(context, repo, at: sha);
 
       case 'copy_sha':
         await Clipboard.setData(ClipboardData(text: sha.value));
@@ -1728,6 +1723,41 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
           ],
         );
       },
+    );
+  }
+}
+
+/// The history before the first commit: it leads to the files waiting for it.
+class _NoCommits extends ConsumerWidget {
+  const _NoCommits({required this.repo});
+  final RepoLocation repo;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final entries = ref.watch(repoStatusProvider(repo)).value?.entries;
+    const title = 'No commits in this repository';
+    const icon = Icons.account_tree_outlined;
+    if (entries == null) return const AppEmptyState(icon: icon, title: title);
+    if (entries.isEmpty) {
+      return const AppEmptyState(
+        icon: icon,
+        title: title,
+        message:
+            'Put files in its folder: they show up in Changes, where you save '
+            'them in the first commit.',
+      );
+    }
+    return AppEmptyState(
+      icon: icon,
+      title: title,
+      actionIcon: Icons.arrow_forward,
+      // Git tells a new folder, not how many files are in it.
+      actionLabel: entries.any((entry) => entry.path.endsWith('/'))
+          ? 'See the files here'
+          : entries.length == 1
+          ? 'See the file here'
+          : 'See the ${entries.length} files here',
+      onAction: () => showView(ref, MainView.changes),
     );
   }
 }

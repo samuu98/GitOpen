@@ -53,6 +53,22 @@ String? sshHost(String url) {
   return match?[1] ?? match?[2];
 }
 
+/// The name git gives the folder it clones [url] into: the last part of its
+/// path. Empty for an address that has none yet.
+String repositoryNameOf(String url) {
+  var path = url.trim();
+  final scheme = path.indexOf('://');
+  if (scheme >= 0) {
+    final slash = path.indexOf('/', scheme + 3);
+    path = slash < 0 ? '' : path.substring(slash);
+  }
+  path = path
+      .replaceFirst(RegExp(r'[/\\]+$'), '')
+      .replaceFirst(RegExp(r'[/\\]?\.git$'), '');
+  final from = path.lastIndexOf(RegExp(r'[/\\:]'));
+  return from < 0 ? '' : path.substring(from + 1);
+}
+
 /// Whether [a] and [b], typed for an account or read from a URL, are one host.
 bool sameHost(String a, String b) {
   final host = _hostName(a);

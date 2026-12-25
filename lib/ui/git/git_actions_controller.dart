@@ -47,7 +47,27 @@ class GitActionsController {
   final Ref _ref;
 
   /// `git fetch` with progress + auth-retry.
-  Future<ActionResult> fetch(BuildContext context, RepoLocation repo) {
+  Future<ActionResult> fetch(BuildContext context, RepoLocation repo) async {
+    var hasRemote = true;
+    try {
+      hasRemote = await _ref.read(repoGlanceReaderProvider).hasRemote(repo);
+    } on Object catch (_) {
+      // What is wrong with the repository is for the fetch to say.
+    }
+    if (!hasRemote) {
+      // The key is pressed to see what is new too.
+      return _runLocal(
+        repo,
+        key: 'fetch',
+        scopes: _refScopes,
+        () async => const ActionResult(
+          ActionOutcome.success,
+          message: 'Nothing to fetch: this repository has no remote',
+          severity: MessageSeverity.success,
+        ),
+      );
+    }
+    if (!context.mounted) return const ActionResult(ActionOutcome.failed);
     return _run(
       context,
       repo,
@@ -534,8 +554,10 @@ class GitActionsController {
     CommitSha? at,
     bool checkout = false,
     String? parent,
+    bool Function()? shownByCaller,
   }) => _runLocal(
     repo,
+    shownByCaller: shownByCaller,
     key: 'branch-create:$name',
     scopes: checkout ? _fullScopes : _refScopes,
     () => _ref
@@ -583,9 +605,11 @@ class GitActionsController {
   Future<ActionResult> renameBranch(
     RepoLocation repo,
     String oldName,
-    String newName,
-  ) => _runLocal(
+    String newName, {
+    bool Function()? shownByCaller,
+  }) => _runLocal(
     repo,
+    shownByCaller: shownByCaller,
     key: 'branch-rename:$oldName',
     scopes: _refScopes,
     () => _ref
@@ -681,8 +705,10 @@ class GitActionsController {
     String name, {
     CommitSha? at,
     String? message,
+    bool Function()? shownByCaller,
   }) => _runLocal(
     repo,
+    shownByCaller: shownByCaller,
     key: 'tag-create:$name',
     scopes: _tagScopes,
     () => _ref

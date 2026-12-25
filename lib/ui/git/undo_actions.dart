@@ -7,6 +7,7 @@ import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/working_copy/commit_draft.dart';
+import 'package:gitopen/application/workspaces/other_repo_name.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
@@ -72,12 +73,14 @@ class UndoActions {
       final choice = await _askServerBranches(context, op, plan);
       if (choice == null || !context.mounted) return;
       putBack = choice == _Choice.server;
-    } else if (_ref.read(operationsProvider.notifier).isFollowed(op)) {
+    } else if (_elsewhere(op) != null ||
+        _ref.read(operationsProvider.notifier).isFollowed(op)) {
       final confirmed = await ConfirmDialog.show(
         context,
         title: op.isUndo ? 'Do this again?' : 'Undo this action?',
         body:
-            '${op.isUndo ? op.label.substring('Undo '.length) : op.label}\n'
+            '${op.isUndo ? op.label.substring('Undo '.length) : op.label}'
+            '${_where(op)}\n'
             '${DateFormat('yyyy-MM-dd HH:mm').format(op.startedAt.toLocal())}'
             '\n\n'
             'It may not be the last thing done here. What it changed goes back '
@@ -111,6 +114,15 @@ class UndoActions {
           .restoreRemoteBranch(context, repo, branch, sha);
     }
   }
+
+  String? _elsewhere(RunningOperation op) =>
+      _ref.read(otherRepoNameProvider(op.repo!));
+
+  /// A line that names the repository of [op] when it is not the open one.
+  String _where(RunningOperation op) => switch (_elsewhere(op)) {
+    final name? => '\nIn $name, which is not the repository on screen',
+    null => '',
+  };
 
   /// Puts the [message] of an undone commit in the draft of the next one,
   /// before what was typed there since; with [back] false takes it out again.
@@ -170,7 +182,7 @@ class UndoActions {
     context,
     title: 'Already on the server',
     body:
-        '${op.label}\n\n'
+        '${op.label}${_where(op)}\n\n'
         '$server has it, and an undo changes only this computer. '
         '${plan.replaced != null
             ? 'The commits the push replaced can come back here on a new '
@@ -198,7 +210,7 @@ class UndoActions {
       context,
       title: 'Also removed on the server',
       body:
-          '${op.label}\n\n'
+          '${op.label}${_where(op)}\n\n'
           'An undo changes only this computer. Putting $branches back on the '
           'server is a push.',
       choices: const [

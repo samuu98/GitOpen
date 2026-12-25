@@ -73,6 +73,27 @@ void main() {
     );
   });
 
+  test('names the repository a folder is inside of', () async {
+    final root = await Directory.systemTemp.createTemp('gitopen-outer-');
+    addTearDown(() => root.delete(recursive: true));
+    await Directory(p.join(root.path, '.git')).create();
+    final inner = Directory(p.join(root.path, 'src', 'pages'));
+    await inner.create(recursive: true);
+
+    expect(
+      validator.validate(inner.path),
+      throwsA(
+        isA<RepositoryValidationException>()
+            .having(
+              (e) => e.kind,
+              'kind',
+              RepositoryValidationError.insideRepository,
+            )
+            .having((e) => e.message, 'message', contains(root.path)),
+      ),
+    );
+  });
+
   test('rejects a missing folder', () {
     final missing = p.join(
       Directory.systemTemp.path,

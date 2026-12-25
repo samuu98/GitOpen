@@ -73,6 +73,27 @@ void main() {
     }
   });
 
+  test('repositoryNameOf names the folder as git does', () {
+    const cases = {
+      'https://github.com/meridian/tides.git': 'tides',
+      ' https://github.com/meridian/tides/ ': 'tides',
+      'https://github.com/meridian/tides.js': 'tides.js',
+      'git@github.com:meridian/tides.git': 'tides',
+      'git@host:tides.git': 'tides',
+      'ssh://git@host:2222/team/tides': 'tides',
+      r'D:\work\tides\.git': 'tides',
+      '/srv/git/tides.git/': 'tides',
+      'https://github.com': '',
+      'https://github.com/': '',
+      'https:': '',
+      'tid': '',
+      '': '',
+    };
+    for (final MapEntry(key: url, value: name) in cases.entries) {
+      expect(repositoryNameOf(url), name, reason: url);
+    }
+  });
+
   test('redactSecrets cleans URLs and tokens inside text', () {
     const cases = {
       'Cloning https://user:token@host/x.git': 'Cloning https://host/x.git',

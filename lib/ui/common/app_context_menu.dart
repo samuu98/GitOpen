@@ -585,6 +585,45 @@ class AppContextMenuRow extends StatelessWidget {
   }
 }
 
+/// Puts [child] under what opened it, growing from the corner they share: its
+/// left one or, with [toLeft], its right one. A CompositedTransformFollower
+/// would do the same, but a tooltip in one of those cannot find its place.
+class GrowUnder extends StatelessWidget {
+  const GrowUnder({
+    required this.opener,
+    required this.gap,
+    required this.child,
+    super.key,
+    this.toLeft = false,
+  });
+
+  final OverlayChildLayoutInfo opener;
+  final double gap;
+  final bool toLeft;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final box = MatrixUtils.transformRect(
+      opener.childPaintTransform,
+      Offset.zero & opener.childSize,
+    );
+    return Stack(
+      children: [
+        Positioned(
+          left: toLeft ? null : box.left,
+          right: toLeft ? opener.overlaySize.width - box.right : null,
+          top: box.bottom + gap,
+          child: GrowIn(
+            from: toLeft ? Alignment.topRight : Alignment.topLeft,
+            child: child,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 /// Grows [child] from its corner [from] when it appears, as a menu does.
 class GrowIn extends StatefulWidget {
   const GrowIn({required this.from, required this.child, super.key});

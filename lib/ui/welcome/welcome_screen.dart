@@ -13,6 +13,7 @@ import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/common/magnetic.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/clone_dialog.dart';
+import 'package:gitopen/ui/repositories/no_history_dialog.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/welcome/workspace_ready.dart';
@@ -136,6 +137,8 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen> {
     final organizer = ref.read(repoOrganizerProvider.notifier);
     final write = ref.read(gitWriteOperationsProvider);
     final container = ProviderScope.containerOf(context, listen: false);
+    final awaited = askForRepository(container);
+    Object? unopened;
     final opId = ops.start(
       OpKind.other,
       initialize ? 'Initialize repository' : 'Open repository',
@@ -154,12 +157,27 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen> {
         await container.read(workspaceReadyProvider(ws.location).future);
       }
       ops.finishSuccess(opId);
-      active.state = ws.location.id;
+      if (awaited()) active.state = ws.location.id;
     } on Object catch (error) {
-      ops.finishFailure(opId, '$error');
-      if (mounted) setState(() => _error = '$error');
+      if (mounted && lacksHistory(error)) unopened = error;
+      ops.finishFailure(opId, '$error', quiet: unopened != null);
+      if (mounted && unopened == null) setState(() => _error = '$error');
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+    if (unopened == null || !mounted) return;
+    final choice = await askFolderWithoutHistory(
+      context,
+      path: path,
+      error: unopened,
+    );
+    if (!mounted) return;
+    switch (choice) {
+      case FolderChoice.startHere:
+        await _openPath(path, initialize: true);
+      case FolderChoice.another:
+        await _openRepo();
+      case null:
     }
   }
 }

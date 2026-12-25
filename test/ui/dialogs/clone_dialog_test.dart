@@ -10,6 +10,7 @@ import 'package:gitopen/application/auth/auth_profile_store.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/git/git_progress.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
+import 'package:gitopen/application/launcher/folder_picker.dart';
 import 'package:gitopen/application/operations/activity_log_store.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
@@ -24,6 +25,7 @@ import 'package:gitopen/ui/common/progress_button.dart';
 import 'package:gitopen/ui/dialogs/clone_dialog.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:path/path.dart' as p;
 
 import '../../_helpers/repo_list.dart';
 
@@ -40,6 +42,7 @@ void main() {
         gitWriteOperationsProvider.overrideWithValue(
           _CloneWrite(() => stream.stream),
         ),
+        folderTakenProvider.overrideWith((ref, path) => false),
         authProfileStoreProvider.overrideWithValue(_Profiles()),
         operationsProvider.overrideWith(
           (ref) => OperationsNotifier(_ActivityStore()),
@@ -117,6 +120,7 @@ void main() {
       ProviderScope(
         overrides: [
           gitWriteOperationsProvider.overrideWithValue(write),
+          folderTakenProvider.overrideWith((ref, path) => false),
           authProfileStoreProvider.overrideWithValue(_Profiles()),
           operationsProvider.overrideWith((ref) => ops),
         ],
@@ -166,6 +170,7 @@ void main() {
       ProviderScope(
         overrides: [
           gitWriteOperationsProvider.overrideWithValue(write),
+          folderTakenProvider.overrideWith((ref, path) => false),
           authProfileStoreProvider.overrideWithValue(_Profiles()),
           operationsProvider.overrideWith(
             (ref) => OperationsNotifier(_ActivityStore()),
@@ -237,6 +242,7 @@ void main() {
       ProviderScope(
         overrides: [
           gitWriteOperationsProvider.overrideWithValue(write),
+          folderTakenProvider.overrideWith((ref, path) => false),
           authProfileStoreProvider.overrideWithValue(_Profiles(locked: true)),
           operationsProvider.overrideWith((ref) => ops),
         ],
@@ -257,6 +263,94 @@ void main() {
     ops.cancel(ops.state.single.id);
     await tester.pumpAndSettle();
   });
+
+  group('where it goes', () {
+    late _CloneWrite write;
+    late Set<String> taken;
+
+    Future<void> open(WidgetTester tester) async {
+      write = _CloneWrite(() => const Stream.empty());
+      taken = {};
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            gitWriteOperationsProvider.overrideWithValue(write),
+            authProfileStoreProvider.overrideWithValue(_Profiles()),
+            folderPickerProvider.overrideWithValue(const _Picker('work')),
+            folderTakenProvider.overrideWith(
+              (ref, path) => taken.contains(path),
+            ),
+            operationsProvider.overrideWith(
+              (ref) => OperationsNotifier(_ActivityStore()),
+            ),
+          ],
+          child: MaterialApp(
+            theme: ThemeData(extensions: [AppPalette.dark()]),
+            home: const Scaffold(body: CloneDialog()),
+          ),
+        ),
+      );
+    }
+
+    final url = find.byType(TextField).at(0);
+    final name = find.byType(TextField).at(2);
+    String nameOf(WidgetTester tester) =>
+        tester.widget<TextField>(name).controller!.text;
+
+    testWidgets('the address names the folder until a name is typed', (
+      tester,
+    ) async {
+      await open(tester);
+      await tester.enterText(url, 'https://github.com/meridian/tides.git');
+      expect(nameOf(tester), 'tides');
+      await tester.tap(find.byTooltip('Browse…'));
+      await tester.pump();
+      expect(
+        find.text('It will be in ${p.join('work', 'tides')}'),
+        findsOneWidget,
+      );
+      await tester.enterText(name, 'sea');
+      await tester.enterText(url, 'https://github.com/meridian/winds.git');
+      await tester.pump();
+      expect(nameOf(tester), 'sea');
+      await tester.tap(find.text('Open after clone'));
+      await tester.pump();
+      await tester.tap(find.text('Clone'));
+      await tester.pump();
+      expect(write.destination, p.join('work', 'sea'));
+      await tester.pumpAndSettle(const Duration(seconds: 1));
+    });
+
+    testWidgets('a folder with something in it is told before git starts', (
+      tester,
+    ) async {
+      await open(tester);
+      taken.add(p.join('work', 'tides'));
+      await tester.enterText(url, 'https://github.com/meridian/tides.git');
+      await tester.tap(find.byTooltip('Browse…'));
+      await tester.pump();
+      await tester.pump();
+      final warning = find.textContaining('already there and is not empty');
+      expect(warning, findsOneWidget);
+      await tester.tap(find.text('Clone'));
+      await tester.pump();
+      await tester.pump();
+      expect(write.calls, 0);
+      expect(warning, findsOneWidget);
+
+      await tester.enterText(name, 'tides-2');
+      await tester.pump();
+      await tester.pump();
+      expect(warning, findsNothing);
+    });
+  });
+}
+
+final class _Picker implements FolderPicker {
+  const _Picker(this.folder);
+  final String folder;
+  @override
+  Future<String?> pickFolder(String title) async => folder;
 }
 
 final class _Registry implements RepositoryRegistry {
@@ -281,11 +375,13 @@ final class _CloneWrite implements GitWriteOperations {
   final Stream<GitProgress> Function() start;
   int calls = 0;
   AuthSpec? auth;
+  String? destination;
 
   @override
   Stream<GitProgress> clone(String url, String destination, {AuthSpec? auth}) {
     calls++;
     this.auth = auth;
+    this.destination = destination;
     return start();
   }
 

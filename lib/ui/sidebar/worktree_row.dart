@@ -102,11 +102,12 @@ class WorktreeRow extends ConsumerWidget {
     // Another repository can take this row away while the folder answers.
     final manager = ref.read(workspaceManagerProvider.notifier);
     final activeNotifier = ref.read(activeWorkspaceIdProvider.notifier);
+    final awaited = askForRepository(ProviderScope.containerOf(ref.context));
     final ops = ref.read(operationsProvider.notifier);
     final opId = ops.start(OpKind.other, 'Open worktree');
     try {
       final ws = await manager.open(worktree.path);
-      activeNotifier.state = ws.location.id;
+      if (awaited()) activeNotifier.state = ws.location.id;
       ops.finishSuccess(opId);
     } on Object catch (error) {
       ops.finishFailure(opId, '$error');

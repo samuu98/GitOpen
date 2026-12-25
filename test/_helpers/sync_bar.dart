@@ -23,6 +23,7 @@ import 'package:gitopen/ui/toolbar/git_toolbar.dart';
 
 import 'fake_settings_store.dart';
 import 'operations.dart';
+import 'repo_list.dart';
 import 'restore_points.dart';
 
 /// The network commands of git, held open by the test: each run is a stream
@@ -169,6 +170,7 @@ class SyncBar {
             FakeSettingsStore({'confirm_push_pull': asksFirst}),
           ),
         ),
+        repoGlanceReaderProvider.overrideWithValue(FakeGlanceReader({})),
         gitActionsServiceProvider.overrideWith(
           (ref) => GitActionsService(
             write: bar.git,

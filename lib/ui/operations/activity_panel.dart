@@ -10,6 +10,7 @@ import 'package:gitopen/application/git/git_command.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/workspaces/other_repo_name.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
@@ -144,6 +145,10 @@ class _Row extends ConsumerWidget {
     final radii = AppRadii.of(context);
     final typography = AppTypography.of(context);
     final caption = typography.caption.copyWith(color: palette.fg2);
+    final other = switch (op.repo) {
+      final repo? => ref.watch(otherRepoNameProvider(repo)),
+      null => null,
+    };
     final (icon, color) = switch (op.status) {
       OperationStatus.running ||
       OperationStatus.pending => (Icons.refresh, palette.accentRemote),
@@ -168,8 +173,14 @@ class _Row extends ConsumerWidget {
                   Icon(icon, size: 14, color: color),
                   SizedBox(width: spacing.sm),
                   Expanded(
-                    child: Text(
-                      op.title,
+                    child: Text.rich(
+                      TextSpan(
+                        text: op.title,
+                        children: [
+                          if (other != null)
+                            TextSpan(text: '   $other', style: caption),
+                        ],
+                      ),
                       style: typography.body.copyWith(color: palette.fg0),
                     ),
                   ),

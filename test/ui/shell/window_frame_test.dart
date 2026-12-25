@@ -401,6 +401,20 @@ void main() {
       expect(find.byType(Sidebar), findsNothing);
     });
 
+    inWindow('another page closes it, unless it is pinned', (app) async {
+      await app.press(LogicalKeyboardKey.keyB, control: true);
+      await app.waitFor(lens);
+      await app.tap(railItem('Changes'));
+      expect(viewOf(app), MainView.changes);
+      expect(find.byType(Sidebar), findsNothing);
+
+      await app.press(LogicalKeyboardKey.keyB, control: true);
+      await app.tap(find.byTooltip('Keep open beside the content'));
+      await app.tap(railItem('History'));
+      expect(viewOf(app), MainView.graph);
+      await app.waitFor(find.byType(Sidebar));
+    });
+
     inWindow('Enter goes from the filter to the first result', (app) async {
       await app.press(LogicalKeyboardKey.keyB, control: true);
       await app.waitFor(find.text('clock'));
@@ -487,6 +501,15 @@ void main() {
   });
 
   group('actions', () {
+    inWindow('a repository without remotes is not fetched', (app) async {
+      await app.press(LogicalKeyboardKey.f5);
+      await app.waitFor(find.textContaining('has no remote'), brief: true);
+      expect(
+        app.container.read(operationsProvider).map((op) => op.title),
+        isNot(contains('Fetching origin')),
+      );
+    });
+
     // Everything the old toolbar, menus and status bar did, besides what the
     // rows of the drawer have in their own menus.
     const pull = [
@@ -788,6 +811,30 @@ void main() {
         FocusManager.instance.primaryFocus!.debugLabel,
         isNot(startsWith('rail')),
       );
+    });
+
+    inWindow('what is in the repository popover has its tooltip', (app) async {
+      await app.tap(find.byType(RepoSelector));
+      final bin = find.descendant(
+        of: find.byType(RepoTreePopover),
+        matching: find.byIcon(Icons.delete_outline),
+      );
+      final mouse = await app.tester.createGesture(
+        kind: PointerDeviceKind.mouse,
+      );
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(app.tester.getCenter(bin));
+      await app.tester.pump(const Duration(seconds: 2));
+      await app.settle();
+      expect(app.tester.takeException(), isNull);
+      expect(
+        find.text('Remove from this list only: the files stay on disk'),
+        findsOneWidget,
+      );
+      await mouse.removePointer();
+      await app.tap(bin);
+      expect(find.text('Remove repository?'), findsOneWidget);
+      await app.tap(find.text('Cancel'));
     });
 
     inWindow('the views have shortcuts, from the settings too', (app) async {

@@ -13,7 +13,6 @@ import 'package:gitopen/ui/common/expanding_search.dart';
 import 'package:gitopen/ui/dialogs/add_worktree_dialog.dart';
 import 'package:gitopen/ui/dialogs/branch_create_dialog.dart';
 import 'package:gitopen/ui/dialogs/tag_create_dialog.dart';
-import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/sidebar/branch_tree.dart';
 import 'package:gitopen/ui/sidebar/branch_tree_view.dart';
 import 'package:gitopen/ui/sidebar/remotes_section.dart';
@@ -49,10 +48,18 @@ class _SidebarState extends ConsumerState<Sidebar> {
   final GlobalKey _stashesHeader = GlobalKey();
   final FocusNode _stashesFocus = FocusNode(debugLabel: 'stashes');
 
+  /// Shared by the stacks and the other local branches.
+  ValueNotifier<BranchSelection> _localSelection = ValueNotifier(
+    noBranchSelection,
+  );
+
   @override
   void didUpdateWidget(Sidebar oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.repo.id != widget.repo.id) _filter.clear();
+    if (oldWidget.repo.id != widget.repo.id) {
+      _filter.clear();
+      _localSelection = ValueNotifier(noBranchSelection);
+    }
   }
 
   @override
@@ -209,6 +216,17 @@ class _SidebarState extends ConsumerState<Sidebar> {
           if (stack.branches.every(byName.containsKey)) stack,
     ];
     final stacked = {for (final stack in stacks) ...stack.branches};
+    final stackNodes = [
+      for (final stack in stacks)
+        [
+          for (final name in stack.branches)
+            BranchTreeNode(name: name, fullPath: name, branch: byName[name]),
+        ],
+    ];
+    final otherNodes = BranchTree.build(
+      data.branches.where((b) => !stacked.contains(b.name)),
+    );
+    final localNodes = [...stackNodes.expand((nodes) => nodes), ...otherNodes];
 
     final counts = {
       DrawerSection.local: data.branches.length,
@@ -281,33 +299,28 @@ class _SidebarState extends ConsumerState<Sidebar> {
             ],
             sliver: SliverMainAxisGroup(
               slivers: [
-                for (final stack in stacks) ...[
+                for (final (i, stack) in stacks.indexed) ...[
                   SliverToBoxAdapter(child: _StackHeader(stack.trunk)),
                   BranchTreeView(
                     key: ValueKey(stack.branches.first),
-                    nodes: [
-                      for (final name in stack.branches)
-                        BranchTreeNode(
-                          name: name,
-                          fullPath: name,
-                          branch: byName[name],
-                        ),
-                    ],
+                    nodes: stackNodes[i],
                     repo: repo,
                     isStack: true,
                     parents: parents,
                     marks: marks,
+                    section: localNodes,
+                    selection: _localSelection,
                   ),
                 ],
                 BranchTreeView(
-                  nodes: BranchTree.build(
-                    data.branches.where((b) => !stacked.contains(b.name)),
-                  ),
+                  nodes: otherNodes,
                   repo: repo,
                   filter: filter,
                   firstBranchFocus: firstOf(DrawerSection.local),
                   parents: parents,
                   marks: marks,
+                  section: localNodes,
+                  selection: _localSelection,
                 ),
               ],
             ),
@@ -444,18 +457,6 @@ Future<void> addWorktree(
   if (created) onChanged();
 }
 
-Future<void> createTag(
-  BuildContext context,
-  WidgetRef ref,
-  RepoLocation repo,
-) async {
-  final request = await TagCreateDialog.show(context);
-  if (request == null || !context.mounted) return;
-  await ref
-      .read(gitActionsControllerProvider)
-      .createTag(repo, request.name, message: request.message);
-}
-
 class _AddWorktreeIconButton extends ConsumerWidget {
   const _AddWorktreeIconButton({required this.repo, required this.onChanged});
   final RepoLocation repo;
@@ -503,7 +504,7 @@ class _AddTagIconButton extends ConsumerWidget {
       icon: Icons.add,
       tooltip: 'Create tag…',
       size: AppSpacing.of(context).compactControlHeight,
-      onPressed: () => createTag(context, ref, repo),
+      onPressed: () => TagCreateDialog.show(context, repo),
     );
   }
 }

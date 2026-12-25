@@ -15,6 +15,7 @@ import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/shortcut_label.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/dialogs/tag_create_dialog.dart';
 import 'package:gitopen/ui/file_history/file_history_navigation.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/git/undo_actions.dart';
@@ -334,7 +335,7 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
       label: 'Create tag…',
       category: 'Repository',
       icon: Icons.local_offer_outlined,
-      run: (ctx, ref) => createTag(ctx, ref, repo),
+      run: (ctx, ref) => TagCreateDialog.show(ctx, repo),
     ),
     PaletteCommand(
       label: 'Add worktree…',
