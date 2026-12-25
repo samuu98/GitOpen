@@ -27,7 +27,7 @@ final class ConflictText {
       final mark = _hasUtf8Bom(bytes) ? _bom : '';
       return ConflictText._(text, (edited) => utf8.encode('$mark$edited'));
     } on FormatException {
-      return ConflictText._(latin1.decode(bytes), latin1.encode);
+      return ConflictText._(latin1.decode(bytes), _encodeLatin1);
     }
   }
 
@@ -35,7 +35,24 @@ final class ConflictText {
   final String text;
   final Uint8List Function(String edited) _encode;
 
+  /// Throws a [FormatException] that names a character the file cannot hold.
   Uint8List encode(String edited) => _encode(edited);
+}
+
+Uint8List _encodeLatin1(String edited) {
+  var line = 1;
+  for (final rune in edited.runes) {
+    if (rune == 0x0A) line++;
+    if (rune > 0xFF) {
+      final code = rune.toRadixString(16).toUpperCase().padLeft(4, '0');
+      throw FormatException(
+        'Not saved: this file is not UTF-8, and it cannot hold the character '
+        '"${String.fromCharCode(rune)}" (U+$code) on line $line of the result. '
+        'Change it to save the file.',
+      );
+    }
+  }
+  return latin1.encode(edited);
 }
 
 /// [resolved], which ends with the lines of a side, without the line ending

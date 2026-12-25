@@ -196,7 +196,7 @@ class _ConflictFileViewState extends ConsumerState<ConflictFileView> {
     });
   }
 
-  /// Runs [action] once at a time.
+  /// Runs [action] once at a time, and says why it did not get to its end.
   Future<void> _run(Future<void> Function() action) async {
     if (_busy) return;
     setState(() {
@@ -205,6 +205,9 @@ class _ConflictFileViewState extends ConsumerState<ConflictFileView> {
     });
     try {
       await action();
+    } on Object catch (error) {
+      if (!mounted) rethrow;
+      _error = 'Could not finish: $error';
     } finally {
       if (mounted) setState(() => _busy = false);
     }

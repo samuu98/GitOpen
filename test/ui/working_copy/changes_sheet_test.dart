@@ -386,6 +386,117 @@ void main() {
     );
   }
 
+  /// What happens to a.txt between the menu of a line and what is chosen in
+  /// it, seen by the sheet.
+  Future<void> meanwhile(
+    ChangesWindow window,
+    RepoLocation repo,
+    String now,
+  ) async {
+    switch (now) {
+      case 'the line is another':
+        write(repo.path, 'a.txt', 'one\nTWO\nmine\nthree\n');
+      case 'the file is as it was':
+        await window.git(repo, ['checkout', '-q', '--', 'a.txt']);
+      case 'nothing is changed any more':
+        await window.git(repo, ['checkout', '-q', '--', '.']);
+        await window.git(repo, ['clean', '-q', '-f']);
+      case 'the file is taken':
+        await window.git(repo, ['add', 'a.txt']);
+    }
+    window.container.invalidate(gitReadOperationsProvider);
+    await window.until(
+      () => switch (now) {
+        'the line is another' => find.text('mine').evaluate().isNotEmpty,
+        'the file is as it was' => find.text('TEN').evaluate().isEmpty,
+        'nothing is changed any more' =>
+          find.text('Working tree clean').evaluate().isNotEmpty,
+        _ => find.text('5 lines taken').evaluate().isNotEmpty,
+      },
+      now,
+    );
+  }
+
+  for (final (action, now) in [
+    for (final action in ['Discard', 'Stash']) ...[
+      (action, 'the line is another'),
+      (action, 'the file is as it was'),
+      (action, 'the file is taken'),
+      (action, 'nothing is changed any more'),
+    ],
+    ('Take', 'the line is another'),
+    ('Take', 'the file is as it was'),
+    ('Take', 'nothing is changed any more'),
+  ]) {
+    testWidgets('$action does nothing and says so when $now', (tester) async {
+      final repo = await twoFiles(tester);
+      final window = await _open(tester, repo);
+      await tester.tap(_line('plus'), buttons: kSecondaryButton);
+      await window.untilShown(find.text('$action line'));
+      await meanwhile(window, repo, now);
+      Future<(String, String)> state() async => (
+        read(repo.path, 'a.txt'),
+        await window.git(repo, ['diff', '--cached']),
+      );
+      final before = await state();
+      await tester.tap(find.text('$action line'));
+      await window.until(() => window.failures.isNotEmpty, 'the reason');
+      expect(
+        window.failures.single,
+        action == 'Take' && now != 'nothing is changed any more'
+            ? 'Could not take the line: The file changed. Look at it again.'
+            : '$action failed: '
+                  'The diff changed. Review it again before applying.',
+      );
+      expect(find.text(HoldButton.heldLabel(action)), findsNothing);
+      expect(await state(), before);
+      expect(await window.git(repo, ['stash', 'list']), isEmpty);
+      await window.close();
+    });
+  }
+
+  testWidgets('lines that are not all there any more are left alone', (
+    tester,
+  ) async {
+    final repo = await twoFiles(tester);
+    final window = await _open(tester, repo);
+    for (final line in ['TWO', 'plus']) {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.tap(_line(line));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+    }
+    await tester.tap(_line('plus'), buttons: kSecondaryButton);
+    await window.untilShown(find.text('Stash 2 lines'));
+    await meanwhile(window, repo, 'the line is another');
+    await tester.tap(find.text('Stash 2 lines'));
+    await window.until(() => window.failures.isNotEmpty, 'the reason');
+    expect(read(repo.path, 'a.txt'), 'one\nTWO\nmine\nthree\n');
+    expect(await window.git(repo, ['stash', 'list']), isEmpty);
+    await window.close();
+  });
+
+  testWidgets('an error nobody expects is shown', (tester) async {
+    final repo = await twoFiles(tester);
+    await tester.binding.setSurfaceSize(_surface);
+    final window = ChangesWindow.open(
+      tester,
+      overrides: [
+        workingCopyPatchReaderProvider.overrideWithValue(
+          (repo, path, {required staged}) => throw StateError('no patch today'),
+        ),
+      ],
+    );
+    await window.show(repo);
+    await window.untilShown(find.text('TWO'));
+    await tester.tap(_line('plus'), buttons: kSecondaryButton);
+    await window.untilShown(find.text('Stash line'));
+    await tester.tap(find.text('Stash line'));
+    await window.until(() => window.failures.isNotEmpty, 'the reason');
+    expect(window.failures.single, contains('no patch today'));
+    await window.close();
+  });
+
   testWidgets('a file clicked again while git catches up ends as asked last', (
     tester,
   ) async {

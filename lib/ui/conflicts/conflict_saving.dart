@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/git/conflict_text.dart';
@@ -36,7 +38,12 @@ Future<({SaveEnd end, String? error})> saveConflict(
 ) async {
   final read = ref.read(gitReadOperationsProvider);
   final write = ref.read(gitWriteOperationsProvider);
-  var resolved = draft.text.encode(draft.assemble());
+  Uint8List resolved;
+  try {
+    resolved = draft.text.encode(draft.assemble());
+  } on FormatException catch (error) {
+    return (end: SaveEnd.failed, error: error.message);
+  }
   if (draft.lastSide case final last?) {
     final side = await read.readConflictSide(
       repo,

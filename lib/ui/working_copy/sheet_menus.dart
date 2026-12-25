@@ -59,7 +59,14 @@ class SheetMenus {
       blockTaken: line == null ? null : areTaken(block.changes),
       canPatch: _actions.onlyOnDisk(file, lines).isNotEmpty,
     );
-    if (!context.mounted) return;
+    if (!context.mounted) {
+      return switch (chosen) {
+        LineChoice.take || LineChoice.block => _actions.sayGone('Take'),
+        LineChoice.stash => _actions.sayGone(PatchAction.stash.label),
+        LineChoice.discard => _actions.sayGone(PatchAction.discard.label),
+        LineChoice.copy || null => null,
+      };
+    }
     switch (chosen) {
       case LineChoice.take:
         _taking

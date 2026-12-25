@@ -118,6 +118,7 @@ class _ConflictResolutionPanelState
         _repo,
         entry.path,
         files.length == 1 ? stopped : null,
+        status.headSha,
       ),
       onOpenExternal: () => _openInEditor(entry.path),
       onStep: stopped == null
@@ -171,13 +172,14 @@ class _ConflictResolutionPanelState
   }
 
   /// After the file at [path] was resolved: the operation goes on when that
-  /// was the [last] thing it waited for. It does not need this panel, which
-  /// the refresh takes away.
+  /// was the [last] thing it waited for, on [head]. It does not need this
+  /// panel, which the refresh takes away.
   static Future<void> _goOn(
     ProviderContainer container,
     RepoLocation repo,
     String path,
     StoppedOperation? last,
+    CommitSha? head,
   ) async {
     container.read(conflictDraftsProvider).show(repo, path);
     if (last != null) {
@@ -187,7 +189,9 @@ class _ConflictResolutionPanelState
         final now = await container
             .read(gitReadOperationsProvider)
             .getStoppedOperation(repo, last.op);
-        if (now.steps.contains(OperationStep.resume)) {
+        if (now.commit != last.commit ||
+            now.steps.contains(OperationStep.resume)) {
+          if (!await isStillStopped(container, repo, last, head)) return;
           await container
               .read(gitActionsControllerProvider)
               .operationStep(repo, now, OperationStep.resume);

@@ -118,20 +118,32 @@ final class GraphPages {
   /// Whether the last page came back full — i.e. older commits likely remain.
   bool get hasMore => _pages.hasMore;
 
-  /// Makes sure the first [count] commits of [query] are there.
+  /// Makes sure the first [count] commits of [query] are there, and the one
+  /// that [opened] gives at the end, which newer ones can push further down.
   Future<void> load(
     GitReadOperations git,
     RepoLocation repo,
     GraphQuery query,
-    int count,
-  ) {
+    int count, {
+    CommitSha? Function()? opened,
+  }) {
     if (_wanted != query) _drop();
     _wanted = query;
     return _inTurn(query, () async {
+      final before = _pages;
       final kept = _sameHistory(query);
       final from = kept ? _pages : _start(query);
-      if (kept && (!from.hasMore || from.nodes.length >= count)) return;
-      await _append(git, repo, from, count: count);
+      if (!kept || from.hasMore && from.nodes.length < count) {
+        await _append(git, repo, from, count: count);
+      }
+      final sha = opened?.call();
+      if (sha == null || !hasMore || _has(_pages, sha)) return;
+      // A search never finds a commit that does not match it, and would read
+      // to its end.
+      if (query.search.isEmpty ||
+          before.query?.search == query.search && _has(before, sha)) {
+        await _readUntil(git, repo, query, sha);
+      }
     });
   }
 
@@ -143,27 +155,37 @@ final class GraphPages {
   ) async {
     final query = _wanted;
     if (query == null) return false;
-    return _inTurn(query, () async {
-      final tips = _pages.query?.tips ?? const [];
-      if (!await git.commitExists(repo, sha.value)) return false;
-      if (tips.isNotEmpty) {
-        final outside = CommitQuery(
-          refs: [sha.value, for (final tip in tips) '^$tip'],
-          take: 1,
-        );
-        if (!await git.getCommits(repo, outside).isEmpty) return false;
-      }
-      final from = tips.isEmpty ? _start(query) : _pages;
-      await _append(
-        git,
-        repo,
-        from,
-        count: from.nodes.length + 1,
-        until: sha,
+    return _inTurn(query, () => _readUntil(git, repo, query, sha));
+  }
+
+  static bool _has(_Pages pages, CommitSha sha) =>
+      pages.nodes.any((node) => node.commit.sha == sha);
+
+  Future<bool> _readUntil(
+    GitReadOperations git,
+    RepoLocation repo,
+    GraphQuery query,
+    CommitSha sha,
+  ) async {
+    final tips = _pages.query?.tips ?? const [];
+    if (!await git.commitExists(repo, sha.value)) return false;
+    if (tips.isNotEmpty) {
+      final outside = CommitQuery(
+        refs: [sha.value, for (final tip in tips) '^$tip'],
+        take: 1,
       );
-      rowsInUse = _pages.nodes.length;
-      return _pages.nodes.any((node) => node.commit.sha == sha);
-    });
+      if (!await git.getCommits(repo, outside).isEmpty) return false;
+    }
+    final from = tips.isEmpty ? _start(query) : _pages;
+    await _append(
+      git,
+      repo,
+      from,
+      count: from.nodes.length + 1,
+      until: sha,
+    );
+    rowsInUse = _pages.nodes.length;
+    return _has(_pages, sha);
   }
 
   /// Drops the read in progress, if any, with its git process.

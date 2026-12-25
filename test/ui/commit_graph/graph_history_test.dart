@@ -1,8 +1,11 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/branch_visibility_provider.dart';
 import 'package:gitopen/application/commit_search_provider.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 
 import '../../_helpers/graph_repo.dart';
@@ -28,6 +31,14 @@ class _History {
     container.read(graphLimitProvider(repo.location).notifier).state = count;
     return read();
   }
+
+  CommitSha? get opened =>
+      container.read(openedCommitProvider(repo.location.id));
+  set opened(CommitSha? sha) =>
+      container.read(openedCommitProvider(repo.location.id).notifier).state =
+          sha;
+  StateController<String> get search =>
+      container.read(commitSearchTextProvider(repo.location.id).notifier);
 
   /// What a commit or a fetch does.
   Future<GraphData> refresh() {
@@ -189,6 +200,57 @@ void main() {
       expect(history.git.logs.last.skip, 600);
       final whole = await _History(repo).readTo(900);
       expect(next.nodes, whole.nodes);
+    });
+
+    test('go down to the opened commit when others come on top', () async {
+      final repo = await _repo(1000);
+      final history = _History(repo)
+        ..opened = CommitSha(_shas(await _History(repo).read())[280]);
+      await history.read();
+      final opened = history.opened!.value;
+      for (var i = 0; i < 25; i++) {
+        await repo.commit('on top $i');
+      }
+      final data = await history.refresh();
+      expect(_shas(data).indexOf(opened), 305);
+      expect(data.nodes, hasLength(600));
+      expect(data.hasMore, isTrue);
+      final whole = await _History(repo).readTo(600);
+      expect(data.nodes, whole.nodes);
+
+      // Also with the list scrolled back to its first page.
+      history.container.read(graphPagesProvider(repo.location)).rowsInUse = 300;
+      await repo.commit('one more');
+      expect(_shas(await history.refresh()).indexOf(opened), 306);
+    });
+
+    test('of a search go down to the opened hit', () async {
+      final repo = await _repo(1000, sides: 0);
+      final history = _History(repo)..search.state = 'c';
+      final last = _shas(await history.read())[299];
+      history.opened = CommitSha(last);
+      await repo.commit('c on top');
+      expect(_shas(await history.refresh()).indexOf(last), 300);
+    });
+
+    test('are not read for an opened commit that is not there', () async {
+      final repo = await _repo(1000, sides: 0);
+      final history = _History(repo);
+      final tip = _shas(await history.read()).first;
+      history.opened = CommitSha(tip);
+      await repo.git(['reset', '-q', '--soft', 'HEAD~1']);
+      await repo.commit('instead');
+      final data = await history.refresh();
+      expect(_shas(data), isNot(contains(tip)));
+      expect(data.nodes, hasLength(300));
+
+      // Nor for one that a new search leaves out.
+      history
+        ..opened = CommitSha(_shas(data).first)
+        ..search.state = 'c';
+      final hits = await history.read();
+      expect(hits.nodes, hasLength(300));
+      expect(hits.hasMore, isTrue);
     });
 
     test('start again when a branch above the others goes', () async {

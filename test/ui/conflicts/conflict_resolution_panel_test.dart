@@ -10,6 +10,7 @@ import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/application/git/stopped_operation.dart';
+import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
@@ -23,6 +24,7 @@ import 'package:gitopen/ui/conflicts/operation_banner.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
+import '../../_helpers/operations.dart';
 import '../../_helpers/restore_points.dart';
 import '../../_helpers/screenshot.dart';
 
@@ -138,6 +140,32 @@ class _FakeWrite implements GitWriteOperations {
   Future<GitResult<void>> mergeAbort(RepoLocation r) => _call('abort');
 
   @override
+  Future<GitResult<void>> rebaseAbort(
+    RepoLocation r, {
+    OnRebaseEnded? onEnded,
+  }) => _call('abort');
+
+  @override
+  Future<GitResult<List<String>?>> rebaseSkip(
+    RepoLocation r, {
+    OnRebaseEnded? onEnded,
+    AuthSpec? auth,
+  }) async {
+    calls.add('skip');
+    return const GitSuccess(null);
+  }
+
+  @override
+  Future<GitResult<List<String>?>> rebaseContinue(
+    RepoLocation r, {
+    OnRebaseEnded? onEnded,
+    AuthSpec? auth,
+  }) async {
+    calls.add('continue');
+    return const GitSuccess(null);
+  }
+
+  @override
   Future<GitResult<CommitSha>> mergeContinue(
     RepoLocation r, {
     AuthSpec? auth,
@@ -183,6 +211,9 @@ Widget _host(
       gitReadOperationsProvider.overrideWithValue(read),
       gitWriteOperationsProvider.overrideWithValue(write ?? _FakeWrite()),
       restorePointsProvider.overrideWithValue(points ?? FakeRestorePoints()),
+      operationsProvider.overrideWith(
+        (ref) => OperationsNotifier(InMemoryActivityLog()),
+      ),
     ],
     child: MaterialApp(
       theme: ThemeData(extensions: [palette ?? AppPalette.dark()]),
@@ -321,6 +352,68 @@ void main() {
     expect(write.calls, ['write a.dart ours', 'add a.dart']);
     expect(read.statusReads, reads + 1);
   });
+
+  StoppedOperation next({bool empty = false}) => StoppedOperation(
+    op: InProgressOp.rebase,
+    commit: CommitSha('e' * 40),
+    subject: 'The next one',
+    waiting: true,
+    empty: empty,
+  );
+  StoppedOperation asked() => StoppedOperation(
+    op: InProgressOp.rebase,
+    commit: CommitSha('c' * 40),
+    subject: 'Fix it',
+    waiting: true,
+  );
+  String? told(WidgetTester tester) => ProviderScope.containerOf(
+    tester.element(find.byType(Scaffold)),
+  ).read(operationsProvider).firstOrNull?.errorMessage;
+
+  for (final empty in [false, true]) {
+    testWidgets('the last file does not make another stop go on, '
+        '${empty ? 'one with nothing to commit' : 'one to commit'}', (
+      tester,
+    ) async {
+      final read = _FakeRead(['a.dart'], _conflictText)..stopped = asked();
+      final write = _FakeWrite();
+      await show(tester, read, write: write, op: InProgressOp.rebase);
+      await tap(tester, side(0));
+      read.stopped = next(empty: empty);
+      await tap(tester, button('Continue'));
+      expect(write.calls, ['write a.dart ours', 'add a.dart']);
+      expect(told(tester), contains('eeeeeee The next one'));
+      expect(find.textContaining('The next one'), findsWidgets);
+    });
+  }
+
+  for (final label in ['Skip commit', 'Abort rebase']) {
+    testWidgets('$label asks about one stop and does not touch another', (
+      tester,
+    ) async {
+      final read = _FakeRead([], '')..stopped = asked();
+      final write = _FakeWrite();
+      final points = FakeRestorePoints();
+      await show(
+        tester,
+        read,
+        write: write,
+        points: points,
+        op: InProgressOp.rebase,
+        banner: true,
+      );
+      await tap(tester, button(label));
+      read.stopped = next();
+      await tap(tester, button(label).last);
+      expect(write.calls, isEmpty);
+      expect(points.actions, isEmpty);
+      expect(told(tester), contains('eeeeeee The next one'));
+      expect(
+        find.textContaining('stopped at eeeeeee The next one'),
+        findsOneWidget,
+      );
+    });
+  }
 
   testWidgets('a side replaces a file as git left it, and asks for any other', (
     tester,
