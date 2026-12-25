@@ -41,6 +41,7 @@ class _FakeRead implements GitReadOperations {
   Uint8List? bytes;
   int markerSize = 7;
   GitReadException? error;
+  GitReadException? sideError;
 
   @override
   Future<Uint8List?> readWorkingFile(
@@ -57,7 +58,10 @@ class _FakeRead implements GitReadOperations {
     RepoLocation repo,
     String path, {
     required bool ours,
-  }) async => null;
+  }) async {
+    if (sideError case final GitReadException error) throw error;
+    return null;
+  }
 
   @override
   Future<int> conflictMarkerSize(RepoLocation repo, String path) async =>
@@ -521,6 +525,212 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Kept'), findsOneWidget);
     expect(find.text('typed'), findsNothing);
+  });
+
+  for (final (name, before, side, result) in [
+    ('the side kept before', [0], 0, 'ours\n'),
+    ('the other side', [0], 1, 'theirs\n'),
+    ('one side after both', [0, 1], 1, 'theirs\n'),
+  ]) {
+    testWidgets('$name replaces what was typed over a kept side', (
+      tester,
+    ) async {
+      final write = _FakeWrite();
+      await tester.pumpWidget(_host(_FakeRead(_conflictText), write));
+      await _pumpUntil(tester, _keepOurs);
+      for (final kept in before) {
+        await tester.tap(_side(kept));
+        await tester.pump();
+      }
+      await type(tester, 'typed');
+      await tester.tap(_side(side));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Replace it'));
+      await tester.pumpAndSettle();
+      expect(find.text('Kept'), findsOneWidget);
+      await tester.tap(_finish);
+      await tester.pumpAndSettle();
+      expect(write.wroteContent, result);
+    });
+  }
+
+  testWidgets('a character the file cannot hold is named, and can be changed', (
+    tester,
+  ) async {
+    final read = _FakeRead('')
+      ..bytes = latin1.encode('caf\u00E9\n$_conflictText');
+    final write = _FakeWrite(read);
+    await tester.pumpWidget(_host(read, write));
+    await _pumpUntil(tester, _keepOurs);
+    await type(tester, 'na\u00EFve\n5 \u20AC');
+    await tester.tap(_finish);
+    await tester.pumpAndSettle();
+    expect(write.wrote, isNull);
+    expect(tester.takeException(), isNull);
+    expect(
+      find.textContaining('"\u20AC" (U+20AC) on line 3'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('not UTF-8'), findsOneWidget);
+    expect(_enabled(tester, _finish), isTrue);
+
+    await tester.enterText(find.byType(TextField), 'na\u00EFve\n5 EUR');
+    await tester.pumpAndSettle();
+    await tester.tap(_finish);
+    await tester.pumpAndSettle();
+    expect(write.wrote, latin1.encode('caf\u00E9\nna\u00EFve\n5 EUR\n'));
+  });
+
+  testWidgets('a save that fails for any reason says it', (tester) async {
+    final read = _FakeRead(_conflictText)
+      ..sideError = const GitReadException(GitErrorKind.other, 'no index');
+    final write = _FakeWrite(read);
+    await tester.pumpWidget(_host(read, write));
+    await _pumpUntil(tester, _keepOurs);
+    await tester.tap(_keepOurs);
+    await tester.pump();
+    await tester.tap(_finish);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.textContaining('no index'), findsOneWidget);
+    expect(write.wrote, isNull);
+    expect(_enabled(tester, _finish), isTrue);
+  });
+
+  group('pasted text', () {
+    Future<void> press(WidgetTester tester, LogicalKeyboardKey key) async {
+      await simulateKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(key);
+      await simulateKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      // Undo takes in what was there for a while.
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+    }
+
+    TextEditingController field(WidgetTester tester) =>
+        tester.widget<TextField>(find.byType(TextField)).controller!;
+
+    /// Opens the conflict of [text] with our side kept, and pastes [pasted] at
+    /// [caret], or over all of it.
+    Future<_FakeWrite> paste(
+      WidgetTester tester,
+      String text,
+      String pasted, {
+      int? caret,
+    }) async {
+      final messenger = tester.binding.defaultBinaryMessenger
+        ..setMockMethodCallHandler(
+          SystemChannels.platform,
+          (call) async =>
+              call.method == 'Clipboard.getData' ? {'text': pasted} : null,
+        );
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      final write = _FakeWrite();
+      await tester.pumpWidget(_host(_FakeRead(text), write));
+      await _pumpUntil(tester, _keepOurs);
+      await tester.tap(_keepOurs);
+      await tester.pump();
+      await tester.tap(find.text('Edit'));
+      await tester.pumpAndSettle();
+      final controller = field(tester);
+      controller.selection = TextSelection(
+        baseOffset: caret ?? 0,
+        extentOffset: caret ?? controller.text.length,
+      );
+      await tester.pump(const Duration(seconds: 1));
+      await press(tester, LogicalKeyboardKey.keyV);
+      return write;
+    }
+
+    Future<void> finish(WidgetTester tester) async {
+      await tester.tap(_finish);
+      await tester.pumpAndSettle();
+    }
+
+    for (final (name, eol) in [('LF', '\n'), ('CRLF', '\r\n')]) {
+      for (final (from, pasted) in [
+        ('CRLF', '1\r\n2\r\n3'),
+        ('LF', '1\n2\n3'),
+        ('CR', '1\r2\r3'),
+      ]) {
+        testWidgets('with $from takes the line ending of a $name file', (
+          tester,
+        ) async {
+          final write = await paste(
+            tester,
+            'top\n${_conflict('a', 'b')}end\n'.replaceAll('\n', eol),
+            pasted,
+          );
+          expect(field(tester).text, '1\n2\n3');
+          expect(field(tester).selection.baseOffset, 5);
+          await finish(tester);
+          expect(
+            write.wroteContent,
+            ['top', '1', '2', '3', 'end', ''].join(eol),
+          );
+        });
+      }
+
+      testWidgets('with only another line end changes nothing, $name', (
+        tester,
+      ) async {
+        final write = await paste(
+          tester,
+          _conflict('a\nc', 'b').replaceAll('\n', eol),
+          'a\r\nc',
+        );
+        expect(field(tester).text, 'a\nc');
+        await finish(tester);
+        expect(write.wroteContent, ['a', 'c', ''].join(eol));
+      });
+
+      testWidgets('leaves a lone CR of the file alone, $name', (tester) async {
+        final write = await paste(
+          tester,
+          _conflict('a\rb\nc', 'x').replaceAll('\n', eol),
+          '1\r\n2',
+          caret: 3,
+        );
+        expect(field(tester).text, 'a\rb1\n2\nc');
+        await finish(tester);
+        expect(write.wroteContent, ['a\rb1', '2', 'c', ''].join(eol));
+      });
+    }
+
+    testWidgets('leaves a CR before a line ending alone', (tester) async {
+      final write = await paste(
+        tester,
+        _conflict('a\r\nc', 'x').replaceAll('\n', '\r\n'),
+        '1\r\n2',
+        caret: 4,
+      );
+      await finish(tester);
+      expect(write.wroteContent, 'a\r\r\nc1\r\n2\r\n');
+    });
+
+    testWidgets('undone gives back a lone CR of the file', (tester) async {
+      final write = await paste(tester, _conflict('a\rb', 'x'), '1\r\n2');
+      expect(field(tester).text, '1\n2');
+      await press(tester, LogicalKeyboardKey.keyZ);
+      expect(field(tester).text, 'a\rb');
+      await finish(tester);
+      expect(write.wroteContent, 'a\rb\n');
+    });
+
+    testWidgets('that comes without a selection is the same', (tester) async {
+      final write = _FakeWrite();
+      await tester.pumpWidget(
+        _host(_FakeRead(_conflict('a\rb\nc', 'x')), write),
+      );
+      await _pumpUntil(tester, _keepOurs);
+      await tester.tap(_keepOurs);
+      await tester.pump();
+      await type(tester, 'a\rb\r\nc\r\nd');
+      await finish(tester);
+      expect(write.wroteContent, 'a\rb\nc\nd\n');
+    });
   });
 
   testWidgets('what is typed is there when the view comes back', (

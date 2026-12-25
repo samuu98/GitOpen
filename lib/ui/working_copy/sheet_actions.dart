@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/diff/build_patch_for_selection.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/working_copy/change_sheet.dart';
 import 'package:gitopen/domain/diff/diff_line.dart';
@@ -9,6 +10,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/conflicts/conflict_questions.dart';
 import 'package:gitopen/ui/file_history/file_history_navigation.dart';
+import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/working_copy/changes_reader.dart';
 import 'package:gitopen/ui/working_copy/discard_changes.dart';
 import 'package:gitopen/ui/working_copy/file_row_actions.dart';
@@ -16,10 +18,15 @@ import 'package:gitopen/ui/working_copy/staging.dart';
 
 /// What can be done to the files and lines of the sheet, besides taking them.
 class SheetActions {
-  SheetActions(this._ref, this._repo) : _actions = FileRowActions(_ref);
+  SheetActions(this._ref, this._repo)
+    : _actions = FileRowActions(_ref),
+      _feedback = _ref.read(actionFeedbackProvider);
   final WidgetRef _ref;
   final RepoLocation _repo;
   final FileRowActions _actions;
+
+  /// Also for when the sheet has gone with its last change.
+  final ActionFeedback _feedback;
   bool _busy = false;
 
   /// Whether [files] can be taken: asks about the conflicts nobody solved.
@@ -47,20 +54,32 @@ class SheetActions {
   Future<void> _act(
     BuildContext context,
     SheetFile file,
+    String label,
     Future<void> Function(SheetFile file) action,
-  ) => _alone(() async {
+  ) => _alone(label, () async {
+    if (!context.mounted) return sayGone(label);
     final now = await _ref
         .read(changesProvider(_repo).notifier)
         .read(file.path);
-    if (now != null && context.mounted) await action(now);
+    if (now == null || !context.mounted) return sayGone(label);
+    await action(now);
   });
 
-  Future<void> _alone(Future<void> Function() action) async {
+  /// What was chosen is not there any more.
+  void sayGone(String label) => _feedback.showActionFailure(
+    '$label failed: $patchReviewMessage',
+    label: label,
+  );
+
+  Future<void> _alone(String label, Future<void> Function() action) async {
     if (_busy) return;
     _busy = true;
     try {
       await _ref.read(stagingProvider(_repo).notifier).settled;
       await action();
+    } on Object catch (error) {
+      // Nobody waits for it.
+      _feedback.showActionFailure('$label failed: $error', label: label);
     } finally {
       _busy = false;
     }
@@ -73,12 +92,19 @@ class SheetActions {
     PatchAction action, {
     required bool block,
   }) {
-    final chosen = {for (final line in lines) line.line};
-    return _act(context, file, (now) async {
+    final staging = _ref.read(stagingProvider(_repo));
+    final chosen = {
+      for (final line in lines)
+        if (!staging.isTaken(file, line)) line.line,
+    };
+    return _act(context, file, action.label, (now) async {
       final selected = onlyOnDisk(
         now,
         now.changes.where((line) => chosen.contains(line.line)),
       ).toSet();
+      if (selected.isEmpty || selected.length != chosen.length) {
+        return sayGone(action.label);
+      }
       await _actions.applySelection(
         context,
         _repo,
@@ -93,16 +119,20 @@ class SheetActions {
   Future<void> stashFile(BuildContext context, SheetFile file) => _act(
     context,
     file,
+    PatchAction.stash.label,
     (now) => _actions.stash(context, _repo, now.entries.last),
   );
 
   Future<void> discardFile(BuildContext context, SheetFile file) => _act(
     context,
     file,
+    PatchAction.discard.label,
     (now) => _actions.discardFile(context, _repo, now.entries.last),
   );
 
-  Future<void> discardAll(BuildContext context) => _alone(() async {
+  Future<void> discardAll(
+    BuildContext context,
+  ) => _alone(PatchAction.discard.label, () async {
     if (!context.mounted) return;
     final files = _ref.read(changesProvider(_repo)).value ?? const [];
     await confirmAndDiscardAll(context, _ref, _repo, [

@@ -12,6 +12,9 @@ import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/git/stopped_operation.dart';
+import 'package:gitopen/application/operations/operations_notifier.dart';
+import 'package:gitopen/application/operations/running_operation.dart';
+import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/diff/merge_conflict.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
@@ -21,10 +24,12 @@ import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/infrastructure/git/git_cli_read_operations.dart';
 import 'package:gitopen/infrastructure/git/git_cli_restore_points.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
+import 'package:gitopen/ui/conflicts/operation_banner.dart';
 import 'package:path/path.dart' as p;
 
 import '../../_helpers/git_sandbox.dart';
 import '../../_helpers/history_state.dart';
+import '../../_helpers/operations.dart';
 
 void main() {
   late Directory root;
@@ -892,6 +897,97 @@ void main() {
       });
       final segments = const MergeConflictParser().parse(read(dir, 'b.txt'));
       expect(segments.whereType<ConflictSegment>().single.theirs, 'B\n');
+    });
+  });
+
+  group('a stop that moved since the user saw it', () {
+    ProviderContainer window() {
+      final container = ProviderContainer(
+        overrides: [
+          operationsProvider.overrideWith(
+            (ref) => OperationsNotifier(InMemoryActivityLog()),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      return container;
+    }
+
+    /// Expects that Git is not where [seen] was any more, that the message has
+    /// [said] and that nothing ran.
+    Future<void> refuses(
+      (StoppedOperation, CommitSha?) seen,
+      String said,
+    ) async {
+      final container = window();
+      Future<List<Object?>> state() async => [
+        await stateOf(dir),
+        await stopped(),
+        (await points()).length,
+      ];
+      final before = await state();
+      expect(
+        await isStillStopped(container, repo, seen.$1, seen.$2),
+        isFalse,
+      );
+      final told = container.read(operationsProvider).single;
+      expect(told.status, OperationStatus.failed);
+      expect(
+        told.errorMessage,
+        allOf(startsWith('Nothing was done: '), contains(said)),
+      );
+      expect(await state(), before);
+    }
+
+    /// Stops at the first of two commits that conflict.
+    Future<(StoppedOperation, CommitSha?)> start(InProgressOp op) async {
+      await git(dir, ['switch', '-q', '-c', 'topic']);
+      final one = await commit(dir, {'a.txt': 'B\n'}, 'one');
+      final two = await commit(dir, {'a.txt': 'C\n'}, 'two');
+      await git(dir, ['switch', '-q', 'main']);
+      await commit(dir, {'a.txt': 'A\n'}, 'ours');
+      if (op == InProgressOp.rebase) {
+        await git(dir, ['switch', '-q', 'topic']);
+        await stops(['rebase', 'main']);
+      } else {
+        await stops(['cherry-pick', one, two]);
+      }
+      return ((await stopped())!, (await status()).headSha);
+    }
+
+    for (final (op, command) in [
+      (InProgressOp.rebase, 'rebase'),
+      (InProgressOp.cherryPick, 'cherry-pick'),
+    ]) {
+      test('${op.name}: went on to the next one', () async {
+        final seen = await start(op);
+        expect(seen.$1.subject, 'one');
+        await resolve('R\n');
+        await stops(['-c', 'core.editor=true', command, '--continue']);
+        await refuses(seen, 'two');
+      });
+
+      test('${op.name}: is over', () async {
+        final seen = await start(op);
+        await git(dir, [command, '--abort']);
+        await refuses(seen, 'over');
+      });
+    }
+
+    test('the same branch is merged again, on another commit', () async {
+      await clash();
+      await stops(['merge', 'topic']);
+      final seen = ((await stopped())!, (await status()).headSha);
+      await git(dir, ['merge', '--abort']);
+      await commit(dir, {'keep.txt': '1\n'}, 'more');
+      await stops(['merge', 'topic']);
+      await refuses(seen, 'theirs subject');
+    });
+
+    test('files resolved or staged meanwhile do not move it', () async {
+      final (seen, head) = await start(InProgressOp.rebase);
+      await resolve('R\n');
+      expect(await isStillStopped(window(), repo, seen, head), isTrue);
     });
   });
 

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/working_copy/commit_draft.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -12,6 +13,7 @@ import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/magnetic.dart';
+import 'package:gitopen/ui/file_history/file_history_navigation.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/working_copy/commit_action.dart';
@@ -109,6 +111,16 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
       !ref.read(commitActionProvider).contains(widget.repo.id) &&
       (_draft.amend || (_message.text.trim().isNotEmpty && _hasTaken));
 
+  /// A shortcut, which works from anywhere in the window: not while the history
+  /// of a file covers Changes, which stays as it was under it.
+  void _onShortcut({bool thenPush = false}) {
+    if (ref.read(mainViewProvider) == MainView.fileHistory &&
+        ref.read(fileHistoryRequestProvider)?.repo == widget.repo) {
+      return;
+    }
+    unawaited(_commit(thenPush: thenPush));
+  }
+
   Future<void> _commit({bool thenPush = false}) async {
     // Guards the keyboard path too, not just the disabled button.
     if (!_canCommit) return;
@@ -134,10 +146,10 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
   @override
   Widget build(BuildContext context) {
     ref
-      ..listen(triggerCommitProvider, (_, _) => unawaited(_commit()))
+      ..listen(triggerCommitProvider, (_, _) => _onShortcut())
       ..listen(
         triggerCommitAndPushProvider,
-        (_, _) => unawaited(_commit(thenPush: true)),
+        (_, _) => _onShortcut(thenPush: true),
       )
       ..listen(commitTemplateProvider(widget.repo), (_, _) => _show())
       ..listen(commitDraftsProvider, (_, _) => _show())

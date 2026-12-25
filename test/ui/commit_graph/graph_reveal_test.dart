@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/commit_search_provider.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
@@ -8,6 +9,7 @@ import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/scroll_request_provider.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/infrastructure/git/git_cli_read_operations.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_panel.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/commit_graph/commit_row.dart';
@@ -15,6 +17,7 @@ import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 import '../../_helpers/graph_repo.dart';
+import '../../_helpers/in_memory_db.dart';
 import '../../_helpers/operations.dart';
 
 /// The History panel over one real repository.
@@ -22,8 +25,9 @@ class _Panel {
   _Panel(this.tester, this.repo) {
     container = ProviderContainer(
       overrides: [
-        gitReadOperationsProvider.overrideWithValue(SpyRead()),
+        gitReadOperationsProvider.overrideWithValue(GitCliReadOperations()),
         bisectStateProvider(repo.location).overrideWith((ref) async => null),
+        appDatabaseProvider.overrideWithValue(newInMemoryDb()),
         operationsProvider.overrideWith(
           (ref) => OperationsNotifier(InMemoryActivityLog()),
         ),
@@ -150,6 +154,35 @@ void main() {
     expect(
       panel.told.single.errorMessage,
       'No visible branch or tag contains commit ${CommitSha(lost).short()}.',
+    );
+  });
+
+  testWidgets('an opened commit stays open under newer ones', (tester) async {
+    final (panel, _) = await open(tester);
+    final location = panel.repo.location;
+    final graph = commitGraphDataProvider(location);
+    final opened = openedCommitProvider(location.id);
+    await panel.show();
+    final sha = panel.container.read(graph).value!.nodes[290].commit.sha;
+    panel.container.read(opened.notifier).state = sha;
+    await panel.waitFor(() => !panel.container.read(graph).isLoading);
+    await tester.runAsync(() async {
+      for (var i = 0; i < 20; i++) {
+        await panel.repo.commit('on top');
+      }
+    });
+    panel.container
+      ..invalidate(localBranchesProvider(location))
+      ..invalidate(graph);
+    await panel.waitFor(() {
+      final now = panel.container.read(graph);
+      return !now.isLoading &&
+          now.value!.nodes.first.commit.summary == 'on top';
+    });
+    expect(panel.container.read(opened), sha);
+    expect(
+      tester.widget<GraphMap>(find.byType(GraphMap)).openIndex,
+      310,
     );
   });
 

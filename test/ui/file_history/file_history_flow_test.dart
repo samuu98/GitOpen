@@ -11,6 +11,8 @@ import 'package:gitopen/ui/bottom_panel/opened_commit.dart';
 import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/file_history/file_history_view.dart';
 import 'package:gitopen/ui/file_history/version_ruler.dart';
+import 'package:gitopen/ui/working_copy/commit_action.dart';
+import 'package:gitopen/ui/working_copy/commit_box.dart';
 import 'package:gitopen/ui/working_copy/sheet_file.dart';
 
 import '../../_helpers/app_window.dart';
@@ -118,6 +120,45 @@ void main() {
     await app.press(LogicalKeyboardKey.digit1, control: true);
     expect(find.byType(FileHistoryView), findsNothing);
     await app.waitFor(find.byType(GraphMap));
+  });
+
+  window('keeps the keys of the commit off a draft it covers', (app) async {
+    Future<String> subjects() async => (await app.tester.runAsync(
+      () => git(repo.path, ['log', '-2', '--format=%s']),
+    ))!;
+    write(repo.path, 'src/notes.txt', 'top\nmine\n');
+    await app.tester.runAsync(() => git(repo.path, ['add', '.']));
+    await refresh(app);
+    await app.press(LogicalKeyboardKey.digit2, control: true);
+    await app.waitFor(find.byType(CommitBox));
+    final message = within(CommitBox, 'What does this commit do?');
+    await app.tap(message);
+    await app.tester.enterText(
+      find.descendant(
+        of: find.byType(CommitBox),
+        matching: find.byType(TextField),
+      ),
+      'Half a thought',
+    );
+    await app.settle();
+    await app.rightClick(within(SheetFileHeader, 'notes.txt'));
+    await app.tap(find.text('File history'));
+    await app.waitFor(find.text('Version 3 of 3'));
+    final before = await subjects();
+    await app.press(LogicalKeyboardKey.enter, control: true);
+    await app.press(LogicalKeyboardKey.enter, control: true, shift: true);
+    for (var i = 0; i < 20; i++) {
+      await app.waitFor(find.byType(FileHistoryView));
+    }
+    expect(await subjects(), before);
+    expect(app.container.read(commitActionProvider), isEmpty);
+
+    await app.press(LogicalKeyboardKey.escape);
+    expect(find.text('Half a thought'), findsOneWidget);
+    // The focus is not in the message, and the keys work again.
+    await app.press(LogicalKeyboardKey.enter, control: true);
+    await app.waitFor(message);
+    expect(await subjects(), 'Half a thought\nSomething else\n');
   });
 
   window('brings a version back as a change to commit', (app) async {

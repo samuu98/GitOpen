@@ -149,10 +149,10 @@ final class ConflictDraft {
   };
 
   /// Keeps [side] of [segment] after what is kept already, or lets go of it.
-  /// What was typed there is gone.
+  /// What was typed there is gone, and [side] alone takes its place.
   void toggle(int segment, Choice side) {
     final other = side == Choice.ours ? Choice.theirs : Choice.ours;
-    final kept = choices[segment];
+    final kept = isTyped(segment) ? null : choices[segment];
     final next = switch (kept) {
       null => side,
       _ when kept == side => null,

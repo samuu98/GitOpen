@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/branch_visibility_provider.dart';
 import 'package:gitopen/application/commit_graph/commit_node.dart';
 import 'package:gitopen/application/commit_graph/graph_pages.dart';
@@ -102,6 +103,8 @@ final commitGraphDataProvider =
       repo,
       GraphQuery(tips.toList(), search),
       pages.rowsInUse ?? limit,
+      opened: () =>
+          ref.mounted ? ref.read(openedCommitProvider(repo.id)) : null,
     );
   } on TimeoutException {
     final error = TimeoutException(

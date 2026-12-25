@@ -1,15 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/conflicts/conflict_draft.dart';
 import 'package:gitopen/ui/conflicts/conflict_frame.dart';
 import 'package:gitopen/ui/conflicts/conflict_questions.dart';
+import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/git/restore_point_prompt.dart';
+import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -49,6 +53,46 @@ class OperationBanner extends ConsumerWidget {
   }
 }
 
+/// Whether Git still stops where [seen] says, on [head]. When it does not, says
+/// so and shows where it is.
+Future<bool> isStillStopped(
+  ProviderContainer container,
+  RepoLocation repo,
+  StoppedOperation seen,
+  CommitSha? head,
+) async {
+  final git = container.read(gitReadOperationsProvider);
+  final name = seen.label.toLowerCase();
+  String why;
+  try {
+    final now = await git.getStoppedOperation(repo, seen.op);
+    (CommitSha?, CommitSha?, CommitSha?) place(StoppedOperation at) =>
+        (at.commit, at.onto, at.start);
+    if (place(now) == place(seen) &&
+        (await git.getStatus(repo)).headSha == head) {
+      return true;
+    }
+    why = place(now) == (null, null, null)
+        ? 'the $name shown here is over.'
+        : 'the $name moved from where it was shown here.';
+    if (now.commit != null) why += ' It now stops at ${now.commitLabel}.';
+  } on GitReadException catch (error) {
+    why = 'could not read where the $name is: ${error.message}';
+  }
+  container
+      .read(actionFeedbackProvider)
+      .showActionFailure('Nothing was done: $why');
+  await container.read(actionRunnerProvider).refreshOnly(repo, const {
+    RefreshScope.status,
+    RefreshScope.branches,
+    RefreshScope.sidebar,
+    RefreshScope.graph,
+    RefreshScope.repoState,
+    RefreshScope.workingCopy,
+  });
+  return false;
+}
+
 /// Takes [step] of [stopped], after asking for the ones that drop something.
 Future<void> takeOperationStep(
   BuildContext context,
@@ -57,6 +101,8 @@ Future<void> takeOperationStep(
   StoppedOperation stopped,
   OperationStep step,
 ) async {
+  final container = ProviderScope.containerOf(context, listen: false);
+  final head = ref.read(repoStatusProvider(repo)).value?.headSha;
   final drafts = ref.read(conflictDraftsProvider);
   final actions = ref.read(gitActionsControllerProvider);
   final unsaved = drafts.typedIn(repo);
@@ -66,12 +112,15 @@ Future<void> takeOperationStep(
     _ => null,
   };
   if (question != null && !await ask(context, question)) return;
+  if (!await isStillStopped(container, repo, stopped, head)) return;
   final result = await actions.operationStep(
     repo,
     stopped,
     step,
     confirmUncovered: (files) async =>
-        context.mounted && await confirmUncoveredFiles(context, files),
+        context.mounted &&
+        await confirmUncoveredFiles(context, files) &&
+        await isStillStopped(container, repo, stopped, head),
   );
   if (question != null && result.outcome != ActionOutcome.failed) {
     drafts.forgetAll(repo);

@@ -13,6 +13,59 @@ import 'package:gitopen/ui/theme/app_palette.dart';
 /// The lines open for editing, from one up to another of a segment.
 typedef _Open = ({int segment, int from, int to, int session});
 
+/// [now], which came after [old], with every line ending that came in as the
+/// field has them. A lone CR that was there stays.
+TextEditingValue _withFieldEndings(TextEditingValue old, TextEditingValue now) {
+  if (!now.text.contains('\r')) return now;
+  final (from, to) = _cameIn(old, now);
+  if (from == to) return now;
+  String fix(int end) =>
+      now.text.substring(from, end).replaceAll(RegExp('\r\n?'), '\n');
+  final fixed = fix(to);
+  int at(int offset) => offset <= from
+      ? offset
+      : offset < to
+      ? from + fix(offset).length
+      : offset - (to - from) + fixed.length;
+  return TextEditingValue(
+    text: now.text.replaceRange(from, to, fixed),
+    selection: now.selection.copyWith(
+      baseOffset: at(now.selection.baseOffset),
+      extentOffset: at(now.selection.extentOffset),
+    ),
+  );
+}
+
+/// The part of [now] that was not in [old]: what took the place of the
+/// selection, or else what differs, with line endings whole.
+(int, int) _cameIn(TextEditingValue old, TextEditingValue now) {
+  final (before, after) = (old.text, now.text);
+  if (old.selection.isValid) {
+    final from = old.selection.start;
+    final to = after.length - (before.length - old.selection.end);
+    if (to >= from &&
+        after.startsWith(old.selection.textBefore(before)) &&
+        after.endsWith(old.selection.textAfter(before))) {
+      return (from, to);
+    }
+  }
+  final shorter = math.min(before.length, after.length);
+  var from = 0;
+  while (from < shorter && before[from] == after[from]) {
+    from++;
+  }
+  var tail = 0;
+  while (tail < shorter - from &&
+      before[before.length - 1 - tail] == after[after.length - 1 - tail]) {
+    tail++;
+  }
+  var to = after.length - tail;
+  if (from == to) return (from, to);
+  if (from > 0 && after.startsWith('\r\n', from - 1)) from--;
+  if (after.startsWith('\r\n', to - 1)) to++;
+  return (from, to);
+}
+
 /// The whole file as it will be saved. A click on a line, or
 /// [ResultEditorState.edit], opens it for typing with the lines around it: a
 /// text field over a large file would lay all of it out at every key.
@@ -43,6 +96,10 @@ class ResultEditorState extends State<ResultEditor> {
 
   final _vertical = ScrollController();
   final _text = TextEditingController();
+
+  /// What the open field held so far with a CR of the file in it, which an undo
+  /// gives back.
+  final _withCr = <String>{};
   late final _focus = FocusNode(debugLabel: 'result', onKeyEvent: _onKey);
   late ResultRows _rows = ResultRows(widget.draft);
   late CodeMetrics _metrics;
@@ -147,6 +204,9 @@ class ResultEditorState extends State<ResultEditor> {
     if (texts.isNotEmpty) {
       caret += math.min(column, texts[line - from].length);
     }
+    final text = texts.join('\n');
+    _withCr.clear();
+    if (text.contains('\r')) _withCr.add(text);
     setState(() {
       _open = (
         segment: segment,
@@ -156,7 +216,7 @@ class ResultEditorState extends State<ResultEditor> {
       );
       _block = block;
       _text.value = TextEditingValue(
-        text: texts.join('\n'),
+        text: text,
         selection: TextSelection.collapsed(offset: caret),
       );
     });
@@ -164,6 +224,11 @@ class ResultEditorState extends State<ResultEditor> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _focus.requestFocus();
     });
+  }
+
+  TextEditingValue _format(TextEditingValue old, TextEditingValue now) {
+    if (old.text.contains('\r')) _withCr.add(old.text);
+    return _withCr.contains(now.text) ? now : _withFieldEndings(old, now);
   }
 
   void _onTyped(String typed) {
@@ -339,6 +404,7 @@ class ResultEditorState extends State<ResultEditor> {
                 controller: _text,
                 focusNode: _focus,
                 onChanged: _onTyped,
+                inputFormatters: [TextInputFormatter.withFunction(_format)],
                 maxLines: null,
                 style: _metrics.style,
                 strutStyle: _metrics.strut,
