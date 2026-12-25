@@ -10,6 +10,7 @@ import 'package:gitopen/ui/checkout/safe_checkout.dart';
 import 'package:gitopen/ui/common/app_animated_row.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/page_list.dart';
 import 'package:gitopen/ui/common/skeleton.dart';
 import 'package:gitopen/ui/common/skeleton_handoff.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
@@ -94,16 +95,18 @@ class _PullRequestsTabState extends ConsumerState<PullRequestsTab> {
                           actionLabel: 'Refresh',
                           onAction: reload,
                         )
-                      : ListView.builder(
-                          itemCount: prs.length,
-                          itemBuilder: (_, i) => _PullRequestRow(
-                            repo: widget.repo,
-                            slug: widget.slug,
-                            token: widget.token,
-                            pr: prs[i],
-                            selected: prs[i].number == selected,
-                            onSelect: () => setState(
-                              () => _select(prs[i].number),
+                      : PageList(
+                          child: ListView.builder(
+                            itemCount: prs.length,
+                            itemBuilder: (_, i) => _PullRequestRow(
+                              repo: widget.repo,
+                              slug: widget.slug,
+                              token: widget.token,
+                              pr: prs[i],
+                              selected: prs[i].number == selected,
+                              onSelect: () => setState(
+                                () => _select(prs[i].number),
+                              ),
                             ),
                           ),
                         ),

@@ -362,7 +362,10 @@ final class ConflictDrafts {
   static const _delay = Duration(milliseconds: 400);
 
   final _versions = <(RepoId, String), String?>{};
-  final _waiting = <(RepoId, String), Timer>{};
+  final _waiting = <(RepoId, String), ({Timer timer, void Function() write})>{};
+
+  /// What the store is busy with.
+  final _writing = <Future<void>>{};
 
   /// The files the store can have something of.
   final _stored = <(RepoId, String)>{};
@@ -409,21 +412,32 @@ final class ConflictDrafts {
   void _changed(RepoLocation repo, String path) {
     final key = (repo.id, path);
     final store = _store;
-    if (store == null) return;
-    _waiting[key] ??= Timer(_delay, () {
-      _waiting.remove(key);
+    if (store == null || _waiting.containsKey(key)) return;
+    void write() {
+      _waiting.remove(key)?.timer.cancel();
       final versions = _versions[key];
       if (versions == null) return;
       _stored.add(key);
-      unawaited(store.write(repo, path, versions, _texts[key]?.kept));
-    });
+      _track(store.write(repo, path, versions, _texts[key]?.kept));
+    }
+
+    _waiting[key] = (timer: Timer(_delay, write), write: write);
   }
 
-  void dispose() {
-    for (final timer in _waiting.values) {
-      timer.cancel();
-    }
+  void _track(Future<void> writing) {
+    _writing.add(writing);
+    unawaited(writing.whenComplete(() => _writing.remove(writing)));
   }
+
+  /// Writes now what waits to be written, and completes once it is kept.
+  Future<void> flush() async {
+    for (final waiting in _waiting.values.toList()) {
+      waiting.write();
+    }
+    await Future.wait(_writing.toList());
+  }
+
+  void dispose() => unawaited(flush());
 
   /// What was chosen for [path] at this [stop], and not at an earlier one.
   WholeFileChoice? choiceOf(RepoLocation repo, String path, Object? stop) =>
@@ -455,21 +469,21 @@ final class ConflictDrafts {
     final key = (repo.id, path);
     _texts.remove(key);
     _whole.remove(key);
-    _waiting.remove(key)?.cancel();
+    _waiting.remove(key)?.timer.cancel();
     if (_stored.remove(key)) {
-      unawaited(_store!.write(repo, path, _versions[key] ?? '', null));
+      _track(_store!.write(repo, path, _versions[key] ?? '', null));
     }
   }
 
   void forgetAll(RepoLocation repo) {
     _texts.removeWhere((key, _) => key.$1 == repo.id);
     _whole.removeWhere((key, _) => key.$1 == repo.id);
-    _waiting.removeWhere((key, timer) {
+    _waiting.removeWhere((key, waiting) {
       if (key.$1 != repo.id) return false;
-      timer.cancel();
+      waiting.timer.cancel();
       return true;
     });
     _stored.removeWhere((key) => key.$1 == repo.id);
-    if (_store case final store?) unawaited(store.clear(repo));
+    if (_store case final store?) _track(store.clear(repo));
   }
 }

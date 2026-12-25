@@ -11,6 +11,7 @@ import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/ref_name_field.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -140,6 +141,7 @@ class _State extends ConsumerState<AddWorktreeDialog> {
     if (_busy) return;
     final path = _pathCtl.text.trim();
     if (path.isEmpty) return;
+    if (!closeUnlessOnScreen(context, widget.repo)) return;
     setState(() {
       _busy = true;
       _error = null;

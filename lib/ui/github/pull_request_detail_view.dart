@@ -143,7 +143,7 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
       reviewDraftsProvider((
         slug: widget.slug,
         number: widget.number,
-      )).select((s) => s.verdict),
+      )).select((s) => s.verdicts[widget.token]),
     );
     final detailAsync = ref.watch(githubPullRequestDetailProvider(key));
     _followCheck(

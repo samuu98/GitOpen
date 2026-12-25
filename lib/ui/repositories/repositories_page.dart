@@ -12,6 +12,7 @@ import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/page_list.dart';
 import 'package:gitopen/ui/common/progress_button.dart';
 import 'package:gitopen/ui/common/segmented_choice.dart';
 import 'package:gitopen/ui/common/shortcut_label.dart';
@@ -38,7 +39,7 @@ class RepositoriesPage extends ConsumerStatefulWidget {
 
 class _RepositoriesPageState extends ConsumerState<RepositoriesPage> {
   final ScrollController _scroll = ScrollController();
-  final FocusNode _table = FocusNode(debugLabel: 'all repositories');
+  final FocusNode _table = ListFocusNode(debugLabel: 'all repositories');
   late final AppLifecycleListener _window;
 
   /// Moves "2 min ago" on. It reads nothing.
@@ -403,7 +404,11 @@ class _RepositoriesPageState extends ConsumerState<RepositoriesPage> {
         includeSemantics: false,
         // The rows are reached with the arrows.
         descendantsAreFocusable: false,
-        onFocusChange: (_) => setState(() {}),
+        // With a key down, it comes from the keyboard.
+        onFocusChange: (focused) =>
+            focused && HardwareKeyboard.instance.logicalKeysPressed.isNotEmpty
+            ? _showKeys(lines, columns)
+            : setState(() {}),
         onKeyEvent: (_, event) => _onKey(event, lines, columns),
         child: ListView.builder(
           controller: _scroll,

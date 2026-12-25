@@ -669,7 +669,49 @@ final class GitCliSyncWriter {
       args.addAll(['--', remote]);
       if (ref != null) args.add('$ref:$ref');
     }
-    return _runProgressStream(r.path, () => args, auth: auth);
+    return _runProgressStream(
+      r.path,
+      () async => remote == null && !pushTags
+          ? await _onlyCurrentBranch(r) ?? args
+          : args,
+      auth: auth,
+    );
+  }
+
+  /// The push of the current branch alone, when git by itself would send other
+  /// branches too, or in its place. Null when it would not.
+  Future<List<String>?> _onlyCurrentBranch(RepoLocation r) async {
+    final config = await _config(r);
+    final branch = (await _reader.head(r.path)).branch;
+    final name = branch?.replaceFirst(_heads, '');
+    final remote = _pushRemote(config, name);
+    final mirror = config['remote.$remote.mirror']?.last.toLowerCase();
+    final mirrors =
+        mirror != null &&
+        !const {'false', 'no', 'off', '0', ''}.contains(mirror);
+    final specs = config['remote.$remote.push'];
+    final sendsOthers = specs == null
+        ? config['push.default']?.last == 'matching'
+        : specs.length > 1 ||
+              !{'HEAD', '@', ?name, ?branch}.contains(
+                specs.single.replaceFirst('+', '').split(':').first,
+              );
+    if (!mirrors && !sendsOthers) return null;
+    switch (await resolveForcePush(r)) {
+      case GitFailure(:final message):
+        throw GitProcessException(const ['push'], 128, message);
+      case GitSuccess(:final value):
+        return [
+          // Git sends a mirror whole, or not at all.
+          if (mirrors) ...['-c', 'remote.$remote.mirror=false'],
+          'push',
+          '--progress',
+          if (!value.hasUpstream) '--set-upstream',
+          '--',
+          value.remote,
+          '$_heads${value.branch}:${value.ref}',
+        ];
+    }
   }
 
   Future<GitResult<ForcePushTarget>> resolveForcePush(
@@ -697,24 +739,25 @@ final class GitCliSyncWriter {
     }
     final name = source.substring(_heads.length);
     final config = await _config(r);
-    final upstreamRemote =
-        config['branch.$name.remote']?.last ?? _defaultRemote(config);
-    final remote =
-        config['branch.$name.pushremote']?.last ??
-        config['remote.pushdefault']?.last ??
-        upstreamRemote;
+    final upstreamRemote = _upstreamRemote(config, name);
+    final remote = _pushRemote(config, name);
     final upstream = config['branch.$name.merge']?.last;
     final String ref;
-    if (config.containsKey('remote.$remote.push')) {
+    if (config['remote.$remote.push'] case final specs?) {
       // Only git knows where the configured refspecs send the branch.
-      ref = (await _runner.run(r.path, [
+      final sent = (await _runner.run(r.path, [
         'for-each-ref',
         '--format=%(push:remoteref)',
         source,
       ])).trim();
-      if (ref.isEmpty) {
+      // It leaves out ":", which sends each branch under its own name.
+      final matching =
+          specs.any(const {':', '+:'}.contains) &&
+          !specs.any((spec) => spec.startsWith('^'));
+      if (sent.isEmpty && !matching) {
         return refuse('The push settings of "$remote" leave out "$name".');
       }
+      ref = sent.isEmpty ? source : sent;
     } else {
       final sameRemote = remote == upstreamRemote;
       switch (config['push.default']?.last) {
@@ -959,6 +1002,15 @@ final class GitCliSyncWriter {
     }
     return config;
   }
+
+  String _upstreamRemote(_Config config, String? branch) =>
+      config['branch.$branch.remote']?.last ?? _defaultRemote(config);
+
+  /// The remote a push of the local [branch] goes to.
+  String _pushRemote(_Config config, String? branch) =>
+      config['branch.$branch.pushremote']?.last ??
+      config['remote.pushdefault']?.last ??
+      _upstreamRemote(config, branch);
 
   /// The remote git uses when nothing names one.
   String _defaultRemote(_Config config) {

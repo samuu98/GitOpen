@@ -105,6 +105,7 @@ class SubmoduleRow extends ConsumerWidget {
     );
     if (selected == null || !context.mounted) return;
     final write = ref.read(gitWriteOperationsProvider);
+    final feedback = ref.read(actionFeedbackProvider);
     // `init` and `update` both go through updateSubmodule; `init: true`
     // additionally registers + clones an uninitialized submodule.
     final run = await ref
@@ -122,7 +123,7 @@ class SubmoduleRow extends ConsumerWidget {
           failed: (result) => result is GitFailure<void>,
         );
     if (run.value case GitFailure<void>(:final message)) {
-      ref.read(actionFeedbackProvider).showActionFailure(message);
+      feedback.showActionFailure(message);
     }
   }
 }

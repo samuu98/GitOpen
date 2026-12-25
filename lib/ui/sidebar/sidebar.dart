@@ -71,7 +71,9 @@ class _SidebarState extends ConsumerState<Sidebar> {
     super.dispose();
   }
 
-  void _refresh() => refreshSidebar(ref, widget.repo);
+  void _refresh() {
+    if (mounted) refreshSidebar(ref, widget.repo);
+  }
 
   void _onFilter(String text) {
     setState(() {});

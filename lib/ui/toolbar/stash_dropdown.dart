@@ -18,6 +18,7 @@ import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
 import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -206,6 +207,8 @@ class StashActions {
     );
     if (!context.mounted || choice == null) return;
     if (choice.stagedOnly) {
+      final feedback = ref.read(actionFeedbackProvider);
+      final service = ref.read(gitActionsServiceProvider);
       final run = await ref
           .read(actionRunnerProvider)
           .runAndRefresh(
@@ -216,21 +219,12 @@ class StashActions {
               RefreshScope.status,
               RefreshScope.workingCopy,
             },
-            action: () => ref
-                .read(gitActionsServiceProvider)
-                .stashSave(
-                  repo,
-                  choice.message,
-                  stagedOnly: true,
-                ),
+            action: () =>
+                service.stashSave(repo, choice.message, stagedOnly: true),
             failed: (result) => result.outcome == ActionOutcome.failed,
           );
       if (run.status == ActionRunStatus.failed) {
-        ref
-            .read(actionFeedbackProvider)
-            .showActionFailure(
-              run.value?.message ?? 'Stash failed.',
-            );
+        feedback.showActionFailure(run.value?.message ?? 'Stash failed.');
       }
       return;
     }
@@ -254,7 +248,7 @@ class StashActions {
           includeUntracked: includeUntracked,
           paths: [path],
         );
-    ref.invalidate(repoStatusProvider(repo));
+    if (context.mounted) ref.invalidate(repoStatusProvider(repo));
   }
 
   Future<void> _viewStashes(RepoLocation repo) async {
@@ -327,7 +321,7 @@ class _StashListDialogState extends ConsumerState<_StashListDialog> {
 
   Future<void> _apply() async {
     final stash = _selectedStash;
-    if (stash == null) return;
+    if (stash == null || !closeUnlessOnScreen(context, widget.repo)) return;
     await ref
         .read(gitActionsControllerProvider)
         .stashApply(context, widget.repo, stash);
@@ -335,7 +329,7 @@ class _StashListDialogState extends ConsumerState<_StashListDialog> {
 
   Future<void> _pop() async {
     final stash = _selectedStash;
-    if (stash == null) return;
+    if (stash == null || !closeUnlessOnScreen(context, widget.repo)) return;
     await ref
         .read(gitActionsControllerProvider)
         .stashPop(context, widget.repo, stash);
@@ -355,6 +349,7 @@ class _StashListDialogState extends ConsumerState<_StashListDialog> {
       hold: true,
     );
     if (!confirmed || !mounted) return;
+    if (!closeUnlessOnScreen(context, widget.repo)) return;
     await ref.read(gitActionsControllerProvider).stashDrop(widget.repo, stash);
     await _refreshStashes();
   }

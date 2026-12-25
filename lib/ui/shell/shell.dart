@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:bitsdojo_window/bitsdojo_window.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/main_view_provider.dart';
@@ -13,6 +14,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/auto_refresh/repo_auto_refresh_scope.dart';
 import 'package:gitopen/ui/command_palette/command_palette.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_search_field.dart';
+import 'package:gitopen/ui/common/page_list.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/git/undo_actions.dart';
 import 'package:gitopen/ui/operations/activity_panel.dart';
@@ -53,59 +55,79 @@ class _ShellState extends ConsumerState<Shell> {
     skipTraversal: true,
   );
 
+  /// The view whose list is to have the focus once it is there.
+  MainView? _awaited;
+  bool _looks = false;
+
+  @override
+  void initState() {
+    super.initState();
+    HardwareKeyboard.instance.addHandler(_onAnyKey);
+  }
+
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onAnyKey);
     _page.dispose();
     super.dispose();
   }
 
+  /// Who presses a key goes on from where they are.
+  bool _onAnyKey(KeyEvent event) {
+    if (event is KeyDownEvent) _awaited = null;
+    return false;
+  }
+
   /// Shows [view] from the keyboard, with the focus on its list. That may come
-  /// some frames later.
-  Future<void> _goTo(MainView view) async {
+  /// much later: the focus goes to it then, unless the person pressed a key,
+  /// moved the focus or left the page.
+  void _goTo(MainView view) {
     showView(ref, view);
     FocusManager.instance.primaryFocus?.unfocus();
-    FocusNode? given;
-    for (var frame = 0; frame < 60; frame++) {
-      await WidgetsBinding.instance.endOfFrame;
-      if (!mounted ||
-          ref.read(mainViewProvider) != view ||
-          !(ModalRoute.of(context)?.isCurrent ?? true)) {
-        return;
+    _awaited = view;
+    WidgetsBinding.instance.ensureVisualUpdate();
+    _lookAfterFrame();
+  }
+
+  void _lookAfterFrame() {
+    if (_looks) return;
+    _looks = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _looks = false;
+      if (!mounted || _awaited == null) return;
+      if (_look()) {
+        _awaited = null;
+      } else {
+        // A list that comes makes a frame.
+        _lookAfterFrame();
       }
-      final now = FocusManager.instance.primaryFocus;
-      // The page, or the person, put it somewhere else.
-      if (now is! FocusScopeNode && now != given) {
-        _showKeys(now);
-        return;
-      }
-      final list = _listIn(_page);
-      if (list != null && list != given) {
-        given = list..requestFocus();
-        _showKeys(list);
-      }
+    });
+  }
+
+  /// Whether there is nothing more to wait for.
+  bool _look() {
+    if (ref.read(mainViewProvider) != _awaited ||
+        ref.read(settingsOpenProvider) ||
+        !(ModalRoute.of(context)?.isCurrent ?? true)) {
+      return true;
     }
+    final now = FocusManager.instance.primaryFocus;
+    // The page, or the person, put it somewhere.
+    if (now != null && now is! FocusScopeNode) {
+      _showKeys(now);
+      return true;
+    }
+    final list = ListFocusNode.under(_page);
+    if (list == null) return false;
+    list.requestFocus();
+    _showKeys(list);
+    return true;
   }
 
   /// For a page that shows its own ring, and not before a key.
   static void _showKeys(FocusNode? node) {
     final at = node?.context;
     if (at != null) Actions.maybeInvoke(at, const ShowKeysIntent());
-  }
-
-  /// The list of a page, or its first row where each has a focus of its own:
-  /// nothing else that takes the keys is as large, but for a text.
-  static FocusNode? _listIn(FocusNode page) {
-    double sizeOf(FocusNode node) => node.size.width * node.size.height;
-    final nodes = [
-      for (final node in page.traversalDescendants)
-        if (node is! FocusScopeNode &&
-            node.context?.findAncestorWidgetOfExactType<EditableText>() == null)
-          node,
-    ];
-    final largest = nodes.map(sizeOf).maxOrNull;
-    return largest == null
-        ? null
-        : nodes.firstWhere((node) => sizeOf(node) >= largest / 2);
   }
 
   /// Opens the command palette and runs the chosen command with the Shell's
@@ -132,9 +154,9 @@ class _ShellState extends ConsumerState<Shell> {
         .read(settingsOpenProvider.notifier)
         .update((settingsOpen) => !settingsOpen),
     'commandPalette': () => unawaited(_openCommandPalette()),
-    'viewHistory': () => unawaited(_goTo(MainView.graph)),
-    'viewActivity': () => unawaited(_goTo(MainView.activity)),
-    'viewRepositories': () => unawaited(_goTo(MainView.repositories)),
+    'viewHistory': () => _goTo(MainView.graph),
+    'viewActivity': () => _goTo(MainView.activity),
+    'viewRepositories': () => _goTo(MainView.repositories),
     if (repo != null) ...{
       if (!ref.watch(settingsOpenProvider) &&
           ref.watch(mainViewProvider) != MainView.repositories) ...{
@@ -154,10 +176,10 @@ class _ShellState extends ConsumerState<Shell> {
       ),
       'refresh': () => refreshShown(ref, repo),
       'searchCommits': () => focusCommitSearch(ref),
-      'viewChanges': () => unawaited(_goTo(MainView.changes)),
+      'viewChanges': () => _goTo(MainView.changes),
       if (isOnGitHub(ref, repo))
-        'viewPullRequests': () => unawaited(_goTo(MainView.github)),
-      if (usesLfs(ref, repo)) 'viewLfs': () => unawaited(_goTo(MainView.lfs)),
+        'viewPullRequests': () => _goTo(MainView.github),
+      if (usesLfs(ref, repo)) 'viewLfs': () => _goTo(MainView.lfs),
       'toggleBranches': () => toggleBranchDrawer(ref),
       'showStashes': () => showStashes(ref),
     },

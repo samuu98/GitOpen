@@ -39,6 +39,7 @@ import 'package:gitopen/ui/commit_graph/stopped_graph.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
+import 'package:gitopen/ui/common/page_list.dart';
 import 'package:gitopen/ui/common/skeleton_handoff.dart';
 import 'package:gitopen/ui/conflicts/conflict_resolution_panel.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
@@ -83,7 +84,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
 
   /// The rows are one stop of the Tab key: the list has the focus, and shows
   /// it on the current row.
-  final FocusNode _rowsFocus = FocusNode(debugLabel: 'commits');
+  final FocusNode _rowsFocus = ListFocusNode(debugLabel: 'commits');
   bool _focused = false;
 
   /// The focus did not come from a click, so it shows.

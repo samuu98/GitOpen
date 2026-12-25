@@ -13,6 +13,7 @@ import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/infrastructure/logging/app_logger.dart';
 import 'package:gitopen/ui/common/app_scroll_configuration.dart';
 import 'package:gitopen/ui/common/author_avatar.dart';
+import 'package:gitopen/ui/conflicts/conflict_draft.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/shell/shell.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -57,6 +58,8 @@ Future<void> main() async {
     return true;
   };
 
+  final container = ProviderContainer();
+
   // Records every app lifecycle transition to the log file. Diagnostic for the
   // "black, unclickable window after the app has been in the background"
   // freeze: if the log ends on a `resumed` line with no following `first frame
@@ -73,13 +76,14 @@ Future<void> main() async {
         );
       }
     },
+    // The close button, the keyboard, the taskbar and an update all come here.
     onExitRequested: () async {
+      await keepConflictWork(container);
       await appLogFileOutput.destroy();
       return AppExitResponse.exit;
     },
   );
 
-  final container = ProviderContainer();
   await _rehydrate(container);
   _subscribePersistence(container);
   _subscribeRepoSwitch(container);
@@ -123,6 +127,20 @@ Future<void> _rehydrate(ProviderContainer container) async {
         restored ?? (workspaces.isEmpty ? null : workspaces.first.location.id);
   } on Object catch (e) {
     _log.w('Rehydration failed: $e');
+  }
+}
+
+/// Writes what was typed in a conflict just before the window closes. The
+/// window does not wait for a slow disk.
+@visibleForTesting
+Future<void> keepConflictWork(ProviderContainer container) async {
+  try {
+    await container
+        .read(conflictDraftsProvider)
+        .flush()
+        .timeout(const Duration(seconds: 1));
+  } on Object catch (e) {
+    _log.w('Work on a conflict may not be kept: $e');
   }
 }
 

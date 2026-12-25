@@ -10,6 +10,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/ref_name_field.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -104,6 +105,7 @@ class _State extends ConsumerState<TagCreateDialog> {
   }
 
   Future<void> _create(String name) async {
+    if (!closeUnlessOnScreen(context, widget.repo)) return;
     final message = _messageCtl.text.trim();
     setState(() {
       _busy = true;

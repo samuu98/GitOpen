@@ -136,7 +136,7 @@ final class ReviewDraftsState extends Equatable {
     this.drafts = const {},
     this.changes = const {},
     this.reviewError,
-    this.verdict,
+    this.verdicts = const {},
   });
 
   final Map<String, ReviewDraft> drafts;
@@ -147,14 +147,14 @@ final class ReviewDraftsState extends Equatable {
   /// Why GitHub did not take the review.
   final String? reviewError;
 
-  /// The last one GitHub took from here.
-  final ReviewVerdict? verdict;
+  /// The last one GitHub took from here of each account, by its token.
+  final Map<String, ReviewVerdict> verdicts;
 
   Iterable<ReviewDraft> get queued =>
       drafts.values.where((draft) => draft.phase == DraftPhase.queued);
 
   @override
-  List<Object?> get props => [drafts, changes, reviewError, verdict];
+  List<Object?> get props => [drafts, changes, reviewError, verdicts];
 }
 
 enum PullRequestPart { change, comment }
@@ -192,7 +192,7 @@ class ReviewDrafts extends Notifier<ReviewDraftsState> {
     drafts: {...state.drafts, draft.id: draft},
     changes: state.changes,
     reviewError: state.reviewError,
-    verdict: state.verdict,
+    verdicts: state.verdicts,
   );
 
   void _change(String threadId, ThreadChange? change) =>
@@ -204,14 +204,14 @@ class ReviewDrafts extends Notifier<ReviewDraftsState> {
           threadId: ?change,
         },
         reviewError: state.reviewError,
-        verdict: state.verdict,
+        verdicts: state.verdicts,
       );
 
   void _reviewFailed(String? error) => state = ReviewDraftsState(
     drafts: state.drafts,
     changes: state.changes,
     reviewError: error,
-    verdict: state.verdict,
+    verdicts: state.verdicts,
   );
 
   /// Begins [draft], unless there is one in its place. A new comment left
@@ -235,7 +235,7 @@ class ReviewDrafts extends Notifier<ReviewDraftsState> {
     },
     changes: state.changes,
     reviewError: state.reviewError,
-    verdict: state.verdict,
+    verdicts: state.verdicts,
   );
 
   /// Leaves [id] to the review, or takes it back to go on writing.
@@ -342,10 +342,13 @@ class ReviewDrafts extends Notifier<ReviewDraftsState> {
       state = ReviewDraftsState(
         drafts: state.drafts,
         changes: state.changes,
-        verdict: (
-          approved: request.event == 'APPROVE',
-          commitSha: request.commitSha,
-        ),
+        verdicts: {
+          ...state.verdicts,
+          token: (
+            approved: request.event == 'APPROVE',
+            commitSha: request.commitSha,
+          ),
+        },
       );
     } on Object catch (e) {
       if (ref.mounted) _reviewFailed(errorSentence(e));
