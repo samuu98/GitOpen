@@ -2,8 +2,11 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/error_sentence.dart';
+import 'package:gitopen/application/git/branch_deletion_flow.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/checkout/safe_checkout.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
@@ -12,6 +15,7 @@ import 'package:gitopen/ui/dialogs/branch_create_dialog.dart';
 import 'package:gitopen/ui/dialogs/delete_branch_dialog.dart';
 import 'package:gitopen/ui/dialogs/reflog_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/toolbar/branch_picker_dialog.dart';
 import 'package:gitopen/ui/toolbar/repo_action.dart';
 import 'package:gitopen/ui/toolbar/toolbar_prompt.dart';
@@ -54,6 +58,13 @@ List<RepoActionEntry> branchActions(
     danger: true,
     enabled: !deleting,
     value: (context, ref) => BranchActions(context, ref)._deleteBranch(repo),
+  ),
+  AppMenuItem(
+    icon: Icons.delete_sweep_outlined,
+    label: 'Delete merged branches…',
+    danger: true,
+    enabled: !deleting,
+    value: (context, ref) => BranchActions(context, ref)._deleteMerged(repo),
   ),
 ];
 
@@ -144,6 +155,51 @@ class BranchActions {
       context,
       repo: repo,
       branches: [branch],
+      allBranches: branches,
+    );
+  }
+
+  /// Offers the merged branches that nobody would miss.
+  Future<void> _deleteMerged(RepoLocation repo) async {
+    final inspector = ref.read(branchDeletionFlowProvider).inspector;
+    final feedback = ref.read(actionFeedbackProvider);
+    final pinned =
+        ref.read(appSettingsProvider).pinnedBranches[repo.id.value] ?? const [];
+    final List<Branch> branches;
+    final MainBranch? main;
+    final Set<String> merged;
+    try {
+      branches = await ref.read(gitReadOperationsProvider).getBranches(repo);
+      main = await inspector.mainBranch(repo);
+      merged = main == null
+          ? const {}
+          : await inspector.mergedBranches(repo, main);
+    } on Object catch (e) {
+      feedback.showActionFailure(errorSentence(e));
+      return;
+    }
+    final offered = [
+      for (final branch in branches)
+        if (!branch.isRemote &&
+            !branch.isCurrent &&
+            branch.name != main?.name &&
+            merged.contains(branch.name) &&
+            !pinned.contains(branch.fullName))
+          branch,
+    ];
+    if (offered.isEmpty) {
+      feedback.showActionFailure(
+        'No merged branch to delete. The current, the default and the pinned '
+        'ones are left out.',
+        label: 'Delete merged branches',
+      );
+      return;
+    }
+    if (!context.mounted) return;
+    await DeleteBranchesDialog.show(
+      context,
+      repo: repo,
+      branches: offered,
       allBranches: branches,
     );
   }

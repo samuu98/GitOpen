@@ -104,6 +104,113 @@ class _OneBranch with NoServers {
   ) async => null;
 }
 
+/// `merged` is merged; `pushed` is not, but the server has it; `low` and `high`
+/// stand one on the other and are only here.
+class _Mixed with NoServers {
+  int checks = 0;
+
+  @override
+  Future<RepositoryTips> readTips(RepoLocation repo) async =>
+      const RepositoryTips(
+        branches: {
+          'merged': 'merged',
+          'pushed': 'pushed',
+          'low': 'low',
+          'high': 'high',
+        },
+        servers: {
+          'origin': {'pushed': 'pushed'},
+        },
+      );
+
+  @override
+  Future<ServerBranchStatus> inspectServer(
+    RepoLocation repo,
+    String remoteRef,
+    RepositoryTips tips,
+  ) async => const ServerBranchStatus(exists: true, sha: 'pushed');
+
+  @override
+  Future<BranchDeleteStatus> inspect(RepoLocation repo, String branch) async {
+    checks++;
+    return BranchDeleteStatus(exists: true, sha: branch);
+  }
+
+  @override
+  Future<WorktreeDeleteStatus?> inspectWorktree(
+    RepoLocation repo,
+    String path,
+  ) async => null;
+
+  static const _commits = {
+    'merged': <String>{},
+    'pushed': {'p'},
+    'low': {'a', 'b'},
+    'high': {'a', 'b', 'c'},
+    'main': <String>{},
+  };
+
+  @override
+  Future<Set<String>> listCommits(
+    RepoLocation repo,
+    Set<String> from,
+    Set<String> survivors,
+  ) async {
+    checks++;
+    return {
+      for (final tip in from) ..._commits[tip]!,
+    }.difference({for (final tip in survivors) ..._commits[tip]!});
+  }
+
+  @override
+  Future<int> countCommits(
+    RepoLocation repo,
+    Set<String> from,
+    Set<String> survivors,
+  ) async => (await listCommits(repo, from, survivors)).length;
+
+  @override
+  Future<Set<String>> tipsHolding(
+    RepoLocation repo,
+    String sha,
+    Set<String> tips,
+  ) async {
+    checks++;
+    return {
+      for (final tip in tips)
+        if (_commits[tip]!.containsAll(_commits[sha]!)) tip,
+    };
+  }
+}
+
+Branch _local(String name, {String? upstream}) => Branch(
+  name: name,
+  fullName: 'refs/heads/$name',
+  isRemote: false,
+  isCurrent: false,
+  upstreamFullName: upstream,
+  ahead: 0,
+  behind: 0,
+);
+
+class _Elsewhere extends _OneBranch {
+  @override
+  Future<BranchDeleteStatus> inspect(RepoLocation repo, String branch) async =>
+      BranchDeleteStatus(
+        exists: true,
+        sha: branch,
+        worktree: branch == 'linked'
+            ? const WorktreeDeleteStatus(
+                path: 'D:/work/linked',
+                branch: 'linked',
+                isMain: false,
+                dirty: false,
+                locked: false,
+              )
+            : null,
+      );
+}
+
 class _SlashedRemote extends _OneBranch {
   @override
   Future<List<String>> remotes(RepoLocation repo) async => ['team/origin'];
@@ -124,7 +231,7 @@ Future<void> _openBatch(
   WidgetTester tester,
   _Write write, {
   bool failRefresh = false,
-  _OneBranch? inspector,
+  BranchDeletionInspector? inspector,
   List<Branch> branches = const [_feature],
 }) async {
   const repo = RepoLocation(RepoId('test'), 'unused', 'test');
@@ -177,7 +284,7 @@ Future<void> _openBatch(
   );
   await tester.pumpAndSettle();
   await tester.tap(find.text('open'));
-  if (inspector?.servers == null) {
+  if (inspector is! _OneBranch || inspector.servers == null) {
     await tester.pumpAndSettle();
   } else {
     // The spinner never settles while the servers are asked.
@@ -240,15 +347,121 @@ void main() {
     );
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
-    expect(find.text('Delete 2 branches?'), findsOneWidget);
+    expect(find.text('Delete 1 of 2 branches?'), findsOneWidget);
     expect(find.text('one'), findsWidgets);
     expect(find.text('two'), findsWidgets);
     expect(find.textContaining('/tmp/two'), findsOneWidget);
     expect(
-      find.textContaining('3 commits exist only here'),
+      find.textContaining('Only here: 3 commits would go'),
       findsOneWidget,
     );
     expect(find.textContaining('build/, .env'), findsOneWidget);
+  });
+
+  testWidgets('each row says where its commits are, and only the merged come '
+      'ticked', (tester) async {
+    final write = _Write();
+    await _openBatch(
+      tester,
+      write,
+      inspector: _Mixed(),
+      branches: [
+        _local('merged'),
+        _local('pushed', upstream: 'refs/remotes/origin/pushed'),
+        _local('low'),
+        _local('high'),
+      ],
+    );
+    expect(find.text('Merged into main'), findsOneWidget);
+    expect(
+      find.text('Not merged; the server has its commits (origin/pushed)'),
+      findsOneWidget,
+    );
+    expect(find.text('Not merged; high has its commits'), findsOneWidget);
+    expect(find.text('Only here: 1 commit would go'), findsOneWidget);
+    expect(find.byIcon(Icons.check_box), findsOneWidget);
+    expect(find.text('Delete 1 of 5 branches?'), findsOneWidget);
+    await tester.tap(find.text('Delete 1 of 5 branches'));
+    await tester.pumpAndSettle();
+    expect(write.deletes, ['merged merged']);
+  });
+
+  testWidgets('a tick changes what the others lose without a new check', (
+    tester,
+  ) async {
+    final inspector = _Mixed();
+    await _openBatch(
+      tester,
+      _Write(),
+      inspector: inspector,
+      branches: [
+        _local('merged'),
+        _local('pushed', upstream: 'refs/remotes/origin/pushed'),
+        _local('low'),
+        _local('high'),
+      ],
+    );
+    final before = inspector.checks;
+    await tester.tap(find.text('high'));
+    await tester.pump();
+    expect(find.text('Only here: 2 commits would go'), findsOneWidget);
+    await tester.tap(find.text('low'));
+    await tester.pump();
+    expect(find.text('Only here: 3 commits would go'), findsOneWidget);
+    // Its copy on the server goes as well.
+    await tester.tap(find.text('origin/pushed'));
+    await tester.pump();
+    expect(find.text('Only here: 1 commit would go'), findsOneWidget);
+    expect(find.text('Delete 4 of 5 branches?'), findsOneWidget);
+    expect(inspector.checks, before);
+  });
+
+  testWidgets('the default branch never comes ticked', (tester) async {
+    await _openBatch(
+      tester,
+      _Write(),
+      branches: [_local('main'), _local('done')],
+    );
+    expect(find.byIcon(Icons.check_box), findsOneWidget);
+    expect(find.text('Delete 1 of 2 branches?'), findsOneWidget);
+    expect(find.text('Merged into main'), findsOneWidget);
+  });
+
+  testWidgets('a merged branch in a worktree waits for its tick', (
+    tester,
+  ) async {
+    await _openBatch(
+      tester,
+      _Write(),
+      inspector: _Elsewhere(),
+      branches: [_local('linked'), _local('done')],
+    );
+    expect(find.text('Delete 1 of 2 branches?'), findsOneWidget);
+    expect(
+      find.text('Merged into main. Checked out in D:/work/linked'),
+      findsOneWidget,
+    );
+    expect(find.text('Also remove the worktree'), findsNothing);
+    await tester.tap(find.text('linked'));
+    await tester.pump();
+    expect(find.text('Delete 2 branches?'), findsOneWidget);
+    expect(find.text('Also remove the worktree'), findsOneWidget);
+  });
+
+  testWidgets('one branch picked alone comes ticked, merged or not', (
+    tester,
+  ) async {
+    final write = _Write();
+    await _openBatch(
+      tester,
+      write,
+      inspector: _Mixed(),
+      branches: [_local('pushed', upstream: 'refs/remotes/origin/pushed')],
+    );
+    expect(find.text('Delete branch?'), findsOneWidget);
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    expect(write.deletes, ['pushed pushed']);
   });
 
   testWidgets('the server side is never ticked by default', (tester) async {
@@ -389,7 +602,7 @@ void main() {
   ) async {
     final write = _Write();
     await _openBatch(tester, write, inspector: _OneBranch(lost: 2));
-    expect(find.textContaining('2 commits exist only here'), findsOneWidget);
+    expect(find.text('Only here: 2 commits would go'), findsOneWidget);
     await tester.tap(find.text('Delete'));
     await tester.pumpAndSettle();
     expect(write.deletes, isEmpty, reason: 'Delete waits for force');

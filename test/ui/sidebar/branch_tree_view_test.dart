@@ -218,7 +218,7 @@ void main() {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.delete);
     await tester.pumpAndSettle();
-    expect(find.text('Delete 2 branches?'), findsOneWidget);
+    expect(find.text('Delete 0 of 2 branches?'), findsOneWidget);
     expect(find.text('origin/feature'), findsOneWidget);
     expect(find.text('origin/other'), findsOneWidget);
   });

@@ -2,15 +2,19 @@
 @Timeout(Duration(minutes: 4))
 library;
 
+import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/launcher/folder_picker.dart';
+import 'package:gitopen/application/launcher/repo_folder_scanner.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
+import 'package:gitopen/ui/repositories/repos_folder.dart';
 import 'package:gitopen/ui/shell/repo_selector.dart';
 import 'package:path/path.dart' as p;
 
@@ -22,6 +26,29 @@ class _Picker implements FolderPicker {
   @override
   Future<String?> pickFolder(String title) async =>
       answers.isEmpty ? null : answers.removeAt(0);
+}
+
+/// Ends when told to.
+class _SlowScanner implements RepoFolderScanner {
+  _SlowScanner({required this.found});
+  List<String> found;
+  int asked = 0;
+  bool Function()? isStopped;
+  Completer<void> _ended = Completer();
+
+  void end() => _ended.complete();
+
+  @override
+  Future<List<String>> findRepositories(
+    String parentPath, {
+    bool Function()? isStopped,
+  }) async {
+    asked++;
+    this.isStopped = isStopped;
+    _ended = Completer();
+    await _ended.future;
+    return found;
+  }
 }
 
 void main() {
@@ -44,14 +71,20 @@ void main() {
     return path;
   }
 
-  Future<AppWindow> open(WidgetTester tester, {String? repoPath}) =>
-      AppWindow.open(
-        tester,
-        size: const Size(1200, 800),
-        theme: AppTheme.light,
-        repoPath: repoPath,
-        overrides: [folderPickerProvider.overrideWithValue(picker)],
-      );
+  Future<AppWindow> open(
+    WidgetTester tester, {
+    String? repoPath,
+    RepoFolderScanner? scanner,
+  }) => AppWindow.open(
+    tester,
+    size: const Size(1200, 800),
+    theme: AppTheme.light,
+    repoPath: repoPath,
+    overrides: [
+      folderPickerProvider.overrideWithValue(picker),
+      if (scanner != null) repoFolderScannerProvider.overrideWithValue(scanner),
+    ],
+  );
 
   testWidgets('a folder without history can become a repository', (
     tester,
@@ -107,6 +140,129 @@ void main() {
     await app.close();
   });
 
+  /// What the first repository was still reading ends too.
+  Future<void> closeOnceRead(AppWindow app) async {
+    await app.tester.runAsync(
+      () => Future<void>.delayed(const Duration(seconds: 1)),
+    );
+    await app.settle();
+    await app.close();
+  }
+
+  void repository(String name) => Process.runSync('git', [
+    'init',
+    '-q',
+  ], workingDirectory: folder(name));
+
+  Iterable<String> listed(AppWindow app) => app.container
+      .read(workspaceManagerProvider)
+      .map((w) => w.location.displayName);
+
+  testWidgets('a folder that holds repositories offers to open them', (
+    tester,
+  ) async {
+    repository('work/api');
+    repository('work/more/site');
+    picker.answers.add(p.join(root.path, 'work'));
+    final app = await open(tester);
+    await app.tap(find.text('Open repository'));
+    await app.waitFor(find.text('Open the repositories in it (2)'));
+    expect(find.text('There are 2 repositories in it.'), findsOneWidget);
+    // It has the focus, not the one that would start a repository.
+    await app.press(LogicalKeyboardKey.enter);
+    await app.waitFor(find.text('Opened 2 repositories'));
+    expect(listed(app), unorderedEquals(['api', 'site']));
+    expect(
+      app.container.read(activeWorkspaceIdProvider),
+      isNotNull,
+      reason: 'none was open',
+    );
+    expect(Directory(p.join(root.path, 'work', '.git')).existsSync(), isFalse);
+    await closeOnceRead(app);
+  });
+
+  testWidgets('the search in the dialog shows, and can be stopped', (
+    tester,
+  ) async {
+    picker.answers.add(folder('work'));
+    final scanner = _SlowScanner(found: ['somewhere']);
+    final app = await open(tester, scanner: scanner);
+    await app.tap(find.text('Open repository'));
+    await app.waitFor(
+      find.text('Looking for repositories in it…'),
+      brief: true,
+    );
+    await tester.tap(find.text('Stop'));
+    await tester.pump();
+    expect(scanner.isStopped!(), isTrue);
+    scanner.end();
+    await app.waitFor(find.text('Stopped with 1 found.'));
+    expect(find.text('Stop'), findsNothing);
+    await app.tap(find.text('Cancel'));
+    await app.close();
+  });
+
+  testWidgets('a folder of repositories is looked through once, and stays '
+      'behind the repository opened meanwhile', (tester) async {
+    repository('work/api');
+    repository('mine');
+    final work = p.join(root.path, 'work');
+    picker.answers.addAll([
+      p.join(root.path, 'gone'),
+      work,
+      p.join(root.path, 'mine'),
+    ]);
+    final scanner = _SlowScanner(found: const []);
+    final app = await open(tester, scanner: scanner);
+    final folders = app.container.read(reposFolderProvider);
+
+    // Nothing in the first one, which is an error on screen.
+    unawaited(folders.pick());
+    await tester.pump();
+    scanner.end();
+    await app.waitFor(find.textContaining('No git repositories found'));
+
+    scanner.found = [p.join(work, 'api')];
+    unawaited(folders.pick());
+    await app.waitFor(find.text('Looking for repositories…'), brief: true);
+    expect(find.textContaining('No git repositories found'), findsNothing);
+    expect(find.byTooltip('Cancel'), findsOneWidget);
+    await folders.pick();
+    expect(scanner.asked, 2);
+    expect(picker.answers, hasLength(1));
+
+    await tester.tap(find.text('Open repository'));
+    await app.waitFor(
+      find.text('No commits in this repository'),
+      brief: true,
+    );
+    final mine = app.container.read(activeWorkspaceIdProvider);
+    scanner.end();
+    await app.waitFor(find.text('Opened 1 repository'));
+    expect(listed(app), unorderedEquals(['api', 'mine']));
+    expect(app.container.read(activeWorkspaceIdProvider), mine);
+    await closeOnceRead(app);
+  });
+
+  testWidgets('a stopped search opens nothing', (tester) async {
+    repository('work/api');
+    picker.answers.add(p.join(root.path, 'work'));
+    final scanner = _SlowScanner(found: [p.join(root.path, 'work', 'api')]);
+    final app = await open(tester, scanner: scanner);
+    unawaited(app.container.read(reposFolderProvider).pick());
+    await app.waitFor(find.byTooltip('Cancel'), brief: true);
+    await tester.tap(find.byTooltip('Cancel'));
+    scanner.end();
+    await app.settle();
+    expect(listed(app), isEmpty);
+    expect(
+      app.container.read(operationsProvider).single.status,
+      OperationStatus.cancelled,
+    );
+    expect(app.container.read(openingReposFolderProvider), isFalse);
+    await app.close();
+  });
+
   testWidgets('the menu of repositories offers the same', (tester) async {
     final open_ = folder('site');
     Process.runSync('git', ['init', '-q'], workingDirectory: open_);
@@ -137,11 +293,6 @@ void main() {
           .map((op) => op.quiet),
       [true, true],
     );
-    // What the first repository was still reading ends too.
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(seconds: 1)),
-    );
-    await app.settle();
-    await app.close();
+    await closeOnceRead(app);
   });
 }

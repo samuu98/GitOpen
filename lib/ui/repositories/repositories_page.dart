@@ -23,6 +23,11 @@ import 'package:gitopen/ui/shell/repo_tree_popover.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
+/// Asks a page reached with a shortcut to show which row has the keys.
+class ShowKeysIntent extends Intent {
+  const ShowKeysIntent();
+}
+
 /// Every repository of the list, with what waits in each.
 class RepositoriesPage extends ConsumerStatefulWidget {
   const RepositoriesPage({super.key});
@@ -150,6 +155,21 @@ class _RepositoriesPageState extends ConsumerState<RepositoriesPage> {
     });
     _reveal(lines, lines.indexOf(repo), columns);
     return KeyEventResult.handled;
+  }
+
+  void _showKeys(List<Object> lines, RepositoryColumns columns) {
+    final repos = lines.whereType<RepoLocation>();
+    if (repos.isEmpty) return;
+    final repo = repos.firstWhere(
+      (repo) => repo.id == _at,
+      orElse: () => repos.first,
+    );
+    setState(() {
+      _keys = true;
+      _at = repo.id;
+      _part = RowPart.row;
+    });
+    _reveal(lines, lines.indexOf(repo), columns);
   }
 
   /// Brings line [index] into view, the first with the heading above it.
@@ -371,42 +391,49 @@ class _RepositoriesPageState extends ConsumerState<RepositoriesPage> {
     FetchAllState fetching,
   ) {
     final palette = AppPalette.of(context);
-    return Focus(
-      focusNode: _table,
-      autofocus: true,
-      includeSemantics: false,
-      // The rows are reached with the arrows.
-      descendantsAreFocusable: false,
-      onFocusChange: (_) => setState(() {}),
-      onKeyEvent: (_, event) => _onKey(event, lines, columns),
-      child: ListView.builder(
-        controller: _scroll,
-        itemCount: lines.length,
-        itemExtentBuilder: (index, _) =>
-            index < lines.length ? _heightOf(lines[index], columns) : null,
-        itemBuilder: (context, index) {
-          final line = lines[index];
-          if (line is String) return _heading(context, line);
-          final repo = line as RepoLocation;
-          return DecoratedBox(
-            key: ValueKey(repo.id),
-            decoration: BoxDecoration(
-              border: Border(bottom: BorderSide(color: palette.border)),
-            ),
-            child: RepositoryRow(
-              repo: repo,
-              glance: known.glances[repo.id],
-              fetch: fetching.rows[repo.id],
-              columns: columns,
-              focused: _keys && _table.hasFocus && repo.id == _at
-                  ? _part
-                  : null,
-              onOpen: () => _act(repo, RowPart.row),
-              onChanges: () => _act(repo, RowPart.changes),
-              onRetry: () => _act(repo, RowPart.retry),
-            ),
-          );
-        },
+    return Actions(
+      actions: {
+        ShowKeysIntent: CallbackAction<ShowKeysIntent>(
+          onInvoke: (_) => _showKeys(lines, columns),
+        ),
+      },
+      child: Focus(
+        focusNode: _table,
+        autofocus: true,
+        includeSemantics: false,
+        // The rows are reached with the arrows.
+        descendantsAreFocusable: false,
+        onFocusChange: (_) => setState(() {}),
+        onKeyEvent: (_, event) => _onKey(event, lines, columns),
+        child: ListView.builder(
+          controller: _scroll,
+          itemCount: lines.length,
+          itemExtentBuilder: (index, _) =>
+              index < lines.length ? _heightOf(lines[index], columns) : null,
+          itemBuilder: (context, index) {
+            final line = lines[index];
+            if (line is String) return _heading(context, line);
+            final repo = line as RepoLocation;
+            return DecoratedBox(
+              key: ValueKey(repo.id),
+              decoration: BoxDecoration(
+                border: Border(bottom: BorderSide(color: palette.border)),
+              ),
+              child: RepositoryRow(
+                repo: repo,
+                glance: known.glances[repo.id],
+                fetch: fetching.rows[repo.id],
+                columns: columns,
+                focused: _keys && _table.hasFocus && repo.id == _at
+                    ? _part
+                    : null,
+                onOpen: () => _act(repo, RowPart.row),
+                onChanges: () => _act(repo, RowPart.changes),
+                onRetry: () => _act(repo, RowPart.retry),
+              ),
+            );
+          },
+        ),
       ),
     );
   }

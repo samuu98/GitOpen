@@ -175,12 +175,33 @@ void main() {
       await app.close();
     });
 
+    inWindow('its shortcut shows the row that has the keys', (tester) async {
+      final app = await openList(tester, list, FakeGlanceReader(glances()));
+      Future<void> press() =>
+          app.press(LogicalKeyboardKey.keyT, control: true, shift: true);
+      expect(focusOf(app, 'atlas'), RowPart.row);
+
+      // Opened otherwise, the page waits for a key.
+      await app.press(LogicalKeyboardKey.digit4, control: true);
+      expect(viewOf(app), MainView.activity);
+      app.container.read(mainViewProvider.notifier).state =
+          MainView.repositories;
+      await app.settle();
+      expect(focusOf(app, 'atlas'), isNull);
+      await press();
+      expect(focusOf(app, 'atlas'), RowPart.row);
+      await app.press(LogicalKeyboardKey.arrowDown);
+      await press();
+      expect(focusOf(app, 'beacon'), RowPart.row);
+      expect(focusOf(app, 'atlas'), isNull);
+      await app.close();
+    });
+
     inWindow('is one stop of Tab, with the arrows inside', (tester) async {
       final app = await openList(tester, list, FakeGlanceReader(glances()));
       bool inTable() =>
           FocusManager.instance.primaryFocus?.debugLabel == 'all repositories';
       expect(inTable(), isTrue);
-      await app.press(LogicalKeyboardKey.arrowDown);
       expect(focusOf(app, 'atlas'), RowPart.row);
       await app.press(LogicalKeyboardKey.arrowDown);
       expect(focusOf(app, 'beacon'), RowPart.row);

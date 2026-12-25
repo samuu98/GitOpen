@@ -13,6 +13,7 @@ class RefNameField extends StatelessWidget {
     required this.taken,
     required this.onChanged,
     required this.onSubmitted,
+    this.autofocus = true,
     super.key,
   });
 
@@ -23,6 +24,7 @@ class RefNameField extends StatelessWidget {
   final Set<String> taken;
   final VoidCallback onChanged;
   final VoidCallback onSubmitted;
+  final bool autofocus;
 
   @override
   Widget build(BuildContext context) {
@@ -35,7 +37,7 @@ class RefNameField extends StatelessWidget {
       children: [
         TextField(
           controller: controller,
-          autofocus: true,
+          autofocus: autofocus,
           style: AppTypography.of(
             context,
           ).body.copyWith(color: AppPalette.of(context).fg0),

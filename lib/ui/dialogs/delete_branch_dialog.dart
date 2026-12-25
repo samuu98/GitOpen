@@ -55,13 +55,16 @@ class _DeleteEntry {
     this.name, {
     required this.remote,
     required this.current,
-    bool selected = true,
-  }) : selected = selected && !current;
+    this.picked = false,
+  });
 
   final String name;
   final bool remote;
   final bool current;
-  bool selected;
+
+  /// The user asked for this one, not for its other side.
+  final bool picked;
+  bool selected = false;
   bool removeWorktree = false;
 
   /// Set when the last run left it alone and it can be tried again: it would
@@ -71,7 +74,16 @@ class _DeleteEntry {
   ServerBranchStatus? server;
   String? inspectError;
 
-  /// Commits only it holds, given what else is selected; null until counted.
+  /// All its commits are in the main branch.
+  bool merged = false;
+
+  /// The other branches with all its commits.
+  List<BranchHolder> holders = const [];
+
+  /// The commits only the listed branches hold; null until read.
+  Set<String>? only;
+
+  /// How many of them go with it, given what else is selected.
   int? lost;
 
   String? get sha => remote ? server?.sha : status?.sha;
@@ -88,7 +100,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
   List<BranchDeleteResult>? _results;
   String? _error;
   RepositoryTips _tips = const RepositoryTips();
-  int _counting = 0;
+  MainBranch? _main;
 
   List<_DeleteEntry> _makeEntries(List<String> remotes) {
     final entries = <String, _DeleteEntry>{};
@@ -106,7 +118,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
             remote: false,
             current: targets.localIsCurrent,
             // Picking only the server side must not take the local one along.
-            selected: widget.branches.any(
+            picked: widget.branches.any(
               (b) => !b.isRemote && b.name == name,
             ),
           ),
@@ -116,12 +128,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
         entries.putIfAbsent(
           'remote:$name',
           // A server-side delete reaches everyone, so it is always opt-in.
-          () => _DeleteEntry(
-            name,
-            remote: true,
-            current: false,
-            selected: false,
-          ),
+          () => _DeleteEntry(name, remote: true, current: false),
         );
       }
     }
@@ -136,14 +143,16 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
 
   Future<void> _load() async {
     final flow = ref.read(branchDeletionFlowProvider);
+    // After a run the rows keep what happened to them.
+    final first = _results == null;
     try {
-      // After a run the rows keep what happened to them.
-      if (_results == null) {
+      if (first) {
         final remotes = await flow.inspector.remotes(widget.repo);
         if (!mounted) return;
         setState(() => _entries = _makeEntries(remotes));
       }
       _tips = await flow.inspector.readTips(widget.repo);
+      _main = await flow.inspector.mainBranch(widget.repo);
     } on Object catch (e) {
       if (mounted) {
         setState(() {
@@ -174,13 +183,64 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
       } on Object catch (e) {
         entry.inspectError = errorSentence(e);
       }
-      if (_blocked(entry)) entry.selected = false;
       if (mounted) setState(() {});
     }
+    final listed = [
+      for (final e in _entries)
+        if (e.sha != null) _request(e),
+    ];
+    for (final entry in _entries.where((e) => e.sha != null)) {
+      if (!mounted) return;
+      await _readCommits(flow, listed, entry);
+    }
     if (!mounted) return;
-    await _count();
-    if (mounted) setState(() => _loading = false);
+    setState(() {
+      for (final entry in _entries) {
+        if (first) {
+          // One in a worktree can only go with it, which is asked for apart.
+          entry.selected =
+              entry.picked &&
+              (widget.branches.length == 1 ||
+                  entry.merged && entry.worktree == null);
+        }
+        if (_blocked(entry)) entry.selected = false;
+      }
+      _count();
+      // Merged as far as was fetched, but its server did not confirm it.
+      if (first && widget.branches.length > 1) {
+        for (final entry in _entries.where(_losesCommits)) {
+          entry.selected = false;
+        }
+        _count();
+      }
+      _loading = false;
+    });
   }
+
+  /// Reads where the commits of [entry] are, once for any choice of rows.
+  Future<void> _readCommits(
+    BranchDeletionFlow flow,
+    List<BranchDeleteRequest> listed,
+    _DeleteEntry entry,
+  ) async {
+    final (repo, main, own) = (widget.repo, _main, _request(entry));
+    try {
+      entry
+        ..only = await flow.commitsOnlyIn(repo, _tips, listed, own)
+        ..merged =
+            main != null &&
+            !_isMain(entry) &&
+            await flow.isMerged(repo, main, own);
+      if (!entry.merged) {
+        entry.holders = await flow.holders(repo, _tips, own);
+      }
+    } on Object catch (e) {
+      entry.inspectError = errorSentence(e);
+    }
+  }
+
+  bool _isMain(_DeleteEntry e) =>
+      e.name == (e.remote ? _main?.serverName : _main?.name);
 
   BranchDeleteRequest _request(_DeleteEntry e, {bool forceWorktree = false}) =>
       BranchDeleteRequest(
@@ -195,37 +255,23 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
       );
 
   /// Counts what each row would lose together with the selected ones.
-  Future<void> _count() async {
-    final turn = ++_counting;
-    final flow = ref.read(branchDeletionFlowProvider);
-    final selected = [
-      for (final e in _entries)
-        if (e.selected) e,
-    ];
+  void _count() {
+    final kept = _entries.where((e) => !e.selected).toList();
     for (final entry in _entries) {
-      entry.lost = null;
+      entry.lost = entry.only
+          ?.where(
+            (commit) => !kept.any(
+              (e) => e != entry && (e.only?.contains(commit) ?? false),
+            ),
+          )
+          .length;
     }
-    for (final entry in _entries.where((e) => e.sha != null)) {
-      try {
-        final own = _request(entry);
-        final lost = await flow.lostCommits(widget.repo, _tips, [
-          for (final e in selected) e == entry ? own : _request(e),
-        ], own);
-        if (turn != _counting) return;
-        entry.lost = lost;
-      } on Object catch (e) {
-        entry
-          ..inspectError = errorSentence(e)
-          ..selected = false;
-      }
-    }
-    if (mounted) setState(() {});
   }
 
-  void _toggle(void Function() change) {
-    setState(change);
-    unawaited(_count());
-  }
+  void _toggle(void Function() change) => setState(() {
+    change();
+    _count();
+  });
 
   /// True once a run left a branch that can be tried again: the dialog stays
   /// interactive for exactly that instead of ending on a dead result list.
@@ -278,17 +324,44 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
     return [
       if (e.remote) 'Remote branch on the server',
       if (e.server?.verified == false) 'The server did not answer',
-      if (lost > 0)
-        '${commitCount(lost)} only here — force delete required'
-      else
-        'No commits are lost',
+      _whereItsCommitsAre(e, lost),
       if (worktree != null) 'Checked out in ${worktree.path}',
       if (worktree?.missing == true) 'Its folder is missing',
       if (worktree?.dirty == true)
         'Uncommitted or untracked changes will be lost if removed',
       if (worktree != null && worktree.ignored.isNotEmpty)
         'Ignored files deleted with it: ${shortList(worktree.ignored)}',
-    ].join(', ');
+    ].join('. ');
+  }
+
+  String _whereItsCommitsAre(_DeleteEntry e, int lost) {
+    if (lost > 0) {
+      return 'Only here: $lost ${lost == 1 ? 'commit' : 'commits'} would go';
+    }
+    if (e.merged) return 'Merged into ${_main!.name}';
+    final holder = e.holders
+        .where(
+          (h) => !_entries.any(
+            (o) => o.selected && o.name == h.name && o.remote == h.remote,
+          ),
+        )
+        .firstOrNull;
+    final where = switch (holder) {
+      null => 'other branches or tags have its commits',
+      (:final name, remote: true) => 'the server has its commits ($name)',
+      (:final name, remote: false) => '$name has its commits',
+    };
+    return '${_isMain(e) ? 'Default branch' : 'Not merged'}; $where';
+  }
+
+  /// `branch`, or how many of the rows are ticked.
+  String get _what {
+    if (widget.branches.length == 1) return 'branch';
+    // Nothing is ticked before it is known what is merged.
+    if (_loading && _results == null) return 'branches';
+    final ticked = _entries.where((e) => e.selected).length;
+    final all = _entries.length;
+    return ticked == all ? '$all branches' : '$ticked of $all branches';
   }
 
   @override
@@ -296,9 +369,8 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
     final typography = AppTypography.of(context);
-    final count = widget.branches.length;
     final dialog = AppDialog(
-      title: count == 1 ? 'Delete branch?' : 'Delete $count branches?',
+      title: 'Delete $_what?',
       subtitle: 'Review each branch before deleting',
       width: AppDialog.wide,
       busy: _busy || _loading,
@@ -375,7 +447,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
         // is only an offer if the user can act on it.
         if (_results == null || _canRetry)
           AppButton.danger(
-            label: count == 1 ? 'Delete' : 'Delete $count branches',
+            label: widget.branches.length == 1 ? 'Delete' : 'Delete $_what',
             onPressed:
                 _busy ||
                     _loading ||

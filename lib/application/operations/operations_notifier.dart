@@ -141,6 +141,9 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
     ),
   );
 
+  /// Takes away the toast of the finished operation [id].
+  void hush(String id) => _update(id, (op) => op.copyWith(quiet: true));
+
   /// The failure listed last, when it is the one [message] tells about and
   /// nothing has told it yet.
   String? untold(String message) => switch (state.firstOrNull) {
