@@ -6,6 +6,7 @@ import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
 
+import '../../_helpers/git_sandbox.dart' show git;
 import '../../_helpers/repo_fixture.dart';
 
 void main() {
@@ -24,7 +25,9 @@ void main() {
         workingDirectory: f.path,
       );
       expect(out.stdout.toString(), contains('v1.0'));
-    } finally { await f.dispose(); }
+    } finally {
+      await f.dispose();
+    }
   });
 
   test('createTag with message creates an annotated tag', () async {
@@ -45,19 +48,24 @@ void main() {
       // An annotated tag is its own 'tag' object; lightweight would be
       // 'commit'.
       expect(type.stdout.toString().trim(), 'tag');
-    } finally { await f.dispose(); }
+    } finally {
+      await f.dispose();
+    }
   });
 
   test('deleteTag', () async {
     final f = await RepoFixture.withLinearHistory(1);
     try {
-      await Process.run('git', ['tag', 'v0.1'], workingDirectory: f.path);
+      await git(f.path, ['tag', 'v0.1']);
       final sut = GitCliWriteOperations();
       final res = await sut.deleteTag(
         RepoLocation(RepoId.newId(), f.path, 't'),
         'v0.1',
       );
       expect(res, isA<GitSuccess<void>>());
-    } finally { await f.dispose(); }
+      expect(await git(f.path, ['tag', '--list']), isEmpty);
+    } finally {
+      await f.dispose();
+    }
   });
 }

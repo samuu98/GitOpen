@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:gitopen/application/settings/app_settings_notifier.dart';
 import 'package:gitopen/ui/common/shortcut_label.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -53,14 +54,33 @@ class _State extends State<KeyCombinationCapture> {
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
-    final pressed = HardwareKeyboard.instance.logicalKeysPressed;
-    final nonModifier = pressed.where((k) => !_isModifier(k)).toList();
-    if (nonModifier.isEmpty) {
-      setState(() => _error = 'Need at least one non-modifier key.');
+    final key = event.logicalKey;
+    if (_isModifier(key)) return KeyEventResult.handled;
+    final modifiers = HardwareKeyboard.instance.logicalKeysPressed
+        .where(_isModifier)
+        .toSet();
+    final keys = LogicalKeySet.fromSet({...modifiers, key});
+    if (!isShortcut(keys)) {
+      // These are for the dialog itself.
+      switch (key) {
+        case LogicalKeyboardKey.tab:
+          return KeyEventResult.ignored;
+        case LogicalKeyboardKey.escape:
+          widget.onCancel();
+          return KeyEventResult.handled;
+        case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter:
+          if (_captured case final captured?) widget.onCaptured(captured);
+          return KeyEventResult.handled;
+      }
+      setState(
+        () => _error =
+            'Hold Ctrl, Alt or the Windows key with another key, or press a '
+            'function key.',
+      );
       return KeyEventResult.handled;
     }
     setState(() {
-      _captured = LogicalKeySet.fromSet(pressed);
+      _captured = keys;
       _error = null;
     });
     return KeyEventResult.handled;

@@ -147,7 +147,7 @@ void main() {
   test('default state is dark theme + merge strategy', () async {
     final db = newInMemoryDb();
     final notifier = AppSettingsNotifier(SettingsRepository(db));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await notifier.loaded;
     expect(notifier.state.theme, AppTheme.dark);
     expect(notifier.state.defaultPullStrategy, DefaultPullStrategy.merge);
     expect(notifier.state.commitSignoffDefault, isFalse);
@@ -158,14 +158,14 @@ void main() {
   test('graph density and reduced motion persist and re-load', () async {
     final db = newInMemoryDb();
     final notifier = AppSettingsNotifier(SettingsRepository(db));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await notifier.loaded;
     expect(notifier.state.graphDensity, GraphDensity.comfortable);
     expect(notifier.state.reduceMotion, isFalse);
     await notifier.setGraphDensity(GraphDensity.compact);
     await notifier.setReduceMotion(true);
 
     final reloaded = AppSettingsNotifier(SettingsRepository(db));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await reloaded.loaded;
     expect(reloaded.state.graphDensity, GraphDensity.compact);
     expect(reloaded.state.reduceMotion, isTrue);
     await db.close();
@@ -174,12 +174,12 @@ void main() {
   test('setGpgSignByDefault persists and re-loads', () async {
     final db = newInMemoryDb();
     final notifier = AppSettingsNotifier(SettingsRepository(db));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await notifier.loaded;
     await notifier.setGpgSignByDefault(true);
     expect(notifier.state.gpgSignByDefault, isTrue);
     // New notifier on same DB hydrates the saved value.
     final fresh = AppSettingsNotifier(SettingsRepository(db));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await fresh.loaded;
     expect(fresh.state.gpgSignByDefault, isTrue);
     await db.close();
   });
@@ -187,13 +187,13 @@ void main() {
   test('setConfirmPushPull defaults true, persists and re-loads', () async {
     final db = newInMemoryDb();
     final notifier = AppSettingsNotifier(SettingsRepository(db));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await notifier.loaded;
     expect(notifier.state.confirmPushPull, isTrue);
     await notifier.setConfirmPushPull(false);
     expect(notifier.state.confirmPushPull, isFalse);
     // New notifier on same DB hydrates the saved value.
     final fresh = AppSettingsNotifier(SettingsRepository(db));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await fresh.loaded;
     expect(fresh.state.confirmPushPull, isFalse);
     await db.close();
   });
@@ -215,12 +215,12 @@ void main() {
   test('setTheme persists and re-loads', () async {
     final db = newInMemoryDb();
     final notifier = AppSettingsNotifier(SettingsRepository(db));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await notifier.loaded;
     await notifier.setTheme(AppTheme.light);
     expect(notifier.state.theme, AppTheme.light);
     // New notifier on same DB hydrates the saved value
     final fresh = AppSettingsNotifier(SettingsRepository(db));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await fresh.loaded;
     expect(fresh.state.theme, AppTheme.light);
     await db.close();
   });
@@ -250,13 +250,13 @@ void main() {
   test('setFileListsAsTree persists and re-loads', () async {
     final db = newInMemoryDb();
     final notifier = AppSettingsNotifier(SettingsRepository(db));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await notifier.loaded;
     expect(notifier.state.fileListsAsTree, isFalse);
     await notifier.setFileListsAsTree(true);
     expect(notifier.state.fileListsAsTree, isTrue);
     // New notifier on same DB hydrates the saved value.
     final fresh = AppSettingsNotifier(SettingsRepository(db));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await fresh.loaded;
     expect(fresh.state.fileListsAsTree, isTrue);
     await db.close();
   });
@@ -264,14 +264,14 @@ void main() {
   test('setKeybinding stores key combo and round-trips', () async {
     final db = newInMemoryDb();
     final notifier = AppSettingsNotifier(SettingsRepository(db));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await notifier.loaded;
     final combo = LogicalKeySet(
       LogicalKeyboardKey.controlLeft,
       LogicalKeyboardKey.keyS,
     );
     await notifier.setKeybinding('commit', combo);
     final fresh = AppSettingsNotifier(SettingsRepository(db));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await fresh.loaded;
     expect(fresh.state.keybindings['commit'], combo);
     await db.close();
   });
@@ -291,7 +291,7 @@ void main() {
           key: [for (final k in value.keys) k.keyId],
       });
       final notifier = AppSettingsNotifier(SettingsRepository(db));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await notifier.loaded;
       return notifier.state.keybindings;
     }
 
@@ -317,19 +317,43 @@ void main() {
       expect(bindings.containsKey('searchCommits'), isFalse);
       expect(bindings['toggleBranches'], isNotNull);
     });
+
+    test('give way when they would take a plain key from typing', () async {
+      final bindings = await startedWith({
+        'fetch': LogicalKeySet(LogicalKeyboardKey.keyG),
+        'refresh': LogicalKeySet(
+          LogicalKeyboardKey.shiftLeft,
+          LogicalKeyboardKey.keyR,
+        ),
+        'undo': LogicalKeySet(LogicalKeyboardKey.delete),
+        'redo': LogicalKeySet(LogicalKeyboardKey.f7),
+        'commandPalette': LogicalKeySet(
+          LogicalKeyboardKey.altRight,
+          LogicalKeyboardKey.keyP,
+        ),
+      });
+      expect(bindings['fetch'], LogicalKeySet(LogicalKeyboardKey.f5));
+      expect(bindings['refresh'], ctrl(LogicalKeyboardKey.keyR));
+      expect(bindings['undo'], ctrl(LogicalKeyboardKey.keyZ));
+      expect(bindings['redo'], LogicalKeySet(LogicalKeyboardKey.f7));
+      expect(
+        bindings['commandPalette']!.keys,
+        contains(LogicalKeyboardKey.altRight),
+      );
+    });
   });
 
   test('a combination given to an action is taken from the other', () async {
     final db = newInMemoryDb();
     final notifier = AppSettingsNotifier(SettingsRepository(db));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await notifier.loaded;
     final keys = notifier.state.keybindings['searchCommits']!;
     await notifier.setKeybinding('fetch', keys);
     expect(notifier.state.keybindings['fetch'], keys);
     expect(notifier.state.keybindings.containsKey('searchCommits'), isFalse);
 
     final fresh = AppSettingsNotifier(SettingsRepository(db));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await fresh.loaded;
     expect(fresh.state.keybindings['fetch'], keys);
     expect(fresh.state.keybindings.containsKey('searchCommits'), isFalse);
     await db.close();
@@ -338,11 +362,11 @@ void main() {
   test('the pin of the branch drawer survives a restart', () async {
     final db = newInMemoryDb();
     final notifier = AppSettingsNotifier(SettingsRepository(db));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await notifier.loaded;
     expect(notifier.state.branchDrawerPinned, isFalse);
     await notifier.toggleBranchDrawerPin();
     final fresh = AppSettingsNotifier(SettingsRepository(db));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await fresh.loaded;
     expect(fresh.state.branchDrawerPinned, isTrue);
     await db.close();
   });
@@ -350,11 +374,11 @@ void main() {
   test('the height of the opened commit survives a restart', () async {
     final db = newInMemoryDb();
     final notifier = AppSettingsNotifier(SettingsRepository(db));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await notifier.loaded;
     expect(notifier.state.openedCommitHeight, 320);
     await notifier.setOpenedCommitHeight(412.5);
     final fresh = AppSettingsNotifier(SettingsRepository(db));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await fresh.loaded;
     expect(fresh.state.openedCommitHeight, 412.5);
     await db.close();
   });
@@ -362,12 +386,12 @@ void main() {
   test('togglePinnedBranch pins, persists, and unpins', () async {
     final db = newInMemoryDb();
     final notifier = AppSettingsNotifier(SettingsRepository(db));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await notifier.loaded;
     await notifier.togglePinnedBranch('repo-1', 'refs/heads/main');
     expect(notifier.state.pinnedBranches['repo-1'], ['refs/heads/main']);
     // Persisted across a fresh notifier on the same DB.
     final fresh = AppSettingsNotifier(SettingsRepository(db));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await fresh.loaded;
     expect(fresh.state.pinnedBranches['repo-1'], ['refs/heads/main']);
     // Toggling the same branch again unpins it and drops the empty repo key.
     await fresh.togglePinnedBranch('repo-1', 'refs/heads/main');

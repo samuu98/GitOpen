@@ -1,5 +1,6 @@
 import 'package:equatable/equatable.dart';
 import 'package:flutter_riverpod/legacy.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/updates/app_release.dart';
 
 /// Finds, downloads, verifies and starts app updates.
@@ -103,7 +104,7 @@ class UpdateController extends StateNotifier<UpdateState> {
     } on Object catch (e) {
       state = UpdateState(
         phase: UpdatePhase.failed,
-        message: 'Check failed: $e',
+        message: 'Check failed: ${errorSentence(e)}',
       );
     }
   }
@@ -144,7 +145,7 @@ class UpdateController extends StateNotifier<UpdateState> {
       );
       await _quit();
     } on Object catch (e) {
-      show(UpdatePhase.failed, 'Update failed: $e');
+      show(UpdatePhase.failed, 'Update failed: ${errorSentence(e)}');
     }
   }
 

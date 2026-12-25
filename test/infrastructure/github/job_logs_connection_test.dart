@@ -71,7 +71,11 @@ void main() {
   });
 
   test('cancelling stops the download', () async {
-    serveLog = trickle;
+    final serving = Completer<void>();
+    serveLog = (response) {
+      trickle(response);
+      serving.complete();
+    };
     final cancelled = Completer<void>();
     final log = api().jobLogs(
       _slug,
@@ -80,7 +84,7 @@ void main() {
       cancelled: cancelled.future,
     );
     final failed = expectLater(log, throwsA(isA<GitHubApiException>()));
-    await Future<void>.delayed(const Duration(milliseconds: 200));
+    await serving.future;
     cancelled.complete();
     await failed;
     await disconnected.future.timeout(const Duration(seconds: 10));

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:gitopen/application/diff/build_patch_for_selection.dart';
@@ -23,11 +24,16 @@ import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 import 'package:path/path.dart' as p;
 
+/// Reads a file in one go: read piece by piece it stays open while other work
+/// goes on, and on Windows git cannot replace an open file.
+Future<Uint8List> _readAtOnce(String path) =>
+    Isolate.run(() => File(path).readAsBytesSync());
+
 /// The bytes of the file at [path], or null when there is no regular file.
 Future<Uint8List?> readRegularFile(String path) async =>
     FileSystemEntity.typeSync(path, followLinks: false) ==
         FileSystemEntityType.file
-    ? File(path).readAsBytes()
+    ? _readAtOnce(path)
     : null;
 
 /// Reads file-level data (diffs, trees, blame, working-tree bytes) for the
@@ -309,7 +315,7 @@ final class GitCliFileReader {
       return FileContent(
         exists: true,
         sizeBytes: size,
-        bytes: await file.readAsBytes(),
+        bytes: await _readAtOnce(file.path),
       );
     }
     final rev = switch (revision) {

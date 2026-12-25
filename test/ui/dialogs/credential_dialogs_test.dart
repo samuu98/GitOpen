@@ -177,6 +177,20 @@ void main() {
     );
   });
 
+  testWidgets('Save is there only where there is something to save', (
+    tester,
+  ) async {
+    await pump(tester, const AuthDialog(host: 'github.com'));
+    expect(find.text('Save'), findsOneWidget);
+    await tester.tap(find.text('GitHub Login'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sign in with GitHub'), findsOneWidget);
+    expect(find.text('Save'), findsNothing);
+    await tester.tap(find.text('SSH Key'));
+    await tester.pumpAndSettle();
+    expect(find.text('Save'), findsOneWidget);
+  });
+
   testWidgets('account settings report an unavailable store', (tester) async {
     tester.view.physicalSize = const Size(1400, 900);
     tester.view.devicePixelRatio = 1;

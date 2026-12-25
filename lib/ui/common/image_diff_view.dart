@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/diff/image_preview.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/files/file_content.dart';
 import 'package:gitopen/domain/files/file_revision.dart';
@@ -106,7 +107,7 @@ class _ImageSide extends ConsumerWidget {
             child: const AppLoadingState.detail(),
           ),
           error: (e, _) => Text(
-            'Error: $e',
+            errorSentence(e),
             style: typography.meta.copyWith(color: palette.accentErr),
           ),
           data: (content) => _body(context, content),

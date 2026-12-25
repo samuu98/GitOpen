@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/diff/image_preview.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/file_history/file_history_reader.dart';
 import 'package:gitopen/application/file_history/version_contents.dart';
 import 'package:gitopen/application/providers.dart';
@@ -636,7 +637,8 @@ class _MomentsState extends ConsumerState<_Moments> {
       } on Exception catch (e) {
         warning =
             'Git could not say whether "$_now" has changes that are in no '
-            'commit ($e). They would be replaced. $restorePointNote';
+            'commit (${errorSentence(e)}). They would be replaced. '
+            '$restorePointNote';
       }
       if (!mounted) return;
       if (warning.isNotEmpty) {

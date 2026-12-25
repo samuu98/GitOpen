@@ -1,3 +1,4 @@
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
@@ -312,7 +313,7 @@ class BranchDeletionFlow {
           point = value;
       }
     } on Object catch (e) {
-      return all('Nothing was deleted. $e');
+      return all('Nothing was deleted. ${errorSentence(e)}');
     }
 
     try {
@@ -424,7 +425,7 @@ class BranchDeletionFlow {
       try {
         error = await body();
       } on Object catch (e) {
-        error = e.toString();
+        error = errorSentence(e);
       }
       if (error == null) await restorePoints.log(repo, point, name, done: true);
       return error;

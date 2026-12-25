@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/worktree.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -98,9 +99,18 @@ class WorktreeRow extends ConsumerWidget {
   }
 
   Future<void> _open(WidgetRef ref) async {
+    // Another repository can take this row away while the folder answers.
     final manager = ref.read(workspaceManagerProvider.notifier);
-    final ws = await manager.open(worktree.path);
-    ref.read(activeWorkspaceIdProvider.notifier).state = ws.location.id;
+    final activeNotifier = ref.read(activeWorkspaceIdProvider.notifier);
+    final ops = ref.read(operationsProvider.notifier);
+    final opId = ops.start(OpKind.other, 'Open worktree');
+    try {
+      final ws = await manager.open(worktree.path);
+      activeNotifier.state = ws.location.id;
+      ops.finishSuccess(opId);
+    } on Object catch (error) {
+      ops.finishFailure(opId, '$error');
+    }
   }
 
   Future<void> _showContextMenu(

@@ -200,11 +200,54 @@ void main() {
       }
     });
 
-    inWindow('Ctrl+T opens the repositories and Esc closes them', (app) async {
+    inWindow('Ctrl+T opens the repositories with the focus, and Esc closes '
+        'them and gives it back', (app) async {
+      await app.press(LogicalKeyboardKey.keyF, control: true);
       await app.press(LogicalKeyboardKey.keyT, control: true);
       expect(find.byType(RepoTreePopover), findsOneWidget);
+      expect(_focusIsIn(find.byType(RepoTreePopover)), isTrue);
       await app.press(LogicalKeyboardKey.escape);
       expect(find.byType(RepoTreePopover), findsNothing);
+      expect(app.tester.widget<TextField>(search).focusNode!.hasFocus, isTrue);
+    });
+
+    inWindow('Ctrl+R shows what a terminal did', (app) async {
+      final sha = Process.runSync('git', [
+        'rev-parse', 'HEAD', //
+      ], workingDirectory: '${root.path}/one').stdout.toString().trim();
+      final merging = File('${root.path}/one/.git/MERGE_HEAD');
+      await app.tester.runAsync(() async {
+        await app.container
+            .read(appSettingsProvider.notifier)
+            .setAutoRefresh(false);
+      });
+      await app.settle();
+      try {
+        merging.writeAsStringSync('$sha\n');
+        await app.press(LogicalKeyboardKey.keyR, control: true);
+        await app.waitFor(find.textContaining(RegExp('[Mm]erg')));
+      } finally {
+        merging.deleteSync();
+      }
+      await app.press(LogicalKeyboardKey.keyR, control: true);
+      await app.waitFor(find.text('Second step'));
+      expect(find.textContaining(RegExp('Merg')), findsNothing);
+    });
+
+    inWindow('no shortcut acts while a merge runs', (app) async {
+      final repo = app.container.read(activeWorkspaceIdProvider)!;
+      final busy = app.container.read(busyProvider.notifier)
+        ..begin('${repo.value}/merge', 'Merging');
+      await app.tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await app.tester.sendKeyEvent(LogicalKeyboardKey.digit2);
+      await app.tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await app.settle();
+      await app.press(LogicalKeyboardKey.digit2, control: true);
+      expect(viewOf(app), MainView.graph);
+      busy.end('${repo.value}/merge');
+      await app.settle();
+      await app.press(LogicalKeyboardKey.digit2, control: true);
+      expect(viewOf(app), MainView.changes);
     });
   });
 
@@ -565,7 +608,7 @@ void main() {
 
     inWindow('Pull and Push of the palette ask as the bar does', (app) async {
       for (final (action, question) in [
-        ('Pull', 'Pull from origin?'),
+        ('Pull', 'Pull from the remote branch?'),
         ('Push', 'Push to origin?'),
       ]) {
         await runFromPalette(app, action);
@@ -626,6 +669,10 @@ void main() {
     });
 
     inWindow('Commit says that a conflict comes first', (app) async {
+      // The conflict takes the focus only after a case that used the keys, and
+      // has a Ctrl+Enter of its own.
+      FocusManager.instance.primaryFocus!.unfocus();
+      await app.settle();
       await app.press(LogicalKeyboardKey.enter, control: true);
       expect(viewOf(app), MainView.changes);
       expect(app.container.read(operationsProvider), isEmpty);

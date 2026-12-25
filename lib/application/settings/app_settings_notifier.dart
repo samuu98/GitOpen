@@ -48,6 +48,25 @@ const _defaultBindings = <String, List<LogicalKeyboardKey>>{
   ],
 };
 
+/// Whether [keys] can be a shortcut: Ctrl, Alt or Meta with another key, or a
+/// function key. Anything else is what people type or move around with.
+bool isShortcut(LogicalKeySet keys) {
+  final pressed = LogicalKeyboardKey.collapseSynonyms(keys.keys);
+  final plain = pressed.difference(_modifiers);
+  if (plain.length != 1) return false;
+  final id = plain.single.keyId;
+  return id >= LogicalKeyboardKey.f1.keyId &&
+          id <= LogicalKeyboardKey.f24.keyId ||
+      pressed.any((k) => k != LogicalKeyboardKey.shift && !plain.contains(k));
+}
+
+final _modifiers = {
+  LogicalKeyboardKey.control,
+  LogicalKeyboardKey.alt,
+  LogicalKeyboardKey.meta,
+  LogicalKeyboardKey.shift,
+};
+
 class AppSettingsNotifier extends StateNotifier<AppSettingsState> {
   AppSettingsNotifier(this._repo) : super(_defaults()) {
     loaded = _load();
@@ -288,10 +307,15 @@ class AppSettingsNotifier extends StateNotifier<AppSettingsState> {
         .toList(growable: false);
   }
 
-  Future<void> resetKeybinding(String action) async {
-    final defaults = _defaults().keybindings;
-    if (!defaults.containsKey(action)) return;
-    await setKeybinding(action, defaults[action]!);
+  LogicalKeySet? defaultKeybinding(String action) =>
+      _defaults().keybindings[action];
+
+  /// The action, other than [action], that already has the combination [keys].
+  String? otherActionWith(LogicalKeySet keys, String action) {
+    for (final MapEntry(key: other, :value) in state.keybindings.entries) {
+      if (other != action && _sameKeys(value, keys)) return other;
+    }
+    return null;
   }
 
   T _enumFromString<T extends Enum>(dynamic v, List<T> values, T fallback) {
@@ -309,7 +333,11 @@ class AppSettingsNotifier extends StateNotifier<AppSettingsState> {
             .map(LogicalKeyboardKey.findKeyByKeyId)
             .whereType<LogicalKeyboardKey>()
             .toSet();
-        if (keys.isNotEmpty) result[key] = LogicalKeySet.fromSet(keys);
+        if (keys.isEmpty) return;
+        final combination = LogicalKeySet.fromSet(keys);
+        // An older version took a plain letter too, which could then not be
+        // typed any more.
+        if (isShortcut(combination)) result[key] = combination;
       }
     });
     return result;

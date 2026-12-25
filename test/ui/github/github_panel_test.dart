@@ -11,15 +11,19 @@ import 'package:gitopen/application/github/github_api.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/settings/app_settings_notifier.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/common/app_animated_row.dart';
+import 'package:gitopen/ui/dialogs/auth_dialog.dart';
 import 'package:gitopen/ui/github/github_panel.dart';
+import 'package:gitopen/ui/github/pull_request_detail_view.dart';
 import 'package:gitopen/ui/github/review_diff.dart';
 import 'package:gitopen/ui/github/workflow_run_detail_view.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
+import '../../_helpers/fake_settings_store.dart';
 import '../../_helpers/operations.dart';
 import '../../_helpers/screenshot.dart';
 
@@ -43,6 +47,7 @@ final class _FakeApi implements GitHubApi {
   MergePullRequestRequest? mergedRequest;
   SubmitReviewRequest? submittedReview;
   String? createdIssueComment;
+  Exception? commentError;
   String? replyBody;
   bool markedReady = false;
   String headSha = 'a' * 40;
@@ -147,6 +152,7 @@ final class _FakeApi implements GitHubApi {
   }) async {
     runsCalls++;
     if (runsCalls > 1) await runsGate?.future;
+    if (error case final error?) throw error;
     return [
       WorkflowRunInfo(
         id: 9,
@@ -341,6 +347,7 @@ final class _FakeApi implements GitHubApi {
     String body, {
     required String token,
   }) async {
+    if (commentError case final error?) throw error;
     createdIssueComment = body;
     return IssueCommentInfo(
       id: 1,
@@ -405,11 +412,15 @@ Future<void> _pump(
   AuthProfile? profile,
   AppPalette? palette,
   bool settle = true,
+  Widget? child,
 }) async {
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
         gitHubApiProvider.overrideWithValue(api),
+        appSettingsProvider.overrideWith(
+          (_) => AppSettingsNotifier(FakeSettingsStore()),
+        ),
         operationsProvider.overrideWith(
           (ref) => OperationsNotifier(InMemoryActivityLog()),
         ),
@@ -434,7 +445,7 @@ Future<void> _pump(
             backgroundColor: (palette ?? AppPalette.dark()).bg1,
             body: ColoredBox(
               color: (palette ?? AppPalette.dark()).bg1,
-              child: GitHubPanel(key: ValueKey(api), repo: repo),
+              child: child ?? GitHubPanel(key: ValueKey(api), repo: repo),
             ),
           ),
         ),
@@ -1185,6 +1196,110 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(api.createdIssueComment, 'Top level');
+  });
+
+  testWidgets('an error stays with its pull request, and is found again', (
+    tester,
+  ) async {
+    final api = _FakeApi(detailDraft: false)
+      ..updateError = StateError('No closing today')
+      ..commentError = const GitHubApiException(
+        GitHubApiErrorKind.validation,
+        'Too many words.',
+      );
+    final shown = ValueNotifier(12);
+    addTearDown(shown.dispose);
+    await _pump(
+      tester,
+      repo: repo,
+      api: api,
+      profile: profile,
+      child: ValueListenableBuilder(
+        valueListenable: shown,
+        builder: (context, number, _) => PullRequestDetailView(
+          key: ValueKey(number),
+          repo: repo,
+          slug: (owner: 'o', repo: 'r'),
+          token: 't',
+          number: number,
+        ),
+      ),
+    );
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Close').last);
+    await tester.pumpAndSettle();
+    if (find.text('Add comment').evaluate().isEmpty) {
+      await tester.tap(find.text('Review'));
+      await tester.pumpAndSettle();
+    }
+    await tester.enterText(
+      find.byKey(const Key('issue-comment-body')),
+      'Many words',
+    );
+    await tester.ensureVisible(find.text('Add comment'));
+    await tester.tap(find.text('Add comment'));
+    // Answered only after another one was opened.
+    shown.value = 13;
+    await tester.pumpAndSettle();
+    if (find.text('Add comment').evaluate().isEmpty) {
+      await tester.tap(find.text('Review'));
+      await tester.pumpAndSettle();
+    }
+    final closing = find.textContaining('No closing today');
+    final comment = find.textContaining('Too many words');
+    expect(closing, findsNothing);
+    expect(comment, findsNothing);
+    expect(find.text('Many words'), findsNothing);
+
+    shown.value = 12;
+    await tester.pumpAndSettle();
+    if (find.text('Add comment').evaluate().isEmpty) {
+      await tester.tap(find.text('Review'));
+      await tester.pumpAndSettle();
+    }
+    expect(closing, findsOneWidget);
+    expect(find.textContaining('Bad state'), findsNothing);
+    expect(comment, findsOneWidget);
+    expect(find.text('Many words'), findsOneWidget);
+
+    // Gone once GitHub takes it.
+    api
+      ..updateError = null
+      ..commentError = null;
+    await tester.ensureVisible(find.text('Add comment'));
+    await tester.tap(find.text('Add comment'));
+    await tester.pumpAndSettle();
+    expect(comment, findsNothing);
+    expect(closing, findsOneWidget);
+  });
+
+  testWidgets('a token GitHub refuses leads to signing in again', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      repo: repo,
+      api: _FakeApi(
+        error: const GitHubApiException(
+          GitHubApiErrorKind.auth,
+          'GitHub rejected the credential (401). Sign in again.',
+        ),
+      ),
+      profile: profile,
+    );
+    for (final tab in ['Pull requests', 'Actions']) {
+      await tester.tap(find.text(tab).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Sign in again'));
+      await tester.pumpAndSettle();
+      final dialog = tester.widget<AuthDialog>(find.byType(AuthDialog));
+      expect(dialog.host, 'github.com');
+      // The same account, not a second one beside it.
+      expect(dialog.editing, profile);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+    }
   });
 
   testWidgets('a network error renders inline with a Retry button', (

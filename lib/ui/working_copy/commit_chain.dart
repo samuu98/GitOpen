@@ -78,7 +78,9 @@ final unpushedProvider = FutureProvider.autoDispose
       final main = remote
           .where((b) => b.name.endsWith('/main') || b.name.endsWith('/master'))
           .firstOrNull;
-      const words = 'This branch was never pushed';
+      final words = status.isUpstreamGone
+          ? 'The upstream of this branch is gone'
+          : 'This branch was never pushed';
       final from = main?.tipSha;
       if (from == null) return local(remote, words);
       final commits = await git

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/auth/account_emails.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/ui/common/segmented_choice.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
@@ -62,7 +63,7 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
     _tabs = TabController(
       length: widget.host == 'github.com' ? 3 : 2,
       vsync: this,
-    );
+    )..addListener(() => setState(() {}));
     final existing = widget.editing;
     if (existing != null) {
       _userCtl.text = existing.username;
@@ -139,10 +140,12 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
           label: 'Cancel',
           onPressed: _busy ? null : () => Navigator.pop(context),
         ),
-        AppButton.primary(
-          label: 'Save',
-          onPressed: _busy ? null : _onSubmit,
-        ),
+        // The sign-in of GitHub saves by itself.
+        if (_tabs.index != 2)
+          AppButton.primary(
+            label: 'Save',
+            onPressed: _busy ? null : _onSubmit,
+          ),
       ],
     );
   }
@@ -223,14 +226,15 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = 'Sign-in succeeded but could not save profile: $e';
+          _error =
+              'Sign-in succeeded but could not save profile: '
+              '${errorSentence(e)}';
         });
       }
     }
   }
 
   Future<void> _onSubmit() async {
-    if (_tabs.index == 2) return; // GitHub tab has its own submit path
     setState(() {
       _busy = true;
       _error = null;
@@ -263,7 +267,9 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = e is FormatException ? e.message : 'Save failed: $e';
+          _error = e is FormatException
+              ? e.message
+              : 'Save failed: ${errorSentence(e)}';
         });
       }
     }

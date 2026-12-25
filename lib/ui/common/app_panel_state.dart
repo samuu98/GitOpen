@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/skeleton.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
@@ -92,7 +93,7 @@ class AppErrorState extends StatelessWidget {
                   maxWidth: AppEmptyState.textWidth,
                 ),
                 child: Text(
-                  detail!,
+                  errorSentence(detail!),
                   textAlign: TextAlign.center,
                   style: typography.body.copyWith(color: palette.fg2),
                 ),

@@ -14,6 +14,7 @@ import 'package:gitopen/application/workspaces/repository_registry.dart';
 import 'package:gitopen/application/workspaces/workspace_manager.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/toolbar/git_toolbar.dart';
@@ -245,6 +246,79 @@ void main() {
       await tap(find.text('Pull'));
       expect(find.textContaining(said[way]!), findsOneWidget);
       await tap(find.text('Cancel'));
+    }
+  });
+
+  testWidgets('Pull names the branch it pulls and how', (tester) async {
+    for (final (way, ahead, tooltip, body) in [
+      (
+        DefaultPullStrategy.merge,
+        1,
+        'Pull fork/tide with a merge',
+        'This merges the latest changes from fork/tide',
+      ),
+      (
+        DefaultPullStrategy.merge,
+        0,
+        'Pull fork/tide as a fast-forward',
+        'This moves the current branch forward to the latest changes from '
+            'fork/tide',
+      ),
+      (
+        DefaultPullStrategy.rebase,
+        0,
+        'Pull fork/tide with a rebase',
+        'onto the latest changes from fork/tide',
+      ),
+      (
+        DefaultPullStrategy.ffOnly,
+        1,
+        'Pull fork/tide only as a fast-forward',
+        'only if it can fast-forward',
+      ),
+    ]) {
+      final container = ProviderContainer(
+        retry: (_, _) => null,
+        overrides: [
+          appSettingsProvider.overrideWith(
+            (ref) => AppSettingsNotifier(_Settings()),
+          ),
+          gitActionsControllerProvider.overrideWithValue(_Actions()),
+          operationsProvider.overrideWith(
+            (ref) => OperationsNotifier(InMemoryActivityLog()),
+          ),
+          repoStatusProvider.overrideWith(
+            (ref, repo) => RepoStatus(
+              currentBranch: 'main',
+              isDetached: false,
+              isBare: false,
+              entries: const [],
+              ahead: ahead,
+              upstream: 'fork/tide',
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final settings = container.read(appSettingsProvider.notifier);
+      await settings.loaded;
+      await settings.setDefaultPullStrategy(way);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          key: ValueKey(tooltip),
+          container: container,
+          child: MaterialApp(
+            theme: ThemeData(extensions: [AppPalette.dark()]),
+            home: const Scaffold(body: GitToolbar(repo: _repo)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byTooltip(tooltip), findsOneWidget);
+      await tester.tap(find.text('Pull'));
+      await tester.pumpAndSettle();
+      expect(find.text('Pull from fork/tide?'), findsOneWidget);
+      expect(find.textContaining(body), findsOneWidget, reason: tooltip);
     }
   });
 }

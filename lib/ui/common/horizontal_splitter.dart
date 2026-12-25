@@ -1,10 +1,13 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// Two-pane horizontal split with a draggable vertical handle in between.
 /// Right pane fills the leftover space; left pane is the resizable one.
 ///
-/// - Drag the handle to resize.
+/// - Drag the handle to resize, or move it with the arrows.
 /// - Double-click resets the left pane to [defaultLeft].
 /// - Left width is clamped to [minLeft] .. (parent width - [minRight]).
 class HorizontalSplitter extends StatefulWidget {
@@ -36,52 +39,81 @@ class HorizontalSplitter extends StatefulWidget {
 }
 
 class _HorizontalSplitterState extends State<HorizontalSplitter> {
+  static const double _step = 24;
+
   late double _left = widget.initialLeft ?? widget.defaultLeft;
   bool _hover = false;
   bool _dragging = false;
+  bool _focused = false;
+
+  /// What the width available leaves to the left pane.
+  double _maxLeft = double.infinity;
+
+  double _inside(double left) => left.clamp(widget.minLeft, _maxLeft);
+
+  void _to(double left) {
+    setState(() => _left = _inside(left));
+    widget.onResized?.call(_left);
+  }
+
+  void _by(double delta) => _to(_inside(_left) + delta);
+
+  KeyEventResult _onKey(FocusNode _, KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.arrowRight:
+        _by(_step);
+      case LogicalKeyboardKey.arrowLeft:
+        _by(-_step);
+      default:
+        return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final maxLeft = constraints.maxWidth - widget.minRight;
-        final clamped = _left.clamp(
-          widget.minLeft,
-          maxLeft < widget.minLeft ? widget.minLeft : maxLeft,
-        );
+        _maxLeft = max(widget.minLeft, constraints.maxWidth - widget.minRight);
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            SizedBox(width: clamped, child: widget.left),
-            MouseRegion(
-              cursor: SystemMouseCursors.resizeColumn,
-              onEnter: (_) => setState(() => _hover = true),
-              onExit: (_) => setState(() => _hover = false),
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onHorizontalDragStart: (_) => setState(() => _dragging = true),
-                onHorizontalDragUpdate: (d) {
-                  setState(() {
-                    _left = (_left + d.delta.dx).clamp(
-                      widget.minLeft,
-                      constraints.maxWidth - widget.minRight,
-                    );
-                  });
-                },
-                onHorizontalDragEnd: (_) {
-                  setState(() => _dragging = false);
-                  widget.onResized?.call(_left);
-                },
-                onDoubleTap: () {
-                  setState(() => _left = widget.defaultLeft);
-                  widget.onResized?.call(_left);
-                },
-                child: Container(
-                  width: widget.handleWidth,
-                  color: _dragging
-                      ? palette.accentCurrent
-                      : (_hover ? palette.borderStrong : palette.border),
+            SizedBox(width: _inside(_left), child: widget.left),
+            Semantics(
+              container: true,
+              slider: true,
+              label: 'Width of the left side',
+              onIncrease: () => _by(_step),
+              onDecrease: () => _by(-_step),
+              child: Focus(
+                onKeyEvent: _onKey,
+                onFocusChange: (focused) => setState(() => _focused = focused),
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.resizeColumn,
+                  onEnter: (_) => setState(() => _hover = true),
+                  onExit: (_) => setState(() => _hover = false),
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onHorizontalDragStart: (_) =>
+                        setState(() => _dragging = true),
+                    onHorizontalDragUpdate: (d) =>
+                        setState(() => _left = _inside(_left + d.delta.dx)),
+                    onHorizontalDragEnd: (_) {
+                      setState(() => _dragging = false);
+                      widget.onResized?.call(_left);
+                    },
+                    onDoubleTap: () => _to(widget.defaultLeft),
+                    child: Container(
+                      width: widget.handleWidth,
+                      color: _focused
+                          ? palette.interactionFocusRing
+                          : _dragging
+                          ? palette.accentCurrent
+                          : (_hover ? palette.borderStrong : palette.border),
+                    ),
+                  ),
                 ),
               ),
             ),

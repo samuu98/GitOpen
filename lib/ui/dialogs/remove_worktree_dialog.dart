@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git/branch_deletion_flow.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/worktree.dart';
@@ -89,7 +90,7 @@ class _RemoveWorktreeState extends ConsumerState<RemoveWorktreeDialog> {
       _status = status;
       await _count();
     } on Object catch (e) {
-      _error = e is StateError ? e.message : e.toString();
+      _error = errorSentence(e);
     }
     if (mounted) setState(() => _loading = false);
   }
@@ -112,7 +113,7 @@ class _RemoveWorktreeState extends ConsumerState<RemoveWorktreeDialog> {
     try {
       await _count();
     } on Object catch (e) {
-      _error = e.toString();
+      _error = errorSentence(e);
       _status = null;
     }
     if (mounted) setState(() => _loading = false);

@@ -27,49 +27,55 @@ void main() {
       }
     });
 
-    test('addWorktree on a new branch shows up in the list; remove drops it',
-        () async {
-      final f = await RepoFixture.withLinearHistory(2);
-      final wtPath =
-          p.join(Directory.systemTemp.createTempSync('gitopen-wt-').path, 'w1');
-      try {
-        final read = GitCliReadOperations();
-        final write = GitCliWriteOperations();
+    test(
+      'addWorktree on a new branch shows up in the list; remove drops it',
+      () async {
+        final f = await RepoFixture.withLinearHistory(2);
+        final parent = Directory.systemTemp.createTempSync('gitopen-wt-');
+        final wtPath = p.join(parent.path, 'w1');
+        try {
+          final read = GitCliReadOperations();
+          final write = GitCliWriteOperations();
 
-        final added = await write.addWorktree(
-          loc(f),
-          wtPath,
-          newBranch: 'wt-feature',
-        );
-        expect(added, isA<GitSuccess<void>>());
+          final added = await write.addWorktree(
+            loc(f),
+            wtPath,
+            newBranch: 'wt-feature',
+          );
+          expect(added, isA<GitSuccess<void>>());
 
-        var trees = await read.getWorktrees(loc(f));
-        expect(trees, hasLength(2));
-        expect(trees.any((w) => w.branch == 'wt-feature'), isTrue);
+          var trees = await read.getWorktrees(loc(f));
+          expect(trees, hasLength(2));
+          expect(trees.any((w) => w.branch == 'wt-feature'), isTrue);
 
-        final removed = await write.removeWorktree(loc(f), wtPath);
-        expect(removed, isA<GitSuccess<void>>());
+          final removed = await write.removeWorktree(loc(f), wtPath);
+          expect(removed, isA<GitSuccess<void>>());
 
-        trees = await read.getWorktrees(loc(f));
-        expect(trees, hasLength(1));
-      } finally {
-        await f.dispose();
-      }
-    });
+          trees = await read.getWorktrees(loc(f));
+          expect(trees, hasLength(1));
+        } finally {
+          await f.dispose();
+          parent.deleteSync(recursive: true);
+        }
+      },
+    );
 
-    test('addWorktree fails cleanly when the branch is already checked out',
-        () async {
-      final f = await RepoFixture.withLinearHistory(1);
-      final wtPath =
-          p.join(Directory.systemTemp.createTempSync('gitopen-wt-').path, 'w2');
-      try {
-        final write = GitCliWriteOperations();
-        // 'master' is checked out in the main worktree already.
-        final result = await write.addWorktree(loc(f), wtPath, ref: 'master');
-        expect(result, isA<GitFailure<void>>());
-      } finally {
-        await f.dispose();
-      }
-    });
+    test(
+      'addWorktree fails cleanly when the branch is already checked out',
+      () async {
+        final f = await RepoFixture.withLinearHistory(1);
+        final parent = Directory.systemTemp.createTempSync('gitopen-wt-');
+        final wtPath = p.join(parent.path, 'w2');
+        try {
+          final write = GitCliWriteOperations();
+          // 'master' is checked out in the main worktree already.
+          final result = await write.addWorktree(loc(f), wtPath, ref: 'master');
+          expect(result, isA<GitFailure<void>>());
+        } finally {
+          await f.dispose();
+          parent.deleteSync(recursive: true);
+        }
+      },
+    );
   });
 }

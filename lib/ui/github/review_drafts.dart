@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:equatable/equatable.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/github/github_api.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/application/providers.dart';
@@ -148,6 +150,15 @@ final class ReviewDraftsState extends Equatable {
   List<Object?> get props => [drafts, changes, reviewError];
 }
 
+enum PullRequestPart { change, comment }
+
+/// Why GitHub did not take the last change of a pull request, or the last
+/// comment on it. Kept until it takes one, also while another is on screen.
+final pullRequestErrorProvider =
+    StateProvider.family<String?, ({PullRequestId pull, PullRequestPart part})>(
+      (_, _) => null,
+    );
+
 /// What the person is writing in a pull request, until the app closes.
 final reviewDraftsProvider =
     NotifierProvider.family<ReviewDrafts, ReviewDraftsState, PullRequestId>(
@@ -269,7 +280,9 @@ class ReviewDrafts extends Notifier<ReviewDraftsState> {
       }
     } on Object catch (e) {
       if (ref.mounted) {
-        _put(draft._in(DraftPhase.failed, error: '$e', before: before));
+        _put(
+          draft._in(DraftPhase.failed, error: errorSentence(e), before: before),
+        );
       }
       return;
     }
@@ -314,7 +327,7 @@ class ReviewDrafts extends Notifier<ReviewDraftsState> {
         _letGo(draft.id);
       }
     } on Object catch (e) {
-      if (ref.mounted) _reviewFailed('$e');
+      if (ref.mounted) _reviewFailed(errorSentence(e));
       rethrow;
     }
   }
@@ -436,7 +449,7 @@ class ReviewDrafts extends Notifier<ReviewDraftsState> {
           .read(gitHubApiProvider)
           .setReviewThreadResolved(thread.id, resolved: resolved, token: token);
     } on Object catch (e) {
-      if (ref.mounted) _change(thread.id, (error: '$e'));
+      if (ref.mounted) _change(thread.id, (error: errorSentence(e)));
       return;
     }
     await _reloadQuietly(_key(token));

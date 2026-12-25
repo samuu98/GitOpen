@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/application/github/github_pr_diff.dart';
 import 'package:gitopen/application/github/review_thread_lines.dart';
@@ -39,12 +41,16 @@ class PullRequestReviewDrawer extends ConsumerStatefulWidget {
 
 class _PullRequestReviewDrawerState
     extends ConsumerState<PullRequestReviewDrawer> {
-  String? _error;
+  /// Why the review was not sent to GitHub at all.
+  String? _refused;
 
   GitHubPrKey get _key =>
       (slug: widget.slug, token: widget.token, number: widget.number);
 
   PullRequestId get _pull => (slug: widget.slug, number: widget.number);
+
+  StateProvider<String?> get _commentError =>
+      pullRequestErrorProvider((pull: _pull, part: PullRequestPart.comment));
 
   @override
   Widget build(BuildContext context) {
@@ -156,7 +162,10 @@ class _PullRequestReviewDrawerState
                 label: 'Add comment',
               ),
             ),
-            if (_error ?? failed case final error?) ...[
+            for (final error in [
+              ?(_refused ?? failed),
+              ?ref.watch(_commentError),
+            ]) ...[
               SizedBox(height: spacing.sm),
               ErrorLine(error),
             ],
@@ -205,10 +214,10 @@ class _PullRequestReviewDrawerState
         ? 'Write what the review says first.'
         : null;
     if (refused != null) {
-      setState(() => _error = refused);
+      setState(() => _refused = refused);
       return;
     }
-    setState(() => _error = null);
+    setState(() => _refused = null);
     final request = SubmitReviewRequest(
       event: event,
       body: body,
@@ -237,7 +246,7 @@ class _PullRequestReviewDrawerState
   Future<void> _addIssueComment() async {
     final drafts = ref.read(reviewDraftsProvider(_pull).notifier);
     if (drafts.conversation.text.trim().isEmpty) return;
-    setState(() => _error = null);
+    final error = ref.read(_commentError.notifier)..state = null;
     try {
       await runGitHubMutation<void>(
         ref,
@@ -251,7 +260,7 @@ class _PullRequestReviewDrawerState
         action: () => drafts.sendComment(token: widget.token),
       );
     } on Object catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      error.state = errorSentence(e);
     }
   }
 }

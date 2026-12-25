@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/github/github_api.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/application/providers.dart';
@@ -23,6 +25,7 @@ import 'package:gitopen/ui/github/github_state.dart';
 import 'package:gitopen/ui/github/pull_request_files_view.dart';
 import 'package:gitopen/ui/github/pull_request_forms.dart';
 import 'package:gitopen/ui/github/pull_request_review_drawer.dart';
+import 'package:gitopen/ui/github/review_drafts.dart';
 import 'package:gitopen/ui/github/stacked_pull_requests.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -56,8 +59,6 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
   /// Under the files, where there is no room beside them.
   static const double _drawerHeight = 180;
 
-  String? _error;
-
   /// Null until asked: then it is open where there is room for it.
   bool? _isReviewOpen;
 
@@ -75,6 +76,11 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
 
   GitHubPrKey get _key =>
       (slug: widget.slug, token: widget.token, number: widget.number);
+
+  StateProvider<String?> get _error => pullRequestErrorProvider((
+    pull: (slug: widget.slug, number: widget.number),
+    part: PullRequestPart.change,
+  ));
 
   @override
   void dispose() {
@@ -132,6 +138,7 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
       widget.repo,
       'pr/${widget.number}',
     );
+    final error = ref.watch(_error);
     final detailAsync = ref.watch(githubPullRequestDetailProvider(key));
     _followCheck(
       isChecking: detailAsync.value?.mergeBlock == MergeBlock.checking,
@@ -148,6 +155,7 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
             Expanded(
               child: Center(
                 child: GitHubApiErrorView(
+                  repo: widget.repo,
                   error: e,
                   onRetry: () =>
                       ref.invalidate(githubPullRequestDetailProvider(key)),
@@ -165,7 +173,7 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
               children: [
                 _PullRequestHeader(
                   detail: detail,
-                  error: _error,
+                  error: error,
                   pending: pending,
                   onBack: widget.onBack,
                   onReload: _reload,
@@ -238,6 +246,7 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
     required bool isReviewOpen,
   }) {
     final files = PullRequestFilesView(
+      repo: widget.repo,
       slug: widget.slug,
       token: widget.token,
       number: widget.number,
@@ -369,7 +378,8 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
     required String successMessage,
     bool merge = false,
   }) async {
-    setState(() => _error = null);
+    // Also when another pull request is on screen by the time GitHub answers.
+    final error = ref.read(_error.notifier)..state = null;
     try {
       await runGitHubMutation<void>(
         ref,
@@ -383,8 +393,8 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
         action: op,
       );
     } on Object catch (e) {
+      error.state = errorSentence(e);
       if (!mounted) return;
-      setState(() => _error = '$e');
       if (merge &&
           e is GitHubApiException &&
           e.kind == GitHubApiErrorKind.conflict) {

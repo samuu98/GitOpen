@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git/branch_deletion.dart';
 import 'package:gitopen/application/git/branch_deletion_flow.dart';
 import 'package:gitopen/application/providers.dart';
@@ -145,7 +146,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
     } on Object catch (e) {
       if (mounted) {
         setState(() {
-          _error = e.toString();
+          _error = errorSentence(e);
           for (final entry in _entries) {
             entry
               ..inspectError = 'Not checked'
@@ -170,7 +171,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
           entry.status = await flow.inspector.inspect(widget.repo, entry.name);
         }
       } on Object catch (e) {
-        entry.inspectError = e.toString();
+        entry.inspectError = errorSentence(e);
       }
       if (_blocked(entry)) entry.selected = false;
       if (mounted) setState(() {});
@@ -213,7 +214,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
         entry.lost = lost;
       } on Object catch (e) {
         entry
-          ..inspectError = e.toString()
+          ..inspectError = errorSentence(e)
           ..selected = false;
       }
     }
@@ -392,7 +393,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
             .read(branchDeletionFlowProvider)
             .lostCommits(widget.repo, _tips, selected.map(_request));
       } on Object catch (e) {
-        if (mounted) setState(() => _error = e.toString());
+        if (mounted) setState(() => _error = errorSentence(e));
         return;
       }
       if (!mounted) return;
