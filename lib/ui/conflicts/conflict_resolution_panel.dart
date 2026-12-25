@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git/conflict_text.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
@@ -68,13 +69,13 @@ class _ConflictResolutionPanelState
             // Keep the conflict on screen during background reloads.
             skipLoadingOnReload: true,
             loading: () => const SizedBox.expand(),
-            error: (e, _) => Center(child: Text('$e')),
+            error: (e, _) => Center(child: Text(errorSentence(e))),
             data: (stopped) => ref
                 .watch(repoStatusProvider(_repo))
                 .when(
                   skipLoadingOnReload: true,
                   loading: () => const SizedBox.expand(),
-                  error: (e, _) => Center(child: Text('$e')),
+                  error: (e, _) => Center(child: Text(errorSentence(e))),
                   data: (status) => _file(status, stopped),
                 ),
           ),

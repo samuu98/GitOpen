@@ -4,6 +4,7 @@ import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git/conflict_text.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/stopped_operation.dart';
@@ -207,7 +208,7 @@ class _ConflictFileViewState extends ConsumerState<ConflictFileView> {
       await action();
     } on Object catch (error) {
       if (!mounted) rethrow;
-      _error = 'Could not finish: $error';
+      _error = 'Could not finish: ${errorSentence(error)}';
     } finally {
       if (mounted) setState(() => _busy = false);
     }
