@@ -13,6 +13,8 @@ import 'package:gitopen/domain/diff/merge_conflict.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
+import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
+import 'package:gitopen/ui/commit_graph/stopped_graph.dart';
 import 'package:gitopen/ui/conflicts/conflict_draft.dart';
 import 'package:gitopen/ui/conflicts/conflict_file_view.dart';
 import 'package:gitopen/ui/conflicts/conflict_side_card.dart';
@@ -44,11 +46,45 @@ final _markerLabelsProvider = FutureProvider.autoDispose
       }
     });
 
+typedef _Sides = (RepoLocation, CommitSha? ours, CommitSha? theirs);
+
+(int, int) _colorsIn(GraphData? graph, _Sides sides) {
+  final [ours, theirs] = lineColors(graph?.nodes ?? const [], [
+    sides.$2,
+    sides.$3,
+  ]);
+  return (ours, theirs);
+}
+
+/// The colours the graph has for two sides, where it is not on screen. It is
+/// read once and not kept: an action waits for a graph in use.
+final _colorsProvider = FutureProvider.autoDispose.family<(int, int), _Sides>((
+  ref,
+  sides,
+) {
+  final graph = commitGraphDataProvider(sides.$1);
+  if (ref.exists(graph)) {
+    if (ref.read(graph).value case final now?) return _colorsIn(now, sides);
+  }
+  final reading = ref.listen(graph.future, (_, _) {});
+  return reading
+      .read()
+      .then((now) => _colorsIn(now, sides))
+      .whenComplete(reading.close);
+}, retry: (_, _) => null);
+
 /// The files in conflict one at a time, whatever left them there. When the
 /// last one is resolved, the operation in progress goes on.
 class ConflictResolutionPanel extends ConsumerStatefulWidget {
-  const ConflictResolutionPanel({required this.repo, super.key});
+  const ConflictResolutionPanel({
+    required this.repo,
+    this.inGraph = false,
+    super.key,
+  });
   final RepoLocation repo;
+
+  /// Whether the graph is on screen around it.
+  final bool inGraph;
 
   @override
   ConsumerState<ConflictResolutionPanel> createState() =>
@@ -144,9 +180,19 @@ class _ConflictResolutionPanelState
           : ref.watch(_markerLabelsProvider((_repo, entry.path))).value,
     );
     final remotes = ref.watch(remoteBranchesProvider(_repo)).value ?? const [];
-    // The user's own work keeps its colour, on either side.
-    final (own, other) = (1, 0);
-    final isRebase = stopped?.op == InProgressOp.rebase;
+    final ours = stopped?.op == InProgressOp.rebase
+        ? stopped?.onto
+        : status.headSha;
+    // What a revert puts back is no work of who wrote the commit.
+    final theirs = stopped?.op == InProgressOp.revert ? null : stopped?.commit;
+    final both = (_repo, ours, theirs);
+    final colors = widget.inGraph
+        ? ref.watch(
+            commitGraphDataProvider(
+              _repo,
+            ).select((graph) => _colorsIn(graph.value, both)),
+          )
+        : ref.watch(_colorsProvider(both)).value ?? _colorsIn(null, both);
     CommitInfo? commit(CommitSha? sha) => sha == null
         ? null
         : ref.watch(conflictCommitProvider((_repo, sha))).value;
@@ -160,17 +206,8 @@ class _ConflictResolutionPanelState
       showDetail: stopped != null && stopped.op != InProgressOp.merge,
     );
     return (
-      look(
-        sides.ours,
-        isRebase ? other : own,
-        isRebase ? stopped?.onto : status.headSha,
-      ),
-      look(
-        sides.theirs,
-        isRebase ? own : other,
-        // What a revert puts back is no work of who wrote the commit.
-        stopped?.op == InProgressOp.revert ? null : stopped?.commit,
-      ),
+      look(sides.ours, colors.$1, ours),
+      look(sides.theirs, colors.$2, theirs),
     );
   }
 

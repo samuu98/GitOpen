@@ -410,6 +410,93 @@ void main() {
       await tester.pumpAndSettle(const Duration(seconds: 1));
     });
 
+    testWidgets('Clone leads to what is missing and says it', (tester) async {
+      await open(tester);
+      final parent = find.byType(TextField).at(1);
+      const words = [
+        'Enter the address of the repository.',
+        'Choose the folder to put it in.',
+        'Enter the name of the new folder.',
+      ];
+      Future<void> expectAsked(int field) async {
+        await tester.tap(find.text('Clone'));
+        await tester.pumpAndSettle();
+        for (final (i, said) in words.indexed) {
+          expect(find.text(said), i == field ? findsOneWidget : findsNothing);
+          expect(
+            tester
+                .widget<TextField>(find.byType(TextField).at(i))
+                .focusNode!
+                .hasFocus,
+            i == field,
+          );
+        }
+        expect(write.calls, 0);
+      }
+
+      // The focus is elsewhere first.
+      await tester.tap(name);
+      await tester.pump();
+      await expectAsked(0);
+      await tester.enterText(url, 'https://github.com/meridian/tides.git');
+      await tester.pump();
+      expect(find.text(words[0]), findsNothing);
+      await expectAsked(1);
+      await tester.enterText(parent, 'work');
+      await tester.pump();
+      await tester.enterText(name, ' ');
+      await tester.pump();
+      await expectAsked(2);
+      await tester.enterText(name, 'sea');
+      await tester.pump();
+      expect(find.text(words[2]), findsNothing);
+      await tester.tap(find.text('Open after clone'));
+      await tester.tap(find.text('Clone'));
+      await tester.pump();
+      expect(write.calls, 1);
+      await tester.pumpAndSettle(const Duration(seconds: 1));
+    });
+
+    testWidgets('an address with nothing behind it is said once, in words', (
+      tester,
+    ) async {
+      write = _CloneWrite(
+        () => Stream.error(
+          Exception(
+            "fatal: 'work/none' does not appear to be a git repository\n"
+            'fatal: Could not read from remote repository.',
+          ),
+        ),
+      );
+      final ops = OperationsNotifier(_ActivityStore());
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            gitWriteOperationsProvider.overrideWithValue(write),
+            authProfileStoreProvider.overrideWithValue(_Profiles()),
+            folderTakenProvider.overrideWith((ref, path) => false),
+            operationsProvider.overrideWith((ref) => ops),
+          ],
+          child: MaterialApp(
+            theme: ThemeData(extensions: [AppPalette.dark()]),
+            home: const Scaffold(body: CloneDialog()),
+          ),
+        ),
+      );
+      await tester.enterText(url, 'work/none');
+      await tester.enterText(find.byType(TextField).at(1), 'work');
+      await tester.tap(find.text('Clone'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('There is no repository at this address.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('fatal'), findsNothing);
+      final op = ops.state.single;
+      expect(op.quiet, isTrue);
+      expect(op.stderrTail.first, contains('does not appear to be a git'));
+    });
+
     testWidgets('a folder with something in it is told before git starts', (
       tester,
     ) async {

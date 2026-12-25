@@ -19,6 +19,7 @@ import 'package:gitopen/domain/repositories/folder.dart';
 import 'package:gitopen/domain/repositories/folder_id.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/shell/repo_tree_popover.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import '../../_helpers/repository_validator.dart';
@@ -412,6 +413,87 @@ void main() {
     );
     await answer('slow');
     expect(shown(), const RepoId('elsewhere'));
+  });
+
+  testWidgets('the row that has the keys is marked, in view and read out', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final names = [for (var i = 10; i < 50; i++) 'repo-$i'];
+    final container = ProviderContainer(
+      overrides: [
+        repoTreeStoreProvider.overrideWithValue(
+          _FakeTreeStore([], [
+            for (final (index, name) in names.indexed)
+              PlacedRepo(
+                location: RepoLocation(RepoId(name), '/p/$name', name),
+                parentId: null,
+                sortOrder: index,
+              ),
+          ]),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(repoOrganizerProvider.notifier).refresh();
+    container.read(activeWorkspaceIdProvider.notifier).state = const RepoId(
+      'repo-40',
+    );
+    final palette = AppPalette.dark();
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: ThemeData(extensions: [palette]),
+          home: Scaffold(body: RepoTreePopover(onDismiss: () {})),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    void expectKeysOn(String name, {String words = ''}) {
+      final row = find.ancestor(
+        of: find.text(name),
+        matching: find.byType(AppInteractiveSurface),
+      );
+      final box = tester.widget<AnimatedContainer>(
+        find
+            .descendant(of: row, matching: find.byType(AnimatedContainer))
+            .first,
+      );
+      final border = (box.decoration! as BoxDecoration).border! as Border;
+      expect(border.top.color, palette.interactionFocusRing, reason: name);
+      final list = tester.getRect(find.byType(SingleChildScrollView));
+      expect(list.contains(tester.getRect(row).topLeft), isTrue, reason: name);
+      expect(
+        tester.getRect(row).bottom,
+        lessThanOrEqualTo(list.bottom),
+        reason: name,
+      );
+      expect(
+        tester.getSemantics(row),
+        isSemantics(
+          label: '$name$words, /p/$name',
+          isButton: true,
+          isFocusable: true,
+          isFocused: true,
+        ),
+      );
+    }
+
+    expectKeysOn('repo-40', words: ', current repository');
+    for (final next in [
+      'repo-41',
+      'repo-42',
+      'repo-43',
+      'repo-44',
+      'repo-45',
+    ]) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expectKeysOn(next);
+    }
+    semantics.dispose();
   });
 
   testWidgets('Alt and the arrows do what dragging does', (tester) async {

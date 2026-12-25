@@ -65,6 +65,13 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen> {
               children: [
                 OpenRepositoryButton(onPressed: _busy ? null : _openRepo),
                 AppButton.secondary(
+                  icon: Icons.folder_copy_outlined,
+                  label: 'Open folder of repos',
+                  onPressed: _busy
+                      ? null
+                      : () => unawaited(ref.read(reposFolderProvider).pick()),
+                ),
+                AppButton.secondary(
                   icon: Icons.download,
                   label: 'Clone',
                   onPressed: () => CloneDialog.show(context),
@@ -181,6 +188,8 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen> {
         await _openPath(path, initialize: true);
       case AnotherFolder():
         await _openRepo();
+      case OpenOuter(path: final outer):
+        await _openPath(outer);
       case OpenFound(:final paths):
         // Its toast says how far it is.
         await ref.read(reposFolderProvider).open(paths);

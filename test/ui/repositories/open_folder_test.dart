@@ -263,6 +263,60 @@ void main() {
     await app.close();
   });
 
+  testWidgets('a folder of repositories opens from the first page', (
+    tester,
+  ) async {
+    repository('work/api');
+    repository('work/site');
+    picker.answers.add(p.join(root.path, 'work'));
+    final app = await open(tester);
+    await app.tap(find.text('Open folder of repos'));
+    await app.waitFor(find.text('Opened 2 repositories'));
+    expect(listed(app), unorderedEquals(['api', 'site']));
+    await closeOnceRead(app);
+  });
+
+  testWidgets('a folder inside a repository leads to it, to one of its own '
+      'and to those in it', (tester) async {
+    repository('atlas');
+    final maps = folder('atlas/maps', files: 1);
+    final parts = folder('atlas/parts');
+    repository('atlas/parts/compass');
+    picker.answers.addAll([maps, maps, parts]);
+    final app = await open(tester);
+    final inside = find.text('This folder is inside a repository');
+    final atlas = p.join(root.path, 'atlas');
+
+    await app.tap(find.text('Open repository'));
+    await app.waitFor(find.text('Open atlas'));
+    expect(inside, findsOneWidget);
+    expect(find.text('It belongs to the repository in $atlas'), findsOneWidget);
+    expect(find.text('There are no repositories in it.'), findsOneWidget);
+    // The repository around it has the focus.
+    await app.press(LogicalKeyboardKey.enter);
+    await app.waitFor(find.text('No commits in this repository'));
+    expect(listed(app), ['atlas']);
+
+    Future<void> ask() async {
+      await app.tap(find.byType(RepoSelector));
+      await app.tap(find.text('Open repository…'));
+      await app.waitFor(find.text('Open atlas'));
+    }
+
+    await ask();
+    await app.tap(find.text('Start a repository here'));
+    await app.waitFor(find.text('See the file here'));
+    expect(Directory(p.join(maps, '.git')).existsSync(), isTrue);
+    expect(listed(app), unorderedEquals(['atlas', 'maps']));
+
+    await ask();
+    expect(find.text('There is 1 repository in it.'), findsOneWidget);
+    await app.press(LogicalKeyboardKey.enter);
+    await app.waitFor(find.text('Opened 1 repository'));
+    expect(listed(app), unorderedEquals(['atlas', 'maps', 'compass']));
+    await closeOnceRead(app);
+  });
+
   testWidgets('the menu of repositories offers the same', (tester) async {
     final open_ = folder('site');
     Process.runSync('git', ['init', '-q'], workingDirectory: open_);
@@ -273,9 +327,7 @@ void main() {
     final app = await open(tester, repoPath: open_);
     await app.tap(find.byType(RepoSelector));
     await app.tap(find.text('Open repository…'));
-    // A repository inside another one is not what they are after.
     await app.waitFor(find.text('This folder is inside a repository'));
-    expect(find.text('Start a repository here'), findsNothing);
     expect(
       find.text('It belongs to the repository in $open_'),
       findsOneWidget,

@@ -6,11 +6,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/commit_graph/commit_node.dart';
 import 'package:gitopen/application/commit_search_provider.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/ui/bottom_panel/opened_commit.dart';
+import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/commit_graph/commit_row.dart';
 import 'package:gitopen/ui/commit_graph/conflict_in_line.dart';
 import 'package:gitopen/ui/commit_graph/graph_lines_painter.dart';
@@ -49,9 +51,11 @@ void main() {
     String by = 'merge',
     Size size = const Size(1440, 900),
     double textScale = 1,
+    List<List<String>> after = const [],
   }) async {
     repo = DemoRepo.inConflict(by: by);
     addTearDown(repo.dispose);
+    after.forEach(repo.git);
     tester.platformDispatcher.textScaleFactorTestValue = textScale;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     app = await AppWindow.open(
@@ -122,6 +126,71 @@ void main() {
           .map((r) => tester.getRect(find.byWidget(r)))
           .where((r) => r.top >= place.bottom - 0.5 && r.bottom <= 900 - 26);
       expect(below.length, greaterThanOrEqualTo(2));
+      await app.close();
+    });
+  }
+
+  for (final (name, by, after, ours, theirs) in [
+    ('a merge', 'merge', <List<String>>[], 'HEAD', 'main'),
+    (
+      'a merge into main',
+      'merge',
+      [
+        ['merge', '--abort'],
+        ['switch', '-q', 'main'],
+        ['merge', 'feature/wind-rose'],
+      ],
+      'main',
+      'feature/wind-rose',
+    ),
+    ('a rebase', 'rebase', <List<String>>[], 'main', 'REBASE_HEAD'),
+    ('a cherry-pick', 'cherry-pick', <List<String>>[], 'HEAD', 'main'),
+  ]) {
+    testWidgets('each side of $name has the colour of its line', (
+      tester,
+    ) async {
+      await open(tester, by: by, after: after);
+      void expectColors(List<CommitNode> nodes) {
+        int colorOf(String ref) =>
+            nodes.firstWhere((n) => n.commit.sha.value == shaOf(ref)).color;
+        final looks = tester.widgetList<ConflictSideCard>(cards).toList();
+        expect(looks[0].look.lane, colorOf(ours));
+        expect(looks[1].look.lane, colorOf(theirs));
+        expect(looks[0].look.lane, isNot(looks[1].look.lane));
+      }
+
+      final nodes = painter(tester).nodes;
+      expectColors(nodes);
+      if (by == 'merge') {
+        expect(
+          [for (final line in nodes.first.bottomSegments) line.color],
+          [
+            for (final card in tester.widgetList<ConflictSideCard>(cards))
+              card.look.lane,
+          ],
+        );
+      }
+      // In Changes, without the graph, they stay the same.
+      app.container.read(mainViewProvider.notifier).state = MainView.changes;
+      await app.settle();
+      await app.waitFor(cards);
+      expect(find.byType(GraphMap), findsNothing);
+      expectColors(nodes);
+      // Also when the graph was never there.
+      app.container.read(mainViewProvider.notifier).state = MainView.activity;
+      await app.settle();
+      expect(cards, findsNothing);
+      app.container.read(mainViewProvider.notifier).state = MainView.changes;
+      await app.waitFor(cards);
+      await app.settle();
+      expectColors(nodes);
+      final panel = tester.widget<ConflictResolutionPanel>(
+        find.byType(ConflictResolutionPanel),
+      );
+      expect(
+        app.container.exists(commitGraphDataProvider(panel.repo)),
+        isFalse,
+      );
       await app.close();
     });
   }

@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git/auth_failure_classifier.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
@@ -249,9 +250,10 @@ class _Row implements ProgressSink, AuthPrompt {
   }
 }
 
-/// The line in which git says what went wrong, without its prefix and the
-/// address, which the reason follows.
+/// The sentence for what went wrong, or the line in which git says it, without
+/// its prefix and the address, which the reason follows.
 String fetchFailureInWords(String message) {
+  if (remoteTroubleIn(message) case final sentence?) return sentence;
   final lines = [
     for (final line in message.split('\n'))
       if (line.trim().isNotEmpty) line.trim(),

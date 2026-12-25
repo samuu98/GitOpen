@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -80,6 +81,27 @@ void main() {
     expect(find.byType(RepositoriesPage), findsOneWidget);
     return app;
   }
+
+  testWidgets('the menu of a long list fits the smallest window', (
+    tester,
+  ) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final app = await openList(
+      tester,
+      {
+        '': [for (var i = 0; i < 20; i++) listedRepo('buoy-$i')],
+      },
+      FakeGlanceReader(const {}),
+      size: const Size(800, 500),
+    );
+    await app.press(LogicalKeyboardKey.keyT, control: true);
+    expect(
+      tester.getRect(find.text('Clone repository…')).bottom,
+      lessThan(500),
+    );
+    await app.close();
+  });
 
   group('a list', () {
     final atlas = listedRepo('atlas');
@@ -235,6 +257,42 @@ void main() {
       expect(inTable(), isFalse);
       await app.press(LogicalKeyboardKey.tab, shift: true);
       expect(inTable(), isTrue);
+      await app.close();
+    });
+
+    inWindow('tells the path under the mouse once it moves, until a key', (
+      tester,
+    ) async {
+      final app = await openList(tester, list, FakeGlanceReader(glances()));
+      await app.press(LogicalKeyboardKey.digit4, control: true);
+      // The mouse rests where the page puts a row.
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: const Offset(150, 190));
+      Future<void> wait() async {
+        await app.settle();
+        await tester.pump(const Duration(seconds: 2));
+      }
+
+      await app.press(LogicalKeyboardKey.keyT, control: true, shift: true);
+      await wait();
+      expect(
+        tester.getRect(row('atlas')).contains(const Offset(150, 190)),
+        isTrue,
+      );
+      final path = find.text(r'D:\work\atlas');
+      expect(path, findsOneWidget);
+
+      await mouse.moveBy(const Offset(4, 0));
+      await wait();
+      expect(path, findsNWidgets(2));
+      await app.press(LogicalKeyboardKey.arrowDown);
+      await wait();
+      expect(path, findsOneWidget);
+      expect(focusOf(app, 'beacon'), RowPart.row);
+      await mouse.moveBy(const Offset(4, 0));
+      await wait();
+      expect(path, findsNWidgets(2));
+      await mouse.removePointer();
       await app.close();
     });
 

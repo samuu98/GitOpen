@@ -374,6 +374,67 @@ void main() {
       expect(find.text('Start one'), findsNothing);
     });
 
+    group('its first result', () {
+      /// The commits that show the focus, while the list has it.
+      List<String> withKeys(AppWindow app) => [
+        if (FocusManager.instance.primaryFocus?.debugLabel == 'commits')
+          for (final row in app.tester.widgetList<CommitRow>(
+            find.byType(CommitRow),
+          ))
+            if (row.showFocus && row.isSelected) row.node.commit.summary,
+      ];
+      Future<void> look(AppWindow app, String text) async {
+        await app.press(LogicalKeyboardKey.keyF, control: true);
+        await app.tester.enterText(search, text);
+      }
+
+      inWindow('takes the keys with Down and with Enter', (app) async {
+        for (final (key, view) in [
+          (LogicalKeyboardKey.arrowDown, LogicalKeyboardKey.digit1),
+          (LogicalKeyboardKey.enter, LogicalKeyboardKey.digit2),
+        ]) {
+          await app.press(view, control: true);
+          // Before the search began.
+          await look(app, 'start');
+          await app.press(key);
+          await app.waitFor(find.text('Start one'));
+          expect(withKeys(app), ['Start one'], reason: key.keyLabel);
+
+          // Once it is over.
+          await look(app, 's');
+          await app.waitFor(find.text('Second step'));
+          expect(withKeys(app), isEmpty);
+          await app.press(key);
+          expect(withKeys(app), ['Second step'], reason: key.keyLabel);
+          await app.press(LogicalKeyboardKey.arrowDown);
+          expect(withKeys(app), ['Start one']);
+          expect(textOf(app, search), 's');
+        }
+      });
+
+      inWindow('leaves them to who pressed something else', (app) async {
+        await look(app, 'start');
+        await app.tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await app.press(LogicalKeyboardKey.home);
+        await app.waitFor(find.text('Start one'));
+        expect(find.text('Second step'), findsNothing);
+        expect(_focusIsIn(search), isTrue);
+
+        await app.tester.enterText(search, 'second');
+        await app.tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await app.press(LogicalKeyboardKey.escape);
+        await app.waitFor(find.text('Start one'));
+        expect(textOf(app, search), isEmpty);
+        expect(_focusIsIn(search), isTrue);
+
+        // Nothing found: the words are there to change.
+        await app.tester.enterText(search, 'nowhere');
+        await app.press(LogicalKeyboardKey.enter);
+        await app.waitFor(find.text('No commits match the search'));
+        expect(_focusIsIn(search), isTrue);
+      });
+    });
+
     inWindow('belongs to its repository', (app) async {
       await app.tester.enterText(search, 'second');
       // Switching before the pause of the typing must not lose the text.

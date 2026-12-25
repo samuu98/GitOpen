@@ -34,6 +34,12 @@ class _State extends ConsumerState<CloneDialog> {
   final _urlCtl = TextEditingController();
   final _parentCtl = TextEditingController();
   final _nameCtl = TextEditingController();
+  final _urlFocus = FocusNode();
+  final _parentFocus = FocusNode();
+  final _nameFocus = FocusNode();
+
+  /// The field that was empty when Clone was pressed.
+  TextEditingController? _missing;
 
   /// The name was typed: the address no longer gives it.
   bool _named = false;
@@ -63,6 +69,9 @@ class _State extends ConsumerState<CloneDialog> {
     _urlCtl.dispose();
     _parentCtl.dispose();
     _nameCtl.dispose();
+    _urlFocus.dispose();
+    _parentFocus.dispose();
+    _nameFocus.dispose();
     super.dispose();
   }
 
@@ -73,6 +82,24 @@ class _State extends ConsumerState<CloneDialog> {
     return parent.isEmpty || name.isEmpty
         ? null
         : p.normalize(p.join(parent, name));
+  }
+
+  bool _isMissing(TextEditingController field) =>
+      _missing == field && field.text.trim().isEmpty;
+
+  /// Leads to the first empty field, if any.
+  bool _askForMissing() {
+    for (final (field, focus) in [
+      (_urlCtl, _urlFocus),
+      (_parentCtl, _parentFocus),
+      (_nameCtl, _nameFocus),
+    ]) {
+      if (field.text.trim().isNotEmpty) continue;
+      setState(() => _missing = field);
+      focus.requestFocus();
+      return true;
+    }
+    return false;
   }
 
   @override
@@ -98,6 +125,7 @@ class _State extends ConsumerState<CloneDialog> {
           children: [
             TextField(
               controller: _urlCtl,
+              focusNode: _urlFocus,
               readOnly: isSettled,
               autofocus: true,
               style: body.copyWith(color: palette.fg0),
@@ -110,12 +138,15 @@ class _State extends ConsumerState<CloneDialog> {
                 if (!_named) _nameCtl.text = repositoryNameOf(url);
               }),
             ),
+            if (_isMissing(_urlCtl))
+              const AppDialogError('Enter the address of the repository.'),
             SizedBox(height: spacing.md),
             Row(
               children: [
                 Expanded(
                   child: TextField(
                     controller: _parentCtl,
+                    focusNode: _parentFocus,
                     readOnly: isSettled,
                     style: body.copyWith(color: palette.fg0),
                     decoration: appInputDecoration(
@@ -133,9 +164,12 @@ class _State extends ConsumerState<CloneDialog> {
                 ),
               ],
             ),
+            if (_isMissing(_parentCtl))
+              const AppDialogError('Choose the folder to put it in.'),
             SizedBox(height: spacing.md),
             TextField(
               controller: _nameCtl,
+              focusNode: _nameFocus,
               readOnly: isSettled,
               style: body.copyWith(color: palette.fg0),
               decoration: appInputDecoration(
@@ -145,6 +179,8 @@ class _State extends ConsumerState<CloneDialog> {
               onChanged: (name) =>
                   setState(() => _named = name.trim().isNotEmpty),
             ),
+            if (_isMissing(_nameCtl))
+              const AppDialogError('Enter the name of the new folder.'),
             if (dest != null) ...[
               SizedBox(height: spacing.sm),
               Text(
@@ -248,10 +284,9 @@ class _State extends ConsumerState<CloneDialog> {
   }
 
   Future<void> _clone() async {
-    if (_busy || _done != null) return;
+    if (_busy || _done != null || _askForMissing()) return;
     final url = _urlCtl.text.trim();
-    final dest = _dest;
-    if (url.isEmpty || dest == null) return;
+    final dest = _dest!;
     setState(() {
       _busy = true;
       _work = const ButtonWork(name: 'Cloning');
@@ -333,7 +368,8 @@ class _State extends ConsumerState<CloneDialog> {
       _finish();
     } on Object catch (e) {
       final message = errorText(e);
-      if (!_cancelled) ops.finishFailure(id, message);
+      // Said here, not in a toast behind it as well.
+      if (!_cancelled) ops.finishFailure(id, message, quiet: mounted);
       // Inline error + retry: the dialog stays open with the inputs intact
       // so the user can fix the URL/destination and try again.
       _failed(message);

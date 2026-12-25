@@ -1,11 +1,14 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:gitopen/application/commit_search_provider.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/search_box.dart';
 import 'package:gitopen/ui/common/shortcut_label.dart';
@@ -20,6 +23,10 @@ final _focusProvider = Provider<FocusNode>((ref) {
 /// Goes to the commit search, from the shortcut or the palette.
 void focusCommitSearch(WidgetRef ref) =>
     ref.read(_focusProvider).requestFocus();
+
+/// The repository whose first result was asked for from the field. The list
+/// takes it once the search is over; whatever is pressed until then drops it.
+final firstResultRequestProvider = StateProvider<RepoId?>((_) => null);
 
 /// Searches the commits of [repo] from any view, and shows History as soon as
 /// there is something to look for. The text belongs to its repository and
@@ -46,6 +53,8 @@ class _CommitGraphSearchFieldState
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_onAnyKey);
+    GestureBinding.instance.pointerRouter.addGlobalRoute(_onAnyPointer);
     _load();
   }
 
@@ -73,6 +82,8 @@ class _CommitGraphSearchFieldState
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onAnyKey);
+    GestureBinding.instance.pointerRouter.removeGlobalRoute(_onAnyPointer);
     _debounce?.cancel();
     _text.dispose();
     super.dispose();
@@ -89,6 +100,32 @@ class _CommitGraphSearchFieldState
     ref.read(commitSearchTextProvider(widget.repo!.id).notifier).state =
         _text.text;
     if (_text.text.trim().isNotEmpty) showView(ref, MainView.graph);
+  }
+
+  bool _onAnyKey(KeyEvent event) {
+    if (event is KeyDownEvent) _dropRequest();
+    return false;
+  }
+
+  void _onAnyPointer(PointerEvent event) {
+    if (event is PointerDownEvent) _dropRequest();
+  }
+
+  void _dropRequest() {
+    final request = ref.read(firstResultRequestProvider.notifier);
+    if (request.state != null) request.state = null;
+  }
+
+  void _toResults() {
+    if (_text.text.trim().isEmpty) return;
+    _apply();
+    ref.read(firstResultRequestProvider.notifier).state = widget.repo!.id;
+  }
+
+  void _onEnter() {
+    if (_text.text.trim().isNotEmpty) return _toResults();
+    _apply();
+    ref.read(_focusProvider).unfocus();
   }
 
   void _onEscape() {
@@ -117,7 +154,13 @@ class _CommitGraphSearchFieldState
       appSettingsProvider.select((s) => s.keybindings['searchCommits']),
     );
     return CallbackShortcuts(
-      bindings: {const SingleActivator(LogicalKeyboardKey.escape): _onEscape},
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): _onEscape,
+        const SingleActivator(LogicalKeyboardKey.arrowDown): _toResults,
+        // Before the field, which would leave the focus nowhere.
+        const SingleActivator(LogicalKeyboardKey.enter): _onEnter,
+        const SingleActivator(LogicalKeyboardKey.numpadEnter): _onEnter,
+      },
       child: Tooltip(
         message:
             '${withShortcut('Search the messages', binding)}\n'
@@ -134,7 +177,7 @@ class _CommitGraphSearchFieldState
                   'commits',
           },
           onChanged: _onChanged,
-          onSubmitted: _apply,
+          onSubmitted: _onEnter,
         ),
       ),
     );

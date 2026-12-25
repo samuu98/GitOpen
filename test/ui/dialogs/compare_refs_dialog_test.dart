@@ -141,8 +141,7 @@ void main() {
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('main'), findsWidgets);
-    expect(find.textContaining('feature'), findsWidgets);
+    expect(find.text('Compare main with feature'), findsOneWidget);
     expect(find.text('Only on main (1)'), findsOneWidget);
     expect(find.text('Only on feature (2)'), findsOneWidget);
     expect(find.text('only on from'), findsOneWidget);
