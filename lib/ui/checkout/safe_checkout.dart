@@ -105,6 +105,7 @@ Future<bool> safeCheckout({
     ref: ref,
     repo: repo,
     label: label,
+    target: exactRef,
     targetExists: () =>
         _checkoutTargetExists(context, ref, repo, exactRef, label),
     checkout: (discard) => trackRemote
@@ -180,6 +181,7 @@ Future<bool> checkoutPullRequest({
     ref: ref,
     repo: repo,
     label: chosen.branch,
+    target: chosen.sha,
     targetExists: () async => true,
     checkout: (discard) => controller.checkoutPullRequest(
       repo,
@@ -202,32 +204,86 @@ Future<T?> _valueOrReport<T>(WidgetRef ref, Future<GitResult<T>> read) async {
   }
 }
 
-/// Settles the uncommitted changes with the user, then runs [checkout].
+/// Whether [entries] are all new files, none of them where [target] has
+/// something: a switch leaves them alone.
+Future<bool> _staysOutOfTheWay(
+  GitReadOperations git,
+  RepoLocation repo,
+  List<WorkingFileEntry> entries,
+  String target,
+) async {
+  if (entries.any((e) => e.workingTreeState != WorkingFileState.untracked)) {
+    return false;
+  }
+  try {
+    final tip = await git
+        .getCommits(repo, CommitQuery(refSpec: target, take: 1))
+        .toList();
+    if (tip.isEmpty) return false;
+    final there = await git.getFileTree(
+      repo,
+      tip.single.sha,
+      '',
+      recursive: true,
+    );
+    // A new folder is one entry, and ends with a slash. The disk of Windows
+    // makes no difference between Menu.txt and menu.txt.
+    final files = {for (final file in there) file.fullPath.toLowerCase()};
+    final taken = {...files};
+    for (final path in files) {
+      for (var i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1)) {
+        taken.add(path.substring(0, i));
+      }
+    }
+    return !entries.any((entry) {
+      final path = entry.path.toLowerCase();
+      if (taken.contains(
+        path.endsWith('/') ? path.substring(0, path.length - 1) : path,
+      )) {
+        return true;
+      }
+      // A file of the target can be where the new one has a folder.
+      for (var i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1)) {
+        if (files.contains(path.substring(0, i))) return true;
+      }
+      return false;
+    });
+  } on GitReadException {
+    return false;
+  }
+}
+
+/// Settles the uncommitted changes with the user, then runs [checkout] of
+/// [target].
 Future<bool> _leaveCurrent({
   required BuildContext context,
   required WidgetRef ref,
   required RepoLocation repo,
   required String label,
+  required String target,
   required Future<bool> Function() targetExists,
   required Future<ActionResult> Function(DiscardSelection? discard) checkout,
 }) async {
+  final read = ref.read(gitReadOperationsProvider);
   final RepoStatus status;
   try {
-    status = await ref.read(gitReadOperationsProvider).getStatus(repo);
+    status = await read.getStatus(repo);
   } on GitReadException catch (error) {
     if (context.mounted) {
       ref.read(actionFeedbackProvider).showActionFailure(error.message);
     }
     return false;
   }
-  final hasChanges = status.entries.any(
-    (e) =>
-        e.workingTreeState != WorkingFileState.unmodified ||
-        e.indexState != WorkingFileState.unmodified,
-  );
+  final changed = [
+    for (final e in status.entries)
+      if (e.workingTreeState != WorkingFileState.unmodified ||
+          e.indexState != WorkingFileState.unmodified)
+        e,
+  ];
 
   CheckoutAction? action;
-  if (hasChanges) {
+  if (changed.isNotEmpty &&
+      !await _staysOutOfTheWay(read, repo, changed, target)) {
     if (!context.mounted) return false;
     final undiscardable = await _valueOrReport(
       ref,
@@ -237,6 +293,7 @@ Future<bool> _leaveCurrent({
     action = await CheckoutChangesDialog.show(
       context,
       label,
+      changed: {for (final entry in changed) entry.path}.toList(),
       undiscardable: undiscardable,
     );
     if (action == null) return false;
@@ -268,8 +325,9 @@ Future<bool> _leaveCurrent({
             'Deleted:\n${discard.deleted.keys.join('\n')}',
           restorePointNote,
         ].join('\n\n'),
+        // It was held already to come here.
         confirmLabel: 'Discard and switch',
-        hold: true,
+        dangerous: true,
       );
       if (!confirmed) return false;
     case CheckoutAction.stash:

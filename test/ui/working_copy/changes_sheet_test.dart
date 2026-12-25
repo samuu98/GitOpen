@@ -115,6 +115,98 @@ void main() {
     await window.close();
   });
 
+  /// A price that is another one now, with lines of another kind under it.
+  Future<RepoLocation> menu(WidgetTester tester) async {
+    final repo = await throwawayRepo(tester, {
+      'menu.txt': 'Bread 3.20\nCake 2.00\nMilk\n',
+    });
+    write(repo.path, 'menu.txt', 'Bread 3.50\nCake 2.50\nMilk\nTea\n');
+    return repo;
+  }
+
+  const half = 'Takes the new line and keeps the old one too';
+
+  testWidgets('a click on either side of a replaced line takes both, and only '
+      'that pair', (tester) async {
+    final repo = await menu(tester);
+    final window = await _open(tester, repo, first: 'Bread 3.50');
+    Future<String> index() => window.git(repo, ['show', ':menu.txt']);
+
+    await tester.tap(_line('Bread 3.50'));
+    await _settle(window, repo);
+    expect(await index(), 'Bread 3.50\nCake 2.00\nMilk\n');
+    expect(find.text('2 lines taken'), findsOneWidget);
+    expect(find.text(half), findsNothing);
+    await tester.tap(_line('Bread 3.20'));
+    await _settle(window, repo);
+    expect(await index(), 'Bread 3.20\nCake 2.00\nMilk\n');
+
+    // A line that is only new goes alone.
+    await tester.tap(_line('Tea'));
+    await _settle(window, repo);
+    expect(await index(), 'Bread 3.20\nCake 2.00\nMilk\nTea\n');
+    expect(window.failures, isEmpty);
+    await window.close();
+  });
+
+  testWidgets('the keys take both sides, or one with Ctrl, which the box says '
+      'in words', (tester) async {
+    final repo = await menu(tester);
+    final window = await _open(tester, repo, first: 'Bread 3.50');
+    Future<String> index() => window.git(repo, ['show', ':menu.txt']);
+    expect(
+      find.textContaining('take one side of a replaced line'),
+      findsOneWidget,
+    );
+
+    await window.press(LogicalKeyboardKey.arrowDown);
+    await window.press(LogicalKeyboardKey.space);
+    await _settle(window, repo);
+    expect(await index(), 'Bread 3.50\nCake 2.00\nMilk\n');
+    await window.press(LogicalKeyboardKey.space, control: true);
+    await _settle(window, repo);
+    expect(await index(), 'Bread 3.20\nBread 3.50\nCake 2.00\nMilk\n');
+    expect(find.text(half), findsOneWidget);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.tap(_line('Cake 2.50'));
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await _settle(window, repo);
+    expect(find.text('$half (2 lines)'), findsOneWidget);
+
+    // A click makes a pair whole again.
+    await tester.tap(_line('Bread 3.20'));
+    await tester.tap(_line('Cake 2.00'));
+    await _settle(window, repo);
+    expect(await index(), 'Bread 3.50\nCake 2.50\nMilk\n');
+    expect(find.textContaining('keeps the old one'), findsNothing);
+    await window.close();
+  });
+
+  testWidgets('Refresh reads the files again, and so does opening the page', (
+    tester,
+  ) async {
+    final repo = await twoFiles(tester);
+    final window = await _open(tester, repo);
+    // The rest of the window keeps the status it read.
+    final status = window.container.listen(
+      repoStatusProvider(repo),
+      (_, _) {},
+    );
+    write(repo.path, 'later.txt', 'made meanwhile\n');
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('made meanwhile'), findsNothing);
+    await tester.tap(find.byTooltip('Refresh (Ctrl+R)'));
+    await window.untilShown(find.text('made meanwhile'));
+
+    await window.show(null);
+    write(repo.path, 'last.txt', 'made while away\n');
+    await window.show(repo);
+    await window.untilShown(find.text('made while away'));
+    status.close();
+    await window.close();
+  });
+
   testWidgets('what git refuses goes back to the sheet, with the reason', (
     tester,
   ) async {
@@ -318,6 +410,11 @@ void main() {
   testWidgets('lines chosen in two blocks go together, and are chosen no more '
       'after a discard', (tester) async {
     final repo = await twoFiles(tester);
+    write(
+      repo.path,
+      'a.txt',
+      'one\nTWO\nplus\nthree\n4\n5\n6\n7\n8\n9\nTEN\nmore\n',
+    );
     final window = await _open(tester, repo, surface: const Size(700, 800));
     Future<void> choose(String line) async {
       await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);

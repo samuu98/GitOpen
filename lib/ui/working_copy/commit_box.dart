@@ -9,6 +9,7 @@ import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/settings_open_provider.dart';
+import 'package:gitopen/application/working_copy/change_sheet.dart';
 import 'package:gitopen/application/working_copy/commit_draft.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
@@ -35,6 +36,30 @@ final _headSubjectProvider = FutureProvider.autoDispose
           .getCommitFullMessage(repo, head);
       return message?.trim().split('\n').first;
     });
+
+/// What a commit would say wrong because only one side of a replaced line is
+/// taken, or null.
+String? halvesTaken(List<SheetFile> files, StagingState staging) {
+  var both = 0;
+  var none = 0;
+  for (final file in files) {
+    if (!file.byLine || staging.takes(file) != null) continue;
+    for (final block in file.blocks) {
+      for (final (:removed, :added) in block.replaced) {
+        final takesOld = staging.isTaken(file, removed);
+        if (takesOld == staging.isTaken(file, added)) continue;
+        takesOld ? none++ : both++;
+      }
+    }
+  }
+  String times(int count) => count == 1 ? '' : ' ($count lines)';
+  return switch ((both, none)) {
+    (0, 0) => null,
+    (_, 0) => 'Takes the new line and keeps the old one too${times(both)}',
+    (0, _) => 'Takes the old line away without the new one${times(none)}',
+    _ => 'Takes only one side of ${both + none} replaced lines',
+  };
+}
 
 /// Whether the message must take the focus. The box consumes it.
 final _messageRequestProvider = StateProvider<bool>((_) => false);
@@ -313,16 +338,31 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
         children: [
           Expanded(
             child: Consumer(
-              builder: (context, ref, _) => Text(
-                countTaken(
-                  ref.watch(shownFilesProvider(widget.repo)),
-                  ref.watch(stagingProvider(widget.repo)),
-                  widget.inFlight,
-                ),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: style,
-              ),
+              builder: (context, ref, _) {
+                final files = ref.watch(shownFilesProvider(widget.repo));
+                final staging = ref.watch(stagingProvider(widget.repo));
+                final half = halvesTaken(files, staging);
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      countTaken(files, staging, widget.inFlight),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: style,
+                    ),
+                    if (half != null)
+                      Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          half,
+                          style: style.copyWith(color: palette.accentWarn),
+                        ),
+                      ),
+                  ],
+                );
+              },
             ),
           ),
           const SizedBox(width: 10),
@@ -332,7 +372,9 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
                 : _draft.amend
                 ? 'Amend'
                 : 'Commit',
-            onTap: enabled ? () => unawaited(_commit()) : null,
+            isReady: enabled,
+            // What is missing is said by the click too.
+            onTap: committing ? null : () => unawaited(_commit()),
           ),
           Builder(
             builder: (anchor) => AppIconButton(
@@ -376,32 +418,37 @@ class _MessageController extends TextEditingController {
 }
 
 class _CommitButton extends StatelessWidget {
-  const _CommitButton({required this.label, required this.onTap});
+  const _CommitButton({
+    required this.label,
+    required this.isReady,
+    required this.onTap,
+  });
   final String label;
+  final bool isReady;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     return Magnetic(
-      enabled: onTap != null,
+      enabled: isReady,
       child: AppInteractiveSurface(
         onTap: onTap,
         semanticLabel: label,
         alignment: null,
-        baseColor: onTap == null ? palette.bg3 : palette.accentCurrent,
+        baseColor: isReady ? palette.accentCurrent : palette.bg3,
         hoverColor: Color.alphaBlend(
           palette.interactionHover,
-          palette.accentCurrent,
+          isReady ? palette.accentCurrent : palette.bg3,
         ),
-        foregroundColor: palette.onAccentCurrent,
+        foregroundColor: isReady ? palette.onAccentCurrent : palette.fg2,
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
         child: (context, visual) => MagneticLabel(
           child: Text(
             label,
             maxLines: 1,
             style: AppTypography.of(context).bodyStrong.copyWith(
-              color: onTap == null ? palette.fg2 : palette.onAccentCurrent,
+              color: isReady ? palette.onAccentCurrent : palette.fg2,
             ),
           ),
         ),

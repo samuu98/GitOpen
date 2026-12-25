@@ -98,6 +98,19 @@ final class GitCliReadOperations implements GitReadOperations {
   }
 
   @override
+  Future<String?> getDefaultBranch(RepoLocation repo, String remote) =>
+      _guard(() async {
+        final prefix = 'refs/remotes/$remote/';
+        final head = await _classifier.runner.capture(repo.path, [
+          'symbolic-ref',
+          '-q',
+          '${prefix}HEAD',
+        ]);
+        final name = (head.stdout as String).trim();
+        return name.startsWith(prefix) ? name.substring(prefix.length) : null;
+      });
+
+  @override
   Future<HistoryState> getHistory(RepoLocation repo) =>
       _guard(() => readHistory(_classifier.runner, repo));
 

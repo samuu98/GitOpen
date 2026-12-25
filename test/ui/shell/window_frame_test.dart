@@ -14,6 +14,7 @@ import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/application/settings/settings_open_provider.dart';
 import 'package:gitopen/ui/command_palette/command_palette.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_search_field.dart';
+import 'package:gitopen/ui/commit_graph/commit_row.dart';
 import 'package:gitopen/ui/common/line_icon.dart';
 import 'package:gitopen/ui/common/search_box.dart';
 import 'package:gitopen/ui/file_history/file_history_navigation.dart';
@@ -21,6 +22,8 @@ import 'package:gitopen/ui/file_history/file_history_view.dart';
 import 'package:gitopen/ui/settings/settings_page.dart';
 import 'package:gitopen/ui/shell/repo_selector.dart';
 import 'package:gitopen/ui/shell/repo_tree_popover.dart';
+import 'package:gitopen/ui/shell/side_rail.dart';
+import 'package:gitopen/ui/shell/top_bar.dart';
 import 'package:gitopen/ui/sidebar/sidebar.dart';
 import 'package:gitopen/ui/status_bar/status_bar.dart';
 import 'package:gitopen/ui/working_copy/working_copy_panel.dart';
@@ -209,6 +212,48 @@ void main() {
       await app.press(LogicalKeyboardKey.escape);
       expect(find.byType(RepoTreePopover), findsNothing);
       expect(app.tester.widget<TextField>(search).focusNode!.hasFocus, isTrue);
+    });
+
+    inWindow('the shortcut of a page leads into its list, whose row shows it', (
+      app,
+    ) async {
+      String? focused() => FocusManager.instance.primaryFocus?.debugLabel;
+      List<CommitRow> ringed() => [
+        for (final row in app.tester.widgetList<CommitRow>(
+          find.byType(CommitRow),
+        ))
+          if (row.showFocus) row,
+      ];
+      await app.waitFor(find.byType(CommitRow));
+
+      await app.press(LogicalKeyboardKey.digit2, control: true);
+      await app.waitFor(find.byType(WorkingCopyPanel));
+      await app.settle();
+      expect(focused(), 'changes');
+
+      await app.press(LogicalKeyboardKey.digit1, control: true);
+      await app.waitFor(find.byType(CommitRow));
+      await app.settle();
+      expect(focused(), 'commits');
+      expect(ringed(), hasLength(1));
+
+      // A click needs no ring, until the keys go on from it.
+      await app.tap(find.byType(CommitRow).last);
+      expect(ringed(), isEmpty);
+      await app.press(LogicalKeyboardKey.arrowUp);
+      expect(ringed(), hasLength(1));
+      await app.tap(find.byType(CommitRow).last);
+      await app.press(LogicalKeyboardKey.digit1, control: true);
+      await app.settle();
+      expect(ringed(), hasLength(1));
+
+      // Also from a field, and into a page the app does not know.
+      await app.press(LogicalKeyboardKey.keyF, control: true);
+      await app.press(LogicalKeyboardKey.digit4, control: true);
+      await app.settle();
+      expect(viewOf(app), MainView.activity);
+      expect(_focusIsIn(find.byType(SideRail)), isFalse);
+      expect(_focusIsIn(find.byType(TopBar)), isFalse);
     });
 
     inWindow('Ctrl+R shows what a terminal did', (app) async {
@@ -612,7 +657,7 @@ void main() {
         ('Push', 'Push to origin?'),
       ]) {
         await runFromPalette(app, action);
-        expect(find.text(question), findsOneWidget);
+        await app.waitFor(find.text(question));
         await app.tap(find.text('Cancel'));
         expect(app.container.read(operationsProvider), isEmpty);
       }

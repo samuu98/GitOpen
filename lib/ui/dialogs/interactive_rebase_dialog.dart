@@ -89,6 +89,9 @@ class _InteractiveRebaseDialogState
   late RebaseStart _start;
   ({String upstream, int commits})? _published;
 
+  /// The first line of the message of the commit it all goes on top of.
+  String? _ontoSummary;
+
   @override
   void initState() {
     super.initState();
@@ -120,8 +123,15 @@ class _InteractiveRebaseDialogState
       widget.onto,
       history,
     );
+    final onto = await git
+        .getCommits(
+          widget.repo,
+          CommitQuery(refSpec: widget.onto.value, take: 1),
+        )
+        .toList();
     if (!mounted) return commits;
     setState(() {
+      _ontoSummary = onto.firstOrNull?.summary;
       _published = published;
       _start = RebaseStart(
         history: history,
@@ -226,8 +236,10 @@ class _InteractiveRebaseDialogState
     return AppDialog(
       title: 'Interactive rebase',
       subtitle:
-          'Reorder, reword, squash, fixup or drop commits on top of '
-          '${widget.onto.short()}',
+          'Everything here goes on top of ${switch (_ontoSummary) {
+            null || '' => widget.onto.short(),
+            final summary => '“$summary” (${widget.onto.short()})',
+          }}, which stays as it is',
       width: AppDialog.wide,
       content: FutureBuilder<List<CommitInfo>>(
         future: _commitsFuture,
@@ -255,7 +267,8 @@ class _InteractiveRebaseDialogState
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                'Newest first — drag or use the arrows to reorder. '
+                'Newest first — drag or use the arrows to reorder, or reword, '
+                'squash, fixup or drop them. '
                 'squash/fixup fold a commit into the one below it.',
                 style: typography.meta.copyWith(color: palette.fg2),
               ),

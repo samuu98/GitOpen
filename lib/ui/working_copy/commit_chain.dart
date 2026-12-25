@@ -157,11 +157,13 @@ class _CommitChainState extends ConsumerState<CommitChain>
       context,
       globalPosition: at,
       entries: [
-        AppMenuItem(
-          value: _add,
-          label: 'Add what is taken to this commit',
-          icon: Icons.move_down,
-          enabled: _canAdd,
+        additionItem(
+          _add,
+          whyNot: !ref.read(hasTakenProvider(widget.repo))
+              ? nothingTaken
+              : ref.read(commitActionProvider).contains(widget.repo.id)
+              ? 'a commit is being made'
+              : null,
         ),
         AppMenuItem(
           value: _open,
@@ -173,9 +175,9 @@ class _CommitChainState extends ConsumerState<CommitChain>
     if (chosen != null && mounted) chosen(commit);
   }
 
-  bool get _canAdd =>
-      ref.read(hasTakenProvider(widget.repo)) &&
-      !ref.read(commitActionProvider).contains(widget.repo.id);
+  /// The menu of a commit of the list opens where the list was.
+  Offset _under(BuildContext anchor) =>
+      (anchor.findRenderObject()! as RenderBox).localToGlobal(Offset.zero);
 
   /// Lists [commits], for [then] to act on the one chosen.
   Future<void> _showMore(
@@ -253,8 +255,15 @@ class _CommitChainState extends ConsumerState<CommitChain>
                       onDrop: () => unawaited(_showMore(anchor, rest, _add)),
                       builder: (context, {required lit}) =>
                           AppInteractiveSurface(
-                            onTap: () =>
-                                unawaited(_showMore(anchor, rest, _open)),
+                            onTap: () => unawaited(
+                              _showMore(
+                                anchor,
+                                rest,
+                                (commit) => unawaited(
+                                  _showMenu(commit, _under(anchor)),
+                                ),
+                              ),
+                            ),
                             semanticLabel: '$more commits to push',
                             alignment: null,
                             baseColor: lit ? palette.bgAccent : null,

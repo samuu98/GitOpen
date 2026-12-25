@@ -9,7 +9,6 @@ import 'package:gitopen/application/settings/settings_open_provider.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
-import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/checkout/safe_checkout.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_search_field.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
@@ -124,8 +123,7 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
 
   /// The commits not pushed yet that what is taken can go into.
   Iterable<PaletteCommand> _additions(RepoLocation repo) {
-    final entries = ref.watch(repoStatusProvider(repo)).value?.entries;
-    if (!(entries?.any(_isTaken) ?? false)) return const [];
+    if (!hasTakenIn(ref.watch(repoStatusProvider(repo)).value)) return const [];
     return [
       for (final commit
           in ref.watch(unpushedProvider(repo)).value?.commits ??
@@ -143,13 +141,6 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
         ),
     ];
   }
-
-  static bool _isTaken(WorkingFileEntry entry) => const {
-    WorkingFileState.added,
-    WorkingFileState.modified,
-    WorkingFileState.deleted,
-    WorkingFileState.renamed,
-  }.contains(entry.indexState);
 
   List<PaletteCommand> _allCommands() {
     final repo = _activeRepo;

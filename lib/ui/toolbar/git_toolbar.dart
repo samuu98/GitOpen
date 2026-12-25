@@ -3,10 +3,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/auth/git_url.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
+import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
+import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
@@ -260,15 +263,80 @@ class SyncActions {
   }
 
   Future<void> push(RepoLocation repo) async {
-    if (!await _confirm(
-      'Push to origin?',
-      'This sends the current branch to origin.',
-      'Push',
-    )) {
-      return;
+    if (ref.read(appSettingsProvider).confirmPushPull) {
+      final (remote, body) = await _whatGoes(repo);
+      // Asked twice meanwhile, the first question is there already.
+      if (!context.mounted ||
+          !(ModalRoute.of(context)?.isCurrent ?? true) ||
+          !await _confirm('Push to $remote?', body, 'Push')) {
+        return;
+      }
+      if (!context.mounted) return;
     }
-    if (!context.mounted) return;
     await ref.read(gitActionsControllerProvider).push(context, repo);
+  }
+
+  /// Where a push of the current branch goes, and what it sends there.
+  Future<(String remote, String words)> _whatGoes(RepoLocation repo) async {
+    final git = ref.read(gitReadOperationsProvider);
+    final resolved = await ref
+        .read(gitActionsServiceProvider)
+        .resolveForcePush(repo);
+    if (resolved is! GitSuccess<ForcePushTarget>) {
+      // The push says why it cannot be done.
+      return ('origin', 'This sends the current branch to origin.');
+    }
+    final target = resolved.value;
+    final ForcePushTarget(:branch, :destination, :remote, :expected) = target;
+    // A remote that is not set up has no address but its name.
+    final address = target.urls.join() == remote
+        ? ''
+        : ':\n${target.urls.map(redactSecrets).join('\n')}';
+    final where = destination == branch ? remote : '"$destination" on $remote';
+    const most = 100;
+    final int count;
+    try {
+      count = expected != null
+          ? (await git.countDivergence(
+              repo,
+              CommitSha(expected),
+              CommitSha(target.sha),
+            )).right
+          : (await git
+                    .getCommits(
+                      repo,
+                      CommitQuery(
+                        refs: [
+                          target.sha,
+                          for (final other in await git.getRemoteBranches(repo))
+                            if (other.name.startsWith('$remote/'))
+                              if (other.tipSha case final tip?) '^${tip.value}',
+                        ],
+                        take: most,
+                      ),
+                    )
+                    .toList())
+                .length;
+    } on GitReadException {
+      return (remote, 'This sends "$branch" to $where$address');
+    }
+    if (expected == null) {
+      final commits = count == most
+          ? 'more than ${most - 1} commits'
+          : commitsInWords(count);
+      return (
+        remote,
+        '$remote does not have "$destination" yet. This sends "$branch" with '
+            '$commits that are not there$address',
+      );
+    }
+    return (
+      remote,
+      count == 0
+          ? '$remote has every commit of "$branch" already$address'
+          : 'This sends ${commitsInWords(count)} of "$branch" to '
+                '$where$address',
+    );
   }
 
   /// Returns whether the action may proceed: shows a confirmation dialog when

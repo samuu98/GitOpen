@@ -10,12 +10,16 @@ class SheetToolbar extends StatelessWidget {
   const SheetToolbar({
     required this.search,
     required this.filtered,
+    required this.refreshTooltip,
+    required this.onRefresh,
     required this.onTakeAll,
     required this.onMenu,
     super.key,
   });
   final Widget search;
   final bool filtered;
+  final String refreshTooltip;
+  final VoidCallback onRefresh;
   final VoidCallback? onTakeAll;
   final void Function(BuildContext anchor, {required bool tight}) onMenu;
 
@@ -34,8 +38,13 @@ class SheetToolbar extends StatelessWidget {
               WordDiffToggle(),
               SplitDiffToggle(),
               FileListModeToggle(),
-              SizedBox(width: 6),
             ],
+            AppIconButton(
+              icon: Icons.refresh,
+              tooltip: refreshTooltip,
+              onPressed: onRefresh,
+            ),
+            const SizedBox(width: 6),
             AppButton(
               label: filtered ? 'Take shown' : 'Take all',
               compact: true,

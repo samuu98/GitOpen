@@ -9,6 +9,7 @@ import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/common/shortcut_label.dart';
 import 'package:gitopen/ui/common/skeleton.dart';
 import 'package:gitopen/ui/common/skeleton_handoff.dart';
+import 'package:gitopen/ui/shell/refresh_shown.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/working_copy/add_to_commit.dart';
@@ -31,6 +32,25 @@ class WorkingCopyPanel extends ConsumerStatefulWidget {
 
 class _WorkingCopyPanelState extends ConsumerState<WorkingCopyPanel> {
   final GlobalKey _landing = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    _readAgain();
+  }
+
+  @override
+  void didUpdateWidget(WorkingCopyPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.repo.id != widget.repo.id) _readAgain();
+  }
+
+  /// What the window knew may be older than what other programs did since.
+  void _readAgain() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (!mounted) return;
+    final status = repoStatusProvider(widget.repo);
+    if (!ref.read(status).isLoading) ref.invalidate(status);
+  });
 
   static const _gap = 18.0;
   static const _boxWidth = 392.0;
@@ -136,10 +156,13 @@ class _WorkingCopyPanelState extends ConsumerState<WorkingCopyPanel> {
       child: !hasValue
           ? null
           : ref.watch(shownFilesProvider(repo).select((f) => f.isEmpty))
-          ? const AppEmptyState(
+          ? AppEmptyState(
               icon: Icons.check_circle_outline,
               title: 'Working tree clean',
               message: 'There are no changes to commit.',
+              actionIcon: Icons.refresh,
+              actionLabel: 'Refresh',
+              onAction: () => refreshShown(ref, repo),
             )
           : ChangesSheet(repo: repo, onTaken: onTaken),
     );
@@ -223,6 +246,7 @@ class _KeyHints extends ConsumerWidget {
           children: [
             for (final (keys, what) in [
               ('Space', 'take a line'),
+              ('Ctrl+Space', 'take one side of a replaced line'),
               ('Shift+Space', 'take the block'),
               if (commit != null) (shortcutLabel(commit), 'commit'),
               ('Drag', 'what is taken onto a commit to add it there'),
@@ -232,7 +256,7 @@ class _KeyHints extends ConsumerWidget {
             ],
           ],
         ),
-        maxLines: 1,
+        maxLines: 2,
         overflow: TextOverflow.ellipsis,
         style: style,
       ),

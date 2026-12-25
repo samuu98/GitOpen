@@ -262,10 +262,9 @@ void main() {
 
   Future<void> build(AppWindow app) async {
     await app.waitFor(_lines);
+    // The line each of the first two replaces goes along.
     for (final line in [
-      'const buckets = new Array(8)',
       'const buckets = new Array(16)',
-      '/ 45) % 8;',
       '/ 22.5) % 16;',
       'if (s.speed < CALM)',
     ]) {
@@ -371,7 +370,7 @@ void main() {
             buttons: kSecondaryButton,
           );
           await app.settle();
-          await app.tester.tap(find.text('Add what is taken to this commit'));
+          await app.tester.tap(find.text('Add what is taken to this commit…'));
           await app.waitFor(find.textContaining('conflict expected'));
           await app.settle();
           await _shoot(app, 'add_conflict_$on');
@@ -397,7 +396,7 @@ void main() {
             buttons: kSecondaryButton,
           );
           await app.settle();
-          await app.tester.tap(find.text('Add what is taken to this commit'));
+          await app.tester.tap(find.text('Add what is taken to this commit…'));
           await app.waitFor(find.textContaining('comes after it'));
           await app.settle();
           await _shoot(app, 'add_refused_$on');

@@ -64,11 +64,17 @@ class SheetTaking {
         ]
       : [line];
 
-  void toggle(BuildContext context, SheetStop stop) {
+  /// Takes what is at [stop], or brings it back: both sides of a replaced line
+  /// unless it is only [oneSide].
+  void toggle(BuildContext context, SheetStop stop, {bool oneSide = false}) {
     final file = stop.item.file!;
     final line = stop.line;
     if (line == null || !file.byLine) return toggleFiles(context, [file]);
-    final lines = together(file, line);
+    final lines = oneSide
+        ? [line]
+        : isMarked(file, line)
+        ? together(file, line)
+        : stop.block!.whole(line);
     unmark();
     takeLines(file, lines, take: !_staging.isTaken(file, line));
   }

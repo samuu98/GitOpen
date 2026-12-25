@@ -12,15 +12,20 @@ final movedBranchesProvider = StateProvider.family<Map<String, String>, RepoId>(
   (_, _) => const {},
 );
 
-/// Those among them that the server still has as they were. A branch that is
-/// not on the server, or that moved again, is not offered.
+/// A moved branch to push, with the commits the server has and it does not
+/// know.
+typedef StackPush = ({ForcePushTarget target, UnknownCommits? unknown});
+
+/// Those among them that the server does not have as they are now. A branch
+/// that is not on the server, or that moved again, is not offered.
 final stackPushProvider = FutureProvider.autoDispose
-    .family<List<ForcePushTarget>, RepoLocation>((ref, repo) async {
+    .family<List<StackPush>, RepoLocation>((ref, repo) async {
       final moved = ref.watch(movedBranchesProvider(repo.id));
       if (moved.isEmpty) return const [];
       final service = ref.watch(gitActionsServiceProvider);
       final branches = await ref.watch(branchesProvider(repo).future);
-      final targets = <ForcePushTarget>[];
+      final write = ref.watch(gitWriteOperationsProvider);
+      final targets = <StackPush>[];
       for (final MapEntry(key: name, value: tip) in moved.entries) {
         final isThere = branches.any(
           (b) => !b.isRemote && b.name == name && b.tipSha?.value == tip,
@@ -29,7 +34,12 @@ final stackPushProvider = FutureProvider.autoDispose
         if (await service.resolveForcePush(repo, branch: name) case GitSuccess(
           value: final target,
         ) when target.expected != null && target.expected != tip) {
-          targets.add(target);
+          // Asked again before the push, whatever is known now.
+          final unknown = switch (await write.checkForcePush(repo, target)) {
+            GitSuccess(:final value) => value,
+            GitFailure() => null,
+          };
+          targets.add((target: target, unknown: unknown));
         }
       }
       return targets;

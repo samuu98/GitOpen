@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:collection/collection.dart';
 import 'package:gitopen/application/diff/build_patch_for_selection.dart';
 import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/domain/diff/diff_hunk.dart';
@@ -35,6 +36,39 @@ final class SheetBlock {
   SheetLine operator [](DiffLine line) => _byLine[line]!;
 
   Iterable<SheetLine> get changes => lines.where((l) => l.isChange);
+
+  /// The replaced lines: among changes with nothing between them and as many
+  /// lines removed as added, the n-th removed one became the n-th added one.
+  late final List<({SheetLine removed, SheetLine added})> replaced = [
+    for (final run in lines.splitBefore((l) => !l.isChange))
+      ..._replacedIn(run.where((l) => l.isChange)),
+  ];
+
+  static Iterable<({SheetLine removed, SheetLine added})> _replacedIn(
+    Iterable<SheetLine> run,
+  ) {
+    final removed = [
+      for (final l in run)
+        if (l.line.kind == DiffLineKind.deletion) l,
+    ];
+    final added = [
+      for (final l in run)
+        if (l.line.kind == DiffLineKind.addition) l,
+    ];
+    return [
+      if (removed.length == added.length)
+        for (final (i, line) in removed.indexed)
+          (removed: line, added: added[i]),
+    ];
+  }
+
+  /// [line] with the one it replaced or that replaced it, if there is one.
+  List<SheetLine> whole(SheetLine line) {
+    for (final (:removed, :added) in replaced) {
+      if (line == removed || line == added) return [removed, added];
+    }
+    return [line];
+  }
 }
 
 /// A changed file with all its changes, in the next commit or not.
@@ -369,14 +403,39 @@ List<IndexLine>? composeIndex(FileDiff? staged, FileDiff? unstaged) {
       source: staysOnDisk ? null : toDisk,
     );
   }
+  final ordered = [
+    for (final run in result.splitBetween(
+      (a, b) => (a.inHead && a.onDisk) != (b.inHead && b.onDisk),
+    ))
+      ..._besideWhatTheyReplace(run),
+  ];
   var head = 0;
   var disk = 0;
-  for (final line in result) {
+  for (final line in ordered) {
     if (line.inHead) head++;
     if (line.onDisk) disk++;
     line._number(head, disk);
   }
-  return result;
+  return ordered;
+}
+
+/// Git lists the lines removed before the ones added. Each added line comes
+/// right after the one it replaced instead, so that in an index with only some
+/// of them each is in its place, unless the index has them in another order.
+List<IndexLine> _besideWhatTheyReplace(List<IndexLine> run) {
+  final removed = run.where((line) => line.inHead).toList();
+  final added = run.where((line) => !line.inHead).toList();
+  if (removed.length != added.length) return run;
+  final beside = [
+    for (final (i, line) in removed.indexed) ...[line, added[i]],
+  ];
+  Iterable<IndexLine> inIndex(List<IndexLine> lines) =>
+      lines.where((line) => line.inIndex);
+  return const IterableEquality<IndexLine>(
+        IdentityEquality(),
+      ).equals(inIndex(run), inIndex(beside))
+      ? beside
+      : run;
 }
 
 /// Each change with three lines before and after.

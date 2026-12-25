@@ -272,6 +272,8 @@ class AppButton extends StatelessWidget {
           : Color.lerp(bg, palette.fg0, 0.12),
       foregroundColor: fg,
       borderColor: border,
+      // The ring of the others is as light as the red it would be drawn on.
+      focusColor: kind == AppButtonKind.danger ? palette.fg0 : null,
       child: (context, visual) {
         final words = Row(
           mainAxisSize: MainAxisSize.min,

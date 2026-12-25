@@ -139,6 +139,12 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
       'pr/${widget.number}',
     );
     final error = ref.watch(_error);
+    final verdict = ref.watch(
+      reviewDraftsProvider((
+        slug: widget.slug,
+        number: widget.number,
+      )).select((s) => s.verdict),
+    );
     final detailAsync = ref.watch(githubPullRequestDetailProvider(key));
     _followCheck(
       isChecking: detailAsync.value?.mergeBlock == MergeBlock.checking,
@@ -173,6 +179,9 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
               children: [
                 _PullRequestHeader(
                   detail: detail,
+                  isApproved: verdict?.commitSha == detail.headSha
+                      ? verdict?.approved
+                      : null,
                   error: error,
                   pending: pending,
                   onBack: widget.onBack,
@@ -407,6 +416,7 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
 class _PullRequestHeader extends StatelessWidget {
   const _PullRequestHeader({
     required this.detail,
+    required this.isApproved,
     required this.error,
     required this.pending,
     required this.onBack,
@@ -421,6 +431,9 @@ class _PullRequestHeader extends StatelessWidget {
   });
 
   final PullRequestDetail detail;
+
+  /// What the person said of the code that is there now, if anything.
+  final bool? isApproved;
   final String? error;
   final bool pending;
   final VoidCallback? onBack;
@@ -526,6 +539,20 @@ class _PullRequestHeader extends StatelessWidget {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     GitHubStateLabel(pullRequestState(detail, palette)),
+                    if (isApproved case final isApproved?)
+                      GitHubStateLabel(
+                        isApproved
+                            ? (
+                                icon: Icons.check,
+                                words: 'You approved this',
+                                color: palette.onAdded,
+                              )
+                            : (
+                                icon: Icons.rate_review_outlined,
+                                words: 'You asked for changes',
+                                color: palette.accentWarn,
+                              ),
+                      ),
                     Text(
                       '${detail.headRef} into ${detail.baseRef}',
                       style: typography.body.copyWith(color: palette.fg0),

@@ -70,6 +70,63 @@ void main() {
     await app.close();
   });
 
+  testWidgets('a new one starts from the current branch, into the default one '
+      'of the server', (tester) async {
+    repo
+      ..git(['update-ref', 'refs/remotes/origin/develop', 'main'])
+      ..git([
+        'symbolic-ref',
+        'refs/remotes/origin/HEAD',
+        'refs/remotes/origin/develop',
+      ])
+      ..git(['switch', '-q', '-c', 'fix/tide_table-again', 'main'])
+      ..commit('Ada Lind', 'Read the tides twice', {'src/tides.ts': '1;\n'})
+      ..git(['update-ref', 'refs/remotes/origin/fix/tide_table-again', 'HEAD']);
+    await open(tester);
+    await app.tap(find.text('Create PR'));
+    expect(text(tester, 'create-pr-head'), 'fix/tide_table-again');
+    expect(text(tester, 'create-pr-base'), 'develop');
+    expect(text(tester, 'create-pr-title'), 'Read the tides twice');
+    // The title was of that branch.
+    await tester.enterText(
+      find.byKey(const Key('create-pr-head')),
+      'feature/export',
+    );
+    await tester.pump();
+    expect(text(tester, 'create-pr-title'), isEmpty);
+    await app.close();
+  });
+
+  testWidgets('several commits are proposed under the name of the branch', (
+    tester,
+  ) async {
+    repo.git(['switch', '-q', '-c', 'fix/tide_table-again', 'main']);
+    for (final n in ['one', 'two']) {
+      repo.commit('Ada Lind', 'Change $n', {'src/$n.ts': '1;\n'});
+    }
+    repo.git([
+      'update-ref',
+      'refs/remotes/origin/fix/tide_table-again',
+      'HEAD',
+    ]);
+    await open(tester);
+    await app.tap(find.text('Create PR'));
+    expect(text(tester, 'create-pr-base'), 'main');
+    expect(text(tester, 'create-pr-title'), 'Tide table again');
+    await app.close();
+  });
+
+  testWidgets('a branch the server does not have is not proposed', (
+    tester,
+  ) async {
+    repo.git(['switch', '-q', '-c', 'fix/tides', 'main']);
+    await open(tester);
+    await app.tap(find.text('Create PR'));
+    expect(text(tester, 'create-pr-head'), isEmpty);
+    expect(text(tester, 'create-pr-title'), isEmpty);
+    await app.close();
+  });
+
   testWidgets('the base follows the head until it is written', (tester) async {
     await open(tester);
     await app.tap(find.text('Create PR'));

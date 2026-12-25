@@ -1163,6 +1163,34 @@ void main() {
     expect(find.text('Please adjust'), findsOneWidget);
   });
 
+  testWidgets('the page says what the person said, until the head moves', (
+    tester,
+  ) async {
+    final api = _FakeApi();
+    await _pump(tester, repo: repo, api: api, profile: profile);
+    await tester.tap(find.text('Improve the widget'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Approve'));
+    await tester.pumpAndSettle();
+    expect(find.text('You approved this'), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const Key('review-summary-body')),
+      'Name it better',
+    );
+    await tester.tap(find.text('Request changes'));
+    await tester.pumpAndSettle();
+    expect(find.text('You approved this'), findsNothing);
+    expect(find.text('You asked for changes'), findsOneWidget);
+
+    api.headSha = 'b' * 40;
+    await tester.tap(find.byTooltip('Read this pull request again'));
+    await tester.pumpAndSettle();
+    expect(find.text('You asked for changes'), findsNothing);
+  });
+
   testWidgets('a locked conversation takes no review, and says why', (
     tester,
   ) async {

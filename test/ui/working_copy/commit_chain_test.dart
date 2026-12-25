@@ -106,6 +106,9 @@ void main() {
     await window.untilShown(find.textContaining('Second'));
     await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.textContaining('Second'));
+    await window.untilShown(find.text('Show in History'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('Show in History'));
     await tester.pump(const Duration(milliseconds: 400));
     final sha = (await window.git(repo, ['rev-parse', 'HEAD~3'])).trim();
     final container = window.container;
