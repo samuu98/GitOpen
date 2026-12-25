@@ -5,6 +5,7 @@ import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/lost_work.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/infrastructure/git/diff_parser.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 import 'package:gitopen/infrastructure/git/restore_point_store.dart';
@@ -398,8 +399,9 @@ final class _Search {
       if (key == 'gitopen-base') value,
   ].firstOrNull;
 
-  /// Takes the commits an update of a stack made again out of [_lost]: what
-  /// the person wrote is in the new ones. One it left out stays.
+  /// Takes the commits an update of a stack, its abort, its undo or its redo
+  /// made again out of [_lost]: what the person wrote is in the other ones. One
+  /// it left out stays, and so does one a conflict was solved in.
   Future<void> _leaveOutRemade() async {
     for (final MapEntry(key: from, value: to) in _moved.entries) {
       if (!_lost.containsKey(from)) continue;
@@ -414,13 +416,21 @@ final class _Search {
       ], cancel: _stop);
       if (result.exitCode != 0) continue;
       final old = <String, String>{};
-      final now = <String>{};
+      final now = <String, List<String>>{};
       for (final entry in (result.stdout as String).split('\x01')) {
         final [side, ...fields] = entry.trimLeft().split('\x00');
         if (fields.length != 4) continue;
         final written = fields.skip(1).join('\x00').trim();
-        side == '<' ? old[fields.first] = written : now.add(written);
+        if (side != '<') {
+          now.putIfAbsent(written, () => []).add(fields.first);
+        } else if (_lost.containsKey(fields.first)) {
+          old[fields.first] = written;
+        }
       }
+      final patches = await _patches({
+        for (final MapEntry(key: sha, value: written) in old.entries)
+          if (now[written] case final made?) ...[sha, ...made],
+      });
       // The parent can have taken them as one commit: then none is made again.
       final (changed, differing) = await (
         _paths(['$to...$from']),
@@ -429,10 +439,53 @@ final class _Search {
       final allThere = !changed.any(differing.contains);
       _remade.addAll([
         for (final MapEntry(key: sha, value: written) in old.entries)
-          if (allThere || now.contains(written)) sha,
+          if (switch (now[written]) {
+            null => allThere,
+            final made => made.any((other) => patches[other] == patches[sha]),
+          })
+            sha,
       ]);
     }
     _lost.removeWhere((sha, _) => _remade.contains(sha));
+  }
+
+  /// What each of [commits] changes, without where: as `git patch-id` tells
+  /// them apart, but also by white space and by the content of binary files.
+  /// For a merge, or without any change, it is the whole tree.
+  Future<Map<String, String>> _patches(Set<String> commits) async {
+    if (commits.isEmpty) return const {};
+    final out = await _runner.runWithInputBytes(_dir, [
+      ...gitDiffConfig,
+      'log',
+      '--no-walk=unsorted',
+      '--stdin',
+      '--no-show-signature',
+      '--format=%x01%H %T %P',
+      '--patch',
+      '--full-index',
+      '--no-renames',
+      '--submodule=short',
+      ...gitDiffOptions,
+    ], utf8.encode([for (final sha in commits) '$sha\n'].join()));
+    final patches = <String, String>{};
+    // No line of a patch starts with this character, and every byte counts.
+    for (final entry in '\n${latin1.decode(out)}'.split('\n\x01').skip(1)) {
+      final [header, ...lines] = entry.split('\n');
+      final [sha, tree, ...parents] = header.trim().split(' ');
+      final patch = [
+        for (final (i, line) in lines.indexed)
+          if (line.startsWith('@@ '))
+            '@@'
+          else if (line.isNotEmpty &&
+              (!line.startsWith('index ') ||
+                  (lines.elementAtOrNull(i + 1) ?? '').startsWith('Binary ')))
+            line,
+      ];
+      patches[sha] = parents.length > 1 || patch.isEmpty
+          ? tree
+          : patch.join('\n');
+    }
+    return patches;
   }
 
   Future<Set<String>> _paths(List<String> between) async => {

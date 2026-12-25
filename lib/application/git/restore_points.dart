@@ -244,9 +244,10 @@ abstract interface class RestorePoints {
   /// worktree of [repo], or null.
   Future<RestorePoint?> waiting(RepoLocation repo);
 
-  /// Completes the point that waited, once a step ended its operation or the
-  /// last conflict of a stash is solved. Never throws.
-  Future<void> settle(RepoLocation repo);
+  /// Completes the point that waited, once the last conflict of a stash is
+  /// solved or, when the app has just [stepped] in the operation of the point
+  /// [waiting] gave, that ended. Never throws.
+  Future<void> settle(RepoLocation repo, {bool stepped = false});
 
   /// Writes the bytes saved in point [id] back in the files that have the
   /// same content for git, such as with other line endings, and in those the

@@ -138,6 +138,10 @@ final class WorktreeSnapshot {
   final String? config;
   final String? sparse;
 
+  /// [operation] without the app's own note, which says nothing of the state.
+  Map<String, String> get gitOperation =>
+      {...operation}..remove(WaitingPoint.file);
+
   /// Commits only the operation under way may keep alive.
   Iterable<String> get operationCommits => [
     for (final name in ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'])
@@ -198,7 +202,8 @@ typedef WrittenPaths = ({
   Map<String, PathStatus> status,
 });
 
-/// Reads [WorktreeSnapshot]s without changing the index or any file.
+/// Reads [WorktreeSnapshot]s without changing the index or any file but the
+/// app's own note of an operation that is over.
 final class WorktreeSnapshotReader {
   const WorktreeSnapshotReader(this._runner, {this.gitArgs = const []});
   final GitProcessRunner _runner;
@@ -507,6 +512,7 @@ final class WorktreeSnapshotReader {
     final current = place == null
         ? await head(dir)
         : (branch: place.branch, sha: place.sha);
+    WaitingPoint.current(dirs.own, current.sha);
     final index = await _index(dir, paths.index);
     final entries = store == null
         ? const <String, String>{}
@@ -970,6 +976,22 @@ final class WorktreeSnapshotReader {
         default:
           throw FormatException('Unexpected git status record: $record');
       }
+    }
+    return result;
+  }
+
+  /// The stages of each path in conflict or, when [solved], of each that was
+  /// until it was solved, written as in [WorktreeSnapshot.index].
+  Future<Map<String, String>> stages(String dir, {bool solved = false}) async {
+    final result = <String, String>{};
+    for (final record in await _names(dir, [
+      'ls-files',
+      if (solved) '--resolve-undo' else '--unmerged',
+      '-z',
+    ])) {
+      final tab = record.indexOf('\t');
+      final path = record.substring(tab + 1);
+      result[path] = '${result[path] ?? ''}${record.substring(0, tab)}\n';
     }
     return result;
   }

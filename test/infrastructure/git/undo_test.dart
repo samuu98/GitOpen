@@ -24,6 +24,8 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_cli_read_operations.dart';
 import 'package:gitopen/infrastructure/git/git_cli_restore_points.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
+import 'package:gitopen/infrastructure/git/waiting_point.dart';
+import 'package:gitopen/infrastructure/git/worktree_snapshot.dart';
 import 'package:path/path.dart' as p;
 
 import '../../_helpers/git_sandbox.dart';
@@ -710,6 +712,255 @@ void main() {
     final sent = await plan();
     expect(sent.sentTo, 'origin/main');
     expect(sent.revertable, CommitSha(made));
+  });
+
+  group('when an operation goes on or ends outside the app,', () {
+    Future<String> gitDir() async => p.normalize(
+      p.join(dir, (await git(dir, ['rev-parse', '--git-dir'])).trim()),
+    );
+
+    /// The files, the index and what git and the app keep of an operation.
+    Future<Map<String, String>> everything() async {
+      final own = await gitDir();
+      return {
+        ...bytesOf(dir),
+        for (final name in ['HEAD', 'index', ...operationFiles])
+          if (File(p.join(own, name)) case final file when file.existsSync())
+            '.git/$name': '${file.readAsBytesSync()}',
+      };
+    }
+
+    Future<bool> stashIsNoted() async =>
+        File(p.join(await gitDir(), WaitingPoint.stashFile)).existsSync();
+
+    Future<void> run(List<String> args) =>
+        Process.run('git', args, workingDirectory: dir);
+
+    Future<void> solve(String path) async {
+      write(dir, path, 'both\n');
+      await git(dir, ['add', path]);
+    }
+
+    /// `feature` and the current branch differ in two files.
+    Future<void> twoConflicts() async {
+      await git(dir, ['switch', '-q', 'feature']);
+      await commit('d.txt', 'theirs\n');
+      await git(dir, ['switch', '-q', 'main']);
+      await commit('b.txt', 'ours\n');
+      await commit('d.txt', 'ours\n');
+    }
+
+    /// Applies a stash that does not fit in a.txt, and returns the point.
+    Future<String> applyStash() async {
+      write(dir, 'a.txt', 'mine\n');
+      await git(dir, ['stash', 'push', '-q', '-m', 'mine']);
+      await commit('a.txt', 'two\n');
+      final record = ActionRecord();
+      final stash = await stashAt(dir);
+      final result = await record.record(() => app.stashApply(repo, stash));
+      expect(result.outcome, isNot(ActionOutcome.success));
+      expect(await stashIsNoted(), isTrue);
+      return record.point!;
+    }
+
+    Future<bool> isComplete(String action) async =>
+        (await points.list(repo) as GitSuccess<List<RestorePoint>>).value
+            .singleWhere((point) => point.action == action)
+            .complete;
+
+    Future<void> isRefused(String point) async {
+      final before = await everything();
+      final undone = await app.restorePoint(repo, point);
+      expect(undone.outcome, ActionOutcome.failed);
+      expect(undone.message, contains('changed after the action'));
+      expect(await everything(), before);
+      expect(await stashIsNoted(), isFalse);
+    }
+
+    for (final (how, inApp, branch, linked) in [
+      ('in the app', true, false, false),
+      ('in a terminal', false, false, false),
+      ('in a terminal on another branch', false, true, false),
+      ('in the app in a linked worktree', true, false, true),
+    ]) {
+      test('a stash is not undone over a merge started $how', () async {
+        await twoConflicts();
+        if (linked) {
+          final folder = p.join(root.path, 'linked');
+          await git(dir, ['worktree', 'add', '-q', '-b', 'side', folder]);
+          dir = folder;
+          repo = RepoLocation(const RepoId('linked'), dir, 'linked');
+        }
+        final point = await applyStash();
+        await solve('a.txt');
+        await git(dir, ['commit', '-qm', 'Solved']);
+        if (branch) await git(dir, ['switch', '-qc', 'other']);
+        if (inApp) {
+          await app.merge(repo, 'feature', MergeStrategy.defaultStrategy);
+          expect(await points.waiting(repo), isNotNull);
+        } else {
+          await run(['merge', 'feature']);
+        }
+        await solve('b.txt');
+        write(dir, 'd.txt', 'half\n');
+        expect(
+          await git(dir, ['diff', '--name-only', '--diff-filter=U']),
+          'd.txt\n',
+        );
+        await isRefused(point);
+      });
+    }
+
+    for (final solved in [false, true]) {
+      test('a stash is not undone over a merge that was quit on the same '
+          'commit, ${solved ? 'solved' : 'half solved'}', () async {
+        await twoConflicts();
+        final point = await applyStash();
+        await git(dir, ['reset', '-q', '--hard']);
+        await run(['merge', 'feature']);
+        await git(dir, ['merge', '--quit']);
+        await solve('b.txt');
+        if (solved) {
+          await solve('d.txt');
+          await points.settle(repo);
+        }
+        await isRefused(point);
+      });
+    }
+
+    test(
+      'a stash solved with one side, or without a file, is undone',
+      () async {
+        await commit('c.txt', 'c\n');
+        write(dir, 'a.txt', 'mine\n');
+        File(p.join(dir, 'c.txt')).deleteSync();
+        await git(dir, ['stash', 'push', '-q', '-m', 'mine']);
+        await commit('a.txt', 'two\n');
+        await commit('c.txt', 'two\n');
+        final before = await state();
+        final record = ActionRecord();
+        final stash = await stashAt(dir);
+        await record.record(() => app.stashApply(repo, stash));
+        await app.takeConflictSide(repo, 'a.txt', ours: true);
+        await app.takeConflictSide(repo, 'c.txt', ours: false);
+        expect(exists(dir, 'c.txt'), isFalse);
+        await points.settle(repo);
+        expect(await stashIsNoted(), isFalse);
+        expect((await app.restorePoint(repo, record.point!)).message, isNull);
+        expect(await state(), before);
+      },
+    );
+
+    test('the point of a merge is not completed by a later stash', () async {
+      await commit('b.txt', 'ours\n');
+      await app.merge(repo, 'feature', MergeStrategy.defaultStrategy);
+      await git(dir, ['merge', '--abort']);
+      write(dir, 'a.txt', 'mine\n');
+      await git(dir, ['stash', 'push', '-q', '-m', 'mine']);
+      await commit('a.txt', 'two\n');
+      await run(['stash', 'apply']);
+      await solve('a.txt');
+      await points.settle(repo);
+      expect(await isComplete('Merge feature'), isFalse);
+      expect(exists(dir, '.git/${WaitingPoint.file}'), isFalse);
+    });
+
+    test('nor by the files of a merge that was quit', () async {
+      await commit('b.txt', 'ours\n');
+      await app.merge(repo, 'feature', MergeStrategy.defaultStrategy);
+      await git(dir, ['merge', '--quit']);
+      await solve('b.txt');
+      await points.settle(repo);
+      expect(await isComplete('Merge feature'), isFalse);
+      expect(exists(dir, '.git/${WaitingPoint.file}'), isFalse);
+    });
+
+    test('a commit is undone after the note of a merge went', () async {
+      await commit('b.txt', 'ours\n');
+      await app.merge(repo, 'feature', MergeStrategy.defaultStrategy);
+      await git(dir, ['merge', '--abort']);
+      write(dir, 'a.txt', 'two\n');
+      await git(dir, ['add', 'a.txt']);
+      final record = ActionRecord();
+      await record.record(
+        () => GitCliWriteOperations(
+          points: points,
+        ).commit(repo, const CommitRequest(message: 'Second')),
+      );
+      await run(['merge', 'feature']);
+      expect(await points.waiting(repo), isNull);
+      await git(dir, ['merge', '--abort']);
+      expect((await app.restorePoint(repo, record.point!)).message, isNull);
+      expect(await git(dir, ['log', '-1', '--format=%s']), 'Change b.txt\n');
+    });
+
+    test('the note is nothing an undo asks about', () async {
+      await commit('b.txt', 'ours\n');
+      await run(['merge', 'feature']);
+      write(dir, 'a.txt', 'mine\n');
+      final record = ActionRecord();
+      await record.record(
+        () => points.protect(
+          repo,
+          'Discard a.txt',
+          const RestoreWriteSet.files(['a.txt']),
+          () async {
+            await git(dir, ['checkout', '-q', '--', 'a.txt']);
+            return const GitSuccess(null);
+          },
+        ),
+      );
+      await git(dir, ['merge', '--abort']);
+      await app.merge(repo, 'feature', MergeStrategy.defaultStrategy);
+      expect(await points.waiting(repo), isNotNull);
+      expect((await app.restorePoint(repo, record.point!)).message, isNull);
+      expect(read(dir, 'a.txt'), 'mine\n');
+      expect(await points.waiting(repo), isNotNull);
+    });
+
+    test('a commit that ends a merge is undone to the merge', () async {
+      await commit('b.txt', 'ours\n');
+      final before = await state();
+      await app.merge(repo, 'feature', MergeStrategy.defaultStrategy);
+      await solve('b.txt');
+      final record = ActionRecord();
+      await record.record(
+        () => GitCliWriteOperations(
+          points: points,
+        ).commit(repo, const CommitRequest(message: 'Join')),
+      );
+      expect(exists(dir, '.git/${WaitingPoint.file}'), isFalse);
+      expect((await app.restorePoint(repo, record.point!)).message, isNull);
+      expect((await points.waiting(repo))!.action, 'Merge feature');
+      final end = ActionRecord();
+      await end.record(
+        () => app.operationStep(
+          repo,
+          const StoppedOperation(op: InProgressOp.merge),
+          OperationStep.resume,
+        ),
+      );
+      expect((await app.restorePoint(repo, end.point!)).message, isNull);
+      expect(await state(), before);
+    });
+
+    for (final (what, args) in [
+      ('a rebase', ['rebase', 'main', 'feature']),
+      ('a list of commits', ['cherry-pick', 'feature', 'more']),
+    ]) {
+      test('$what at the same commit is not the cherry-pick', () async {
+        await git(dir, ['switch', '-qc', 'more', 'feature']);
+        await commit('c.txt', 'more\n');
+        await git(dir, ['switch', '-q', 'main']);
+        await commit('b.txt', 'ours\n');
+        await app.cherryPick(repo, CommitSha(await sha(dir, 'feature')));
+        expect(await points.waiting(repo), isNotNull);
+        await git(dir, ['cherry-pick', '--abort']);
+        await run(args);
+        expect(await git(dir, ['ls-files', '-u']), isNotEmpty);
+        expect(await points.waiting(repo), isNull);
+      });
+    }
   });
 
   test('records the commands of the action, not those of its point', () async {
