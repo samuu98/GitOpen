@@ -7,6 +7,7 @@ import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/application/settings/app_settings_notifier.dart';
 import 'package:gitopen/application/settings/settings_store.dart';
 import 'package:gitopen/application/workspaces/repository_registry.dart';
@@ -65,6 +66,13 @@ class _Write implements GitWriteOperations {
 
 class _Actions implements GitActionsController {
   final pushed = <ForcePushTarget>[];
+  int pulls = 0;
+
+  @override
+  Future<ActionResult> pull(BuildContext context, RepoLocation repo) async {
+    pulls++;
+    return const ActionResult(ActionOutcome.success);
+  }
 
   @override
   Future<ActionResult> forcePush(
@@ -173,5 +181,68 @@ void main() {
     await force();
     expect(find.text('Force push'), findsNothing);
     expect(operations.state.single.errorMessage, 'not on a branch');
+  });
+
+  testWidgets('a way to pull is told, and kept only once confirmed', (
+    tester,
+  ) async {
+    final actions = _Actions();
+    final container = ProviderContainer(
+      retry: (_, _) => null,
+      overrides: [
+        appSettingsProvider.overrideWith(
+          (ref) => AppSettingsNotifier(_Settings()),
+        ),
+        gitActionsControllerProvider.overrideWithValue(actions),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: ThemeData(extensions: [AppPalette.dark()]),
+          home: const Scaffold(body: GitToolbar(repo: _repo)),
+        ),
+      ),
+    );
+    DefaultPullStrategy kept() =>
+        container.read(appSettingsProvider).defaultPullStrategy;
+    Future<void> tap(Finder finder) async {
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    const said = {
+      DefaultPullStrategy.rebase: 'This rebases',
+      DefaultPullStrategy.ffOnly: 'only if it can fast-forward',
+      DefaultPullStrategy.merge: 'This merges',
+    };
+    for (final (way, label) in [
+      (DefaultPullStrategy.rebase, 'Pull with a rebase'),
+      (DefaultPullStrategy.ffOnly, 'Pull only as a fast-forward'),
+      (DefaultPullStrategy.merge, 'Pull with a merge'),
+    ]) {
+      final before = kept();
+      final pulls = actions.pulls;
+      for (final answer in ['Cancel', 'Pull']) {
+        await tap(find.byTooltip('Fetch and ways to pull'));
+        await tap(find.text(label));
+        for (final MapEntry(:key, value: words) in said.entries) {
+          expect(
+            find.textContaining(words),
+            key == way ? findsOneWidget : findsNothing,
+            reason: '$label: $words',
+          );
+        }
+        await tap(find.text(answer).last);
+        expect(kept(), answer == 'Pull' ? way : before, reason: label);
+        expect(actions.pulls, answer == 'Pull' ? pulls + 1 : pulls);
+      }
+      // The plain Pull says what it will do from now on.
+      await tap(find.text('Pull'));
+      expect(find.textContaining(said[way]!), findsOneWidget);
+      await tap(find.text('Cancel'));
+    }
   });
 }

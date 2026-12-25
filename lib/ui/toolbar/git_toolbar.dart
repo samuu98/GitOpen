@@ -41,13 +41,7 @@ List<RepoActionEntry> pullActions(
       icon: Icons.south,
       label: label,
       selected: way == strategy,
-      value: (context, ref) async {
-        await ref
-            .read(appSettingsProvider.notifier)
-            .setDefaultPullStrategy(way);
-        if (!context.mounted) return;
-        await SyncActions(context, ref).pull(repo);
-      },
+      value: (context, ref) => SyncActions(context, ref).pull(repo, way: way),
     ),
 ];
 
@@ -214,15 +208,30 @@ class SyncActions {
   void fetch(RepoLocation repo) =>
       unawaited(ref.read(gitActionsControllerProvider).fetch(context, repo));
 
-  Future<void> pull(RepoLocation repo) async {
+  /// Pulls the usual way, or the given [way], which is the usual one from then
+  /// on.
+  Future<void> pull(RepoLocation repo, {DefaultPullStrategy? way}) async {
     if (!await _confirm(
       'Pull from origin?',
-      'This merges the latest changes from origin into the current branch.',
+      switch (way ?? ref.read(appSettingsProvider).defaultPullStrategy) {
+        DefaultPullStrategy.merge =>
+          'This merges the latest changes from origin into the current branch.',
+        DefaultPullStrategy.rebase =>
+          'This rebases the current branch onto the latest changes from '
+              'origin.',
+        DefaultPullStrategy.ffOnly =>
+          'This moves the current branch to the latest changes from origin, '
+              'only if it can fast-forward.',
+      },
       'Pull',
     )) {
       return;
     }
     if (!context.mounted) return;
+    if (way != null) {
+      await ref.read(appSettingsProvider.notifier).setDefaultPullStrategy(way);
+      if (!context.mounted) return;
+    }
     await ref.read(gitActionsControllerProvider).pull(context, repo);
   }
 

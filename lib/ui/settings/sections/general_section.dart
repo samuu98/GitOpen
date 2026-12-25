@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -17,7 +15,6 @@ import 'package:gitopen/ui/theme/app_palette.dart';
 class GeneralSection extends ConsumerWidget {
   const GeneralSection({super.key});
 
-  static const double _numberWidth = 90;
   static const double _choiceWidth = 200;
 
   @override
@@ -91,36 +88,13 @@ class GeneralSection extends ConsumerWidget {
                   description:
                       'Sends a hash of the commit email to gravatar.com. When '
                       'off, the initials of the author are drawn instead.',
+                  divider: false,
                   child: Align(
                     alignment: Alignment.centerLeft,
                     child: AppSwitch(
                       label: 'Author pictures from Gravatar',
                       value: s.gravatarPictures,
                       onChanged: notifier.setGravatarPictures,
-                    ),
-                  ),
-                ),
-                SettingsRow(
-                  label: 'Font size',
-                  description: 'Used by the diff view and lists.',
-                  divider: false,
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: SizedBox(
-                      width: _numberWidth,
-                      child: TextFormField(
-                        key: ValueKey('font-${s.fontSize}'),
-                        initialValue: '${s.fontSize}',
-                        keyboardType: TextInputType.number,
-                        style: typography.body.copyWith(color: palette.fg0),
-                        decoration: appInputDecoration(context, label: ''),
-                        onFieldSubmitted: (v) {
-                          final i = int.tryParse(v);
-                          if (i != null && i >= 10 && i <= 24) {
-                            unawaited(notifier.setFontSize(i));
-                          }
-                        },
-                      ),
                     ),
                   ),
                 ),
@@ -241,7 +215,7 @@ class GeneralSection extends ConsumerWidget {
                   label: 'Confirm before pull/push',
                   description:
                       'Ask for confirmation before pulling from or '
-                      'pushing to the remote from the toolbar.',
+                      'pushing to the remote from the toolbar or the palette.',
                   divider: false,
                   child: Align(
                     alignment: Alignment.centerLeft,

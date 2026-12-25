@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:gitopen/application/workspaces/repository_validator.dart';
@@ -5,24 +6,47 @@ import 'package:path/path.dart' as p;
 
 /// File-system validation for repositories selected in the open-folder flow.
 final class IoRepositoryValidator implements RepositoryValidator {
-  const IoRepositoryValidator();
+  const IoRepositoryValidator({this.timeout = const Duration(seconds: 20)});
+
+  /// How long the folder may take to answer.
+  final Duration timeout;
 
   @override
   Future<String> validate(String path) async {
     final trimmed = path.trim();
-    final directory = Directory(trimmed);
-    if (trimmed.isEmpty || !directory.existsSync()) {
+    if (trimmed.isEmpty) {
+      throw const RepositoryValidationException(
+        RepositoryValidationError.missing,
+        'Choose a repository folder.',
+      );
+    }
+    try {
+      return await _validate(trimmed).timeout(timeout);
+    } on TimeoutException {
+      throw RepositoryValidationException(
+        RepositoryValidationError.slow,
+        'The folder took too long to answer: $trimmed',
+      );
+    }
+  }
+
+  static Future<String> _validate(String path) async {
+    Future<FileSystemEntityType> typeOf(String path) =>
+        // A dead network folder must not hold the window.
+        // ignore: avoid_slow_async_io
+        FileSystemEntity.type(path);
+
+    if (await typeOf(path) != FileSystemEntityType.directory) {
       throw RepositoryValidationException(
         RepositoryValidationError.missing,
-        trimmed.isEmpty
-            ? 'Choose a repository folder.'
-            : 'The folder no longer exists: $trimmed',
+        'The folder no longer exists: $path',
       );
     }
 
+    final directory = Directory(path);
     final absolute = p.normalize(directory.absolute.path);
-    final gitEntry = p.join(absolute, '.git');
-    if (!Directory(gitEntry).existsSync() && !File(gitEntry).existsSync()) {
+    if (await typeOf(p.join(absolute, '.git')) ==
+        FileSystemEntityType.notFound) {
       throw RepositoryValidationException(
         RepositoryValidationError.notRepository,
         'The selected folder is not a Git repository: $absolute',

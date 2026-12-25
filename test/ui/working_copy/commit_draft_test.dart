@@ -145,6 +145,29 @@ void main() {
     await window.close();
   });
 
+  testWidgets('a commit that cannot be made says why', (tester) async {
+    await tester.binding.setSurfaceSize(surface);
+    final repo = await _withStagedLine(tester);
+    final window = ChangesWindow.open(tester);
+    await window.show(repo);
+    await window.untilShown(taken);
+    void ask() => window.container.read(triggerCommitProvider.notifier).state++;
+    ask();
+    await tester.pump();
+    expect(window.failures, ['Write a message before committing.']);
+
+    await window.git(repo, ['reset', '-q']);
+    await window.reload(repo);
+    await window.untilShown(find.text('Nothing taken yet'));
+    await tester.enterText(window.messageField, 'Too early');
+    await tester.pump();
+    ask();
+    await tester.pump();
+    expect(window.failures.first, startsWith('Nothing taken yet: '));
+    expect(await window.git(repo, ['log', '--format=%s']), 'Start\n');
+    await window.close();
+  });
+
   testWidgets('the template of the repository is there to be edited', (
     tester,
   ) async {

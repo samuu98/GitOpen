@@ -16,6 +16,8 @@ import 'package:gitopen/ui/command_palette/command_palette.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_search_field.dart';
 import 'package:gitopen/ui/common/line_icon.dart';
 import 'package:gitopen/ui/common/search_box.dart';
+import 'package:gitopen/ui/file_history/file_history_navigation.dart';
+import 'package:gitopen/ui/file_history/file_history_view.dart';
 import 'package:gitopen/ui/settings/settings_page.dart';
 import 'package:gitopen/ui/shell/repo_selector.dart';
 import 'package:gitopen/ui/shell/repo_tree_popover.dart';
@@ -57,7 +59,7 @@ void main() {
       if (result.exitCode != 0) throw StateError('$args: ${result.stderr}');
     }
 
-    for (final repo in ['one', 'two']) {
+    for (final repo in ['one', 'two', 'clash']) {
       Directory('${root.path}/$repo').createSync();
       git(repo, ['init', '-q', '-b', 'main']);
       File('${root.path}/$repo/a.txt').writeAsStringSync('a\n');
@@ -71,6 +73,15 @@ void main() {
     File('${root.path}/one/a.txt').writeAsStringSync('b\n');
     git('one', ['stash', '-q']);
     File('${root.path}/one/a.txt').writeAsStringSync('c\n');
+
+    git('clash', ['switch', '-q', '-c', 'other']);
+    File('${root.path}/clash/a.txt').writeAsStringSync('theirs\n');
+    git('clash', ['commit', '-q', '-am', 'Theirs']);
+    git('clash', ['switch', '-q', 'main']);
+    File('${root.path}/clash/a.txt').writeAsStringSync('ours\n');
+    git('clash', ['commit', '-q', '-am', 'Ours']);
+    // It stops on the conflict.
+    expect(() => git('clash', ['merge', '-q', 'other']), throwsStateError);
   });
   tearDownAll(() {
     if (Platform.isWindows) {
@@ -83,24 +94,27 @@ void main() {
     }
   });
 
-  /// Runs [body] in the window of the repository "one", with "two" known too.
-  void inWindow(String name, Future<void> Function(AppWindow app) body) =>
-      testWidgets(name, (tester) async {
-        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-        try {
-          final app = await AppWindow.open(
-            tester,
-            size: const Size(1440, 900),
-            theme: AppTheme.light,
-            repoPath: '${root.path}/one',
-          );
-          await app.waitFor(find.text('Second step'));
-          await body(app);
-          await app.close();
-        } finally {
-          debugDefaultTargetPlatformOverride = null;
-        }
-      });
+  /// Runs [body] in the window of [repo].
+  void inWindow(
+    String name,
+    Future<void> Function(AppWindow app) body, {
+    String repo = 'one',
+  }) => testWidgets(name, (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      final app = await AppWindow.open(
+        tester,
+        size: const Size(1440, 900),
+        theme: AppTheme.light,
+        repoPath: '${root.path}/$repo',
+      );
+      await app.waitFor(find.text('Second step'));
+      await body(app);
+      await app.close();
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
 
   final search = find.descendant(
     of: find.byWidgetPredicate(
@@ -356,6 +370,32 @@ void main() {
       await app.press(LogicalKeyboardKey.keyB, control: true);
       expect(find.byType(Sidebar), findsNothing);
     });
+
+    inWindow('shown pinned already, it closes and goes without an error', (
+      app,
+    ) async {
+      final settings = app.container.read(settingsOpenProvider.notifier)
+        ..state = true;
+      await app.waitFor(find.byType(SettingsPage));
+      await app.tester.runAsync(
+        () => app.container
+            .read(appSettingsProvider.notifier)
+            .toggleBranchDrawerPin(),
+      );
+      settings.state = false;
+      await app.waitFor(find.byType(Sidebar));
+
+      settings.state = true;
+      await app.waitFor(find.byType(SettingsPage));
+      expect(app.tester.takeException(), isNull);
+      expect(find.byType(Sidebar), findsNothing);
+
+      settings.state = false;
+      await app.waitFor(find.byType(Sidebar));
+      await app.press(LogicalKeyboardKey.keyB, control: true);
+      expect(find.byType(Sidebar), findsNothing);
+      expect(app.tester.takeException(), isNull);
+    });
   });
 
   group('actions', () {
@@ -501,6 +541,101 @@ void main() {
       await app.press(LogicalKeyboardKey.enter);
       expect(viewOf(app), MainView.activity);
     });
+
+    Future<void> runFromPalette(AppWindow app, String action) async {
+      await app.press(LogicalKeyboardKey.keyP, control: true);
+      await app.tester.enterText(
+        find.descendant(
+          of: find.byType(CommandPalette),
+          matching: find.byType(TextField),
+        ),
+        action,
+      );
+      await app.settle();
+      await app.tap(
+        find.descendant(
+          of: find.byType(CommandPalette),
+          matching: find.descendant(
+            of: find.byType(ListView),
+            matching: find.text(action),
+          ),
+        ),
+      );
+    }
+
+    inWindow('Pull and Push of the palette ask as the bar does', (app) async {
+      for (final (action, question) in [
+        ('Pull', 'Pull from origin?'),
+        ('Push', 'Push to origin?'),
+      ]) {
+        await runFromPalette(app, action);
+        expect(find.text(question), findsOneWidget);
+        await app.tap(find.text('Cancel'));
+        expect(app.container.read(operationsProvider), isEmpty);
+      }
+    });
+
+    inWindow('Commit from another view leads to the message', (app) async {
+      Future<void> commit() =>
+          app.press(LogicalKeyboardKey.enter, control: true);
+      Future<void> leadsToTheMessage(String from) async {
+        await app.waitFor(find.byType(WorkingCopyPanel));
+        expect(viewOf(app), MainView.changes, reason: from);
+        expect(
+          FocusManager.instance.primaryFocus!.debugLabel,
+          'commit message',
+          reason: from,
+        );
+        expect(app.container.read(operationsProvider), isEmpty, reason: from);
+      }
+
+      await commit();
+      await leadsToTheMessage('History');
+
+      app.container.read(settingsOpenProvider.notifier).state = true;
+      await app.waitFor(find.byType(SettingsPage));
+      await commit();
+      expect(find.byType(SettingsPage), findsNothing);
+      await leadsToTheMessage('the settings');
+
+      // The history of a file keeps Changes under it.
+      app.container
+          .read(fileHistoryRequestProvider.notifier)
+          .state = FileHistoryRequest(
+        repo: app.container.read(workspaceManagerProvider).single.location,
+        path: 'a.txt',
+        back: MainView.changes,
+      );
+      app.container.read(mainViewProvider.notifier).state =
+          MainView.fileHistory;
+      await app.waitFor(find.byType(FileHistoryView));
+      await commit();
+      expect(find.byType(FileHistoryView), findsNothing);
+      await leadsToTheMessage('the history of a file');
+
+      for (final action in ['Commit', 'Commit and push']) {
+        await app.press(LogicalKeyboardKey.digit1, control: true);
+        await app.waitFor(find.text('Second step'));
+        await runFromPalette(app, action);
+        await leadsToTheMessage(action);
+      }
+
+      // Here already, it says what is missing.
+      await runFromPalette(app, 'Commit');
+      expect(find.textContaining('Nothing taken yet: '), findsOneWidget);
+    });
+
+    inWindow('Commit says that a conflict comes first', (app) async {
+      await app.press(LogicalKeyboardKey.enter, control: true);
+      expect(viewOf(app), MainView.changes);
+      expect(app.container.read(operationsProvider), isEmpty);
+      // The conflict has a Ctrl+Enter of its own.
+      await runFromPalette(app, 'Commit');
+      expect(
+        find.text('Solve the files in conflict before committing.'),
+        findsOneWidget,
+      );
+    }, repo: 'clash');
   });
 
   inWindow('a toast sits above the foot and leads to Activity', (app) async {
