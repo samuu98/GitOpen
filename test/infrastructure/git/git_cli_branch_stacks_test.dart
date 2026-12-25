@@ -443,6 +443,34 @@ void main() {
       expect(await log('main..x'), ['Add x']);
     });
 
+    test('keeps commits copied one by one and then taken back', () async {
+      await stack();
+      await git(dir, ['switch', '-q', 'a']);
+      await commit(dir, {'more.txt': 'more\n'}, 'More a');
+      await git(dir, ['switch', '-q', 'main']);
+      await git(dir, ['cherry-pick', 'a~1', 'a']);
+      await git(dir, ['revert', '--no-edit', 'HEAD', 'HEAD~1']);
+      await ok(update('a'));
+      expect(await log('main..a'), ['Add a', 'More a']);
+    });
+
+    for (final (how, land) in [
+      ('squash merge', ['merge', '-q', '--squash', 'a']),
+      ('copy', ['cherry-pick', '--no-commit', 'a']),
+    ]) {
+      test('keeps the commits of a branch whose $how was reverted', () async {
+        await stack();
+        await git(dir, land);
+        await git(dir, ['commit', '-qm', 'Land a']);
+        await git(dir, ['revert', '--no-edit', 'HEAD']);
+        final plan = await stacks.plan(repo, 'c');
+        expect(plan.steps.first.landed, isFalse);
+        await ok(app.updateStack(repo, plan));
+        expect(await log('main..c'), ['Add a', 'Add b', 'Add c']);
+        expect(await git(dir, ['show', 'c:a.txt']), 'a\n');
+      });
+    }
+
     test('has one restore point, and one undo brings all back', () async {
       await stack();
       await git(dir, ['switch', '-q', 'c']);
@@ -553,6 +581,143 @@ void main() {
     });
   });
 
+  group('a commit the parent no longer has', () {
+    /// `Wrong` is made on `main` by mistake, `x` starts there, `main` goes back
+    /// one commit and then on, and `x` has a commit of its own.
+    Future<void> wrong() async {
+      await commit(dir, {'wrong.txt': 'wrong\n'}, 'Wrong');
+      await ok(app.createBranch(repo, 'x', checkout: true, parent: 'main'));
+      await git(dir, ['branch', '-qf', 'main', 'main~1']);
+      await commit(dir, {'x.txt': 'x\n'}, 'Add x');
+      await git(dir, ['switch', '-q', 'main']);
+      await commit(dir, {'main.txt': 'main\n'}, 'Move main');
+    }
+
+    Future<List<String>> dropped() async => [
+      for (final step in (await stacks.plan(repo, 'x')).steps)
+        for (final commit in step.dropped) commit.subject,
+    ];
+
+    test('goes along with the branch', () async {
+      await wrong();
+      await ok(app.createBranch(repo, 'y', checkout: true, parent: 'x'));
+      await commit(dir, {'y.txt': 'y\n'}, 'Add y');
+      expect(await dropped(), ['Wrong']);
+      await ok(update('x'));
+      expect(await log('main..x'), ['Wrong', 'Add x']);
+      expect(await log('x..y'), ['Add y']);
+      expect((await stacks.plan(repo, 'x')).steps, isEmpty);
+    });
+
+    test('stays behind when it is left out', () async {
+      await wrong();
+      final plan = await stacks.plan(repo, 'x', keepDropped: false);
+      expect(plan.hasDropped, isTrue);
+      await ok(app.updateStack(repo, plan));
+      expect(await log('main..x'), ['Add x']);
+    });
+
+    test('waits for the person when it does not fit', () async {
+      await wrong();
+      await commit(dir, {'wrong.txt': 'right\n'}, 'Right');
+      final stop = await update('x');
+      expect(stop.outcome, ActionOutcome.conflict, reason: stop.message);
+      write(dir, 'wrong.txt', 'both\n');
+      await git(dir, ['add', '-A']);
+      await ok(
+        app.operationStep(repo, await stopped(), OperationStep.resume),
+      );
+      expect(await log('main..x'), ['Wrong', 'Add x']);
+      expect(
+        Directory(p.join(dir, '.git'))
+            .listSync()
+            .map((file) => p.basename(file.path))
+            .where((name) => name.startsWith('gitopen-stack')),
+        isEmpty,
+      );
+    });
+
+    test('is not one another branch has, or the parent in new form', () async {
+      await wrong();
+      final commit = await sha(dir, 'x~1');
+      for (final (ref, expected) in [
+        ('refs/heads/safe', <String>[]),
+        ('refs/remotes/origin/safe', <String>[]),
+        // The next push of the branch replaces it there.
+        ('refs/remotes/origin/x', ['Wrong']),
+      ]) {
+        await git(dir, ['update-ref', ref, commit]);
+        expect(await dropped(), expected, reason: ref);
+        await git(dir, ['update-ref', '-d', ref]);
+      }
+      final main = await sha(dir, 'main');
+      for (final amend in [
+        ['--author=B <b@x>', '--date=2020-01-01T00:00:00Z', '-m', 'Copy'],
+        ['-m', 'Better words'],
+      ]) {
+        await git(dir, ['cherry-pick', commit]);
+        if (amend.length == 2) write(dir, 'wrong.txt', 'better\n');
+        await git(dir, ['commit', '-qa', '--amend', ...amend]);
+        expect(await dropped(), isEmpty, reason: amend.last);
+        await git(dir, ['reset', '-q', '--hard', main]);
+      }
+    });
+
+    test(
+      'cannot go along when it is a merge with changes of its own',
+      () async {
+        await git(dir, ['switch', '-q', '-c', 'other']);
+        await commit(dir, {'other.txt': 'other\n'}, 'Other');
+        await git(dir, ['switch', '-q', 'main']);
+        await git(dir, ['merge', '-q', '--no-ff', '--no-commit', 'other']);
+        write(dir, 'other.txt', 'by hand\n');
+        await git(dir, ['commit', '-qam', 'Merge by hand']);
+        await ok(app.createBranch(repo, 'x', checkout: true, parent: 'main'));
+        await git(dir, ['branch', '-qf', 'main', 'main~1']);
+        await commit(dir, {'x.txt': 'x\n'}, 'Add x');
+        await git(dir, ['switch', '-q', 'main']);
+        await commit(dir, {'main.txt': 'main\n'}, 'Move main');
+        final plan = await stacks.plan(repo, 'x');
+        expect(plan.refusal, contains('cannot keep the merge'));
+        await ok(
+          app.updateStack(
+            repo,
+            await stacks.plan(repo, 'x', keepDropped: false),
+          ),
+        );
+        expect(await log('main..x'), ['Add x']);
+      },
+    );
+
+    test('is in the preview, next to the one without it', () async {
+      await wrong();
+      final reader = GitCliBranchPreviewReader(
+        runner: GitProcessRunner(),
+        reads: GitCliReadOperations(),
+        probe: const IoGitDirProbe(),
+      );
+      final previews = await reader
+          .foreseeStack(
+            repo,
+            await stacks.plan(repo, 'x'),
+            without: await stacks.plan(repo, 'x', keepDropped: false),
+          )
+          .toList();
+      List<String> subjects(StackPreview preview) => [
+        for (final commit in preview.steps.single.commits) commit.summary,
+      ];
+      expect(previews, hasLength(3));
+      expect(subjects(previews.last), ['Wrong', 'Add x']);
+      expect(subjects(previews.last.without!), ['Add x']);
+      expect(
+        [previews.last, previews.last.without!].map(
+          (preview) => preview.steps.single.conflicts,
+        ),
+        everyElement(isA<NoConflicts>()),
+      );
+    });
+  });
+
   group('is refused before it starts', () {
     Future<String?> refusal() async {
       final before = await refs();
@@ -577,6 +742,21 @@ void main() {
       write(dir, 'b.txt', 'mine\n');
       expect(await refusal(), contains('Git does not track b.txt'));
       expect(read(dir, 'b.txt'), 'mine\n');
+    });
+
+    test('with an ignored file only a commit on the way has', () async {
+      await stack();
+      await git(dir, ['switch', '-q', 'b']);
+      await commit(dir, {'dist.js': 'built\n'}, 'Track the build');
+      await git(dir, ['rm', '-q', 'dist.js']);
+      await commit(dir, {'.gitignore': 'dist.js\n'}, 'Ignore the build');
+      await git(dir, ['switch', '-q', 'main']);
+      write(dir, '.git/info/exclude', 'dist.js\n');
+      write(dir, 'dist.js', 'mine\n');
+      expect(await refusal(), contains('Git does not track dist.js'));
+      expect(read(dir, 'dist.js'), 'mine\n');
+      final paths = await stacks.pathsOf(repo, await stacks.plan(repo, 'b'));
+      expect((paths as GitSuccess<List<String>>).value, contains('dist.js'));
     });
 
     test('with uncommitted changes', () async {
@@ -698,6 +878,118 @@ void main() {
       expect(result.message, contains('"a" has changed'));
       expect(await sha(dir, 'a'), mine);
       expect(paused(), isTrue);
+    });
+
+    Future<void> finishInTerminal() async {
+      write(dir, 'base.txt', 'both\n');
+      await git(dir, ['add', '-A']);
+      await git(dir, ['-c', 'core.editor=true', 'rebase', '--continue']);
+    }
+
+    test('Continue goes on from what an older version noted', () async {
+      final place = read(dir, '.git/$stackStateFile');
+      expect(place, contains('"kept":[],'));
+      write(
+        dir,
+        '.git/$stackStateFile',
+        place.replaceAll('"kept":[],', ''),
+      );
+      write(dir, 'base.txt', 'both\n');
+      await git(dir, ['add', '-A']);
+      await ok(step(OperationStep.resume));
+      expect(await log('main..c'), ['Add a', 'Add b', 'Add c']);
+    });
+
+    test('Abort after a commit in a terminal can be undone', () async {
+      await finishInTerminal();
+      expect((await stopped()).stack!.added, 0);
+      final mine = await commit(dir, {'mine.txt': 'mine\n'}, 'Mine');
+      final stop = await stopped();
+      expect(stop.stack!.added, 1);
+      expect(stop.summary, contains('b has 1 commit that the update did not'));
+      final moved = await refs();
+      await ok(step(OperationStep.abort));
+      expect(await refs(), before);
+      expect(exists(dir, 'mine.txt'), isFalse);
+      final [point, ...] = await saved();
+      await ok(app.restorePoint(repo, point.id));
+      expect(await refs(), moved);
+      expect(await sha(dir, 'b'), mine);
+      expect(read(dir, 'mine.txt'), 'mine\n');
+      expect(await git(dir, ['status', '--porcelain']), '');
+    });
+
+    test('Abort goes on without a branch renamed in a terminal', () async {
+      await git(dir, ['branch', '-m', 'c', 'other']);
+      final result = await step(OperationStep.abort);
+      expect(result.outcome, ActionOutcome.success, reason: result.message);
+      expect(result.message, contains('"c"'));
+      expect(
+        await refs(),
+        {
+          ...before,
+          'other': before['c'],
+        }..remove('c'),
+      );
+      expect(await sha(dir, 'HEAD'), before['c']);
+      expect(paused(), isFalse);
+    });
+
+    test('Continue goes on without a branch that was deleted', () async {
+      await git(dir, ['branch', '-D', 'c']);
+      write(dir, 'base.txt', 'both\n');
+      await git(dir, ['add', '-A']);
+      final result = await step(OperationStep.resume);
+      expect(result.outcome, ActionOutcome.success, reason: result.message);
+      expect(result.message, contains('"c"'));
+      expect(await log('main..b'), ['Add a', 'Add b']);
+      expect(paused(), isFalse);
+    });
+
+    test('Continue leaves alone what stood on a renamed branch', () async {
+      await finishInTerminal();
+      await git(dir, ['branch', '-m', 'b', 'other']);
+      final result = await step(OperationStep.resume);
+      expect(result.outcome, ActionOutcome.success, reason: result.message);
+      expect(result.message, allOf(contains('"b"'), contains('"c"')));
+      expect(await sha(dir, 'c'), before['c']);
+      expect(paused(), isFalse);
+    });
+
+    test('Abort gets out after the stopped branch was put elsewhere', () async {
+      await git(dir, ['rebase', '--abort']);
+      await git(dir, ['switch', '-q', '--detach']);
+      await git(dir, ['branch', '-qf', 'b', 'main~1']);
+      expect((await step(OperationStep.resume)).outcome, ActionOutcome.failed);
+      final result = await step(OperationStep.abort);
+      expect(result.outcome, ActionOutcome.success, reason: result.message);
+      expect(result.message, contains('"b"'));
+      expect(await sha(dir, 'a'), before['a']);
+      expect(await sha(dir, 'b'), await sha(dir, 'main~1'));
+      expect(paused(), isFalse);
+    });
+
+    test('the app renames and deletes none of its branches', () async {
+      final now = await refs();
+      final renamed = await app.renameBranch(repo, 'c', 'other');
+      expect(renamed.outcome, ActionOutcome.failed);
+      expect(renamed.message, contains('Being updated with its stack'));
+      final [deleted] =
+          await BranchDeletionFlow(
+            inspector: GitCliBranchDeletionInspector(),
+            write: GitCliWriteOperations(points: points),
+            restorePoints: points,
+            stacks: stacks,
+          ).deleteMany(repo, [
+            BranchDeleteRequest(
+              'c',
+              sha: now['c'],
+              forceBranch: true,
+              lostCommits: 9,
+            ),
+          ]);
+      expect(deleted.error, contains('Being updated with its stack'));
+      expect(await refs(), now);
     });
 
     test('a record edited by hand is dropped by Abort', () async {

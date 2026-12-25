@@ -7,6 +7,7 @@ import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/infrastructure/git/commit_addition.dart';
 import 'package:gitopen/infrastructure/git/git_cli_ref_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_ref_writer.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
@@ -17,6 +18,14 @@ import 'package:gitopen/infrastructure/git/worktree_snapshot.dart';
 import 'package:path/path.dart' as p;
 
 const _heads = 'refs/heads/';
+
+/// A commit, and what a copy of it keeps.
+typedef _Commit = ({
+  String sha,
+  (String name, String email, String date) author,
+  String subject,
+  bool merge,
+});
 
 /// Keeps the parents in `branch.<name>.gitopen-parent`, and moves the branches
 /// with one `git rebase --onto` each. An update that stops leaves its place in
@@ -307,9 +316,185 @@ final class GitCliBranchStacks implements BranchStackOperations {
     ];
   }
 
+  /// The commits [revisions] name, the oldest first.
+  Future<List<_Commit>> _commits(
+    RepoLocation repo,
+    List<String> revisions,
+  ) async => [
+    for (final line in const LineSplitter().convert(
+      await _runner.runWithStdin(repo.path, [
+        'log',
+        '--stdin',
+        '--reverse',
+        '--topo-order',
+        '--no-show-signature',
+        '--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s',
+      ], revisions.map((revision) => '$revision\n').join()),
+    ))
+      if (line.split('\x00') case [
+        final sha,
+        final parents,
+        final name,
+        final email,
+        final date,
+        ...final subject,
+      ])
+        (
+          sha: sha,
+          author: (name, email, date),
+          subject: subject.join(' '),
+          merge: parents.contains(' '),
+        ),
+  ];
+
+  /// The commits of [base] that would be on no branch once those in [moving]
+  /// have moved, and that [parent] has in no other form. The oldest first.
+  Future<List<DroppedCommit>> _dropped(
+    RepoLocation repo,
+    String base,
+    String parent,
+    Set<String> moving,
+  ) async {
+    final refs = await _runner.run(repo.path, [
+      'for-each-ref',
+      '--format=%(objectname) %(refname)',
+      _heads,
+      'refs/remotes/',
+    ]);
+    bool moves(String ref) => moving.any(
+      // What a branch was pushed to moves with it.
+      (name) =>
+          ref.startsWith(_heads) ? ref == _ref(name) : ref.endsWith('/$name'),
+    );
+    final gone = await _commits(repo, [
+      base,
+      '^$parent',
+      for (final line in const LineSplitter().convert(refs))
+        if (line.split(' ') case [final sha, final ref] when !moves(ref))
+          '^$sha',
+    ]);
+    if (gone.isEmpty) return const [];
+    final forked = await _git.capture(repo.path, ['merge-base', parent, base]);
+    if (forked.exitCode == 0 &&
+        await _hasPatch(
+          repo,
+          (forked.stdout as String).trim(),
+          base,
+          parent,
+        )) {
+      return const [];
+    }
+    final others = const LineSplitter()
+        .convert(
+          await _runner.run(repo.path, [
+            'rev-list',
+            '--cherry-pick',
+            '--right-only',
+            '$parent...$base',
+            '--',
+          ]),
+        )
+        .toSet();
+    final made = await _commits(repo, [parent, '^$base']);
+    Future<Set<String>> paths(_Commit commit) async =>
+        (await readChangedPaths(_runner, repo.path, '${commit.sha}\n')).toSet();
+    Future<bool> replaced(_Commit commit) async {
+      for (final other in made) {
+        if (other.author != commit.author) continue;
+        // Two commits of a script can have the same second.
+        if (other.subject == commit.subject ||
+            (await paths(
+              other,
+            )).intersection(await paths(commit)).isNotEmpty) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    return [
+      for (final commit in gone)
+        if (others.contains(commit.sha) &&
+            !await replaced(commit) &&
+            // A merge without changes of its own has nothing to lose.
+            (!commit.merge ||
+                (await _runner.run(repo.path, [
+                  'diff-tree',
+                  '--no-commit-id',
+                  '--cc',
+                  commit.sha,
+                ])).isNotEmpty))
+          (sha: commit.sha, subject: commit.subject),
+    ];
+  }
+
   /// Whether one commit of [parent] has everything `base..tip` changes, as
-  /// after a squash merge.
+  /// after a squash merge, and [parent] did not take it back.
   Future<bool> _isIn(
+    RepoLocation repo,
+    String base,
+    String tip,
+    String parent,
+  ) async {
+    if (!await _hasPatch(repo, base, tip, parent)) return false;
+    // `merge-tree` would run the merge drivers of the user.
+    final drivers = await _git.capture(repo.path, [
+      'config',
+      '--get-regexp',
+      r'^merge\..*\.driver$',
+    ]);
+    final ours = await _squashed(repo, parent, base);
+    final theirs = await _squashed(repo, tip, base);
+    if (drivers.exitCode == 1 && ours != null && theirs != null) {
+      final merged = await _git.capture(repo.path, [
+        'merge-tree',
+        '--write-tree',
+        '--name-only',
+        '--no-messages',
+        '-z',
+        ours,
+        theirs,
+      ]);
+      if (merged.exitCode case 0 || 1) {
+        final [tree, ...conflicts] = (merged.stdout as String).split('\x00');
+        final changed = (await _runner.run(repo.path, [
+          'diff-tree',
+          '-r',
+          '-z',
+          '--name-only',
+          '--no-renames',
+          ours,
+          tree,
+          '--',
+        ])).split('\x00').where((path) => path.isNotEmpty);
+        if (!changed.every(conflicts.contains)) return false;
+        if (merged.exitCode == 0) return true;
+      }
+    }
+    // The parent changed the same lines later, maybe after taking them back.
+    return !await _hasPatch(repo, tip, base, parent);
+  }
+
+  /// A commit no ref names, always the same one, with the files of [tip] right
+  /// after [base].
+  Future<String?> _squashed(RepoLocation repo, String tip, String base) async {
+    final result = await _git.capture(
+      repo.path,
+      ['commit-tree', '$tip^{tree}', '-p', base, '-m', 'squash'],
+      environment: const {
+        'GIT_AUTHOR_NAME': 'preview',
+        'GIT_AUTHOR_EMAIL': 'preview',
+        'GIT_AUTHOR_DATE': '@0 +0000',
+        'GIT_COMMITTER_NAME': 'preview',
+        'GIT_COMMITTER_EMAIL': 'preview',
+        'GIT_COMMITTER_DATE': '@0 +0000',
+      },
+    );
+    return result.exitCode == 0 ? (result.stdout as String).trim() : null;
+  }
+
+  /// Whether one commit of [parent] changes what differs from [base] to [tip].
+  Future<bool> _hasPatch(
     RepoLocation repo,
     String base,
     String tip,
@@ -324,24 +509,12 @@ final class GitCliBranchStacks implements BranchStackOperations {
       '--',
     ]);
     if (same.exitCode == 0) return false;
-    // A commit no ref names, always the same one, to compare its changes.
-    final squashed = await _git.capture(
-      repo.path,
-      ['commit-tree', '$tip^{tree}', '-p', base, '-m', 'squash'],
-      environment: const {
-        'GIT_AUTHOR_NAME': 'preview',
-        'GIT_AUTHOR_EMAIL': 'preview',
-        'GIT_AUTHOR_DATE': '@0 +0000',
-        'GIT_COMMITTER_NAME': 'preview',
-        'GIT_COMMITTER_EMAIL': 'preview',
-        'GIT_COMMITTER_DATE': '@0 +0000',
-      },
-    );
-    if (squashed.exitCode != 0) return false;
+    final squashed = await _squashed(repo, tip, base);
+    if (squashed == null) return false;
     final cherry = await _runner.run(repo.path, [
       'cherry',
       parent,
-      (squashed.stdout as String).trim(),
+      squashed,
       base,
     ]);
     return cherry.startsWith('-');
@@ -350,7 +523,11 @@ final class GitCliBranchStacks implements BranchStackOperations {
   // ---- The update ----------------------------------------------------------
 
   @override
-  Future<StackPlan> plan(RepoLocation repo, String branch) async {
+  Future<StackPlan> plan(
+    RepoLocation repo,
+    String branch, {
+    bool keepDropped = true,
+  }) async {
     var trunk = branch;
     StackPlan refuse(String why) =>
         StackPlan(branch: branch, trunk: trunk, refusal: why);
@@ -367,14 +544,18 @@ final class GitCliBranchStacks implements BranchStackOperations {
           'first.',
         );
       }
-      final steps = <StackStep>[];
+      final moving = <String>{};
       for (final name in stack.branches) {
+        final parent = parents[name]!.name;
+        if (moving.contains(parent) ||
+            !await isAncestor(_git, repo, tips[parent]!, tips[name]!)) {
+          moving.add(name);
+        }
+      }
+      final steps = <StackStep>[];
+      for (final name in moving) {
         final RecordedParent(name: parent, :base) = parents[name]!;
         final tip = tips[name]!;
-        final moves = steps.any((step) => step.branch == parent);
-        if (!moves && await isAncestor(_git, repo, tips[parent]!, tip)) {
-          continue;
-        }
         final own = await _baseOf(repo, name, parent, recorded: base);
         if (own == null) {
           return refuse('"$name" and "$parent" share no history.');
@@ -387,6 +568,8 @@ final class GitCliBranchStacks implements BranchStackOperations {
             base: landed ? tip : own,
             tip: tip,
             landed: landed,
+            dropped: await _dropped(repo, own, tips[parent]!, moving),
+            keepsDropped: keepDropped,
           ),
         );
       }
@@ -394,6 +577,7 @@ final class GitCliBranchStacks implements BranchStackOperations {
         branch: branch,
         trunk: trunk,
         steps: steps,
+        keepsDropped: keepDropped,
         refusal: await _refusal(repo, steps),
       );
     } on GitProcessException catch (error) {
@@ -406,7 +590,7 @@ final class GitCliBranchStacks implements BranchStackOperations {
     if (steps.isEmpty) return null;
     final root = await _worktrees.root(repo.path);
     final trees = await GitCliRefReader(_runner).getWorktrees(repo);
-    for (final StackStep(branch: name, :base, :tip) in steps) {
+    for (final StackStep(branch: name, :parent, :base, :tip, :kept) in steps) {
       final open = trees.where(
         (tree) => tree.branch == name && !p.equals(tree.path, root),
       );
@@ -428,6 +612,20 @@ final class GitCliBranchStacks implements BranchStackOperations {
       if (merge.isNotEmpty) {
         return '"$name" has the merge ${CommitSha(merge).short()} among its '
             'own commits, and moving it would undo the merge.';
+      }
+      if (kept.isEmpty) continue;
+      final keptMerge = (await _runner.run(repo.path, [
+        'rev-list',
+        '--no-walk',
+        '--min-parents=2',
+        '--max-count=1',
+        ...kept,
+        '--',
+      ])).trim();
+      if (keptMerge.isNotEmpty) {
+        return '"$name" cannot keep the merge '
+            '${CommitSha(keptMerge).short()} that "$parent" no longer has: '
+            'moving it would undo the merge.';
       }
     }
     final changed = [
@@ -452,13 +650,41 @@ final class GitCliBranchStacks implements BranchStackOperations {
         'folder without changes.';
   }
 
+  /// The commits [step] makes again, the oldest first.
+  Future<List<String>> _replayed(RepoLocation repo, StackStep step) async => [
+    ...step.kept,
+    ...const LineSplitter().convert(
+      await _runner.run(repo.path, [
+        'rev-list',
+        '--reverse',
+        '--topo-order',
+        '${step.base}..${step.tip}',
+        '--',
+      ]),
+    ),
+  ];
+
+  /// The paths the commits [steps] make again change, also those that are not
+  /// there any more at the end.
+  Future<List<String>> _changedOnTheWay(
+    RepoLocation repo,
+    List<StackStep> steps,
+  ) async => readChangedPaths(
+    _runner,
+    repo.path,
+    [
+      for (final step in steps)
+        for (final sha in await _replayed(repo, step)) '$sha\n',
+    ].join(),
+  );
+
   /// Refuses a file that git does not track where the update has to write one.
   Future<String?> _inTheWay(
     RepoLocation repo,
     String root,
     List<StackStep> steps,
   ) async {
-    final there = <String>{};
+    final wanted = {...await _changedOnTheWay(repo, steps)};
     for (final to in {
       for (final step in steps) ...[_ref(step.parent), step.tip],
     }) {
@@ -473,35 +699,44 @@ final class GitCliBranchStacks implements BranchStackOperations {
         to,
         '--',
       ]);
-      there.addAll(
-        added
-            .split('\x00')
-            .where(
-              (path) =>
-                  path.isNotEmpty && File(p.join(root, path)).existsSync(),
-            ),
-      );
+      wanted.addAll(added.split('\x00').where((path) => path.isNotEmpty));
     }
-    if (there.isEmpty) return null;
+    final there = <String>{};
+    for (var path in wanted) {
+      // A file can also be where a folder has to go.
+      while (path != '.') {
+        final type = FileSystemEntity.typeSync(
+          p.join(root, path),
+          followLinks: false,
+        );
+        if (type != FileSystemEntityType.notFound) {
+          if (type != FileSystemEntityType.directory || wanted.contains(path)) {
+            there.add(path);
+          }
+          break;
+        }
+        path = p.posix.dirname(path);
+      }
+    }
+    const args = ['--literal-pathspecs', 'ls-files', '--others', '-z', '--'];
     // On Windows a file git tracks can be there under a name in another case.
-    final untracked = (await _runner.run(root, [
-      '--literal-pathspecs',
-      'ls-files',
-      '--others',
-      '-z',
-      '--',
-      ...there.take(100),
-    ])).split('\x00');
-    return untracked.first.isEmpty
-        ? null
-        : 'Git does not track ${untracked.first}, and a branch of the stack '
-              'has a file with that name: move yours away first.';
+    for (final paths in pathBatches(args, there.toList())) {
+      final untracked = (await _runner.run(root, [...args, ...paths]))
+          .split('\x00')
+          // A repository in the folder is not written over.
+          .where((path) => path.isNotEmpty && !path.endsWith('/'));
+      if (untracked.isNotEmpty) {
+        return 'Git does not track ${untracked.first}, and a branch of the '
+            'stack has a file with that name: move yours away first.';
+      }
+    }
+    return null;
   }
 
   @override
   Future<GitResult<List<String>>> pathsOf(RepoLocation repo, StackPlan plan) =>
       _git.guard(() async {
-        final paths = <String>{};
+        final paths = {...await _changedOnTheWay(repo, plan.steps)};
         for (final StackStep(:parent, :base, :tip) in plan.steps) {
           for (final to in [_ref(parent), tip]) {
             paths.addAll(
@@ -527,7 +762,13 @@ final class GitCliBranchStacks implements BranchStackOperations {
     StackPlan plan,
     String point,
   ) => _guard(() async {
-    if (!plan.canStart || await this.plan(repo, plan.branch) != plan) {
+    if (!plan.canStart ||
+        plan !=
+            await this.plan(
+              repo,
+              plan.branch,
+              keepDropped: plan.keepsDropped,
+            )) {
       return _refuse(
         'The branches changed after the preview, so nothing was moved. Look at '
         'it again.',
@@ -553,8 +794,11 @@ final class GitCliBranchStacks implements BranchStackOperations {
         failure = result;
     }
     return switch (await _putBack(repo, state)) {
-      GitSuccess() => _refuse(
-        '${failure.message.trim()}\nEvery branch is where it was.',
+      GitSuccess(value: final untouched) => _refuse(
+        '${failure.message.trim()}\n'
+        '${untouched.isEmpty ? 'Every branch is where it was.' : 'Changed or '
+                  'removed meanwhile, and left as it is: '
+                  '${untouched.join(', ')}.'}',
       ),
       GitFailure(:final message) => _refuse(
         '${failure.message.trim()}\nThe branches could not be put back: '
@@ -581,9 +825,11 @@ final class GitCliBranchStacks implements BranchStackOperations {
         ..index = i
         ..write();
       final move = state.move;
-      final StackStep(:branch, :parent, :base, :landed) = move.step;
+      final StackStep(:branch, :parent, :base, :kept) = move.step;
       final onto = await _sha(repo, parent);
       final tip = await _sha(repo, branch);
+      // Renamed or deleted meanwhile: the branch stays as it is.
+      if (onto == null || tip == null) continue;
       if (!await isAncestor(_git, repo, onto, tip)) {
         if (!await isAncestor(_git, repo, base, tip)) {
           return _refuse(
@@ -591,12 +837,35 @@ final class GitCliBranchStacks implements BranchStackOperations {
             'own ones start from.',
           );
         }
+        final now = StackStep(
+          branch: branch,
+          parent: parent,
+          base: base,
+          tip: tip,
+          dropped: move.step.dropped,
+          keepsDropped: move.step.keepsDropped,
+        );
+        // A file can have come there while the update was stopped.
+        final root = await _worktrees.root(repo.path);
+        if (await _inTheWay(repo, root, [now]) case final why?) {
+          return _refuse(why);
+        }
+        final todo = File('${state.file.path}.todo');
+        if (kept.isNotEmpty) {
+          final commits = await _replayed(repo, now);
+          todo.writeAsStringSync(
+            commits.map((sha) => 'pick $sha\n').join(),
+            flush: true,
+          );
+        }
         final args = [
           // None of the user's settings may add, drop or move a commit, or
           // another branch.
           '-c',
           'rebase.updateRefs=false',
+          if (kept.isNotEmpty) ...['-c', 'rebase.missingCommitsCheck=ignore'],
           'rebase',
+          if (kept.isNotEmpty) ...['--interactive', '--empty=drop'],
           '--no-fork-point',
           '--no-autosquash',
           '--no-autostash',
@@ -604,10 +873,19 @@ final class GitCliBranchStacks implements BranchStackOperations {
           '--onto',
           onto,
           '--',
-          if (landed) tip else base,
+          base,
           branch,
         ];
-        final result = await _git.capture(repo.path, args);
+        final result = await _git.capture(
+          repo.path,
+          args,
+          environment: {
+            // The list with the commits git would not take by itself.
+            if (kept.isNotEmpty)
+              'GIT_SEQUENCE_EDITOR': 'cp ${shellWord(todo.path)}',
+          },
+        );
+        if (todo.existsSync()) todo.deleteSync();
         if (await _rebasing(repo)) {
           return GitSuccess(
             StackStopped(branch, await _git.listUnmergedPaths(repo)),
@@ -629,17 +907,25 @@ final class GitCliBranchStacks implements BranchStackOperations {
     await _goBackTo(repo, state);
     state.file.deleteSync();
     return GitSuccess(
-      StackUpdated({
-        for (final _Move(:step, :now) in state.moves)
-          if (now != step.tip) step.branch: now!,
-      }),
+      StackUpdated(
+        {
+          for (final _Move(:step, :now) in state.moves)
+            if (now != null && now != step.tip) step.branch: now,
+        },
+        untouched: [
+          for (final _Move(:step, :now) in state.moves)
+            if (now == null) step.branch,
+        ],
+      ),
     );
   }
 
   /// Checks out what was checked out before the update.
   Future<void> _goBackTo(RepoLocation repo, _State state) async {
     final head = await _worktrees.head(repo.path);
-    if (state.branch != null
+    var target = state.branch?.substring(_heads.length);
+    if (target != null && await _sha(repo, target) == null) target = null;
+    if (target != null
         ? head.branch == state.branch
         : head.branch == null && head.sha == state.head) {
       return;
@@ -648,9 +934,9 @@ final class GitCliBranchStacks implements BranchStackOperations {
       'switch',
       '--no-guess',
       '--no-overwrite-ignore',
-      if (state.branch case final branch?) ...[
+      if (target != null) ...[
         '--',
-        branch.substring(_heads.length),
+        target,
       ] else ...[
         '--detach',
         '--',
@@ -660,7 +946,7 @@ final class GitCliBranchStacks implements BranchStackOperations {
   }
 
   @override
-  Future<GitResult<void>> abort(RepoLocation repo) => _guard(() async {
+  Future<GitResult<List<String>>> abort(RepoLocation repo) => _guard(() async {
     final file = await _file(repo);
     final state = _State.read(file);
     if (state != null) return _putBack(repo, state);
@@ -671,22 +957,31 @@ final class GitCliBranchStacks implements BranchStackOperations {
     );
   });
 
-  Future<GitResult<void>> _putBack(RepoLocation repo, _State state) async {
+  /// The branches it left alone.
+  Future<GitResult<List<String>>> _putBack(
+    RepoLocation repo,
+    _State state,
+  ) async {
     if (await _rebasing(repo)) {
       await _runner.run(repo.path, ['rebase', '--abort']);
     }
     final moved = <String>[];
-    for (final (i, move) in state.moves.indexed) {
-      final StackStep(:branch, :parent, :tip) = move.step;
+    final untouched = <String>[];
+    final canGoOn = await _canGoOn(repo, state);
+    for (final move in state.moves) {
+      final StackStep(:branch, :tip) = move.step;
       final now = await _sha(repo, branch);
       if (now == tip) continue;
       final ours =
-          now == move.now ||
-          // The app can have stopped before it took note.
-          i == state.index &&
-              move.now == null &&
-              await isAncestor(_git, repo, await _sha(repo, parent), now);
+          now != null &&
+          (now == move.now ||
+              // The app can have stopped before it took note.
+              move == state.move && await _isMoved(repo, state, now));
       if (!ours) {
+        if (now == null || move.now == null || !canGoOn) {
+          untouched.add(branch);
+          continue;
+        }
         return _refuse(
           '"$branch" has changed since the update moved it, so nothing was put '
           'back. The restore point of the update holds every branch.',
@@ -711,24 +1006,70 @@ final class GitCliBranchStacks implements BranchStackOperations {
       ], moved.join());
     }
     for (final move in state.moves) {
+      if (untouched.contains(move.step.branch)) continue;
       await _set(repo, move.step.branch, 'base', move.recorded);
     }
     await _goBackTo(repo, state);
     if (state.file.existsSync()) state.file.deleteSync();
-    return const GitSuccess(null);
+    return GitSuccess(untouched);
+  }
+
+  /// Whether [now], where the branch the update is at is, is after the move.
+  Future<bool> _isMoved(RepoLocation repo, _State state, String now) async {
+    final _Move(:step, now: done) = state.move;
+    if (done != null) return false;
+    final onto = await _onto(repo, state, step);
+    return onto != null && await isAncestor(_git, repo, onto, now);
+  }
+
+  /// Where the update moves the branch of [step] to.
+  Future<String?> _onto(RepoLocation repo, _State state, StackStep step) async {
+    for (final move in state.moves) {
+      if (move.step.branch == step.parent) return move.now;
+    }
+    return _sha(repo, step.parent);
+  }
+
+  /// Whether nothing the person did to the branch it is at stops [resume].
+  Future<bool> _canGoOn(RepoLocation repo, _State state) async {
+    final tip = await _sha(repo, state.move.step.branch);
+    return tip == null ||
+        await isAncestor(_git, repo, state.move.step.base, tip) ||
+        await _isMoved(repo, state, tip);
   }
 
   @override
   Future<StackPlace?> place(RepoLocation repo) async {
     final state = _State.read(await _file(repo));
-    return state == null
-        ? null
-        : StackPlace(
-            branches: [for (final move in state.moves) move.step.branch],
-            index: state.index,
-            point: state.point,
-            rebasing: await _rebasing(repo),
-          );
+    if (state == null) return null;
+    final rebasing = await _rebasing(repo);
+    return StackPlace(
+      branches: [for (final move in state.moves) move.step.branch],
+      index: state.index,
+      point: state.point,
+      head: state.head,
+      rebasing: rebasing,
+      added: rebasing ? 0 : await _added(repo, state),
+    );
+  }
+
+  /// How many commits the branch it is at has after the move that are not one
+  /// of those the update moves.
+  Future<int> _added(RepoLocation repo, _State state) async {
+    final step = state.move.step;
+    final now = await _sha(repo, step.branch);
+    if (now == null || now == step.tip || !await _isMoved(repo, state, now)) {
+      return 0;
+    }
+    final onto = await _onto(repo, state, step);
+    final (made, old) = await (
+      _commits(repo, [now, '^$onto']),
+      _commits(repo, [step.tip, '^$onto']),
+    ).wait;
+    final known = {for (final commit in old) (commit.author, commit.subject)};
+    return made
+        .where((commit) => !known.contains((commit.author, commit.subject)))
+        .length;
   }
 
   Future<String> _gitDir(RepoLocation repo) async =>
@@ -740,12 +1081,20 @@ final class GitCliBranchStacks implements BranchStackOperations {
   Future<bool> _rebasing(RepoLocation repo) async =>
       rebaseFolder(await _gitDir(repo)) != null;
 
-  Future<String> _sha(RepoLocation repo, String branch) async =>
-      (await _runner.run(repo.path, [
-        'rev-parse',
-        '--verify',
-        '${_ref(branch)}^{commit}',
-      ])).trim();
+  /// Where [branch] is, or null when it is not there.
+  Future<String?> _sha(RepoLocation repo, String branch) async {
+    final args = [
+      'rev-parse',
+      '--verify',
+      '--quiet',
+      '${_ref(branch)}^{commit}',
+    ];
+    final result = await _git.capture(repo.path, args);
+    if (result.exitCode > 1) {
+      throw GitProcessException(args, result.exitCode, '${result.stderr}');
+    }
+    return result.exitCode == 0 ? (result.stdout as String).trim() : null;
+  }
 
   Future<GitResult<T>> _guard<T>(Future<GitResult<T>> Function() action) =>
       _git.guard(() async {
@@ -831,6 +1180,7 @@ final class _State {
                     base: base,
                     tip: tip,
                     landed: landed,
+                    dropped: _kept(move),
                   ),
                   recorded: recorded,
                   now: now,
@@ -845,6 +1195,19 @@ final class _State {
     }
     return null;
   }
+
+  /// The commits [move] keeps; an update of an older version has none.
+  static List<DroppedCommit> _kept(Map<dynamic, dynamic> move) => [
+    if (move['kept'] case final kept?)
+      if (kept case final List<dynamic> shas)
+        for (final sha in shas)
+          if (sha is String)
+            (sha: sha, subject: '')
+          else
+            throw const FormatException('Not a commit')
+      else
+        throw const FormatException('Not a list'),
+  ];
 
   /// Puts the update on disk, all at once: the app can stop any time.
   void write() {
@@ -864,6 +1227,7 @@ final class _State {
                 'base': step.base,
                 'tip': step.tip,
                 'landed': step.landed,
+                'kept': step.kept,
                 'recorded': recorded,
                 'now': now,
               },

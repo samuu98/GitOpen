@@ -40,6 +40,9 @@ final class GitCliBranchPreviewReader
   /// How long the search for conflicts may take.
   final Duration limit;
 
+  /// Whether git knows `rebase.updateRefs`, once it was asked.
+  bool? _movesBranches;
+
   @override
   Stream<BranchPreview> foresee(RepoLocation repo, PreviewRequest request) {
     final run = _Run(this, repo, request);
@@ -47,9 +50,13 @@ final class GitCliBranchPreviewReader
   }
 
   @override
-  Stream<StackPreview> foreseeStack(RepoLocation repo, StackPlan plan) {
+  Stream<StackPreview> foreseeStack(
+    RepoLocation repo,
+    StackPlan plan, {
+    StackPlan? without,
+  }) {
     final run = _Run(this, repo);
-    return _events(run, (tell) => run.goStack(plan, tell));
+    return _events(run, (tell) => run.goStack([plan, ?without], tell));
   }
 
   Stream<T> _events<T>(
@@ -478,7 +485,10 @@ final class _Run {
               CommitSha(sha),
           });
     }
-    final moving = result == PreviewResult.rewritten && config.updatesRefs
+    final moving =
+        result == PreviewResult.rewritten &&
+            config.updatesRefs &&
+            await _movesBranches()
         ? await _takenAlong(now, {
             for (final c in all)
               if (!c.isThere &&
@@ -512,6 +522,18 @@ final class _Run {
     );
   }
 
+  /// Whether git is 2.38 or later, which brought `rebase.updateRefs`.
+  Future<bool> _movesBranches() async {
+    if (_reader._movesBranches case final known?) return known;
+    final version = RegExp(
+      r'(\d+)\.(\d+)',
+    ).firstMatch(await _read(['version']));
+    if (version == null) return true;
+    final major = int.parse(version[1]!);
+    return _reader._movesBranches =
+        major > 2 || major == 2 && int.parse(version[2]!) >= 38;
+  }
+
   /// The local branches on one of [commits], which git moves when it makes
   /// those again, but for the ones another folder needs where they are.
   Future<List<String>> _takenAlong(PreviewTips now, Set<String> commits) async {
@@ -534,8 +556,7 @@ final class _Run {
         final name = ref.substring('refs/heads/'.length);
         // This folder leaves its branch to rebase the other one.
         if (ref == now.branch ||
-            folder.isEmpty &&
-                await worktrees.branchUse(repo.path, name) == null) {
+            folder.isEmpty && await worktrees.gitUse(repo.path, name) == null) {
           names.add(name);
         }
       }
@@ -683,34 +704,71 @@ final class _Run {
 
   // ---- A stack -------------------------------------------------------------
 
+  /// The first of [plans], and the other one next to it.
   Future<void> goStack(
-    StackPlan plan,
+    List<StackPlan> plans,
     void Function(StackPreview preview) tell,
   ) async {
-    if (!plan.canStart) return tell(StackPreview(plan));
-    final facts = [
-      for (final step in plan.steps) await _stackStep(step),
+    final found = [
+      for (final plan in plans)
+        StackPreview(plan, [
+          if (plan.canStart)
+            for (final step in plan.steps) await _stackStep(step),
+        ]),
     ];
-    tell(StackPreview(plan, facts));
-    final config = await _config();
-    final found = await _apart(
-      () => _replayStack(facts, config),
-      (why) => [for (final step in facts) step.found(ConflictsUnknown(why))],
+    void show() => tell(
+      StackPreview(
+        found.first.plan,
+        found.first.steps,
+        found.elementAtOrNull(1),
+      ),
     );
-    tell(StackPreview(plan, found));
+    show();
+    if (!plans.any((plan) => plan.canStart)) return;
+    final config = await _config();
+    for (final (i, StackPreview(:plan, steps: facts)) in [...found].indexed) {
+      if (!plan.canStart) continue;
+      found[i] = StackPreview(
+        plan,
+        await _apart(
+          () => _replayStack(facts, config),
+          (why) => [
+            for (final step in facts) step.found(ConflictsUnknown(why)),
+          ],
+        ),
+      );
+      show();
+    }
   }
 
   Future<StackStepPreview> _stackStep(StackStep step) async {
+    final kept = step.kept;
     final range = '${step.base}..${step.tip}';
-    final (log, local) = await (
+    final (keptLog, keptLocal, log, local) = await (
+      kept.isEmpty
+          ? Future.value('')
+          : _read([..._log, '--no-walk=unsorted', ...kept, '--']),
+      kept.isEmpty
+          ? Future.value('')
+          : _read([
+              'rev-list',
+              ...kept,
+              '--not',
+              PreviewEnd.local(step.parent).ref,
+              '--remotes',
+              '--',
+            ]),
       _read([..._log, '--reverse', '--topo-order', range, '--']),
       _read(['rev-list', '--count', range, '--not', '--remotes']),
     ).wait;
-    final commits = [for (final c in _parse(log)) c.info];
+    final own = _parse(log).length;
     return StackStepPreview(
       step,
-      commits: commits,
-      published: commits.length - int.parse(local.trim()),
+      commits: [for (final c in _parse('$keptLog$log')) c.info],
+      published:
+          kept.where((sha) => !keptLocal.contains(sha)).length +
+          own -
+          int.parse(local.trim()),
     );
   }
 

@@ -86,6 +86,17 @@ Future<void> _clash(WidgetTester tester, AppWindow app, _Shoot shoot) async {
   await shoot('stopped');
 }
 
+Future<void> _dropped(WidgetTester tester, AppWindow app, _Shoot shoot) async {
+  await _openCard(tester, app);
+  await app.waitFor(_inCard('No conflicts expected'));
+  expect(_inCard('Keeps 1 commit that main no longer has'), findsOneWidget);
+  expect(_inCard('rewrites 5 commits'), findsOneWidget);
+  await shoot('card_keeps');
+  await app.tap(_inCard('Leave it out'));
+  expect(_inCard('rewrites 4 commits'), findsOneWidget);
+  await shoot('card_leaves_out');
+}
+
 Future<void> _refused(WidgetTester tester, AppWindow app, _Shoot shoot) async {
   await _openCard(tester, app);
   await app.waitFor(_inCard('is checked out in'));
@@ -116,6 +127,7 @@ void main() {
   for (final (name, play) in [
     ('stack', _stack),
     ('clash', _clash),
+    ('dropped', _dropped),
     ('refused', _refused),
     ('pulls', _pulls),
   ]) {
@@ -137,6 +149,16 @@ void main() {
           debugDefaultTargetPlatformOverride = TargetPlatform.windows;
           debugDisableShadows = false;
           final repo = StackRepo.create(clash: name == 'clash');
+          if (name == 'dropped') {
+            // As if the first commit of the branch had been on main.
+            final first = repo.git([
+              'rev-list',
+              '--max-count=1',
+              '--skip=2',
+              PreviewRepo.wind,
+            ]);
+            repo.standOn(PreviewRepo.wind, 'main', first);
+          }
           if (name == 'refused') {
             repo.git(['worktree', 'add', '-q', '../other', 'feature/export']);
           }

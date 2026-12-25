@@ -83,6 +83,71 @@ void main() {
     expect(confirmed, isEmpty);
   });
 
+  testWidgets('commits a parent dropped are kept, or left out on request', (
+    tester,
+  ) async {
+    StackPreview preview({required bool keeps, String? refusal}) {
+      final step = StackStep(
+        branch: 'step-1',
+        parent: 'main',
+        base: 'a' * 40,
+        tip: 'b' * 40,
+        dropped: [(sha: 'c' * 40, subject: 'Wrong branch')],
+        keepsDropped: keeps,
+      );
+      return StackPreview(
+        StackPlan(
+          branch: 'step-1',
+          trunk: 'main',
+          steps: [step],
+          keepsDropped: keeps,
+          refusal: refusal,
+        ),
+        [
+          if (refusal == null)
+            StackStepPreview(step, conflicts: const NoConflicts()),
+        ],
+        keeps ? preview(keeps: false) : null,
+      );
+    }
+
+    final kept = preview(keeps: true);
+    await pump(tester, AsyncData(kept));
+    expect(
+      find.text('Keeps 1 commit that main no longer has: Wrong branch'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Update'));
+    expect(confirmed.single, kept.plan);
+
+    await tester.tap(find.text('Leave it out'));
+    await tester.pump();
+    expect(
+      find.text('Leaves out 1 commit that main no longer has: Wrong branch'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Update'));
+    expect(confirmed.last, kept.without!.plan);
+
+    // One that cannot be kept can still be left out.
+    await pump(
+      tester,
+      AsyncData(preview(keeps: true, refusal: 'It is a merge')),
+    );
+    await tester.tap(find.text('Update'));
+    expect(confirmed.single, kept.without!.plan);
+    await tester.tap(find.text('Keep it'));
+    await tester.pump();
+    expect(find.text('It is a merge'), findsOneWidget);
+    await tester.tap(find.text('Update'));
+    expect(confirmed, hasLength(1));
+  });
+
+  testWidgets('without such commits there is no choice', (tester) async {
+    await pump(tester, AsyncData(stack(1)));
+    expect(find.text('Keep it'), findsNothing);
+  });
+
   testWidgets('a preview that fails says why', (tester) async {
     await pump(tester, const AsyncError('git is gone', StackTrace.empty));
     expect(

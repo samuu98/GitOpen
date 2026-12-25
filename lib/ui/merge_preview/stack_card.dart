@@ -5,6 +5,7 @@ import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/ui/commit_graph/stack_mark.dart';
 import 'package:gitopen/ui/common/magnetic.dart';
+import 'package:gitopen/ui/common/segmented_choice.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/merge_preview/preview_card.dart';
 import 'package:gitopen/ui/merge_preview/preview_words.dart';
@@ -12,7 +13,7 @@ import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// What the update of a stack would do to each of its branches.
-class StackCard extends StatelessWidget {
+class StackCard extends StatefulWidget {
   const StackCard({
     required this.branch,
     required this.preview,
@@ -28,11 +29,21 @@ class StackCard extends StatelessWidget {
   final VoidCallback onClose;
 
   @override
+  State<StackCard> createState() => _StackCardState();
+}
+
+class _StackCardState extends State<StackCard> {
+  /// Whether the branches take along what their parents dropped.
+  bool _keeps = true;
+
+  @override
   Widget build(BuildContext context) {
+    final StackCard(:branch, :preview, :onConfirm, :onClose) = widget;
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
     final typography = AppTypography.of(context);
-    final found = preview.value;
+    final without = preview.value?.without;
+    final found = _keeps ? preview.value : without ?? preview.value;
     final plan = found?.plan;
     final ready = plan?.canStart ?? false;
     final steps = found?.steps ?? const <StackStepPreview>[];
@@ -92,6 +103,8 @@ class StackCard extends StatelessWidget {
                 isLast: i == steps.length - 1,
               ),
           ],
+          if (without != null)
+            ..._dropped(palette, spacing, typography, found!.plan),
           ..._outcome(palette, found),
           if (pushed > 0) ...[
             SizedBox(height: spacing.sm),
@@ -105,14 +118,60 @@ class StackCard extends StatelessWidget {
             SizedBox(height: spacing.sm),
             PreviewCommands(
               commands: [
-                for (final StackStep(:branch, :parent, :base) in plan!.steps)
-                  ['rebase', '--onto', parent, CommitSha(base).short(), branch],
+                for (final StackStep(:branch, :parent, :base, :kept)
+                    in plan!.steps)
+                  [
+                    'rebase',
+                    if (kept.isNotEmpty) '--interactive',
+                    '--onto',
+                    parent,
+                    if (kept.isEmpty)
+                      CommitSha(base).short()
+                    else
+                      '${CommitSha(kept.first).short()}^',
+                    branch,
+                  ],
               ],
             ),
           ],
         ],
       ),
     );
+  }
+
+  /// The commits the parents no longer have, and what happens to them.
+  List<Widget> _dropped(
+    AppPalette palette,
+    AppSpacing spacing,
+    AppTypography typography,
+    StackPlan plan,
+  ) {
+    final steps = plan.steps.where((step) => step.dropped.isNotEmpty).toList();
+    final count = steps.fold(0, (sum, step) => sum + step.dropped.length);
+    return [
+      for (final StackStep(:parent, :dropped) in steps) ...[
+        const SizedBox(height: 10),
+        Text(
+          '${_keeps ? 'Keeps' : 'Leaves out'} '
+          '${countOf(dropped.length, 'commit')} that $parent no longer has: '
+          '${dropped.map((commit) => commit.subject).join(', ')}',
+          maxLines: 4,
+          overflow: TextOverflow.ellipsis,
+          style: typography.body.copyWith(
+            color: _keeps ? palette.fg0 : palette.accentWarn,
+          ),
+        ),
+      ],
+      SizedBox(height: spacing.sm),
+      SegmentedChoice<bool>(
+        label: 'What to do with the commits a parent no longer has',
+        options: count == 1
+            ? const {true: 'Keep it', false: 'Leave it out'}
+            : const {true: 'Keep them', false: 'Leave them out'},
+        value: _keeps,
+        onChanged: (keeps) => setState(() => _keeps = keeps),
+      ),
+    ];
   }
 
   static String _change(List<StackStepPreview> steps, int pushed) {
@@ -135,9 +194,9 @@ class StackCard extends StatelessWidget {
 
     if (found == null) {
       return [
-        if (preview.hasError) ...[
+        if (widget.preview.hasError) ...[
           const SizedBox(height: 10),
-          warn('This cannot be worked out: ${preview.error}'),
+          warn('This cannot be worked out: ${widget.preview.error}'),
         ],
       ];
     }
@@ -202,7 +261,7 @@ class _Step extends StatelessWidget {
     final typography = AppTypography.of(context);
     final StackStepPreview(:step, :commits, :conflicts) = preview;
     final stops = conflicts is ConflictsExpected;
-    final what = step.landed
+    final what = step.landed && commits.isEmpty
         ? 'moves to ${step.parent}, which has its changes'
         : commits.isEmpty
         ? 'moves to ${step.parent}'

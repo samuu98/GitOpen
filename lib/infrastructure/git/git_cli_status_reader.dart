@@ -259,7 +259,11 @@ final class GitCliStatusReader {
         ? await GitCliBranchStacks(runner: _runner).place(repo)
         : null;
     if (rebasing && rebaseFolder(dirs.own) == null) {
-      return StoppedOperation(op: op, stack: stack);
+      return StoppedOperation(
+        op: op,
+        stack: stack,
+        start: stack == null ? null : CommitSha(stack.head),
+      );
     }
     final folder = p.basename(rebaseFolder(dirs.own)?.path ?? '');
     final commit = commitIn(switch (op) {

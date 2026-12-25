@@ -307,6 +307,11 @@ final class GitCliRefWriter {
   ) => _git.guard(() async {
     await _git.checkBranchName(r, oldName);
     await _git.checkBranchName(r, newName);
+    // Git refuses the rest by itself.
+    final use = await WorktreeSnapshotReader(
+      _git.runner,
+    ).stackUse(r.path, oldName);
+    if (use != null) return GitFailure(GitErrorKind.other, '$use.');
     return _git.runVoid(r, ['branch', '-m', '--', oldName, newName]);
   });
 

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:collection/collection.dart';
+import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
@@ -698,11 +699,62 @@ final class WorktreeSnapshotReader {
     }
   }
 
+  /// Why the app or git still needs [branch] in some worktree of the repository
+  /// at [dir], as [stackUse] and [gitUse] tell.
+  Future<String?> branchUse(String dir, String branch) async =>
+      await stackUse(dir, branch) ?? await gitUse(dir, branch);
+
+  /// Which worktree of the repository at [dir] has an update of a stack with
+  /// [branch] that is not over; null when none has.
+  Future<String?> stackUse(String dir, String branch) async {
+    final common = (await gitDirs(dir)).common;
+    final same = _sameBranch(common);
+    for (final gitDir in _worktreeDirs(common)) {
+      final file = File(p.join(gitDir, stackStateFile));
+      if (!file.existsSync()) continue;
+      Object? state;
+      try {
+        state = jsonDecode(file.readAsStringSync());
+      } on FormatException {
+        // Edited by hand: nothing goes on from it.
+        continue;
+      }
+      if (state case {'moves': final List<dynamic> moves}
+          when moves.any(
+            (move) => switch (move) {
+              {'branch': final String name} => same(name, branch),
+              _ => false,
+            },
+          )) {
+        return _usedIn(gitDir, 'Being updated with its stack');
+      }
+    }
+    return null;
+  }
+
+  /// The git folders of all worktrees of the repository with the folder
+  /// [common].
+  List<String> _worktreeDirs(String common) {
+    final linked = Directory(p.join(common, 'worktrees'));
+    return [
+      common,
+      if (linked.existsSync())
+        for (final own in linked.listSync().whereType<Directory>()) own.path,
+    ];
+  }
+
+  String _usedIn(String gitDir, String use) {
+    final folder = linkedWorktree(gitDir);
+    return folder == null
+        ? '$use in the main worktree'
+        : '$use in the worktree $folder';
+  }
+
   /// Why git still needs [branch] in some worktree of the repository at [dir],
   /// although `git worktree list` does not name it there; null when it does
   /// not. HEAD is detached during a rebase or a bisect, and is listed with the
   /// branch behind an alias.
-  Future<String?> branchUse(String dir, String branch) async {
+  Future<String?> gitUse(String dir, String branch) async {
     final common = (await gitDirs(dir)).common;
     final same = _sameBranch(common);
     final ref = 'refs/heads/$branch';
@@ -726,12 +778,7 @@ final class WorktreeSnapshotReader {
           : (result.stdout as String).trim();
     }
 
-    final linked = Directory(p.join(common, 'worktrees'));
-    for (final gitDir in [
-      common,
-      if (linked.existsSync())
-        for (final own in linked.listSync().whereType<Directory>()) own.path,
-    ]) {
+    for (final gitDir in _worktreeDirs(common)) {
       final use =
           [
             for (final name in ['head-name', 'update-refs'])
@@ -748,10 +795,7 @@ final class WorktreeSnapshotReader {
           ? 'Checked out'
           : null;
       if (use == null) continue;
-      final folder = linkedWorktree(gitDir);
-      return folder == null
-          ? '$use in the main worktree'
-          : '$use in the worktree $folder';
+      return _usedIn(gitDir, use);
     }
     return null;
   }

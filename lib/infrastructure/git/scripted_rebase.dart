@@ -252,12 +252,12 @@ List<String> _options(List<String> settings) => [
 ];
 
 String _editor(String folder, String marks) =>
-    '${_sh(p.join(folder, 'editor.sh'))} ${_quoted(marks)}';
+    '${_sh(p.join(folder, 'editor.sh'))} ${shellWord(marks)}';
 
-String _sh(String script) => 'sh ${_quoted(script)}';
+String _sh(String script) => 'sh ${shellWord(script)}';
 
 /// [path] as one word for `sh`; forward slashes suit the one of Windows too.
-String _quoted(String path) {
+String shellWord(String path) {
   final posix = Platform.isWindows ? path.replaceAll(r'\', '/') : path;
   return "'${posix.replaceAll("'", r"'\''")}'";
 }

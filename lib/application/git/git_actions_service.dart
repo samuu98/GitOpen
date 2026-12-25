@@ -1223,13 +1223,25 @@ final class GitActionsService {
   ) async => _stackResult(repo, stack.point, await _stacks!.resume(repo));
 
   Future<ActionResult> _abortStack(RepoLocation repo, StackPlace stack) async {
-    final result = await _simple(
-      'Abort stack update',
-      _stacks!.abort(repo),
-    );
+    final result = await _stacks!.abort(repo);
     await _completeStack(repo, stack.point);
-    return result;
+    return switch (result) {
+      GitFailure(:final message) => _refused(
+        'Abort stack update failed: $message',
+      ),
+      GitSuccess(value: []) => const ActionResult(ActionOutcome.success),
+      GitSuccess(value: final untouched) => ActionResult(
+        ActionOutcome.success,
+        message:
+            'Every other branch is back where it was. Changed or removed '
+            'meanwhile, and left as it is: ${_named(untouched)}.',
+        severity: MessageSeverity.info,
+      ),
+    };
   }
+
+  static String _named(List<String> branches) =>
+      branches.map((name) => '"$name"').join(', ');
 
   /// Records in [point] what the update left, once it is over.
   Future<void> _completeStack(RepoLocation repo, String point) async {
@@ -1247,8 +1259,16 @@ final class GitActionsService {
     switch (result) {
       case GitFailure(:final message):
         return _refused(message);
-      case GitSuccess(value: StackUpdated(:final moved)):
-        return ActionResult(ActionOutcome.success, moved: moved);
+      case GitSuccess(value: StackUpdated(:final moved, :final untouched)):
+        return ActionResult(
+          ActionOutcome.success,
+          moved: moved,
+          message: untouched.isEmpty
+              ? null
+              : 'The update left these as they are, because a branch was '
+                    'renamed or deleted meanwhile: ${_named(untouched)}.',
+          severity: untouched.isEmpty ? null : MessageSeverity.info,
+        );
       case GitSuccess(value: StackStopped(:final branch, :final conflicts)):
         final files = conflicts.length == 1
             ? '1 file is in conflict'
@@ -1481,11 +1501,9 @@ final class GitActionsService {
     Future<bool> Function(List<String> files)? confirmUncovered,
   }) async {
     final stack = stopped.stack;
-    if (stack != null && !stack.rebasing) {
+    if (stack != null && !stack.rebasing && step != OperationStep.abort) {
       // Nothing is half done: every commit is in the point of the update.
-      return step == OperationStep.abort
-          ? _abortStack(repo, stack)
-          : _continueStack(repo, stack);
+      return _continueStack(repo, stack);
     }
     final runStep = switch ((step, stopped.op)) {
       (OperationStep.commitEmpty, _) => (RepoLocation repo) => commitEmpty(
@@ -1544,6 +1562,12 @@ final class GitActionsService {
         files: RestoreScope.changed,
         target: skip ? null : stopped.start?.value,
         paths: stopped.paths,
+        refs: {
+          // The branches can have commits the update did not make.
+          if (!skip)
+            for (final branch in stack?.branches ?? const <String>[])
+              'refs/heads/$branch',
+        },
       ),
       confirmUncovered: confirmUncovered,
     )) {
