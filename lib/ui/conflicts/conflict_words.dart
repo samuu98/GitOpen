@@ -63,8 +63,12 @@ String stepLine(StoppedOperation stopped, OperationStep step) {
 String? safetyLine(
   List<RunningOperation> operations,
   RepoLocation repo,
-  InProgressOp op,
+  StoppedOperation stopped,
 ) {
+  // The point of a stack stays open until its last branch.
+  if (stopped.stack != null) {
+    return 'A safety copy of every branch was saved before the update';
+  }
   // The steps of the operation have points of their own.
   final step = RegExp('^(Resolve|Continue|Skip) ');
   final start = operations
@@ -80,10 +84,7 @@ String? safetyLine(
       start.label.startsWith('Abort ')) {
     return null;
   }
-  if (start.label.startsWith('Update the stack ')) {
-    return 'A safety copy of every branch was saved before the update';
-  }
-  return switch (op) {
+  return switch (stopped.op) {
     InProgressOp.merge =>
       'A safety copy of both branches was saved before the merge',
     InProgressOp.rebase =>

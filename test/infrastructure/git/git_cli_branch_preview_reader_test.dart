@@ -580,76 +580,90 @@ void main() {
         if (p.basename(entry.path).startsWith('gitopen-preview-')) entry.path,
     };
 
-    test('no ref, index, file, object, hook or merge program', () async {
-      await commit(dir, {'.gitattributes': 'a.txt merge=own\n'}, 'attributes');
-      await git(dir, ['branch', '-f', 'main']);
-      await diverge(mainLine: '2');
-      final marker = p.join(root.path, 'marker').replaceAll(r'\', '/');
-      await git(dir, ['config', 'merge.own.driver', 'echo ran > $marker']);
-      for (final hook in [
-        'post-checkout',
-        'pre-merge-commit',
-        'prepare-commit-msg',
-        'commit-msg',
-        'pre-rebase',
-        'post-rewrite',
-        'reference-transaction',
-        'post-index-change',
-      ]) {
-        final file = File(p.join(dir, '.git', 'hooks', hook))
-          ..writeAsStringSync('#!/bin/sh\necho $hook >> $marker\n');
-        if (!Platform.isWindows) {
-          await Process.run('chmod', ['+x', file.path]);
+    /// With a temporary folder that no other test writes in.
+    Future<void> apart(Future<void> Function() body) {
+      final own = Directory(p.join(root.path, 'temp'))..createSync();
+      return IOOverrides.runZoned(body, getSystemTempDirectory: () => own);
+    }
+
+    test(
+      'no ref, index, file, object, hook or merge program',
+      () => apart(() async {
+        await commit(dir, {
+          '.gitattributes': 'a.txt merge=own\n',
+        }, 'attributes');
+        await git(dir, ['branch', '-f', 'main']);
+        await diverge(mainLine: '2');
+        final marker = p.join(root.path, 'marker').replaceAll(r'\', '/');
+        await git(dir, ['config', 'merge.own.driver', 'echo ran > $marker']);
+        for (final hook in [
+          'post-checkout',
+          'pre-merge-commit',
+          'prepare-commit-msg',
+          'commit-msg',
+          'pre-rebase',
+          'post-rewrite',
+          'reference-transaction',
+          'post-index-change',
+        ]) {
+          final file = File(p.join(dir, '.git', 'hooks', hook))
+            ..writeAsStringSync('#!/bin/sh\necho $hook >> $marker\n');
+          if (!Platform.isWindows) {
+            await Process.run('chmod', ['+x', file.path]);
+          }
         }
-      }
-      write(dir, 'b.txt', 'changed');
-      write(dir, 'new.txt', 'new');
-      final before = everything();
-      final folders = leftovers();
+        write(dir, 'b.txt', 'changed');
+        write(dir, 'new.txt', 'new');
+        final before = everything();
+        final folders = leftovers();
 
-      final merge = await foresee(PreviewAction.merge, _side, _main);
-      final rebase = await foresee(PreviewAction.rebase, _side, _main);
+        final merge = await foresee(PreviewAction.merge, _side, _main);
+        final rebase = await foresee(PreviewAction.rebase, _side, _main);
 
-      expect(merge.conflicts, isA<ConflictsUnknown>());
-      expect(
-        (merge.conflicts as ConflictsUnknown).reason,
-        contains('a.txt'),
-      );
-      expect(rebase.conflicts, isA<ConflictsUnknown>());
-      expect(everything(), before);
-      expect(File(marker).existsSync(), isFalse);
-      expect(leftovers(), folders);
-    });
+        expect(merge.conflicts, isA<ConflictsUnknown>());
+        expect(
+          (merge.conflicts as ConflictsUnknown).reason,
+          contains('a.txt'),
+        );
+        expect(rebase.conflicts, isA<ConflictsUnknown>());
+        expect(everything(), before);
+        expect(File(marker).existsSync(), isFalse);
+        expect(leftovers(), folders);
+      }),
+    );
 
-    test('also with objects to write, and when it is stopped', () async {
-      await diverge();
-      final before = everything();
-      final folders = leftovers();
+    test(
+      'also with objects to write, and when it is stopped',
+      () => apart(() async {
+        await diverge();
+        final before = everything();
+        final folders = leftovers();
 
-      final merge = await foresee(PreviewAction.merge, _side, _main);
-      final rebase = await foresee(PreviewAction.rebase, _side, _main);
-      expect(merge.conflicts, isA<NoConflicts>());
-      expect(rebase.conflicts, isA<NoConflicts>());
+        final merge = await foresee(PreviewAction.merge, _side, _main);
+        final rebase = await foresee(PreviewAction.rebase, _side, _main);
+        expect(merge.conflicts, isA<NoConflicts>());
+        expect(rebase.conflicts, isA<NoConflicts>());
 
-      final first = Completer<void>();
-      final stopped = reader()
-          .foresee(
-            repo,
-            const PreviewRequest(
-              action: PreviewAction.rebase,
-              source: _side,
-              target: _main,
-            ),
-          )
-          .listen((_) {
-            if (!first.isCompleted) first.complete();
-          });
-      await first.future;
-      await stopped.cancel();
+        final first = Completer<void>();
+        final stopped = reader()
+            .foresee(
+              repo,
+              const PreviewRequest(
+                action: PreviewAction.rebase,
+                source: _side,
+                target: _main,
+              ),
+            )
+            .listen((_) {
+              if (!first.isCompleted) first.complete();
+            });
+        await first.future;
+        await stopped.cancel();
 
-      expect(everything(), before);
-      expect(leftovers(), folders);
-    });
+        expect(everything(), before);
+        expect(leftovers(), folders);
+      }),
+    );
   });
 
   group('without a forecast', () {

@@ -1,4 +1,6 @@
+// Each test runs some thirty git processes.
 @Tags(['git'])
+@Timeout(Duration(minutes: 4))
 library;
 
 import 'dart:convert';

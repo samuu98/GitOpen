@@ -196,8 +196,9 @@ void main() {
     expect(repo.sha(PreviewRepo.wind), isNot(before[PreviewRepo.wind]));
     expect(repo.sha('feature/export'), before['feature/export']);
 
+    await app.waitFor(find.textContaining('A safety copy of every branch'));
     expect(
-      find.textContaining('A safety copy of every branch'),
+      find.textContaining('Abort puts every branch of the stack back'),
       findsOneWidget,
     );
     final abort = find.textContaining('Abort stack update');
