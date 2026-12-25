@@ -1,3 +1,7 @@
+// Each test runs some thirty git processes.
+@Timeout(Duration(minutes: 4))
+library;
+
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
