@@ -18,7 +18,8 @@ class FakeRestorePoints implements RestorePoints {
   Future<RestorePoint?> waiting(RepoLocation repo) async => open;
 
   @override
-  Future<void> settle(RepoLocation repo) async => settled++;
+  Future<void> settle(RepoLocation repo, {bool stepped = false}) async =>
+      settled++;
 
   /// What [list], [restore] and [recover] answer.
   Future<GitResult<List<RestorePoint>>> Function() onList = () async =>

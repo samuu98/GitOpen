@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:gitopen/infrastructure/git/scripted_rebase.dart';
 import 'package:path/path.dart' as p;
 
 /// The restore point of an action that stopped at something the person has to
@@ -36,6 +37,32 @@ final class WaitingPoint {
       if (File(p.join(gitDir, name)) case final file when file.existsSync())
         '$name ${file.readAsStringSync().trim()}',
   ].firstOrNull;
+
+  /// Whether git waits for the person in an operation of any kind.
+  static bool inProgress(String gitDir) =>
+      operationHead(gitDir) != null ||
+      _isSeries(gitDir) ||
+      rebaseFolder(gitDir) != null;
+
+  /// Whether the commit in progress is one of a list, which the app never
+  /// starts.
+  static bool _isSeries(String gitDir) =>
+      Directory(p.join(gitDir, 'sequencer')).existsSync();
+
+  /// The one of the operation in progress, with HEAD at [head]. One of an
+  /// operation that ended or went on elsewhere is deleted.
+  static WaitingPoint? current(String gitDir, String? head) {
+    final noted = read(gitDir, file);
+    if (noted != null &&
+        noted.head == head &&
+        noted.operation == operationHead(gitDir) &&
+        !_isSeries(gitDir) &&
+        rebaseFolder(gitDir) == null) {
+      return noted;
+    }
+    delete(gitDir, file);
+    return null;
+  }
 
   /// The one in [name] of [gitDir]. One that cannot be read is none.
   static WaitingPoint? read(String gitDir, String name) {

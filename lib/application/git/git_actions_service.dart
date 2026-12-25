@@ -1549,7 +1549,7 @@ final class GitActionsService {
       try {
         return await run(repo);
       } finally {
-        if (waits) await _restorePoints.settle(repo);
+        if (waits) await _restorePoints.settle(repo, stepped: true);
       }
     }
 

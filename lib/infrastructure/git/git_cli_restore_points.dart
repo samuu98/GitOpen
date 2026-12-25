@@ -733,10 +733,11 @@ final class GitCliRestorePoints implements RestorePoints {
   Future<RestorePoint?> waiting(RepoLocation repo) async {
     final result = await _guard(() async {
       final own = (await _reader.gitDirs(repo.path)).own;
+      final head = (await _reader.head(repo.path)).sha;
       final id =
+          WaitingPoint.current(own, head)?.point ??
           stackPoint(own) ??
-          RebaseNotes.of(own)?.point ??
-          await _waitingPoint(repo, own);
+          RebaseNotes.of(own)?.point;
       final summary = id == null
           ? null
           : (await (await _store(repo)).summaries())[id];
@@ -748,43 +749,28 @@ final class GitCliRestorePoints implements RestorePoints {
     };
   }
 
-  /// The point noted with the merge, the cherry-pick or the revert in progress.
-  /// One of an operation that ended or went on elsewhere is forgotten.
-  Future<String?> _waitingPoint(RepoLocation repo, String own) async {
-    final noted = WaitingPoint.read(own, WaitingPoint.file);
-    if (noted == null) return null;
-    if (noted.operation == WaitingPoint.operationHead(own) &&
-        noted.head == (await _reader.head(repo.path)).sha) {
-      return noted.point;
-    }
-    WaitingPoint.delete(own, WaitingPoint.file);
-    return null;
-  }
-
   @override
-  Future<void> settle(RepoLocation repo) async {
+  Future<void> settle(RepoLocation repo, {bool stepped = false}) async {
     final result = await _guard(() async {
       final own = (await _reader.gitDirs(repo.path)).own;
-      final head = (await _reader.head(repo.path)).sha;
+      final store = await _store(repo);
+      final summaries = await store.summaries();
       final over = <String>[];
-      if (WaitingPoint.read(own, WaitingPoint.file) case final noted?) {
-        if (WaitingPoint.operationHead(own) case final operation?) {
-          WaitingPoint(
-            point: noted.point,
-            head: head,
-            operation: operation,
-          ).write(own, WaitingPoint.file);
-        } else {
-          WaitingPoint.delete(own, WaitingPoint.file);
-          over.add(noted.point);
-        }
+      if (WaitingPoint.read(own, WaitingPoint.file) case final noted?
+          when stepped && !WaitingPoint.inProgress(own)) {
+        WaitingPoint.delete(own, WaitingPoint.file);
+        over.add(noted.point);
+      } else {
+        WaitingPoint.current(own, (await _reader.head(repo.path)).sha);
       }
       if (WaitingPoint.read(own, WaitingPoint.stashFile) case final noted?
           when (await _git.listUnmergedPaths(repo)).isEmpty) {
+        if (summaries.containsKey(noted.point) &&
+            await _isStillStash(repo, store, own, noted)) {
+          over.add(noted.point);
+        }
         WaitingPoint.delete(own, WaitingPoint.stashFile);
-        if (noted.head == head) over.add(noted.point);
       }
-      final summaries = await (await _store(repo)).summaries();
       return over.where(summaries.containsKey).toList();
     });
     switch (result) {
@@ -795,6 +781,33 @@ final class GitCliRestorePoints implements RestorePoints {
           await complete(repo, id);
         }
     }
+  }
+
+  /// Whether the conflicts there are, and those solved since, are the ones the
+  /// stash [noted] left, on the same commit and with nothing else in progress.
+  Future<bool> _isStillStash(
+    RepoLocation repo,
+    RestorePointStore store,
+    String own,
+    WaitingPoint noted,
+  ) async {
+    if (WaitingPoint.inProgress(own) ||
+        noted.head != (await _reader.head(repo.path)).sha) {
+      return false;
+    }
+    final after = (await store.read(noted.point))['after'];
+    if (after == null) return false;
+    final left = {
+      for (final MapEntry(key: path, value: entry) in _Snapshot.fromJson(
+        after as Map<String, dynamic>,
+      ).tree!.index.entries)
+        if (_inConflict(entry)) path: entry,
+    };
+    final root = await _reader.root(repo.path);
+    final now = await _reader.stages(root);
+    final solved = await _reader.stages(root, solved: true);
+    return now.keys.every(left.containsKey) &&
+        left.entries.every((e) => (now[e.key] ?? solved[e.key]) == e.value);
   }
 
   @override
@@ -959,7 +972,10 @@ final class GitCliRestorePoints implements RestorePoints {
   }
 
   static bool _conflicted(WorktreeSnapshot tree) =>
-      tree.index.values.any(RegExp(r' [1-3]$', multiLine: true).hasMatch);
+      tree.index.values.any(_inConflict);
+
+  static bool _inConflict(String entry) =>
+      RegExp(r' [1-3]$', multiLine: true).hasMatch(entry);
 
   /// [before] with the paths the action wrote that were not foreseen, such as a
   /// new file git put in a folder that was renamed. They were as in the commit
@@ -1068,7 +1084,7 @@ final class GitCliRestorePoints implements RestorePoints {
     if (a == null || b == null) return false;
     if (a.branch != b.branch ||
         a.sha != b.sha ||
-        !_equal(a.operation, b.operation) ||
+        !_equal(a.gitOperation, b.gitOperation) ||
         !_equal(a.index, b.index)) {
       return true;
     }
@@ -1092,7 +1108,9 @@ final class GitCliRestorePoints implements RestorePoints {
     WorktreeSnapshot? tree,
   ) => MapEntry(
     path,
-    tree == null ? null : ({...tree.toJson()}..remove('blobs')),
+    tree == null
+        ? null
+        : ({...tree.toJson(), 'operation': tree.gitOperation}..remove('blobs')),
   );
 
   /// The scope that reads again exactly what [before] holds.
@@ -1290,7 +1308,12 @@ final class GitCliRestorePoints implements RestorePoints {
     // Nothing ends a stash in conflict but solving its files, so it can be
     // taken back with part of them solved.
     final own = (await _reader.gitDirs(repo.path)).own;
-    final waits = WaitingPoint.read(own, WaitingPoint.stashFile)?.point == id;
+    final noted = WaitingPoint.read(own, WaitingPoint.stashFile);
+    var waits = noted?.point == id;
+    if (waits && !await _isStillStash(repo, store, own, noted!)) {
+      WaitingPoint.delete(own, WaitingPoint.stashFile);
+      waits = false;
+    }
     if (waits && (await _git.listUnmergedPaths(repo)).isNotEmpty) {
       await _complete(repo, store, id);
     }
@@ -1590,7 +1613,7 @@ final class GitCliRestorePoints implements RestorePoints {
           'the settings of $name',
       if (a != null && b != null) ...[
         if (a.branch != b.branch || a.sha != b.sha) 'HEAD',
-        if (b.rebasing || !_equal(a.operation, b.operation))
+        if (b.rebasing || !_equal(a.gitOperation, b.gitOperation))
           'the merge or rebase in progress',
         for (final path in a.index.keys)
           if (a.index[path] != b.index[path]) 'staged $path',
@@ -1604,8 +1627,9 @@ final class GitCliRestorePoints implements RestorePoints {
 
   bool _isStill(WorktreeSnapshot? saved, WorktreeSnapshot? now) {
     if (saved == null || now == null) return saved == now;
-    String rest(WorktreeSnapshot tree) =>
-        jsonEncode({...tree.toJson()}..remove('files'));
+    String rest(WorktreeSnapshot tree) => jsonEncode(
+      {...tree.toJson(), 'operation': tree.gitOperation}..remove('files'),
+    );
     return rest(saved) == rest(now) &&
         saved.files.length == now.files.length &&
         saved.files.entries.every(

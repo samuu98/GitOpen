@@ -759,6 +759,108 @@ void main() {
       expect(await lostWork(), isEmpty);
     });
 
+    group('there is a conflict solved by hand', () {
+      Future<Set<(String, int)>> commits() async => {
+        for (final work in await lostWork())
+          if (work.kind != LostKind.files) (work.sha!.value, work.commits),
+      };
+
+      /// The update has moved `a`, and `b` with a conflict, and stops at `c`.
+      setUp(() async {
+        for (final (name, parent) in [('a', 'main'), ('b', 'a'), ('c', 'b')]) {
+          await ok(
+            app.createBranch(repo, name, checkout: true, parent: parent),
+          );
+          await commit(dir, {
+            name == 'a' ? 'a.txt' : 'base.txt': '$name\n',
+          }, 'Add $name');
+        }
+        await git(dir, ['switch', '-q', 'main']);
+        await commit(dir, {'base.txt': 'main\n'}, 'Move main');
+        expect((await update('c')).outcome, ActionOutcome.conflict);
+        write(dir, 'base.txt', 'b, by hand\n');
+        await git(dir, ['add', '-A']);
+        final next = await step(OperationStep.resume);
+        expect(next.outcome, ActionOutcome.conflict, reason: next.message);
+      });
+
+      test('in an update that was aborted', () async {
+        final solved = await sha(dir, 'b');
+        await ok(step(OperationStep.abort));
+        expect(await commits(), {(solved, 1)});
+      });
+
+      test('in an update, its undo and its redo', () async {
+        final old = await sha(dir, 'c');
+        write(dir, 'base.txt', 'c, by hand\n');
+        await git(dir, ['add', '-A']);
+        await ok(step(OperationStep.resume));
+        final solved = await sha(dir, 'c');
+        expect(await commits(), {(old, 2)});
+        for (final (tip, left) in [(old, solved), (solved, old)]) {
+          final point = (await saved()).firstWhere(
+            (point) => point.action.endsWith('Update the stack on main'),
+          );
+          await ok(app.restorePoint(repo, point.id));
+          expect(await sha(dir, 'c'), tip);
+          expect(await commits(), {(left, 2)});
+        }
+      });
+    });
+
+    for (final (what, bytes, solved) in [
+      ('white space', 'b  b\n'.codeUnits, 'b b\n'.codeUnits),
+      ('a letter that is not UTF-8', [0xE8, 10], [0xE9, 10]),
+      ('a binary file', [0, 1], [0, 2]),
+    ]) {
+      test('there is a commit that differs in $what', () async {
+        File file() => File(p.join(dir, 'b.bin'));
+        await ok(app.createBranch(repo, 'b', checkout: true, parent: 'main'));
+        file().writeAsBytesSync(bytes);
+        await git(dir, ['add', '-A']);
+        await git(dir, ['commit', '-qm', 'Add b']);
+        await git(dir, ['switch', '-q', 'main']);
+        await commit(dir, {'main.txt': 'main\n'}, 'Move main');
+        final old = await sha(dir, 'b');
+        final first = await sha(dir, 'b~1');
+        await ok(update('b'));
+        expect(await lostWork(), isEmpty);
+        // As a conflict solved by hand leaves it.
+        await git(dir, ['switch', '-q', 'b']);
+        file().writeAsBytesSync(solved);
+        await git(dir, ['commit', '-qa', '--amend', '--no-edit']);
+        await git(dir, ['switch', '-q', 'main']);
+        final made = await sha(dir, 'b');
+        final saving = await points.capture(
+          repo,
+          'Undo Update the stack on main',
+          const RestoreWriteSet(refs: {'refs/heads/b'}),
+        );
+        await git(dir, ['branch', '-qf', 'b', old]);
+        await git(dir, ['config', 'branch.b.gitopen-base', first]);
+        await points.complete(
+          repo,
+          (saving as GitSuccess<RestoreCapture>).value.id!,
+        );
+        expect(
+          [for (final work in await lostWork()) work.sha?.value],
+          contains(made),
+        );
+      });
+    }
+
+    test('there is a commit without changes made again', () async {
+      await stack();
+      await git(dir, ['switch', '-q', 'c']);
+      await git(dir, ['commit', '-q', '--allow-empty', '-m', 'Nothing']);
+      await git(dir, ['switch', '-q', 'main']);
+      final old = await sha(dir, 'c');
+      await ok(update('c'));
+      expect(await log('b..c'), ['Add c', 'Nothing']);
+      final work = (await lostWork()).single;
+      expect((work.sha!.value, work.commits), (old, 1));
+    });
+
     test('a commit made after the update is still there', () async {
       await stack();
       await ok(update('c'));
