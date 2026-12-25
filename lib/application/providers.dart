@@ -73,6 +73,7 @@ import 'package:gitopen/infrastructure/git/git_cli_restore_points.dart';
 import 'package:gitopen/infrastructure/git/git_cli_stash_safety_operations.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
 import 'package:gitopen/infrastructure/git/git_identity_service.dart';
+import 'package:gitopen/infrastructure/git/git_ignore_file.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_remote_url_reader.dart';
 import 'package:gitopen/infrastructure/git/git_repo_identity_reader.dart';
@@ -196,6 +197,10 @@ final untrackedFilesReaderProvider = Provider(
 final gitCommitTemplateReaderProvider = Provider<GitCliCommitTemplateReader>(
   (ref) =>
       GitCliCommitTemplateReader(runner: ref.watch(gitProcessRunnerProvider)),
+);
+
+final gitIgnoreFileProvider = Provider<GitIgnoreFile>(
+  (ref) => const GitIgnoreFile(),
 );
 
 final repositoryRegistryProvider = Provider<RepositoryRegistry>((ref) {

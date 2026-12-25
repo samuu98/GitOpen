@@ -529,6 +529,7 @@ void main() {
       'Rename current branch…',
       'View reflog',
       'Delete branch…',
+      'Delete merged branches…',
     ];
     const stash = [
       'Stash changes…',

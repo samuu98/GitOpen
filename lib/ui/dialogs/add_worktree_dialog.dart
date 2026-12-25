@@ -1,10 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/ref_name.dart';
+import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/dialogs/ref_name_field.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -48,6 +53,14 @@ class _State extends ConsumerState<AddWorktreeDialog> {
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
     final typography = AppTypography.of(context);
+    final taken = {
+      for (final branch
+          in ref.watch(localBranchesProvider(widget.repo)).value ??
+              const <Branch>[])
+        branch.name,
+    };
+    final ready =
+        !_busy && refNameProblem(_branchCtl.text.trim(), taken: taken) == null;
     return PopScope(
       canPop: !_busy,
       child: AppDialog(
@@ -80,13 +93,15 @@ class _State extends ConsumerState<AddWorktreeDialog> {
               ],
             ),
             SizedBox(height: spacing.md),
-            TextField(
+            RefNameField(
               controller: _branchCtl,
-              style: typography.body.copyWith(color: palette.fg0),
-              decoration: appInputDecoration(
-                context,
-                label: 'New branch (created in the worktree)',
-              ),
+              label: 'New branch (created in the worktree)',
+              taken: taken,
+              autofocus: false,
+              onChanged: () => setState(() => _error = null),
+              onSubmitted: () {
+                if (ready) unawaited(_create());
+              },
             ),
             SizedBox(height: spacing.md),
             TextField(
@@ -107,7 +122,7 @@ class _State extends ConsumerState<AddWorktreeDialog> {
           ),
           AppButton.primary(
             label: _error == null ? 'Create' : 'Retry',
-            onPressed: _busy ? null : _create,
+            onPressed: ready ? _create : null,
           ),
         ],
       ),

@@ -14,6 +14,7 @@ import 'package:gitopen/ui/common/magnetic.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/clone_dialog.dart';
 import 'package:gitopen/ui/repositories/no_history_dialog.dart';
+import 'package:gitopen/ui/repositories/repos_folder.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/welcome/workspace_ready.dart';
@@ -37,6 +38,9 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen> {
     final spacing = AppSpacing.of(context);
     final typography = AppTypography.of(context);
     final recents = ref.watch(workspaceManagerProvider);
+    ref.listen(openingReposFolderProvider, (_, opening) {
+      if (opening) setState(() => _error = null);
+    });
     return Center(
       child: SingleChildScrollView(
         padding: EdgeInsets.all(spacing.xl),
@@ -173,10 +177,13 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen> {
     );
     if (!mounted) return;
     switch (choice) {
-      case FolderChoice.startHere:
+      case StartHere():
         await _openPath(path, initialize: true);
-      case FolderChoice.another:
+      case AnotherFolder():
         await _openRepo();
+      case OpenFound(:final paths):
+        // Its toast says how far it is.
+        await ref.read(reposFolderProvider).open(paths);
       case null:
     }
   }

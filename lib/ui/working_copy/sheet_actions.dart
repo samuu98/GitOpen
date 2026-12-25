@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/diff/build_patch_for_selection.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/working_copy/change_sheet.dart';
+import 'package:gitopen/application/working_copy/ignore_pattern.dart';
 import 'package:gitopen/domain/diff/diff_line.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
@@ -129,6 +130,16 @@ class SheetActions {
     PatchAction.discard.label,
     (now) => _actions.discardFile(context, _repo, now.entries.last),
   );
+
+  Future<void> ignore(
+    BuildContext context,
+    SheetFile file,
+    IgnoreTarget target,
+  ) => _act(context, file, 'Ignore', (now) async {
+    // It can have been taken meanwhile, and then the line changes nothing.
+    if (!now.isUntracked) return sayGone('Ignore');
+    await _actions.ignore(context, _repo, now.path, target);
+  });
 
   Future<void> discardAll(
     BuildContext context,

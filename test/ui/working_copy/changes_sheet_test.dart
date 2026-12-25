@@ -8,6 +8,7 @@ import 'package:flutter/semantics.dart' show SemanticsNode;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/diff_horizontal_scroll.dart';
@@ -18,6 +19,7 @@ import 'package:gitopen/ui/working_copy/sheet_lines.dart';
 import 'package:gitopen/ui/working_copy/staging.dart';
 
 import '../../_helpers/changes_window.dart';
+import '../../_helpers/git_sandbox.dart' as sandbox;
 import '../../_helpers/git_sandbox.dart' show exists, read, write;
 import '../../_helpers/hold_button.dart';
 import '../../_helpers/screenshot.dart' show loadAppFonts;
@@ -322,6 +324,85 @@ void main() {
     expect(exists(repo.path, 'new/deep/one.txt'), isFalse);
     expect(read(repo.path, 'new/deep/two.txt'), 'second\n');
     expect(find.text('second'), findsOneWidget);
+    await window.close();
+  });
+
+  testWidgets('a new file is ignored, which can be undone', (tester) async {
+    final repo = await throwawayRepo(tester, {
+      'a.txt': 'one\n',
+      '.gitignore': '*.tmp\r\n',
+    });
+    // With it git writes the file again with other line ends.
+    await tester.runAsync(
+      () => sandbox.git(repo.path, ['config', 'core.autocrlf', 'input']),
+    );
+    write(repo.path, 'a.txt', 'TWO\n');
+    write(repo.path, 'logs/run.log', 'new\n');
+    final window = await _open(tester, repo);
+
+    await tester.tap(
+      find.textContaining('a.txt').first,
+      buttons: kSecondaryButton,
+    );
+    await window.untilShown(find.text('Discard changes'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('Ignore '), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(milliseconds: 400));
+
+    final row = find.textContaining('run.log').first;
+    await tester.tap(row, buttons: kSecondaryButton);
+    await window.untilShown(find.text('Ignore this file'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Ignore all *.log'), findsOneWidget);
+    expect(find.text('Ignore this folder'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(milliseconds: 400));
+
+    await choose(window, row, 'Ignore this folder');
+    await window.until(
+      () => find.textContaining('run.log').evaluate().isEmpty,
+      'the file to be ignored',
+    );
+    expect(read(repo.path, '.gitignore'), '*.tmp\r\n/logs/\r\n');
+    final op = window.container.read(operationsProvider).first;
+    expect(op.label, 'Add /logs/ to .gitignore');
+    expect(op.point, isNotNull);
+
+    final undone = await tester.runAsync(
+      () =>
+          window.container.read(restorePointsProvider).restore(repo, op.point!),
+    );
+    expect(undone, isA<GitSuccess<String>>());
+    expect(read(repo.path, '.gitignore'), '*.tmp\r\n');
+    expect(exists(repo.path, 'logs/run.log'), isTrue);
+    await window.close();
+  });
+
+  testWidgets('without one, .gitignore is made and an undo removes it', (
+    tester,
+  ) async {
+    final repo = await throwawayRepo(tester, {'a.txt': 'one\n'});
+    write(repo.path, 'a.txt', 'TWO\n');
+    write(repo.path, 'run.log', 'new\n');
+    final window = await _open(tester, repo);
+    await choose(
+      window,
+      find.textContaining('run.log').first,
+      'Ignore this file',
+    );
+    await window.until(
+      () => exists(repo.path, '.gitignore'),
+      '.gitignore to be written',
+    );
+    await window.untilShown(find.textContaining('.gitignore'));
+    expect(read(repo.path, '.gitignore'), '/run.log\n');
+    final op = window.container.read(operationsProvider).first;
+    await tester.runAsync(
+      () =>
+          window.container.read(restorePointsProvider).restore(repo, op.point!),
+    );
+    expect(exists(repo.path, '.gitignore'), isFalse);
     await window.close();
   });
 

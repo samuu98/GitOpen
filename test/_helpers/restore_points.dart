@@ -94,4 +94,31 @@ mixin NoServers implements BranchDeletionInspector {
     Set<String> from,
     Set<String> survivors,
   ) async => lost;
+
+  @override
+  Future<Set<String>> listCommits(
+    RepoLocation repo,
+    Set<String> from,
+    Set<String> survivors,
+  ) async => {
+    for (var i = await countCommits(repo, from, survivors); i > 0; i--)
+      '${from.single}~$i',
+  };
+
+  @override
+  Future<Set<String>> tipsHolding(
+    RepoLocation repo,
+    String sha,
+    Set<String> tips,
+  ) async => tips;
+
+  @override
+  Future<MainBranch?> mainBranch(RepoLocation repo) async =>
+      const MainBranch('main', tips: {'main'});
+
+  @override
+  Future<Set<String>> mergedBranches(
+    RepoLocation repo,
+    MainBranch main,
+  ) async => const {};
 }

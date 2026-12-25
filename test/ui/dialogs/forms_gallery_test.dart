@@ -306,7 +306,7 @@ class _Tour {
         allBranches: branches,
       ),
       then: () =>
-          app.waitFor(find.textContaining(RegExp('only here|No commits'))),
+          app.waitFor(find.textContaining(RegExp('Only here|Not merged'))),
     );
     await dialog(
       'remove_worktree',

@@ -9,6 +9,7 @@ import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/domain/refs/worktree.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/credential_helper.dart';
+import 'package:gitopen/infrastructure/git/git_cli_read_operations.dart';
 import 'package:gitopen/infrastructure/git/git_cli_ref_reader.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
@@ -294,6 +295,94 @@ class GitCliBranchDeletionInspector implements BranchDeletionInspector {
       ].join(),
     );
     return int.parse(out.trim());
+  }
+
+  @override
+  Future<Set<String>> listCommits(
+    RepoLocation repo,
+    Set<String> from,
+    Set<String> survivors,
+  ) => _revList(repo, const [], from, survivors);
+
+  @override
+  Future<Set<String>> tipsHolding(
+    RepoLocation repo,
+    String sha,
+    Set<String> tips,
+  ) async {
+    // What descends from it on the way to the tips, without itself.
+    final after = await _revList(repo, ['--ancestry-path'], tips, {sha});
+    return tips.where((tip) => tip == sha || after.contains(tip)).toSet();
+  }
+
+  Future<Set<String>> _revList(
+    RepoLocation repo,
+    List<String> options,
+    Set<String> from,
+    Set<String> without,
+  ) async => const LineSplitter()
+      .convert(
+        await _runner.runWithStdin(
+          repo.path,
+          ['rev-list', '--ignore-missing', ...options, '--stdin'],
+          [
+            for (final sha in from) '$sha\n',
+            for (final sha in without) '^$sha\n',
+          ].join(),
+        ),
+      )
+      .toSet();
+
+  @override
+  Future<MainBranch?> mainBranch(RepoLocation repo) async {
+    final read = GitCliReadOperations(runner: _runner);
+    final servers = await remotes(repo);
+    final server = servers.contains('origin') ? 'origin' : servers.firstOrNull;
+    final head = await _runner.capture(repo.path, [
+      'symbolic-ref',
+      '-q',
+      '--short',
+      'HEAD',
+    ]);
+    for (final name in [
+      if (server != null) ?await read.getDefaultBranch(repo, server),
+      'main',
+      'master',
+      'develop',
+      (head.stdout as String).trim(),
+    ]) {
+      if (name.isEmpty) continue;
+      final here = await _commit(repo, 'refs/heads/$name');
+      final there = server == null
+          ? null
+          : await _commit(repo, 'refs/remotes/$server/$name');
+      if (here == null && there == null) continue;
+      return MainBranch(
+        name,
+        serverName: server == null ? null : '$server/$name',
+        tips: {?here, ?there},
+      );
+    }
+    return null;
+  }
+
+  @override
+  Future<Set<String>> mergedBranches(RepoLocation repo, MainBranch main) async {
+    final merged = <String>{};
+    for (final tip in main.tips) {
+      final out = await _runner.run(repo.path, [
+        'for-each-ref',
+        '--merged=$tip',
+        '--format=%(refname)%00%(symref)',
+        'refs/heads',
+      ]);
+      for (final line in const LineSplitter().convert(out)) {
+        final [name, target] = line.split('\x00');
+        // An alias has no commits of its own to be merged.
+        if (target.isEmpty) merged.add(name.substring('refs/heads/'.length));
+      }
+    }
+    return merged;
   }
 
   bool _samePath(String left, String right) {

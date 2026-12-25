@@ -15,8 +15,8 @@ import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/dialogs/clone_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
-import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/repositories/no_history_dialog.dart';
+import 'package:gitopen/ui/repositories/repos_folder.dart';
 import 'package:gitopen/ui/shell/repo_tree_drag.dart';
 import 'package:gitopen/ui/shell/repo_tree_row.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -624,42 +624,23 @@ Future<void> openRepository(WidgetRef ref) async {
         path: path,
         error: error,
       );
-      if (choice == null) return;
-      start = choice == FolderChoice.startHere;
-      if (!start) path = await picker.pickFolder('Open repository');
+      start = choice is StartHere;
+      switch (choice) {
+        case null:
+          return;
+        case OpenFound(:final paths):
+          return container.read(reposFolderProvider).open(paths);
+        case AnotherFolder():
+          path = await picker.pickFolder('Open repository');
+        case StartHere():
+      }
       awaited = askForRepository(container);
     }
   }
 }
 
-Future<void> openReposFolder(WidgetRef ref) async {
-  final picker = ref.read(folderPickerProvider);
-  final scanner = ref.read(repoFolderScannerProvider);
-  final manager = ref.read(workspaceManagerProvider.notifier);
-  final organizer = ref.read(repoOrganizerProvider.notifier);
-  final activeNotifier = ref.read(activeWorkspaceIdProvider.notifier);
-  final feedback = ref.read(actionFeedbackProvider);
-  final container = ProviderScope.containerOf(ref.context);
-  final parent = await picker.pickFolder('Open folder of repositories');
-  if (parent == null) return;
-  final awaited = askForRepository(container);
-  final paths = await scanner.findRepositories(parent);
-  if (paths.isEmpty) {
-    feedback.showActionFailure('No git repositories found in $parent');
-    return;
-  }
-  RepoId? firstId;
-  for (final path in paths) {
-    try {
-      final ws = await manager.open(path);
-      firstId ??= ws.location.id;
-    } on Object catch (_) {
-      // Skip a repo that fails to open; keep opening the rest.
-    }
-  }
-  await organizer.refresh();
-  if (firstId != null && awaited()) activeNotifier.state = firstId;
-}
+Future<void> openReposFolder(WidgetRef ref) =>
+    ref.read(reposFolderProvider).pick();
 
 Future<void> cloneRepository(BuildContext context, WidgetRef ref) async {
   final organizer = ref.read(repoOrganizerProvider.notifier);

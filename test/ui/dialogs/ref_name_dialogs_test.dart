@@ -2,15 +2,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
+import 'package:gitopen/application/git/git_result.dart';
+import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/dialogs/add_worktree_dialog.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/branch_create_dialog.dart';
 import 'package:gitopen/ui/dialogs/branch_rename_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 const _repo = RepoLocation(RepoId('r'), '/r', 'r');
@@ -54,18 +58,42 @@ class _Actions implements GitActionsController {
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
 }
 
+class _Worktrees implements GitWriteOperations {
+  final asked = <String?>[];
+
+  @override
+  Future<GitResult<void>> addWorktree(
+    RepoLocation repo,
+    String path, {
+    String? newBranch,
+    String? ref,
+  }) async {
+    asked.add(newBranch);
+    return const GitSuccess(null);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
+}
+
 void main() {
   late _Actions actions;
+  late _Worktrees worktrees;
 
   Future<void> open(
     WidgetTester tester,
     Future<void> Function(BuildContext) show,
   ) async {
     actions = _Actions();
+    worktrees = _Worktrees();
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           gitActionsControllerProvider.overrideWithValue(actions),
+          gitWriteOperationsProvider.overrideWithValue(worktrees),
+          sidebarDataProvider.overrideWith(
+            (ref, repo) async => SidebarData([], [], [], [], [], []),
+          ),
           localBranchesProvider(_repo).overrideWith(
             (ref) async => [
               for (final name in ['main', 'events'])
@@ -157,5 +185,44 @@ void main() {
     await tester.pumpAndSettle();
     expect(actions.asked, ['events>events-page', 'events>events-page']);
     expect(find.byType(AppDialog), findsNothing);
+  });
+
+  testWidgets('the branch of a worktree follows it, and can be left empty', (
+    tester,
+  ) async {
+    Finder field(int at) => find.byType(TextField).at(at);
+    Future<void> openIt() async {
+      await open(tester, (c) => AddWorktreeDialog.show(c, _repo));
+      // The folder comes first.
+      expect(
+        tester.widget<EditableText>(find.byType(EditableText).first).focusNode,
+        FocusManager.instance.primaryFocus,
+      );
+      await tester.enterText(field(0), 'C:/work/r-events');
+    }
+
+    await openIt();
+    await tester.enterText(field(1), 'main');
+    await tester.pump();
+    expect(find.text('"main" is already there.'), findsOneWidget);
+    await tester.enterText(field(1), 'events page');
+    await tester.pump();
+    expect(find.text('A name cannot have spaces.'), findsOneWidget);
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    expect(worktrees.asked, isEmpty);
+    await tester.tap(find.text('Use events-page'));
+    await tester.pump();
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    expect(worktrees.asked, ['events-page']);
+    expect(find.byType(AppDialog), findsNothing);
+
+    await openIt();
+    await tester.enterText(field(2), 'events');
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    expect(worktrees.asked, [null]);
   });
 }

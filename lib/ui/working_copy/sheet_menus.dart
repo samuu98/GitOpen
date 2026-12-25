@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/working_copy/change_sheet.dart';
+import 'package:gitopen/application/working_copy/ignore_pattern.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/diff_prefs.dart';
@@ -107,6 +108,12 @@ class SheetMenus {
         await _actions.stashFile(context, file);
       case FileChoice.history:
         _actions.openHistory(file);
+      case FileChoice.ignoreFile:
+        await _actions.ignore(context, file, IgnoreTarget.file);
+      case FileChoice.ignoreEnding:
+        await _actions.ignore(context, file, IgnoreTarget.ending);
+      case FileChoice.ignoreFolder:
+        await _actions.ignore(context, file, IgnoreTarget.folder);
       case FileChoice.discard:
         await _actions.discardFile(context, file);
       case null:
@@ -205,7 +212,16 @@ Future<LineChoice?> showLineMenu(
   ],
 );
 
-enum FileChoice { take, back, stash, history, discard }
+enum FileChoice {
+  take,
+  back,
+  stash,
+  history,
+  ignoreFile,
+  ignoreEnding,
+  ignoreFolder,
+  discard,
+}
 
 Future<FileChoice?> showFileMenu(
   BuildContext context,
@@ -240,6 +256,25 @@ Future<FileChoice?> showFileMenu(
         label: 'File history',
         icon: Icons.history,
       ),
+    // Git goes on with a file it has, whatever is ignored.
+    if (file.isUntracked && takes != true) ...[
+      const AppMenuDivider(),
+      for (final (value, target, label) in [
+        (FileChoice.ignoreFile, IgnoreTarget.file, 'Ignore this file'),
+        (
+          FileChoice.ignoreEnding,
+          IgnoreTarget.ending,
+          'Ignore all *.${endingOf(file.path)}',
+        ),
+        (FileChoice.ignoreFolder, IgnoreTarget.folder, 'Ignore this folder'),
+      ])
+        if (ignorePattern(file.path, target) != null)
+          AppMenuItem(
+            value: value,
+            label: label,
+            icon: Icons.visibility_off_outlined,
+          ),
+    ],
     if (file.onDisk) ...[
       const AppMenuDivider(),
       AppMenuItem(

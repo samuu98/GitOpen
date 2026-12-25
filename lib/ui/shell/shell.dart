@@ -74,10 +74,22 @@ class _ShellState extends ConsumerState<Shell> {
       }
       final now = FocusManager.instance.primaryFocus;
       // The page, or the person, put it somewhere else.
-      if (now is! FocusScopeNode && now != given) return;
+      if (now is! FocusScopeNode && now != given) {
+        _showKeys(now);
+        return;
+      }
       final list = _listIn(_page);
-      if (list != null && list != given) given = list..requestFocus();
+      if (list != null && list != given) {
+        given = list..requestFocus();
+        _showKeys(list);
+      }
     }
+  }
+
+  /// For a page that shows its own ring, and not before a key.
+  static void _showKeys(FocusNode? node) {
+    final at = node?.context;
+    if (at != null) Actions.maybeInvoke(at, const ShowKeysIntent());
   }
 
   /// The list of a page, or its first row where each has a focus of its own:

@@ -5,6 +5,7 @@ import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/working_copy/ignore_pattern.dart';
 import 'package:gitopen/domain/diff/diff_line.dart';
 import 'package:gitopen/domain/diff/file_diff.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -67,6 +68,34 @@ final class FileRowActions {
     );
     if (!confirmed || !context.mounted) return;
     await discardEntries(context, _ref, repo, [entry]);
+  }
+
+  /// Tells git to leave out [target] of the new file at [path].
+  Future<void> ignore(
+    BuildContext context,
+    RepoLocation repo,
+    String path,
+    IgnoreTarget target,
+  ) async {
+    final pattern = ignorePattern(path, target)!;
+    final file = _ref.read(gitIgnoreFileProvider);
+    final points = _ref.read(restorePointsProvider);
+    await _runWrite(
+      repo,
+      ignoreFileName,
+      'Ignore',
+      () => points.protect(
+        repo,
+        'Add $pattern to $ignoreFileName',
+        const RestoreWriteSet(
+          files: RestoreScope.listed,
+          paths: [ignoreFileName],
+          bytes: true,
+        ),
+        () => file.add(repo, pattern),
+        confirmUncovered: (files) => confirmUncoveredFiles(context, files),
+      ),
+    );
   }
 
   Future<void> applySelection(
