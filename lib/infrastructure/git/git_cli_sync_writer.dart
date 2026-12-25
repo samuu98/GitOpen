@@ -744,20 +744,17 @@ final class GitCliSyncWriter {
     final upstream = config['branch.$name.merge']?.last;
     final String ref;
     if (config['remote.$remote.push'] case final specs?) {
-      // Only git knows where the configured refspecs send the branch.
-      final sent = (await _runner.run(r.path, [
+      // Git answers only for refspecs that name both ends in full.
+      final answer = (await _runner.run(r.path, [
         'for-each-ref',
         '--format=%(push:remoteref)',
         source,
       ])).trim();
-      // It leaves out ":", which sends each branch under its own name.
-      final matching =
-          specs.any(const {':', '+:'}.contains) &&
-          !specs.any((spec) => spec.startsWith('^'));
-      if (sent.isEmpty && !matching) {
+      final sent = answer.isEmpty ? _sentTo(specs, name) : answer;
+      if (sent == null) {
         return refuse('The push settings of "$remote" leave out "$name".');
       }
-      ref = sent.isEmpty ? source : sent;
+      ref = sent;
     } else {
       final sameRemote = remote == upstreamRemote;
       switch (config['push.default']?.last) {
@@ -1011,6 +1008,45 @@ final class GitCliSyncWriter {
       config['branch.$branch.pushremote']?.last ??
       config['remote.pushdefault']?.last ??
       _upstreamRemote(config, branch);
+
+  /// Where the push [specs] send the local [branch]; null when they do not.
+  static String? _sentTo(List<String> specs, String branch) {
+    final ref = '$_heads$branch';
+    // What "*" stands for in [pattern], or null when it leaves the branch out.
+    String? matched(String pattern) {
+      final star = pattern.indexOf('*');
+      if (star < 0) {
+        final names = {ref, 'heads/$branch', branch, 'HEAD', '@'};
+        return names.contains(pattern) ? '' : null;
+      }
+      final (before, after) = (
+        pattern.substring(0, star),
+        pattern.substring(star + 1),
+      );
+      return ref.length >= before.length + after.length &&
+              ref.startsWith(before) &&
+              ref.endsWith(after)
+          ? ref.substring(before.length, ref.length - after.length)
+          : null;
+    }
+
+    if (specs.any(
+      (s) => s.startsWith('^') && matched(s.substring(1)) != null,
+    )) {
+      return null;
+    }
+    for (final spec in specs) {
+      final [from, ...to] = spec.replaceFirst('+', '').split(':');
+      // ":" sends each branch under its own name.
+      if (from.isEmpty && to.firstOrNull == '') return ref;
+      final star = matched(from);
+      if (star == null) continue;
+      if (to.isEmpty) return ref;
+      final target = to.first.replaceFirst('*', star);
+      return target.startsWith('refs/') ? target : '$_heads$target';
+    }
+    return null;
+  }
 
   /// The remote git uses when nothing names one.
   String _defaultRemote(_Config config) {

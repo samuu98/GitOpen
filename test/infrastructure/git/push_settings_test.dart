@@ -139,6 +139,36 @@ void main() {
     expect(await upstream('master'), 'refs/remotes/origin/master');
   });
 
+  for (final (specs, sent) in const [
+    (['HEAD', 'refs/tags/*:refs/tags/*'], 'master'),
+    (['master', 'other'], 'master'),
+    (['refs/heads/*'], 'master'),
+    (['+refs/tags/*:refs/tags/*', '@:refs/heads/ada'], 'ada'),
+    (['master:ada', 'other:bob'], 'ada'),
+    ([':', '^refs/heads/other'], 'master'),
+  ]) {
+    test('the branch alone goes with ${specs.join(' and ')}', () async {
+      for (final spec in specs) {
+        await git(box.dir, ['config', '--add', 'remote.origin.push', spec]);
+      }
+      expect((await push()).outcome, ActionOutcome.success, reason: said());
+      expect(await server(), {
+        'master': base,
+        'other': base,
+        sent: await sha(box.dir, 'master'),
+      });
+    });
+  }
+
+  test('a branch the settings exclude is not pushed', () async {
+    for (final spec in ['refs/heads/*', '^refs/heads/master']) {
+      await git(box.dir, ['config', '--add', 'remote.origin.push', spec]);
+    }
+    expect((await push()).outcome, ActionOutcome.failed);
+    expect(said(), contains('leave out "master"'));
+    expect(await server(), {'master': base, 'other': base});
+  });
+
   test('settings that leave the branch out push nothing, and say so', () async {
     await git(box.dir, [
       ...['config', 'remote.origin.push', 'refs/heads/other:refs/heads/other'],
