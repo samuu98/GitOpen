@@ -124,8 +124,8 @@ void main() {
     expect(state().rows[const RepoId('slow')], isA<FetchRunning>());
     expect(state().rows[const RepoId('local')], isA<FetchWithoutRemote>());
     final failed = state().rows[const RepoId('broken')]! as FetchFailed;
-    expect(failed.reason, contains('does not appear to be a git repository'));
-    expect(failed.reason, isNot(contains('fatal')));
+    expect(failed.reason, 'There is no repository at this address.');
+    expect(failed.detail, contains('does not appear to be a git repository'));
     expect(state().isRunning, isTrue);
     expect(state().succeeded, isFalse);
 
@@ -218,7 +218,14 @@ void main() {
         'git fetch failed (128): remote: Counting\n'
         "fatal: unable to access 'https://a.dev/': Could not resolve host\n",
       ),
-      'Could not resolve host',
+      'The server at this address was not found.',
+    );
+    expect(
+      fetchFailureInWords(
+        'git fetch failed (128): remote: Counting\n'
+        "fatal: unable to access 'https://a.dev/': No space left\n",
+      ),
+      'No space left',
     );
     expect(fetchFailureInWords('something else\n'), 'something else');
     expect(fetchFailureInWords(' \n'), 'Git did not say why');

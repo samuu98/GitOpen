@@ -134,7 +134,7 @@ class CompareRefsDialog extends ConsumerWidget {
     final key = (repo: repo, from: from.sha, to: to.sha);
     final divergence = ref.watch(_divergenceProvider(key));
     return AppDialog(
-      title: 'Compare ${from.name} ⟷ ${to.name}',
+      title: 'Compare ${from.name} with ${to.name}',
       subtitle: subtitle,
       width: AppDialog.widest,
       content: SizedBox(

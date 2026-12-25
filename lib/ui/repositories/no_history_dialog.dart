@@ -7,6 +7,7 @@ import 'package:gitopen/application/workspaces/repository_validator.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:path/path.dart' as p;
 
 /// What to do about a folder that is no repository.
 sealed class FolderChoice {
@@ -25,6 +26,12 @@ final class AnotherFolder extends FolderChoice {
 final class OpenFound extends FolderChoice {
   const OpenFound(this.paths);
   final List<String> paths;
+}
+
+/// Open the repository at [path], which the folder is inside of.
+final class OpenOuter extends FolderChoice {
+  const OpenOuter(this.path);
+  final String path;
 }
 
 /// Whether the folder is there and only lacks a repository of its own.
@@ -54,21 +61,21 @@ class _NoHistoryDialog extends ConsumerStatefulWidget {
 }
 
 class _NoHistoryDialogState extends ConsumerState<_NoHistoryDialog> {
-  late final bool _inside = switch (widget.error) {
-    RepositoryValidationException(:final kind) =>
-      kind == RepositoryValidationError.insideRepository,
-    _ => false,
+  /// The repository the folder is inside of, if any.
+  late final String? _outer = switch (widget.error) {
+    RepositoryValidationException(:final repository) => repository,
+    _ => null,
   };
 
   /// Until the search for repositories in the folder ends.
-  late bool _searching = !_inside;
+  bool _searching = true;
   bool _stopped = false;
   List<String> _found = const [];
 
   @override
   void initState() {
     super.initState();
-    if (_searching) unawaited(_search());
+    unawaited(_search());
   }
 
   @override
@@ -112,64 +119,71 @@ class _NoHistoryDialogState extends ConsumerState<_NoHistoryDialog> {
       context,
     ).body.copyWith(color: AppPalette.of(context).fg2);
     final hasFound = _found.isNotEmpty;
+    final outer = _outer;
     return AppDialog(
-      title: _inside
+      title: outer != null
           ? 'This folder is inside a repository'
           : 'This folder has no history yet',
       busy: _searching,
       width: AppDialog.wide,
-      content: _inside
-          ? Text('${widget.error}', style: style)
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(widget.path, style: style),
+          if (outer != null) Text('${widget.error}', style: style),
+          SizedBox(height: spacing.sm),
+          // As high with the button as without.
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: spacing.compactControlHeight,
+            ),
+            child: Row(
               children: [
-                Text(widget.path, style: style),
-                SizedBox(height: spacing.sm),
-                // As high with the button as without.
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                    minHeight: spacing.compactControlHeight,
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Semantics(
-                          liveRegion: true,
-                          child: Text(_searchText, style: style),
-                        ),
-                      ),
-                      if (_searching)
-                        AppButton.secondary(
-                          label: 'Stop',
-                          compact: true,
-                          onPressed: _stopped
-                              ? null
-                              : () => setState(() => _stopped = true),
-                        ),
-                    ],
+                Expanded(
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(_searchText, style: style),
                   ),
                 ),
+                if (_searching)
+                  AppButton.secondary(
+                    label: 'Stop',
+                    compact: true,
+                    onPressed: _stopped
+                        ? null
+                        : () => setState(() => _stopped = true),
+                  ),
               ],
             ),
+          ),
+        ],
+      ),
       actions: [
         AppButton.secondary(
           label: 'Cancel',
           onPressed: () => Navigator.pop(context),
         ),
-        AppButton(
+        AppButton.secondary(
           label: 'Choose another folder',
-          kind: _inside ? AppButtonKind.primary : AppButtonKind.secondary,
-          autofocus: _inside,
           onPressed: () => Navigator.pop(context, const AnotherFolder()),
         ),
-        // Enter does nothing until it is known which of the two is meant.
-        if (!_inside)
+        // Enter does nothing until it is known which of them is meant.
+        AppButton(
+          key: ValueKey(('start', _searching)),
+          label: 'Start a repository here',
+          kind: hasFound || outer != null
+              ? AppButtonKind.secondary
+              : AppButtonKind.primary,
+          autofocus: !_searching && !hasFound && outer == null,
+          onPressed: () => Navigator.pop(context, const StartHere()),
+        ),
+        if (outer != null)
           AppButton(
-            key: ValueKey(_searching),
-            label: 'Start a repository here',
+            key: ValueKey(('outer', _searching)),
+            label: 'Open ${p.basename(outer)}',
             kind: hasFound ? AppButtonKind.secondary : AppButtonKind.primary,
             autofocus: !_searching && !hasFound,
-            onPressed: () => Navigator.pop(context, const StartHere()),
+            onPressed: () => Navigator.pop(context, OpenOuter(outer)),
           ),
         if (hasFound)
           AppButton.primary(

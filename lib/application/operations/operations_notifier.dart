@@ -35,7 +35,7 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
         label: label,
         errorMessage: switch (stored.errorMessage) {
           // They wrote the class of the error too.
-          final message? => redactSecrets(errorSentence(message)),
+          final message? => redactSecrets(errorWords(message)),
           null => null,
         },
       );
@@ -106,11 +106,10 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
       status: error == null ? OperationStatus.success : OperationStatus.failed,
       startedAt: startedAt,
       finishedAt: DateTime.now(),
-      errorMessage: error == null ? null : redactSecrets(error),
       commands: record.commands,
       point: record.point,
       quiet: quiet,
-    );
+    ).saying(error);
     state = [op, ...state];
     unawaited(_log.upsert(op));
     return op.id;
@@ -132,13 +131,14 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
     String? retryLabel,
   }) => _update(
     id,
-    (op) => op.copyWith(
-      label: label == null ? null : redactSecrets(label),
-      errorMessage: error == null ? null : redactSecrets(error),
-      onRetry: onRetry,
-      retryLabel: retryLabel,
-      quiet: false,
-    ),
+    (op) => op
+        .copyWith(
+          label: label == null ? null : redactSecrets(label),
+          onRetry: onRetry,
+          retryLabel: retryLabel,
+          quiet: false,
+        )
+        .saying(error),
   );
 
   /// Takes away the toast of the finished operation [id].
@@ -154,7 +154,8 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
       :final errorMessage?,
     )
         when errorMessage.isNotEmpty &&
-            redactSecrets(message).contains(errorMessage) =>
+            (redactSecrets(message).contains(errorMessage) ||
+                remoteTroubleIn(message) == errorMessage) =>
       id,
     _ => null,
   };
@@ -242,13 +243,14 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
   }) {
     _update(
       id,
-      (op) => op.copyWith(
-        status: OperationStatus.failed,
-        finishedAt: DateTime.now(),
-        errorMessage: redactSecrets(errorSentence(message)),
-        onRetry: onRetry,
-        quiet: quiet,
-      ),
+      (op) => op
+          .copyWith(
+            status: OperationStatus.failed,
+            finishedAt: DateTime.now(),
+            onRetry: onRetry,
+            quiet: quiet,
+          )
+          .saying(errorWords(message)),
     );
   }
 
@@ -292,4 +294,23 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
   String _id() =>
       '${DateTime.now().microsecondsSinceEpoch}_'
       '${Random().nextInt(1 << 32).toRadixString(16)}';
+}
+
+extension on RunningOperation {
+  /// With [error] as what went wrong. Where a sentence takes the place of what
+  /// git said, that goes under it in Activity.
+  RunningOperation saying(String? error) {
+    if (error == null) return this;
+    final words = redactSecrets(error);
+    final sentence = remoteTroubleIn(words);
+    if (sentence == null) return copyWith(errorMessage: words);
+    final said = words.trim().split('\n');
+    return copyWith(
+      errorMessage: sentence,
+      stderrTail: [
+        ...stderrTail,
+        if (!stderrTail.join('\n').contains(said.join('\n'))) ...said,
+      ],
+    );
+  }
 }

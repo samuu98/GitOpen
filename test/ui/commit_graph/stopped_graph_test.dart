@@ -143,6 +143,10 @@ void main() {
     final stopped = stoppedGraph(more, _stop(9));
     expect(stopped.data.nodes.first.commit.parentShas, [_sha(9)]);
     expect(stopped.data.nodes.last.bottomSegments, hasLength(2));
+    // Two lines never look like one, wherever the commits are.
+    expect(lineColors(more.nodes, [_sha(9), _sha(1), null]), [1, 0, 2]);
+    final both = stoppedGraph(more, _stop(1, merged: [9])).data.nodes.first;
+    expect([for (final line in both.bottomSegments) line.color], [0, 1]);
     // On a hidden branch: there is nowhere to go.
     final hidden = stoppedGraph(_graph(commits), _stop(9, merged: [1]));
     expect(hidden.data.nodes.first.commit.parentShas, [_sha(1)]);

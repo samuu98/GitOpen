@@ -13,6 +13,7 @@ import 'package:gitopen/application/workspaces/repo_tree_node.dart';
 import 'package:gitopen/domain/repositories/folder_id.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/dialogs/clone_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/repositories/no_history_dialog.dart';
@@ -75,7 +76,19 @@ class _RepoTreePopoverState extends ConsumerState<RepoTreePopover> {
   final TextEditingController _newFolder = TextEditingController();
   final FocusScopeNode _scope = FocusScopeNode(debugLabel: 'repositories');
   final FocusNode? _before = FocusManager.instance.primaryFocus;
+  final GlobalKey _active = GlobalKey();
   bool _addingFolder = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // The row that starts with the keys may be far down a long list.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_active.currentContext case final row?) {
+        unawaited(Scrollable.ensureVisible(row, alignment: 0.5));
+      }
+    });
+  }
 
   @override
   void deactivate() {
@@ -137,17 +150,16 @@ class _RepoTreePopoverState extends ConsumerState<RepoTreePopover> {
                 Flexible(
                   child: rows.isEmpty
                       ? _empty(palette)
-                      : ListView.builder(
-                          shrinkWrap: true,
+                      // All built, so that the open one can take the focus
+                      // wherever it is.
+                      : SingleChildScrollView(
                           padding: const EdgeInsets.symmetric(vertical: 4),
-                          itemCount: rows.length,
-                          // A row moved by the keyboard keeps the focus.
-                          findChildIndexCallback: (key) {
-                            final at = rows.indexWhere((r) => _keyOf(r) == key);
-                            return at < 0 ? null : at;
-                          },
-                          itemBuilder: (context, i) =>
-                              _draggableRow(rows[i], activeId),
+                          child: Column(
+                            children: [
+                              for (final row in rows)
+                                _draggableRow(row, activeId),
+                            ],
+                          ),
                         ),
                 ),
                 Divider(height: 1, color: palette.border),
@@ -176,10 +188,12 @@ class _RepoTreePopoverState extends ConsumerState<RepoTreePopover> {
       );
     }
     node as RepoNode;
+    final isActive = node.location.id == activeId;
     return RepoRow(
+      key: isActive ? _active : null,
       location: node.location,
       depth: row.depth,
-      isActive: node.location.id == activeId,
+      isActive: isActive,
       onSelect: () => _selectRepo(node.location),
       onRemove: () => _removeRepo(node.location.id, node.location.displayName),
     );
@@ -374,25 +388,25 @@ class _RepoTreePopoverState extends ConsumerState<RepoTreePopover> {
     String label,
     VoidCallback onTap,
   ) {
-    return InkWell(
+    return AppInteractiveSurface(
       onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
-        child: Row(
-          children: [
-            Icon(icon, size: 16, color: palette.fg2),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                label,
-                overflow: TextOverflow.ellipsis,
-                style: AppTypography.of(
-                  context,
-                ).body.copyWith(color: palette.fg0),
+      borderRadius: BorderRadius.zero,
+      alignment: null,
+      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
+      child: (context, _) => Row(
+        children: [
+          Icon(icon, size: 16, color: palette.fg2),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              label,
+              overflow: TextOverflow.ellipsis,
+              style: AppTypography.of(context).body.copyWith(
+                color: palette.fg0,
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -632,6 +646,8 @@ Future<void> openRepository(WidgetRef ref) async {
           return container.read(reposFolderProvider).open(paths);
         case AnotherFolder():
           path = await picker.pickFolder('Open repository');
+        case OpenOuter(path: final outer):
+          path = outer;
         case StartHere():
       }
       awaited = askForRepository(container);

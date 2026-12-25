@@ -57,6 +57,7 @@ final class IoRepositoryValidator implements RepositoryValidator {
           throw RepositoryValidationException(
             RepositoryValidationError.insideRepository,
             'It belongs to the repository in $folder',
+            repository: folder,
           );
         }
       }

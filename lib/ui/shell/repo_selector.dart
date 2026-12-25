@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -101,6 +103,11 @@ class _RepoSelectorState extends ConsumerState<RepoSelector> {
     OverlayPortalController portal,
     OverlayChildLayoutInfo opener,
   ) {
+    const gap = 4.0;
+    final top = MatrixUtils.transformPoint(
+      opener.childPaintTransform,
+      opener.childSize.bottomLeft(Offset.zero),
+    ).dy;
     return Stack(
       children: [
         // Full-screen barrier: a tap anywhere outside the popover dismisses it.
@@ -112,8 +119,13 @@ class _RepoSelectorState extends ConsumerState<RepoSelector> {
         ),
         GrowUnder(
           opener: opener,
-          gap: 4,
-          child: RepoTreePopover(onDismiss: portal.hide),
+          gap: gap,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: math.max(0, opener.overlaySize.height - top - 2 * gap),
+            ),
+            child: RepoTreePopover(onDismiss: portal.hide),
+          ),
         ),
       ],
     );

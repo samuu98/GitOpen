@@ -34,6 +34,7 @@ class ConflictInLine extends StatelessWidget {
       math.max(0, layout.graphWidth - AppSpacing.of(context).xl);
 
   @override
-  Widget build(BuildContext context) =>
-      RepaintBoundary(child: ConflictResolutionPanel(repo: repo));
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: ConflictResolutionPanel(repo: repo, inGraph: true),
+  );
 }

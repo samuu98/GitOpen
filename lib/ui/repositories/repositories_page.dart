@@ -52,9 +52,14 @@ class _RepositoriesPageState extends ConsumerState<RepositoriesPage> {
   /// The keys were used, so where they are is worth showing.
   bool _keys = false;
 
+  /// The mouse moved after the last key. Where it only rests, the path it
+  /// points at would cover the rows that the keys go through.
+  bool _pointed = false;
+
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_onAnyKey);
     _window = AppLifecycleListener(onResume: _onResume);
     _minutes = Timer.periodic(
       const Duration(minutes: 1),
@@ -64,11 +69,26 @@ class _RepositoriesPageState extends ConsumerState<RepositoriesPage> {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onAnyKey);
     _window.dispose();
     _minutes.cancel();
     _scroll.dispose();
     _table.dispose();
     super.dispose();
+  }
+
+  bool _onAnyKey(KeyEvent event) {
+    if (_pointed && event is KeyDownEvent) {
+      Tooltip.dismissAllToolTips();
+      setState(() => _pointed = false);
+    }
+    return false;
+  }
+
+  void _onHover(PointerHoverEvent event) {
+    if (!_pointed && event.delta != Offset.zero) {
+      setState(() => _pointed = true);
+    }
   }
 
   void _onResume() {
@@ -231,7 +251,9 @@ class _RepositoriesPageState extends ConsumerState<RepositoriesPage> {
                     children: [
                       _titles(context, columns),
                       Expanded(
-                        child: _list(context, lines, columns, known, fetching),
+                        child: _tips(
+                          _list(context, lines, columns, known, fetching),
+                        ),
                       ),
                     ],
                   ),
@@ -442,6 +464,13 @@ class _RepositoriesPageState extends ConsumerState<RepositoriesPage> {
       ),
     );
   }
+
+  /// Shows what the mouse points at only once it moves.
+  Widget _tips(Widget list) => MouseRegion(
+    opaque: false,
+    onHover: _onHover,
+    child: TooltipVisibility(visible: _pointed, child: list),
+  );
 
   Widget _heading(BuildContext context, String name) => Container(
     alignment: Alignment.bottomLeft,

@@ -183,6 +183,25 @@ StoppedCommit stoppedCommit(
   );
 }
 
+/// The colour of the line of each of [shas] in [nodes]. One that is not there
+/// gets a colour none of the others has.
+List<int> lineColors(List<CommitNode> nodes, List<CommitSha?> shas) {
+  final colors = {
+    for (final node in nodes)
+      if (shas.contains(node.commit.sha)) node.commit.sha: node.color,
+  };
+  final taken = colors.values.toSet();
+  int free() {
+    var color = 0;
+    while (!taken.add(color)) {
+      color++;
+    }
+    return color;
+  }
+
+  return [for (final sha in shas) colors[sha] ?? free()];
+}
+
 /// Draws [stop] on top of [now], on the lane of the commit it goes on, with a
 /// line to each of its parents. Nothing that is there moves: the lines go down
 /// where there is room for them.
@@ -230,10 +249,9 @@ FutureGraph stoppedGraph(GraphData now, StoppedCommit stop) {
     lanes[sha] = lane;
   }
 
-  int colorOf(CommitSha? sha) =>
-      rows.containsKey(sha) ? nodes[rows[sha]!].color : 0;
+  final colors = Map.fromIterables(drawn, lineColors(nodes, drawn));
   final lane = drawn.isEmpty ? 0 : lanes[drawn.first]!;
-  final color = colorOf(drawn.firstOrNull);
+  final color = colors[drawn.firstOrNull] ?? 0;
   final ghost = CommitNode(
     commit: CommitInfo(
       sha: stopSha,
@@ -247,7 +265,7 @@ FutureGraph stoppedGraph(GraphData now, StoppedCommit stop) {
     color: color,
     topSegments: const [],
     bottomSegments: [
-      for (final sha in drawn) LaneSegment(lane, lanes[sha]!, colorOf(sha)),
+      for (final sha in drawn) LaneSegment(lane, lanes[sha]!, colors[sha]!),
     ],
   );
   final passing = List.generate(
@@ -259,7 +277,7 @@ FutureGraph stoppedGraph(GraphData now, StoppedCommit stop) {
     final row = rowOf(sha);
     for (var r = 0; r < row; r++) {
       final to = r + 1 == row && rows.containsKey(sha) ? nodes[row].lane : from;
-      passing[r].add(LaneSegment(from, to, colorOf(sha)));
+      passing[r].add(LaneSegment(from, to, colors[sha]!));
     }
   }
   final all = [

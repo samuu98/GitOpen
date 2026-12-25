@@ -329,7 +329,7 @@ final gitLfsFilesProvider = FutureProvider.autoDispose
 /// stderr off a `GitProcessException` (UI gets the function, not the type).
 final gitErrorTextProvider = Provider<String Function(Object error)>(
   (ref) =>
-      (e) => e is GitProcessException ? e.stderr : errorSentence(e),
+      (e) => e is GitProcessException ? e.stderr : errorWords(e),
 );
 
 /// Pure orchestrator for git actions (progress + auth-retry + declarative

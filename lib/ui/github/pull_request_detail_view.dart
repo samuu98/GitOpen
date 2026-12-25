@@ -260,7 +260,6 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
       token: widget.token,
       number: widget.number,
     );
-    if (!isReviewOpen) return files;
     final drawer = PullRequestReviewDrawer(
       repo: widget.repo,
       slug: widget.slug,
@@ -272,22 +271,22 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
       color: AppPalette.of(context).border,
       child: const SizedBox(width: 1, height: 1),
     );
-    if (width < 620) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(child: files),
-          line,
-          SizedBox(height: _drawerHeight, child: drawer),
-        ],
-      );
-    }
-    return Row(
+    final below = width < 620;
+    // The files keep their place in the tree, and with it what is on screen,
+    // with the drawer and without.
+    return Flex(
+      direction: below ? Axis.vertical : Axis.horizontal,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(child: files),
-        line,
-        SizedBox(width: _drawerWidth, child: drawer),
+        if (isReviewOpen) ...[
+          line,
+          SizedBox(
+            width: below ? null : _drawerWidth,
+            height: below ? _drawerHeight : null,
+            child: drawer,
+          ),
+        ],
       ],
     );
   }

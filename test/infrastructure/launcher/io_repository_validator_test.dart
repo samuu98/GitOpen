@@ -89,7 +89,8 @@ void main() {
               'kind',
               RepositoryValidationError.insideRepository,
             )
-            .having((e) => e.message, 'message', contains(root.path)),
+            .having((e) => e.message, 'message', contains(root.path))
+            .having((e) => e.repository, 'repository', root.path),
       ),
     );
   });

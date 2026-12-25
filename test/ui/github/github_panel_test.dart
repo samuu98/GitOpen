@@ -53,6 +53,16 @@ final class _FakeApi implements GitHubApi {
   String headSha = 'a' * 40;
   GitHubApiException? mergeError;
   int filesCalls = 0;
+  List<PullRequestFile> files = const [
+    PullRequestFile(
+      filename: 'lib/widget.dart',
+      status: 'modified',
+      additions: 2,
+      deletions: 1,
+      changes: 3,
+      patch: '@@ -1 +1,2 @@\n-old\n+new\n+line',
+    ),
+  ];
   Completer<void>? filesGate;
   bool merged = false;
   Exception? createError;
@@ -250,16 +260,7 @@ final class _FakeApi implements GitHubApi {
   }) async {
     filesCalls++;
     await filesGate?.future;
-    return const [
-      PullRequestFile(
-        filename: 'lib/widget.dart',
-        status: 'modified',
-        additions: 2,
-        deletions: 1,
-        changes: 3,
-        patch: '@@ -1 +1,2 @@\n-old\n+new\n+line',
-      ),
-    ];
+    return files;
   }
 
   @override
@@ -676,6 +677,80 @@ void main() {
       isTrue,
     );
   });
+
+  // Beside the files, beside them where they then go under their list, and
+  // under them.
+  for (final width in [1100.0, 800.0, 600.0]) {
+    testWidgets('Review leaves the file on screen as it is, at $width', (
+      tester,
+    ) async {
+      tester.view
+        ..physicalSize = Size(width, 900)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final api = _FakeApi();
+      api.files = [
+        ...api.files,
+        PullRequestFile(
+          filename: 'lib/log.dart',
+          status: 'modified',
+          additions: 200,
+          deletions: 0,
+          changes: 200,
+          patch: [
+            '@@ -1,0 +1,200 @@',
+            for (var i = 1; i <= 200; i++) '+entry $i',
+          ].join('\n'),
+        ),
+      ];
+      await _pump(
+        tester,
+        repo: repo,
+        api: api,
+        profile: profile,
+        child: PullRequestDetailView(
+          repo: repo,
+          slug: const (owner: 'o', repo: 'r'),
+          token: 'pat',
+          number: 7,
+        ),
+      );
+      await tester.tap(find.text('log.dart'));
+      await tester.pumpAndSettle();
+      final diff = find.byType(ReviewDiff);
+      ScrollPosition position() => tester
+          .stateList<ScrollableState>(
+            find.descendant(of: diff, matching: find.byType(Scrollable)),
+          )
+          .firstWhere((s) => s.position.axis == Axis.vertical)
+          .position;
+      position().jumpTo(1200);
+      await tester.pumpAndSettle();
+      final view = tester.getRect(diff);
+      await tester.tapAt(Offset(view.left + 10, view.center.dy));
+      await tester.pumpAndSettle();
+      final field = find.descendant(of: diff, matching: find.byType(TextField));
+      await tester.enterText(field, 'Half a thought');
+      await tester.pumpAndSettle();
+      final offset = position().pixels;
+      expect(offset, greaterThan(1000));
+
+      final summary = find.byKey(const Key('review-summary-body'));
+      for (final isOpen in [true, false]) {
+        await tester.tap(find.text('Review').first);
+        await tester.pumpAndSettle();
+        expect(summary, isOpen ? findsOneWidget : findsNothing);
+        expect(tester.widget<ReviewDiff>(diff).path, 'lib/log.dart');
+        expect(position().pixels, moreOrLessEquals(offset, epsilon: 60));
+        expect(find.text('Half a thought'), findsOneWidget);
+        expect(
+          tester.widget<TextField>(field).focusNode!.hasFocus,
+          isTrue,
+          reason: 'open: $isOpen',
+        );
+      }
+    });
+  }
 
   testWidgets('without pull requests one can still be created', (tester) async {
     await _pump(

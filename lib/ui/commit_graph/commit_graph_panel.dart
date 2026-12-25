@@ -25,6 +25,7 @@ import 'package:gitopen/ui/bottom_panel/opened_commit.dart';
 import 'package:gitopen/ui/checkout/safe_checkout.dart';
 import 'package:gitopen/ui/commit_graph/bisect_banner.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
+import 'package:gitopen/ui/commit_graph/commit_graph_search_field.dart';
 import 'package:gitopen/ui/commit_graph/commit_row.dart';
 import 'package:gitopen/ui/commit_graph/conflict_in_line.dart';
 import 'package:gitopen/ui/commit_graph/conflict_stop.dart';
@@ -253,6 +254,19 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     if (!mounted || ref.read(scrollRequestProvider) != sha) return;
     ref.read(scrollRequestProvider.notifier).state = null;
     feedback.showActionFailure(failure, label: 'Could not show the commit');
+  }
+
+  /// Gives the keys to the first result, when the search field asked for it.
+  void _takeResults() {
+    final repo = widget.repo;
+    if (!mounted || ref.read(firstResultRequestProvider) != repo.id) return;
+    final data = ref.read(commitGraphDataProvider(repo)).value;
+    final any = data != null && data.nodes.isNotEmpty;
+    if (any && _map.currentState == null) return;
+    ref.read(firstResultRequestProvider.notifier).state = null;
+    if (!any || ref.read(commitSearchProvider(repo.id)).isEmpty) return;
+    _rowsFocus.requestFocus();
+    _go(0, held: false);
   }
 
   /// The request waits here while the stop is not drawn yet.
@@ -764,6 +778,10 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       WidgetsBinding.instance.addPostFrameCallback(
         (_) => unawaited(_reveal(wanted)),
       );
+    }
+
+    if (ref.watch(firstResultRequestProvider) == repo.id && !async.isLoading) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _takeResults());
     }
 
     ref

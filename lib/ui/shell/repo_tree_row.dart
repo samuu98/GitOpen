@@ -6,6 +6,7 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/folder.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -28,13 +29,19 @@ class FolderRow extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = AppPalette.of(context);
-    return InkWell(
-      onTap: () => ref
-          .read(repoOrganizerProvider.notifier)
-          .setCollapsed(folder.id, collapsed: !folder.collapsed),
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(rowIndent(depth), 6, 4, 6),
-        child: Row(
+    return Semantics(
+      container: true,
+      child: AppInteractiveSurface(
+        onTap: () => ref
+            .read(repoOrganizerProvider.notifier)
+            .setCollapsed(folder.id, collapsed: !folder.collapsed),
+        semanticLabel: folder.name,
+        expanded: !folder.collapsed,
+        borderRadius: BorderRadius.zero,
+        alignment: null,
+        // The border takes a pixel of it.
+        padding: EdgeInsets.fromLTRB(rowIndent(depth) - 1, 5, 3, 5),
+        child: (context, _) => Row(
           children: [
             Icon(
               folder.collapsed ? Icons.chevron_right : Icons.expand_more,
@@ -45,12 +52,14 @@ class FolderRow extends ConsumerWidget {
             Icon(Icons.folder, size: 15, color: palette.fg2),
             const SizedBox(width: 8),
             Expanded(
-              child: Text(
-                folder.name,
-                overflow: TextOverflow.ellipsis,
-                style: AppTypography.of(
-                  context,
-                ).bodyStrong.copyWith(color: palette.fg0),
+              child: ExcludeSemantics(
+                child: Text(
+                  folder.name,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.of(
+                    context,
+                  ).bodyStrong.copyWith(color: palette.fg0),
+                ),
               ),
             ),
             _DeleteButton(onRemove: onRemove, tooltip: 'Remove folder'),
@@ -82,12 +91,21 @@ class RepoRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    return InkWell(
-      autofocus: isActive,
-      onTap: onSelect,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(rowIndent(depth), 5, 4, 5),
-        child: Row(
+    return Semantics(
+      container: true,
+      child: AppInteractiveSurface(
+        autofocus: isActive,
+        onTap: onSelect,
+        semanticLabel: [
+          location.displayName,
+          if (isActive) 'current repository',
+          location.path,
+        ].join(', '),
+        borderRadius: BorderRadius.zero,
+        alignment: null,
+        // The border takes a pixel of it.
+        padding: EdgeInsets.fromLTRB(rowIndent(depth) - 1, 4, 3, 4),
+        child: (context, _) => Row(
           children: [
             SizedBox(
               width: 14,
@@ -97,25 +115,27 @@ class RepoRow extends StatelessWidget {
             ),
             const SizedBox(width: 4),
             Expanded(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    location.displayName,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTypography.of(context).body.copyWith(
-                      color: isActive ? palette.fg0 : palette.fg2,
+              child: ExcludeSemantics(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      location.displayName,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTypography.of(context).body.copyWith(
+                        color: isActive ? palette.fg0 : palette.fg2,
+                      ),
                     ),
-                  ),
-                  Text(
-                    location.path,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTypography.of(
-                      context,
-                    ).caption.copyWith(color: palette.fg2),
-                  ),
-                ],
+                    Text(
+                      location.path,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTypography.of(
+                        context,
+                      ).caption.copyWith(color: palette.fg2),
+                    ),
+                  ],
+                ),
               ),
             ),
             _DeleteButton(

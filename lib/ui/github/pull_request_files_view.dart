@@ -150,32 +150,28 @@ class _PullRequestFilesViewState extends ConsumerState<PullRequestFilesView> {
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) {
-                if (constraints.maxWidth < 560) {
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      SizedBox(
-                        height: math.min(150, constraints.maxHeight / 3),
-                        child: list,
-                      ),
-                      ColoredBox(
-                        color: palette.border,
-                        child: const SizedBox(height: 1),
-                      ),
-                      Expanded(child: diff),
-                    ],
-                  );
-                }
-                return Row(
+                final width = constraints.maxWidth;
+                final above = width < 560;
+                // One tree for both: the diff keeps its scroll and its focus
+                // when the room for it changes.
+                return Flex(
+                  direction: above ? Axis.vertical : Axis.horizontal,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     SizedBox(
-                      width: constraints.maxWidth < 1100 ? 230 : 300,
+                      width: above
+                          ? null
+                          : width < 1100
+                          ? 230
+                          : 300,
+                      height: above
+                          ? math.min(150, constraints.maxHeight / 3)
+                          : null,
                       child: list,
                     ),
                     ColoredBox(
                       color: palette.border,
-                      child: const SizedBox(width: 1),
+                      child: const SizedBox(width: 1, height: 1),
                     ),
                     Expanded(child: diff),
                   ],
