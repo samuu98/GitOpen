@@ -109,6 +109,10 @@ class HeldGit implements GitWriteOperations {
   );
 
   @override
+  Future<GitResult<String>> pushRemote(RepoLocation r) async =>
+      const GitSuccess('upstream');
+
+  @override
   Future<GitResult<ForcePushTarget>> resolveForcePush(
     RepoLocation r, {
     String? branch,

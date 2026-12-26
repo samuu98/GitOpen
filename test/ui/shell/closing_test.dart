@@ -192,6 +192,47 @@ void main() {
     expect(app.closed, 1);
   });
 
+  testWidgets('Keep open calls off a close that waits', (tester) async {
+    final app = await window(tester);
+    final id = app.operations.start(OpKind.push, 'Pushing main', repo: _repo);
+    app.close();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Wait'));
+    await app.pass(1000);
+
+    app.close();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Keep open'));
+    await tester.pump();
+    expect(find.text(_question), findsNothing);
+    app.operations.finishSuccess(id);
+    await app.pass(2000);
+    expect(app.closed, 0);
+    expect(app.container.read(updateControllerProvider).message, isNull);
+    app.close();
+    expect(app.closed, 1);
+  });
+
+  testWidgets('Escape keeps the window open, until it is asked again', (
+    tester,
+  ) async {
+    final app = await window(tester);
+    final id = app.operations.start(OpKind.push, 'Pushing main', repo: _repo);
+    app.close();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(find.text(_question), findsNothing);
+
+    app.close();
+    await tester.pumpAndSettle();
+    expect(find.text(_question), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    app.operations.finishSuccess(id);
+    await app.pass(2000);
+    expect(app.closed, 0);
+  });
+
   testWidgets('the keyboard reaches the question over a shut window', (
     tester,
   ) async {
@@ -257,6 +298,44 @@ void main() {
       await app.pass(1000);
       expect(app.closed, 1);
     });
+
+    for (final (how, callOff) in [
+      ('Keep open', (WidgetTester t, _) => t.tap(find.text('Keep open'))),
+      (
+        'a failure',
+        (_, _Window app) async => app.operations.finishFailure(
+          app.container.read(operationsProvider).single.id,
+          'rejected',
+        ),
+      ),
+    ]) {
+      testWidgets('called off by $how is for later', (tester) async {
+        final app = await window(tester);
+        app.operations.start(OpKind.push, 'Pushing main', repo: _repo);
+        final updates = app.container.read(updateControllerProvider.notifier);
+        await updates.check();
+        await updates.install();
+        await tester.pumpAndSettle();
+        String? said() => app.container.read(updateControllerProvider).message;
+        expect(said(), startsWith('Restarting GitOpen'));
+
+        await callOff(tester, app);
+        await app.pass(1000);
+        expect(find.text(_question), findsNothing);
+        expect(said(), 'The update finishes when you close GitOpen.');
+        // It is ready already.
+        expect(app.container.read(updateControllerProvider).installing, isTrue);
+        for (final op in app.container.read(operationsProvider)) {
+          if (op.status == OperationStatus.running) {
+            app.operations.finishSuccess(op.id);
+          }
+        }
+        await app.pass(1000);
+        expect(app.closed, 0);
+        app.close();
+        expect(app.closed, 1);
+      });
+    }
 
     testWidgets('waits for an open question', (tester) async {
       final app = await window(tester);

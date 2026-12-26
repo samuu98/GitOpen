@@ -385,6 +385,10 @@ final class GitActionsService {
     );
   }
 
+  /// Where all the tags go, or one of them with [pushTag].
+  Future<GitResult<String>> pushRemote(RepoLocation repo) =>
+      _write.pushRemote(repo);
+
   /// Where [forcePush] would send the current branch, for the confirmation.
   Future<GitResult<ForcePushTarget>> resolveForcePush(
     RepoLocation repo, {

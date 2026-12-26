@@ -10,6 +10,13 @@ import '../../_helpers/app_window.dart';
 import '../../_helpers/preview_repo.dart';
 import '../../_helpers/stack_repo.dart';
 
+/// The tags, or the branches, that the server of [remote] has.
+String _onServer(PreviewRepo repo, String remote, [String what = 'tag']) =>
+    repo.git([
+      '--git-dir=${repo.git(['config', 'remote.$remote.url'])}',
+      what,
+    ]);
+
 void main() {
   setUpAll(loadWindowFonts);
 
@@ -73,7 +80,11 @@ void main() {
     await app.close();
   });
 
-  Future<AppWindow> askTags(WidgetTester tester, PreviewRepo repo) async {
+  Future<AppWindow> askTags(
+    WidgetTester tester,
+    PreviewRepo repo, {
+    String remote = 'origin',
+  }) async {
     addTearDown(repo.delete);
     final app = await AppWindow.open(
       tester,
@@ -86,8 +97,46 @@ void main() {
     await app.tap(find.text('Push tags'));
     await app.waitFor(find.byType(ConfirmDialog));
     await app.settle();
-    expect(find.text('Push tags to origin?'), findsOneWidget);
+    expect(find.text('Push tags to $remote?'), findsOneWidget);
     return app;
+  }
+
+  /// Says yes, and waits: what comes after the push reads the repository again.
+  Future<void> sendTags(AppWindow app, {required bool Function() until}) async {
+    await app.tap(find.widgetWithText(AppButton, 'Push tags'));
+    await app.waitFor(find.byType(GitToolbar));
+    bool isPushing() => !until() || app.container.read(busyProvider).isBusy;
+    for (var left = 400; left > 0 && isPushing(); left--) {
+      await app.tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await app.tester.pump();
+    }
+  }
+
+  for (final (name, follow) in [
+    ('without an upstream', <String>[]),
+    ('that follows a local one', ['branch', '-q', '--set-upstream-to=main']),
+  ]) {
+    testWidgets('tags of a branch $name go alone to the only remote', (
+      tester,
+    ) async {
+      final repo = StackRepo.create()
+        ..git(['remote', 'rename', 'origin', 'upstream'])
+        ..git(['switch', '-q', '--no-track', '-c', 'feature/tides', 'main'])
+        ..git(['tag', 'try-out']);
+      if (follow.isNotEmpty) repo.git(follow);
+      final branches = _onServer(repo, 'upstream', 'branch');
+      final app = await askTags(tester, repo, remote: 'upstream');
+      expect(
+        find.textContaining('that upstream does not have'),
+        findsOneWidget,
+      );
+      await sendTags(app, until: () => _onServer(repo, 'upstream') != '');
+      expect(_onServer(repo, 'upstream'), 'try-out\nv2.4.0');
+      expect(_onServer(repo, 'upstream', 'branch'), branches);
+      await app.close();
+    });
   }
 
   testWidgets('tags are asked about too, with those the server lacks', (
@@ -98,10 +147,7 @@ void main() {
       ..git(['tag', 'try-out'])
       ..git(['tag', '-a', '-m', 'Next', 'v3.0.0']);
     final app = await askTags(tester, repo);
-    String onServer() => repo.git([
-      '--git-dir=${repo.git(['config', 'remote.origin.url'])}',
-      'tag',
-    ]);
+    String onServer() => _onServer(repo, 'origin');
     expect(
       find.textContaining('sends 2 tags that origin does not have:\n'),
       findsOneWidget,
@@ -121,17 +167,7 @@ void main() {
     await app.tap(find.byTooltip('More push options'));
     await app.tap(find.text('Push tags'));
     await app.waitFor(find.byType(ConfirmDialog));
-    await app.tap(find.widgetWithText(AppButton, 'Push tags'));
-    await app.waitFor(find.byType(GitToolbar));
-    // What comes after the push reads the repository again.
-    bool isPushing() =>
-        onServer() == 'v2.4.0' || app.container.read(busyProvider).isBusy;
-    for (var left = 400; left > 0 && isPushing(); left--) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      await tester.pump();
-    }
+    await sendTags(app, until: () => onServer() != 'v2.4.0');
     expect(onServer(), 'try-out\nv2.4.0\nv3.0.0');
     await app.close();
   });

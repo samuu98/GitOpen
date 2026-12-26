@@ -284,7 +284,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     await tester.tap(find.text('Retry'));
     await _settle(tester);
-    expect(bar.git.runs, ['push tags', 'push tags']);
+    expect(bar.git.runs, ['push upstream tags', 'push upstream tags']);
     bar.git.fail('no route to host');
     await _settle(tester);
     await tester.pump(const Duration(milliseconds: 500));

@@ -159,6 +159,18 @@ class UpdateController extends StateNotifier<UpdateState> {
     }
   }
 
+  /// The app stays open for now, by the choice of the user or because of
+  /// something to see. The update waits for its end, whenever that is.
+  void finishLater() {
+    if (state.phase != UpdatePhase.restarting) return;
+    state = UpdateState(
+      phase: UpdatePhase.restarting,
+      message: 'The update finishes when you close GitOpen.',
+      update: state.update,
+      installer: state.installer,
+    );
+  }
+
   /// Shows why the installer started by the previous run did not finish.
   void reportFailedInstall(String reason) => state = UpdateState(
     phase: UpdatePhase.failed,

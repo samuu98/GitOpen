@@ -351,12 +351,25 @@ class SyncActions {
     );
   }
 
-  /// Asks before the tags go, with the ones the server does not have.
-  Future<bool> _confirmTags(RepoLocation repo) async {
-    if (!ref.read(appSettingsProvider).confirmPushPull) return true;
+  /// Asks before the tags go, with the ones the server does not have. Returns
+  /// the remote they go to, or null when they do not go.
+  Future<String?> _confirmTags(RepoLocation repo) async {
+    if (!ref.read(appSettingsProvider).confirmPushPull) {
+      switch (await ref.read(gitActionsServiceProvider).pushRemote(repo)) {
+        case GitFailure(:final message):
+          if (context.mounted) {
+            ref
+                .read(actionFeedbackProvider)
+                .showActionFailure(message, repo: repo);
+          }
+          return null;
+        case GitSuccess(:final value):
+          return value;
+      }
+    }
     final key = '${repo.id.value}/push-tags';
     final busy = ref.read(busyProvider.notifier);
-    if (ref.read(busyProvider).isRunning(key)) return false;
+    if (ref.read(busyProvider).isRunning(key)) return null;
     busy.begin(key, 'Reading the tags of the server…');
     final TagsToPush tags;
     try {
@@ -370,7 +383,7 @@ class SyncActions {
               repo: repo,
             );
       }
-      return false;
+      return null;
     } finally {
       busy.end(key);
     }
@@ -378,12 +391,12 @@ class SyncActions {
     if (!context.mounted ||
         !isOnScreen(context, repo) ||
         !(ModalRoute.of(context)?.isCurrent ?? true)) {
-      return false;
+      return null;
     }
     final (:remote, :urls, :local, :missing) = tags;
     final sent = missing ?? local;
     final count = sent.length == 1 ? '1 tag' : '${sent.length} tags';
-    return _confirm(
+    final confirmed = await _confirm(
       'Push tags to $remote?',
       [
         if (local.isEmpty)
@@ -400,6 +413,7 @@ class SyncActions {
       ].join('\n'),
       'Push tags',
     );
+    return confirmed ? remote : null;
   }
 
   /// Returns whether the action may proceed: shows a confirmation dialog when
@@ -430,18 +444,20 @@ class SyncActions {
       'push-tag' => actions.pushTag(context, repo, target),
       // What it replaces may have changed since, so it is confirmed again.
       'push' when target == 'force' => _runFromPushMenu(repo, 'force'),
+      // A remote and no branch: its tags.
+      _ when target.length > 1 && target.endsWith('/') => actions.push(
+        context,
+        repo,
+        remote: target.substring(0, target.length - 1),
+        pushTags: true,
+      ),
       _ when target.length > 1 => actions.push(
         context,
         repo,
         remote: target.substring(0, target.indexOf('/')),
         branch: target.substring(target.indexOf('/') + 1),
       ),
-      _ => actions.push(
-        context,
-        repo,
-        // The one trace the service leaves of how it pushed.
-        pushTags: operation.label == 'Pushing tags',
-      ),
+      _ => actions.push(context, repo),
     };
     unawaited(run);
   }
@@ -480,8 +496,9 @@ class SyncActions {
             await actions.forcePush(context, repo, target);
         }
       case 'tags':
-        if (!await _confirmTags(repo) || !context.mounted) return;
-        await actions.push(context, repo, pushTags: true);
+        final remote = await _confirmTags(repo);
+        if (remote == null || !context.mounted) return;
+        await actions.push(context, repo, remote: remote, pushTags: true);
       case 'branch':
         final picked = await PushBranchDialog.show(context, ref, repo);
         if (picked == null || !context.mounted) return;

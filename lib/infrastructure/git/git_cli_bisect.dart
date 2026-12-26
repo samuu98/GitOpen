@@ -53,7 +53,7 @@ final class GitCliBisect {
     try {
       final started = await _bisect(repo, [
         'start',
-        '--no-checkout',
+        ..._ownStart,
         badSha,
         goodSha,
       ]);
@@ -74,7 +74,7 @@ final class GitCliBisect {
 
   Future<GitResult<void>> reset(RepoLocation repo) => _results.guard(() async {
     final from = await _file(repo, 'BISECT_START');
-    if (!from.existsSync() || _probe.fileExists(repo, 'BISECT_HEAD')) {
+    if (!from.existsSync() || await _leavesFiles(repo)) {
       return _bisect(repo, ['reset']);
     }
     // The name of a branch, or the commit HEAD was at.
@@ -100,10 +100,7 @@ final class GitCliBisect {
   /// that cannot be, takes the mark back.
   Future<GitResult<void>> _step(RepoLocation repo, String term) =>
       _results.guard(() async {
-        // Of a bisect that never moves the files, started in a terminal.
-        if (_probe.fileExists(repo, 'BISECT_HEAD')) {
-          return _bisect(repo, [term]);
-        }
+        if (await _leavesFiles(repo)) return _bisect(repo, [term]);
         final log = await _file(repo, 'BISECT_LOG');
         final said = log.readAsBytesSync();
         final marks = await _marks(repo);
@@ -146,6 +143,32 @@ final class GitCliBisect {
   /// Where git keeps the commit to test when it leaves the files alone. The
   /// app moves there by itself, since git would write over ignored files.
   static const _next = 'BISECT_HEAD';
+
+  /// How the app starts a bisect. The names of the marks are the usual ones,
+  /// given only because git logs them: nobody types them, so the log tells the
+  /// bisects of the app from those of a terminal.
+  static const _ownStart = [
+    '--no-checkout',
+    '--term-bad=bad',
+    '--term-good=good',
+  ];
+
+  /// Whether this bisect never moves the files, started so in a terminal. When
+  /// the app ended in the middle of a step, [_next] is left behind and says
+  /// nothing: HEAD is still the commit to test.
+  Future<bool> _leavesFiles(RepoLocation repo) async {
+    if (!_probe.fileExists(repo, _next)) return false;
+    final log = await _file(repo, 'BISECT_LOG');
+    if (!log.existsSync()) return false;
+    final start = const LineSplitter()
+        .convert(latin1.decode(log.readAsBytesSync()))
+        .firstWhere(
+          (line) => line.startsWith('git bisect start'),
+          orElse: () => '',
+        );
+    return start.contains("'--no-checkout'") &&
+        !start.contains([for (final arg in _ownStart) "'$arg'"].join(' '));
+  }
 
   Future<void> _forgetNext(RepoLocation repo) =>
       _runner.run(repo.path, ['update-ref', '--no-deref', '-d', _next]);
@@ -222,13 +245,9 @@ final class GitCliBisect {
     final candidate = CommitSha(
       (await _runner.run(
         repo.path,
-        ['rev-parse', 'HEAD'],
+        ['rev-parse', if (await _leavesFiles(repo)) _next else 'HEAD'],
       )).trim(),
     );
-    final subject = (await _runner.run(
-      repo.path,
-      ['show', '-s', '--encoding=UTF-8', '--format=%s', candidate.value],
-    )).trim();
     final log = await _runner.run(repo.path, ['bisect', 'log']);
     final match = RegExp(
       r'^# first bad commit: \[([0-9a-f]{40}(?:[0-9a-f]{24})?)\]',
@@ -249,6 +268,13 @@ final class GitCliBisect {
         : count == 1
         ? bad
         : null;
+    final subject = (await _runner.run(
+      repo.path,
+      [
+        ...['show', '-s', '--encoding=UTF-8', '--format=%s'],
+        (firstBad ?? candidate).value,
+      ],
+    )).trim();
     final stepsLeft = firstBad != null || count <= 1
         ? 0
         : (math.log(count) / math.ln2).ceil();
