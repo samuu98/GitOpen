@@ -1034,6 +1034,7 @@ class GitActionsController {
     String? busyLabel,
   }) async {
     return _finish(
+      repo,
       again: () => _run(
         context,
         repo,
@@ -1072,6 +1073,7 @@ class GitActionsController {
     bool Function()? shownByCaller,
   }) async {
     return _finish(
+      repo,
       shownByCaller: shownByCaller,
       again: () => _runLocal(
         repo,
@@ -1107,8 +1109,8 @@ class GitActionsController {
     if (_ref.read(activeWorkspaceIdProvider) != repo.id) {
       _ref
           .read(actionFeedbackProvider)
-          .showActionFailure(historyChangedMessage);
-      _showUnapplied(typed);
+          .showActionFailure(historyChangedMessage, repo: repo);
+      _showUnapplied(repo, typed);
       return const ActionResult(ActionOutcome.failed);
     }
     var ran = false;
@@ -1121,11 +1123,11 @@ class GitActionsController {
       key: key,
       scopes: _fullScopes,
     );
-    if (!ran) _showUnapplied(typed);
+    if (!ran) _showUnapplied(repo, typed);
     return result;
   }
 
-  void _showUnapplied(List<UnappliedMessage> messages) {
+  void _showUnapplied(RepoLocation repo, List<UnappliedMessage> messages) {
     if (messages.isEmpty) return;
     _ref
         .read(actionFeedbackProvider)
@@ -1135,6 +1137,7 @@ class GitActionsController {
               '${commit.short()}:\n$text',
           ].join('\n\n'),
           label: 'Commit messages not applied',
+          repo: repo,
         );
   }
 
@@ -1143,25 +1146,31 @@ class GitActionsController {
   /// never read as a failed command. When a lock the app itself left is in the
   /// way, Retry removes it and runs the action [again]. Any other message is
   /// left to the caller when [shownByCaller] says it shows it, and so are the
-  /// changes in the way of a switch: the caller asks what to do with them.
+  /// changes in the way of a switch: the caller asks what to do with them. Of
+  /// what ended while another repository is on screen, only a conflict and a
+  /// failure are told.
   ActionResult _finish(
+    RepoLocation repo,
     ActionRun<ActionResult> run, {
     required Future<ActionResult> Function() again,
     bool Function()? shownByCaller,
   }) {
     final result = run.value;
     if (result == null) return const ActionResult(ActionOutcome.failed);
+    final isStale = run.status == ActionRunStatus.stale;
     final message = switch (result) {
       // These two show it by themselves.
       ActionResult(outcome: ActionOutcome.conflict, message: final text?)
-          when !const {
-            MainView.changes,
-            MainView.graph,
-          }.contains(_ref.read(mainViewProvider)) =>
+          when !isStale &&
+              !const {
+                MainView.changes,
+                MainView.graph,
+              }.contains(_ref.read(mainViewProvider)) =>
         '$text Changes shows the conflict.',
       _ => result.message,
     };
-    if (message != null && run.status != ActionRunStatus.stale) {
+    if (message != null &&
+        (!isStale || result.severity == MessageSeverity.error)) {
       final feedback = _ref.read(actionFeedbackProvider);
       final shown = result.inTheWay != null || (shownByCaller?.call() ?? false);
       if (result.severity == MessageSeverity.error) {
@@ -1170,15 +1179,16 @@ class GitActionsController {
             ? service.leftLock(message)
             : null;
         if (lock == null) {
-          if (!shown) feedback.showActionFailure(message);
+          if (!shown) feedback.showActionFailure(message, repo: repo);
         } else {
           feedback.showActionFailure(
             '$message\nA command GitOpen stopped left it. Retry removes the '
             'lock file and runs the action again.',
+            repo: repo,
             retry: () async {
               final removed = await service.removeLeftLock(lock);
               if (removed.message case final error?) {
-                feedback.showActionFailure(error);
+                feedback.showActionFailure(error, repo: repo);
               } else {
                 await again();
               }
@@ -1189,7 +1199,7 @@ class GitActionsController {
         feedback.showActionSuccess(message, operation: run.operationId);
       }
     }
-    _showUnapplied(result.unapplied);
+    _showUnapplied(repo, result.unapplied);
     return result.withOperation(run.operationId);
   }
 }

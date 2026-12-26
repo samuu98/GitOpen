@@ -307,22 +307,18 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
     ),
     ..._menu(
       'Stash',
-      stashActions(repo, selectedFile: ref.read(selectedFileProvider)?.path),
+      stashActions(repo, selected: ref.read(selectedChangeProvider(repo))),
     ),
-    if (ref.read(selectedFileProvider) case final file?)
+    if (ref.read(selectedChangeProvider(repo)) case (:final path, :final entry))
       PaletteCommand(
-        label: 'File history of ${file.path}',
+        label: 'File history of $path',
         category: 'Repository',
         icon: Icons.history,
         run: (ctx, ref) async => openFileHistory(
           ref,
           repo,
-          file.path,
-          committedPath: ref
-              .read(workingCopyStatusProvider(repo))
-              .value
-              ?.firstWhereOrNull((entry) => entry.path == file.path)
-              ?.oldPath,
+          path,
+          committedPath: entry.oldPath,
         ),
       ),
     PaletteCommand(

@@ -1,5 +1,5 @@
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/hold_button.dart';
@@ -9,6 +9,7 @@ import 'package:gitopen/ui/working_copy/staging.dart';
 
 import '../../_helpers/changes_window.dart';
 import '../../_helpers/git_sandbox.dart' as sandbox;
+import '../../_helpers/hold_button.dart';
 import '../../_helpers/screenshot.dart' show loadAppFonts;
 
 void main() {
@@ -154,6 +155,44 @@ void main() {
     await choose('both.txt', 'File history');
     final request = window.container.read(fileHistoryRequestProvider);
     expect(request?.path, 'both.txt');
+    await window.close();
+  });
+
+  testWidgets('a file in conflict is neither stashed nor discarded, alone or '
+      'with the others', (tester) async {
+    final (window, repo) = await show(tester);
+    Future<void> menuOf(String name) async {
+      await tester.tap(box(name), buttons: kSecondaryButton);
+      await window.untilShown(find.text('File history'));
+    }
+
+    await menuOf('both.txt');
+    expect(find.text('Stash file…'), findsNothing);
+    expect(find.text('Discard changes'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(milliseconds: 400));
+    await menuOf('notes.md');
+    expect(find.text('Stash file…'), findsOneWidget);
+    expect(find.text('Discard changes'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(milliseconds: 400));
+
+    await tester.tap(find.byTooltip('More for all files'));
+    await window.untilShown(find.text('Discard all…'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('Discard all…'));
+    await window.untilShown(
+      find.textContaining('The 2 files in conflict stay as they are.'),
+    );
+    expect(find.textContaining('The changes to 1 file go away.'), findsOne);
+    await tester.pump(const Duration(milliseconds: 400));
+    await holdToConfirm(tester, 'Discard all');
+    await window.until(
+      () => sandbox.read(repo.path, 'notes.md') == 'notes\n',
+      'the discard',
+    );
+    expect(await unmerged(window, repo), 'both.txt\ngone.txt\n');
+    expect(window.failures, isEmpty);
     await window.close();
   });
 }

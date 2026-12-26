@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -60,6 +61,7 @@ import 'package:gitopen/infrastructure/auth/github_credential_tester.dart';
 import 'package:gitopen/infrastructure/auth/github_device_flow.dart';
 import 'package:gitopen/infrastructure/auth/github_user_service.dart';
 import 'package:gitopen/infrastructure/auth/secure_auth_profile_store.dart';
+import 'package:gitopen/infrastructure/git/credential_helper.dart';
 import 'package:gitopen/infrastructure/git/git_cli_branch_deletion_inspector.dart';
 import 'package:gitopen/infrastructure/git/git_cli_branch_preview_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_branch_stacks.dart';
@@ -415,14 +417,14 @@ final authResolverProvider = Provider<AuthResolver>((ref) {
 /// Shared status fetch — provides ahead/behind for the current branch (the
 /// status bar reads this) as well as the working-tree entries used by the
 /// changes panel.  Centralised so multiple consumers don't each spawn a
-/// `git status` of their own.
-final repoStatusProvider = FutureProvider.autoDispose
-    .family<RepoStatus, RepoLocation>((
-      ref,
-      repo,
-    ) {
-      return ref.watch(gitReadOperationsProvider).getStatus(repo);
-    });
+/// `git status` of their own.  Kept, so that a repository that comes back
+/// shows what it had until it is read again.
+final repoStatusProvider = FutureProvider.family<RepoStatus, RepoLocation>((
+  ref,
+  repo,
+) {
+  return ref.watch(gitReadOperationsProvider).getStatus(repo);
+});
 
 /// Local branches only — always fast.  This is what the UI awaits on
 /// initial repo load so the graph and sidebar render immediately.
@@ -518,6 +520,109 @@ final repoActiveProfileProvider = FutureProvider.autoDispose
         '${profile?.label ?? "none"}',
       );
       return profile;
+    });
+
+/// What "Push tags" sends. With `missing` null, the server did not tell which
+/// tags it has.
+typedef TagsToPush = ({
+  String remote,
+  List<String> urls,
+  List<String> local,
+  List<String>? missing,
+});
+
+/// Finds where "Push tags" goes, as git does, and asks each address there which
+/// tags it has. Nobody is asked anything for it.
+final tagsToPushReaderProvider =
+    Provider<Future<TagsToPush> Function(RepoLocation repo)>((ref) {
+      final runner = ref.watch(gitProcessRunnerProvider);
+      Future<List<String>> lines(
+        GitProcessRunner git,
+        RepoLocation repo,
+        List<String> args, {
+        Map<String, String> environment = const {},
+      }) async {
+        final result = await git.capture(
+          repo.path,
+          args,
+          environment: environment,
+        );
+        if (result.exitCode != 0) {
+          throw GitProcessException(args, result.exitCode, '${result.stderr}');
+        }
+        return [
+          for (final line in const LineSplitter().convert('${result.stdout}'))
+            if (line.isNotEmpty) line,
+        ];
+      }
+
+      return (repo) async {
+        Future<String?> first(List<String> args) async {
+          try {
+            return (await lines(runner, repo, args)).firstOrNull;
+          } on GitProcessException {
+            return null;
+          }
+        }
+
+        final branch = await first(['symbolic-ref', '-q', 'HEAD']);
+        final remote =
+            (branch == null
+                ? null
+                : await first([
+                    'for-each-ref',
+                    '--format=%(push:remotename)',
+                    branch,
+                  ])) ??
+            await first(['config', '--get', 'remote.pushDefault']) ??
+            'origin';
+        final local = await lines(runner, repo, [
+          'for-each-ref',
+          '--format=%(refname:strip=2)',
+          'refs/tags',
+        ]);
+        var urls = const <String>[];
+        try {
+          urls = await lines(runner, repo, [
+            'remote',
+            'get-url',
+            '--push',
+            '--all',
+            remote,
+          ]);
+          final account = await ref
+              .read(authResolverProvider)
+              .resolve(RemoteRequest(repo, remote: remote, push: true));
+          final helper = CredentialHelper.setup(account.spec);
+          final git = UnattendedGitRunner(
+            stop: Future<void>.delayed(const Duration(seconds: 20)),
+          );
+          final missing = <String>{};
+          for (final url in urls) {
+            final there = await lines(git, repo, [
+              ...helper.extraArgs,
+              'ls-remote',
+              '--tags',
+              '--refs',
+              '--',
+              url,
+            ], environment: helper.env);
+            final names = {
+              for (final line in there)
+                line.split('\t').last.substring('refs/tags/'.length),
+            };
+            missing.addAll(local.where((tag) => !names.contains(tag)));
+          }
+          return (
+            remote: remote,
+            urls: urls,
+            local: local,
+            missing: local.where(missing.contains).toList(),
+          );
+        } on GitProcessException {
+          return (remote: remote, urls: urls, local: local, missing: null);
+        }
+      };
     });
 
 final settingsRepositoryProvider = Provider<SettingsRepository>((ref) {
@@ -661,32 +766,35 @@ final repoGlanceReaderProvider = Provider<RepoGlanceReader>((ref) {
 
 /// How many commits History can show, over the same refs. Counted again only
 /// when one of them moves, appears or is hidden.
-final commitCountProvider = FutureProvider.autoDispose
-    .family<int, RepoLocation>((ref, repo) async {
-      final hidden = ref.watch(hiddenRefsProvider);
-      final tips = await ref.watch(
-        branchesProvider(repo).selectAsync(
-          (branches) => [
-            for (final b in branches)
-              if (!hidden.contains(b.fullName))
-                '${b.fullName} ${b.tipSha?.value}',
-          ].join('\n'),
-        ),
+final commitCountProvider = FutureProvider.family<int, RepoLocation>((
+  ref,
+  repo,
+) async {
+  final hidden = ref.watch(hiddenRefsProvider);
+  final tips = await ref.watch(
+    branchesProvider(repo).selectAsync(
+      (branches) => [
+        for (final b in branches)
+          if (!hidden.contains(b.fullName)) '${b.fullName} ${b.tipSha?.value}',
+      ].join('\n'),
+    ),
+  );
+  return ref
+      .watch(repoOverviewReaderProvider)
+      .countCommits(
+        repo,
+        refs: [
+          for (final tip in tips.split('\n'))
+            if (tip.isNotEmpty) tip.split(' ').first,
+        ],
       );
-      return ref
-          .watch(repoOverviewReaderProvider)
-          .countCommits(
-            repo,
-            refs: [
-              for (final tip in tips.split('\n'))
-                if (tip.isNotEmpty) tip.split(' ').first,
-            ],
-          );
-    });
+});
 
 /// Read again after the branches, which every fetch reloads.
-final lastFetchProvider = FutureProvider.autoDispose
-    .family<DateTime?, RepoLocation>((ref, repo) async {
-      await ref.watch(localBranchesProvider(repo).future);
-      return ref.watch(repoOverviewReaderProvider).lastFetch(repo);
-    });
+final lastFetchProvider = FutureProvider.family<DateTime?, RepoLocation>((
+  ref,
+  repo,
+) async {
+  await ref.watch(localBranchesProvider(repo).future);
+  return ref.watch(repoOverviewReaderProvider).lastFetch(repo);
+});

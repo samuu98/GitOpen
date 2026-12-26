@@ -74,8 +74,9 @@ Future<void> confirmAndDiscardAll(
   BuildContext context,
   WidgetRef ref,
   RepoLocation repo,
-  List<WorkingFileEntry> entries,
-) async {
+  List<WorkingFileEntry> entries, {
+  required int inConflict,
+}) async {
   final untrackedCount = entries
       .where((e) => e.workingTreeState == WorkingFileState.untracked)
       .length;
@@ -86,6 +87,8 @@ Future<void> confirmAndDiscardAll(
     if (trackedCount > 0) 'The changes to ${files(trackedCount, '')} go away.',
     if (untrackedCount > 0)
       'Deletes ${files(untrackedCount, 'new ')} that no commit has.',
+    if (inConflict == 1) 'The file in conflict stays as it is.',
+    if (inConflict > 1) 'The $inConflict files in conflict stay as they are.',
     'What is already taken for the next commit stays.',
     restorePointNote,
   ].join(' ');

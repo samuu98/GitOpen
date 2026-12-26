@@ -23,13 +23,26 @@ import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
 final graphLimitProvider =
     StateProvider.family<int, RepoLocation>((ref, repo) => graphPageSize);
 
-/// The pages behind [commitGraphDataProvider], kept while it reloads.
-final graphPagesProvider =
-    Provider.autoDispose.family<GraphPages, RepoLocation>((ref, repo) {
-  final pages = GraphPages();
-  ref.onDispose(pages.close);
-  return pages;
-});
+/// The pages behind [commitGraphDataProvider]. They stay when the repository
+/// leaves the screen, so that one that did not change comes back at once.
+final graphPagesProvider = Provider.family<GraphPages, RepoLocation>(
+  (_, _) => GraphPages(),
+);
+
+/// Ends the read in progress when History goes away, not when it reads again.
+final _graphReadProvider = Provider.autoDispose.family<void, RepoLocation>(
+  (ref, repo) => ref.onDispose(ref.watch(graphPagesProvider(repo)).close),
+);
+
+/// What History showed last, for when the repository comes back.
+class LastGraph {
+  GraphData? data;
+  double offset = 0;
+}
+
+final lastGraphProvider = Provider.family<LastGraph, RepoLocation>(
+  (_, _) => LastGraph(),
+);
 
 class GraphData {
   GraphData(
@@ -61,7 +74,9 @@ final commitGraphDataProvider =
   repo,
 ) async {
   final git = ref.watch(gitReadOperationsProvider);
+  ref.watch(_graphReadProvider(repo));
   final pages = ref.watch(graphPagesProvider(repo));
+  final last = ref.watch(lastGraphProvider(repo));
 
   // Watch hidden refs so the provider re-runs when visibility changes.
   final hidden = ref.watch(hiddenRefsProvider);
@@ -206,7 +221,7 @@ final commitGraphDataProvider =
     list.sort(compareDecorations);
   }
 
-  return GraphData(
+  return last.data = GraphData(
     pages.nodes,
     refsBySha,
     pages.maxLane,

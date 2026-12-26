@@ -79,7 +79,13 @@ class CommitGraphPanel extends ConsumerStatefulWidget {
 }
 
 class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
-  final ScrollController _controller = ScrollController();
+  late final LastGraph _last = ref.read(lastGraphProvider(widget.repo));
+
+  /// The repository was here before, and its list goes on from there.
+  late final bool _returns = _last.data != null;
+  late final ScrollController _controller = ScrollController(
+    initialScrollOffset: _last.offset,
+  );
   final GlobalKey<GraphMapState> _map = GlobalKey();
   final GlobalKey<SignDragLayerState> _drag = GlobalKey();
 
@@ -153,7 +159,9 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
   @override
   void initState() {
     super.initState();
-    _controller.addListener(_maybeLoadMore);
+    _controller
+      ..addListener(_maybeLoadMore)
+      ..addListener(() => _last.offset = _controller.offset);
     _rowsFocus.addListener(_onFocus);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -802,6 +810,10 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
         )
         .isEmpty;
 
+    final graph = async.isLoading && !async.hasValue && _last.data != null
+        ? AsyncData(_last.data!)
+        : async;
+
     return ColoredBox(
       color: palette.bg1,
       child: Column(
@@ -829,7 +841,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
             child: _withPreview(
               SkeletonHandoff(
                 skeleton: const GraphSkeleton(),
-                child: async.when(
+                child: graph.when(
                   skipLoadingOnReload: true,
                   data: (now) {
                     if (searchActive) _stop.clear();
@@ -880,6 +892,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
                           child: GraphMap(
                             key: _map,
                             controller: _controller,
+                            returns: _returns,
                             nodes: data.nodes,
                             openIndex: openRow < 0 ? null : openRow,
                             openHeight: height,
@@ -1162,17 +1175,18 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       onRefTap: (r) {
         if (_future == null) _click(() => _select(sha, still: true));
       },
-      onRefDoubleTap: (r) async {
+      onRefDoubleTap: (r) {
         if (_future != null) return;
-        final ok = await checkoutRef(
-          context: context,
-          ref: ref,
-          repo: widget.repo,
-          name: r.name,
-          isRemote: r.isRemote,
-          isTag: r.isTag,
+        unawaited(
+          checkoutRef(
+            context: context,
+            ref: ref,
+            repo: widget.repo,
+            name: r.name,
+            isRemote: r.isRemote,
+            isTag: r.isTag,
+          ),
         );
-        if (ok) ref.invalidate(commitGraphDataProvider(widget.repo));
       },
     );
     if (_rows.length > 400) _rows.clear();
@@ -1223,147 +1237,191 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     Offset globalPos, {
     DragPlace? sign,
   }) async {
+    // A second click, before the menu is drawn.
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
     final repo = widget.repo;
     final sha = commit.sha;
     final reads = ref.read(gitReadOperationsProvider);
+    final isTip =
+        commit.parentShas.isNotEmpty &&
+        ref.read(commitGraphDataProvider(repo)).value?.headSha == sha;
+    final parents =
+        ref.read(branchParentsProvider(repo)).value ??
+        const BranchParents.none();
+    // What git has not said yet, or cannot say, leaves its entries off.
     HistoryState? history;
     var canReplay = false;
-    try {
-      history = await reads.getHistory(repo);
-      canReplay = await reads.canReplay(repo, sha, history);
-    } on GitReadException {
-      // Without a readable history the actions that rewrite it stay off.
+    var canUndoLastCommit = false;
+    var knowsAddition = false;
+    String? whyNoAddition;
+    var bisectRunning = true;
+    List<AppContextMenuEntry<String>> entries() => [
+      if (sign != null) ...[
+        AppMenuItem(
+          value: 'join',
+          label: 'Merge or move ${sign.end.name}…',
+          icon: Icons.merge_type,
+        ),
+        if (sign.end.isLocal && !sign.isTag)
+          ...stackMenu(parents, sign.end.name),
+        const AppMenuDivider(),
+      ],
+      const AppMenuItem(
+        value: 'merge',
+        label: 'Merge into current',
+        icon: Icons.call_merge,
+      ),
+      AppMenuItem(
+        value: 'rebase',
+        label: 'Rebase current onto this',
+        icon: Icons.compare_arrows,
+        enabled: history != null,
+      ),
+      // The first commit has nothing under it to put the others on.
+      if (commit.parentShas.isNotEmpty)
+        const AppMenuItem(
+          value: 'interactive_rebase',
+          label: 'Interactive rebase from here…',
+          icon: Icons.format_list_numbered,
+        ),
+      AppMenuItem(
+        value: 'reword',
+        label: 'Reword message…',
+        icon: Icons.edit_note,
+        enabled: canReplay,
+      ),
+      AppMenuItem(
+        value: 'edit_commit',
+        label: 'Edit (amend) here',
+        icon: Icons.build_outlined,
+        enabled: canReplay,
+      ),
+      additionItem(
+        'add_taken',
+        whyNot: whyNoAddition,
+        known: knowsAddition,
+      ),
+      AppMenuItem(
+        value: 'bisect_start',
+        label: 'Start bisect here…',
+        icon: Icons.travel_explore,
+        enabled: !bisectRunning,
+      ),
+      const AppMenuDivider(),
+      const AppMenuItem(
+        value: 'cherry_pick',
+        label: 'Cherry-pick into current',
+        icon: Icons.add_card_outlined,
+      ),
+      const AppMenuItem(
+        value: 'revert',
+        label: 'Revert this commit',
+        icon: Icons.undo,
+      ),
+      const AppMenuDivider(),
+      const AppMenuItem(
+        value: 'branch_here',
+        label: 'Create branch here…',
+        icon: Icons.alt_route,
+      ),
+      const AppMenuItem(
+        value: 'tag_here',
+        label: 'Tag here…',
+        icon: Icons.local_offer_outlined,
+      ),
+      const AppMenuDivider(),
+      AppMenuItem(
+        value: 'compare_now',
+        label: 'Compare with now…',
+        icon: Icons.compare,
+        enabled: history != null && history!.head != sha,
+      ),
+      const AppMenuItem(
+        value: 'copy_sha',
+        label: 'Copy SHA',
+        icon: Icons.copy,
+      ),
+      const AppMenuItem(
+        value: 'copy_short_sha',
+        label: 'Copy short SHA',
+        icon: Icons.copy_outlined,
+      ),
+      const AppMenuDivider(),
+      if (isTip) ...[
+        AppMenuItem(
+          value: 'undo_last_commit',
+          label: 'Undo last commit (soft reset)',
+          icon: Icons.undo_outlined,
+          enabled: canUndoLastCommit,
+        ),
+        const AppMenuDivider(),
+      ],
+      AppMenuItem(
+        value: 'reset_soft',
+        label: 'Reset (soft)',
+        icon: Icons.restore,
+        enabled: history != null,
+      ),
+      AppMenuItem(
+        value: 'reset_mixed',
+        label: 'Reset (mixed)',
+        icon: Icons.restore,
+        enabled: history != null,
+      ),
+      AppMenuItem(
+        value: 'reset_hard',
+        label: 'Reset (hard)',
+        icon: Icons.restore,
+        danger: true,
+        enabled: history != null,
+      ),
+    ];
+    final shown = ValueNotifier(entries());
+    Future<void> learn(Future<void> Function() read) async {
+      try {
+        await read();
+        shown.value = entries();
+      } on Object {
+        // What it was about stays off, or the panel is gone.
+      }
     }
-    final canUndoLastCommit =
-        history?.head == sha && await _canUndoLastCommit(ref, repo, commit);
-    final whyNoAddition = await whyNotAdd(ref, repo, sha);
-    if (!context.mounted) return;
-    final bisectRunning =
-        await ref.read(repoStateProvider(repo).future) == InProgressOp.bisect;
-    if (!context.mounted) return;
-    final selected = await AppContextMenu.show<String>(
+
+    unawaited(
+      learn(() async => history = await reads.getHistory(repo)).then((_) {
+        final read = history;
+        if (read == null) return;
+        unawaited(
+          learn(() async => canReplay = await reads.canReplay(repo, sha, read)),
+        );
+        if (!isTip || read.head != sha) return;
+        unawaited(
+          learn(
+            () async => canUndoLastCommit = await _canUndoLastCommit(
+              ref,
+              repo,
+              commit,
+            ),
+          ),
+        );
+      }),
+    );
+    unawaited(
+      learn(() async {
+        whyNoAddition = await whyNotAdd(ref, repo, sha);
+        knowsAddition = true;
+      }),
+    );
+    unawaited(
+      learn(
+        () async => bisectRunning =
+            await ref.read(repoStateProvider(repo).future) ==
+            InProgressOp.bisect,
+      ),
+    );
+    final selected = await AppContextMenu.showChanging<String>(
       context,
       globalPosition: globalPos,
-      entries: [
-        if (sign != null) ...[
-          AppMenuItem(
-            value: 'join',
-            label: 'Merge or move ${sign.end.name}…',
-            icon: Icons.merge_type,
-          ),
-          if (sign.end.isLocal && !sign.isTag)
-            ...stackMenu(
-              ref.read(branchParentsProvider(repo)).value ??
-                  const BranchParents.none(),
-              sign.end.name,
-            ),
-          const AppMenuDivider(),
-        ],
-        const AppMenuItem(
-          value: 'merge',
-          label: 'Merge into current',
-          icon: Icons.call_merge,
-        ),
-        AppMenuItem(
-          value: 'rebase',
-          label: 'Rebase current onto this',
-          icon: Icons.compare_arrows,
-          enabled: history != null,
-        ),
-        // The first commit has nothing under it to put the others on.
-        if (commit.parentShas.isNotEmpty)
-          const AppMenuItem(
-            value: 'interactive_rebase',
-            label: 'Interactive rebase from here…',
-            icon: Icons.format_list_numbered,
-          ),
-        if (canReplay) ...const [
-          AppMenuItem(
-            value: 'reword',
-            label: 'Reword message…',
-            icon: Icons.edit_note,
-          ),
-          AppMenuItem(
-            value: 'edit_commit',
-            label: 'Edit (amend) here',
-            icon: Icons.build_outlined,
-          ),
-        ],
-        additionItem('add_taken', whyNot: whyNoAddition),
-        AppMenuItem(
-          value: 'bisect_start',
-          label: 'Start bisect here…',
-          icon: Icons.travel_explore,
-          enabled: !bisectRunning,
-        ),
-        const AppMenuDivider(),
-        const AppMenuItem(
-          value: 'cherry_pick',
-          label: 'Cherry-pick into current',
-          icon: Icons.add_card_outlined,
-        ),
-        const AppMenuItem(
-          value: 'revert',
-          label: 'Revert this commit',
-          icon: Icons.undo,
-        ),
-        const AppMenuDivider(),
-        const AppMenuItem(
-          value: 'branch_here',
-          label: 'Create branch here…',
-          icon: Icons.alt_route,
-        ),
-        const AppMenuItem(
-          value: 'tag_here',
-          label: 'Tag here…',
-          icon: Icons.local_offer_outlined,
-        ),
-        const AppMenuDivider(),
-        AppMenuItem(
-          value: 'compare_now',
-          label: 'Compare with now…',
-          icon: Icons.compare,
-          enabled: history != null && history.head != sha,
-        ),
-        const AppMenuItem(
-          value: 'copy_sha',
-          label: 'Copy SHA',
-          icon: Icons.copy,
-        ),
-        const AppMenuItem(
-          value: 'copy_short_sha',
-          label: 'Copy short SHA',
-          icon: Icons.copy_outlined,
-        ),
-        const AppMenuDivider(),
-        if (canUndoLastCommit) ...const [
-          AppMenuItem(
-            value: 'undo_last_commit',
-            label: 'Undo last commit (soft reset)',
-            icon: Icons.undo_outlined,
-          ),
-          AppMenuDivider(),
-        ],
-        AppMenuItem(
-          value: 'reset_soft',
-          label: 'Reset (soft)',
-          icon: Icons.restore,
-          enabled: history != null,
-        ),
-        AppMenuItem(
-          value: 'reset_mixed',
-          label: 'Reset (mixed)',
-          icon: Icons.restore,
-          enabled: history != null,
-        ),
-        AppMenuItem(
-          value: 'reset_hard',
-          label: 'Reset (hard)',
-          icon: Icons.restore,
-          danger: true,
-          enabled: history != null,
-        ),
-      ],
+      entries: shown,
     );
 
     if (selected == null || !context.mounted) return;

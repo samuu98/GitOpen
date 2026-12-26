@@ -153,11 +153,18 @@ class SheetActions {
   ) => _alone(PatchAction.discard.label, () async {
     if (!context.mounted) return;
     final files = _ref.read(changesProvider(_repo)).value ?? const [];
-    await confirmAndDiscardAll(context, _ref, _repo, [
-      for (final file in files)
-        for (final entry in file.entries)
-          if (entry.workingTreeState != WorkingFileState.unmodified) entry,
-    ]);
+    await confirmAndDiscardAll(
+      context,
+      _ref,
+      _repo,
+      [
+        for (final file in files)
+          if (!file.isConflicted)
+            for (final entry in file.entries)
+              if (entry.workingTreeState != WorkingFileState.unmodified) entry,
+      ],
+      inConflict: files.where((file) => file.isConflicted).length,
+    );
   });
 
   void openHistory(SheetFile file) =>

@@ -14,6 +14,7 @@ import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/commits/commit_signature.dart';
 import 'package:gitopen/domain/files/file_tree_entry.dart';
+import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
@@ -86,6 +87,16 @@ class _Read implements GitReadOperations {
     checked.add(ref);
     return exists;
   }
+
+  @override
+  Future<List<Stash>> getStashes(RepoLocation repo) async => [
+    Stash(
+      index: 0,
+      sha: CommitSha('5' * 40),
+      message: 'On main: Auto-stash before checkout to docs',
+      createdAt: DateTime(2026),
+    ),
+  ];
 
   @override
   Future<RepoStatus> getStatus(RepoLocation repo) async =>
@@ -168,6 +179,20 @@ class _Actions implements GitActionsController {
     List<String> paths = const [],
   }) async {
     calls.add('stash');
+    await stashed?.future;
+    return const ActionResult(ActionOutcome.success);
+  }
+
+  /// What a stash waits for, if anything.
+  Completer<void>? stashed;
+
+  @override
+  Future<ActionResult> stashPop(
+    BuildContext context,
+    RepoLocation repo,
+    Stash stash,
+  ) async {
+    calls.add('pop ${stash.message}');
     return const ActionResult(ActionOutcome.success);
   }
 
@@ -316,6 +341,57 @@ void main() {
     expect(actions.calls, [('docs', null), 'stash', ('docs', null)]);
     expect(find.byType(CheckoutChangesDialog), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  const failed = ActionResult(
+    ActionOutcome.failed,
+    message: 'Checkout failed: the disk is full',
+    severity: MessageSeverity.error,
+  );
+
+  testWidgets('a switch that fails after the stash offers the changes back', (
+    tester,
+  ) async {
+    actions.result = failed;
+    await start(tester, toDocs);
+    await tap(tester, 'Stash');
+    expect(actions.calls, ['stash', ('docs', null)]);
+    expect(find.text('Bring back your changes?'), findsOneWidget);
+    expect(
+      find.textContaining('The switch to "docs" did not happen'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+    await tap(tester, 'Bring back');
+    expect(
+      actions.calls.last,
+      'pop On main: Auto-stash before checkout to docs',
+    );
+  });
+
+  testWidgets('and says where they are when nobody can be asked any more', (
+    tester,
+  ) async {
+    actions.stashed = Completer<void>();
+    await start(tester, toDocs);
+    await tap(tester, 'Stash');
+    unawaited(
+      tester
+          .state<NavigatorState>(find.byType(Navigator))
+          .pushReplacement(
+            MaterialPageRoute<void>(builder: (_) => const SizedBox()),
+          ),
+    );
+    await tester.pumpAndSettle();
+    actions.stashed!.complete();
+    await tester.pumpAndSettle();
+    expect(actions.calls, ['stash']);
+    expect(operations.state.single.repo, _repo);
+    expect(
+      operations.state.single.errorMessage,
+      'The switch to "docs" did not happen. Your changes are in the stash '
+      '"Auto-stash before checkout to docs".',
+    );
   });
 
   testWidgets('a file that git ignores stops the switch before a stash that '

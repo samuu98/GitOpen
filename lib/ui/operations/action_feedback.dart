@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
 
 /// The one surface every action outside a dialog reports to.
 ///
@@ -19,10 +20,12 @@ class ActionFeedback {
   /// Reports a failed action. [retry] adds a button to the toast, Retry unless
   /// [retryLabel] says otherwise — used for a refresh that failed after the
   /// command itself succeeded. An action the runner has listed already keeps
-  /// its entry, with the commands it ran.
+  /// its entry, with the commands it ran. The toast names [repo] when it is not
+  /// the one on screen.
   void showActionFailure(
     String message, {
     String label = 'Action failed',
+    RepoLocation? repo,
     void Function()? retry,
     String retryLabel = 'Retry',
   }) {
@@ -34,6 +37,7 @@ class ActionFeedback {
     final id = ops.start(
       OpKind.other,
       label,
+      repo: repo,
       onRetry: retry,
       retryLabel: retryLabel,
     );

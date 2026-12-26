@@ -54,8 +54,10 @@ class _RepoBodyState extends ConsumerState<RepoBody> {
     }
     return Column(
       children: [
-        // A rebase detaches HEAD by itself, and puts the branch back.
-        if (ref.watch(repoStateProvider(repo)).value != InProgressOp.rebase)
+        // A rebase detaches HEAD by itself, and puts the branch back. The
+        // status can come first.
+        if (ref.watch(repoStateProvider(repo)).value
+            case != null && != InProgressOp.rebase)
           DetachedHeadBanner(repo: repo),
         if (_knowsOperation) OperationBanner(repo: repo),
         Expanded(

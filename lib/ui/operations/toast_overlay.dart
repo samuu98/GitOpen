@@ -6,6 +6,8 @@ import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/workspaces/other_repo_name.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
@@ -30,22 +32,14 @@ class _ToastOverlayState extends ConsumerState<ToastOverlay> {
   // Operation ids the user explicitly dismissed via the X button.
   final Set<String> _dismissed = {};
 
-  // Drives a periodic rebuild so finished toasts disappear when their
-  // 10-second window elapses (operationsProvider only fires on state changes,
-  // not on time passing).
-  Timer? _ticker;
-
-  @override
-  void initState() {
-    super.initState();
-    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
-    });
-  }
+  // Rebuilds when the 10-second window of the first finished toast on screen
+  // elapses (operationsProvider only fires on state changes, not on time
+  // passing).
+  Timer? _expiry;
 
   @override
   void dispose() {
-    _ticker?.cancel();
+    _expiry?.cancel();
     super.dispose();
   }
 
@@ -82,6 +76,15 @@ class _ToastOverlayState extends ConsumerState<ToastOverlay> {
         })
         .take(3)
         .toList();
+
+    _expiry?.cancel();
+    final ends = [for (final op in visible) ?op.finishedAt]..sort();
+    _expiry = ends.isEmpty
+        ? null
+        : Timer(
+            ends.first.add(_autoDismiss).difference(now),
+            () => setState(() {}),
+          );
 
     if (visible.isEmpty) return const SizedBox.shrink();
 
@@ -122,6 +125,7 @@ class _ToastItem extends ConsumerWidget {
     final small = typography.caption.copyWith(color: palette.fg2);
     final isError = op.status == OperationStatus.failed;
     final isRunning = op.status == OperationStatus.running;
+    final other = isError && op.repo != null ? _otherRepo(ref, op.repo!) : null;
     return Theme(
       data: theme.copyWith(extensions: [...theme.extensions.values, palette]),
       child: Container(
@@ -214,6 +218,22 @@ class _ToastItem extends ConsumerWidget {
                           style: small.copyWith(color: palette.accentErr),
                         ),
                       ),
+                    if (other != null) ...[
+                      Padding(
+                        padding: EdgeInsets.symmetric(vertical: spacing.xs),
+                        child: Text('In $other', style: small),
+                      ),
+                      AppButton.secondary(
+                        label: 'Open ${op.repo!.displayName}',
+                        compact: true,
+                        onPressed: () {
+                          ref.read(activeWorkspaceIdProvider.notifier).state =
+                              op.repo!.id;
+                          // Where a conflict is solved too.
+                          showView(ref, MainView.graph);
+                        },
+                      ),
+                    ],
                     if (!isRunning && op.commands.isNotEmpty)
                       _TextAction(
                         label: 'Git commands',
@@ -243,6 +263,18 @@ class _ToastItem extends ConsumerWidget {
       ),
     );
   }
+}
+
+/// The name of [repo] when it is open but not the one on screen.
+String? _otherRepo(WidgetRef ref, RepoLocation repo) {
+  final open = ref.watch(activeWorkspaceIdProvider);
+  if (open == null || open == repo.id) return null;
+  final isKnown = ref.watch(
+    workspaceManagerProvider.select(
+      (all) => all.any((workspace) => workspace.location.id == repo.id),
+    ),
+  );
+  return isKnown ? ref.watch(otherRepoNameProvider(repo)) : null;
 }
 
 /// An underlined word of a toast that does something about [about].

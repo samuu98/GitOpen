@@ -18,6 +18,8 @@ import 'package:gitopen/ui/common/progress_button.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/dialogs/push_branch_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
+import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/operations/sync_operations.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -339,6 +341,57 @@ class SyncActions {
     );
   }
 
+  /// Asks before the tags go, with the ones the server does not have.
+  Future<bool> _confirmTags(RepoLocation repo) async {
+    if (!ref.read(appSettingsProvider).confirmPushPull) return true;
+    final key = '${repo.id.value}/push-tags';
+    final busy = ref.read(busyProvider.notifier);
+    if (ref.read(busyProvider).isRunning(key)) return false;
+    busy.begin(key, 'Reading the tags of the server…');
+    final TagsToPush tags;
+    try {
+      tags = await ref.read(tagsToPushReaderProvider)(repo);
+    } on Object catch (error) {
+      if (context.mounted) {
+        ref
+            .read(actionFeedbackProvider)
+            .showActionFailure(
+              ref.read(gitErrorTextProvider)(error),
+              repo: repo,
+            );
+      }
+      return false;
+    } finally {
+      busy.end(key);
+    }
+    // Asked twice meanwhile, or about a repository that went away.
+    if (!context.mounted ||
+        !isOnScreen(context, repo) ||
+        !(ModalRoute.of(context)?.isCurrent ?? true)) {
+      return false;
+    }
+    final (:remote, :urls, :local, :missing) = tags;
+    final sent = missing ?? local;
+    final count = sent.length == 1 ? '1 tag' : '${sent.length} tags';
+    return _confirm(
+      'Push tags to $remote?',
+      [
+        if (local.isEmpty)
+          'This repository has no tags.'
+        else if (missing == null)
+          '$remote could not be asked which tags it has. This sends the ones '
+              'of this repository that are not there:'
+        else if (missing.isEmpty)
+          '$remote has every tag of this repository already.'
+        else
+          'This sends $count that $remote does not have:',
+        if (sent.isNotEmpty) shortList(sent, separator: '\n'),
+        if (urls.isNotEmpty) '\nTo ${urls.map(redactSecrets).join('\n')}',
+      ].join('\n'),
+      'Push tags',
+    );
+  }
+
   /// Returns whether the action may proceed: shows a confirmation dialog when
   /// the `confirmPushPull` setting is on, otherwise proceeds immediately.
   Future<bool> _confirm(String title, String body, String confirmLabel) async {
@@ -417,6 +470,7 @@ class SyncActions {
             await actions.forcePush(context, repo, target);
         }
       case 'tags':
+        if (!await _confirmTags(repo) || !context.mounted) return;
         await actions.push(context, repo, pushTags: true);
       case 'branch':
         final picked = await PushBranchDialog.show(context, ref, repo);

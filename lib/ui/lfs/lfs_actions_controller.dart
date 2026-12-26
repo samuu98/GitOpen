@@ -138,11 +138,12 @@ class LfsActionsController {
       final message = result.message;
       // A refresh failure is the runner's message, with its own Retry.
       if (message != null &&
-          run.status != ActionRunStatus.stale &&
+          (run.status != ActionRunStatus.stale ||
+              result.severity == MessageSeverity.error) &&
           run.status != ActionRunStatus.refreshFailed) {
         final feedback = _ref.read(actionFeedbackProvider);
         if (result.severity == MessageSeverity.error) {
-          feedback.showActionFailure(message);
+          feedback.showActionFailure(message, repo: repo);
         } else {
           feedback.showActionSuccess(message);
         }

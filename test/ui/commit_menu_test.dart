@@ -1,13 +1,20 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
+import 'package:gitopen/application/watch/repo_change.dart';
+import 'package:gitopen/application/watch/repo_watcher.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/commit_graph/commit_row.dart';
+import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/dialogs/compare_refs_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/dialogs/interactive_rebase_dialog.dart';
 import 'package:gitopen/ui/merge_preview/preview_card.dart';
+import 'package:gitopen/ui/status_bar/status_bar.dart';
 
 import '../_helpers/app_window.dart';
 import '../_helpers/changes_window.dart' show throwawayRepo;
@@ -16,6 +23,15 @@ import '../_helpers/git_sandbox.dart' as sandbox;
 Finder _row(String summary) => find.byWidgetPredicate(
   (w) => w is CommitRow && w.node.commit.summary == summary,
 );
+
+Finder _entry(String label, {required bool enabled}) => find.byWidgetPredicate(
+  (w) => w is AppContextMenuRow && w.label == label && w.enabled == enabled,
+);
+
+class _NoWatcher implements RepoWatcher {
+  @override
+  Stream<RepoChange> changes(RepoLocation repo) => const Stream.empty();
+}
 
 /// The menu of a commit in the real window, over a real repository.
 void main() {
@@ -38,12 +54,77 @@ void main() {
     return (app, repo.path);
   }
 
+  /// Opens the menu, and waits for what git says of the commit.
   Future<void> menuOf(AppWindow app, String summary) async {
     await app.tester.tap(_row(summary), buttons: kSecondaryButton);
-    await app.waitFor(find.text('Copy SHA'));
+    await app.waitFor(_entry('Reset (soft)', enabled: true));
   }
 
   Future<void> leaveMenu(AppWindow app) => app.press(LogicalKeyboardKey.escape);
+
+  testWidgets('opens at once and once, and no entry moves when git answers', (
+    tester,
+  ) async {
+    final (app, _) = await open(tester);
+    final row = _row('Add tea');
+    await tester.tap(row, buttons: kSecondaryButton);
+    await tester.tap(row, buttons: kSecondaryButton);
+    // Git has no time to answer here.
+    await app.settle();
+    expect(find.text('Copy SHA'), findsOneWidget);
+    const undo = 'Undo last commit (soft reset)';
+    for (final label in ['Reset (hard)', 'Reword message…', undo]) {
+      expect(_entry(label, enabled: false), findsOneWidget);
+    }
+    List<double> places() => [
+      for (final entry in find.byType(AppContextMenuRow).evaluate())
+        tester.getTopLeft(find.byWidget(entry.widget)).dy,
+    ];
+    final before = places();
+    for (final label in ['Reset (hard)', 'Reword message…', undo]) {
+      await app.waitFor(_entry(label, enabled: true));
+    }
+    expect(places(), before);
+    await app.tap(find.text(undo));
+    expect(find.byType(ConfirmDialog), findsOneWidget);
+    await app.close();
+  });
+
+  testWidgets('a double click on a branch loads the graph once', (
+    tester,
+  ) async {
+    final repo = await throwawayRepo(tester, {'menu.txt': 'Bread\n'});
+    await tester.runAsync(() => sandbox.git(repo.path, ['branch', 'side']));
+    final app = await AppWindow.open(
+      tester,
+      size: const Size(1280, 900),
+      theme: AppTheme.light,
+      repoPath: repo.path,
+      overrides: [repoWatcherProvider.overrideWithValue(_NoWatcher())],
+    );
+    await app.waitFor(_row('Start'));
+    final open = app.container.read(workspaceManagerProvider).single.location;
+    var loads = 0;
+    app.container.listen(commitGraphDataProvider(open), (_, now) {
+      if (now.hasValue && !now.isLoading) loads++;
+    });
+    final side = find.descendant(
+      of: _row('Start'),
+      matching: find.text('side'),
+    );
+    await tester.tap(side);
+    await tester.pump(const Duration(milliseconds: 60));
+    await tester.tap(side);
+    await app.waitFor(
+      find.descendant(
+        of: find.byType(StatusBar),
+        matching: find.text('side'),
+      ),
+    );
+    await app.waitFor(_row('Start'));
+    expect(loads, 1);
+    await app.close();
+  });
 
   testWidgets('compares the whole project between a commit and now', (
     tester,
@@ -130,7 +211,9 @@ void main() {
     await leaveMenu(app);
 
     await menuOf(app, 'Add milk');
-    await app.tap(find.text('Add what is taken to this commit…'));
+    await app.tap(
+      _entry('Add what is taken to this commit…', enabled: true),
+    );
     await app.waitFor(
       find.descendant(
         of: find.byType(PreviewCard),

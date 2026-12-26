@@ -33,16 +33,20 @@ String nameOfCommit(CommitInfo commit) =>
 const _inConflict = 'Solve the files in conflict first.';
 
 /// The entry of a menu that adds what is taken to a commit, or says in
-/// [whyNot], short enough for a menu, what keeps it from doing so.
-AppMenuItem<T> additionItem<T>(T value, {required String? whyNot}) =>
-    AppMenuItem(
-      value: value,
-      label: whyNot == null
-          ? 'Add what is taken to this commit…'
-          : 'Add to this commit ($whyNot)',
-      icon: Icons.move_down,
-      enabled: whyNot == null,
-    );
+/// [whyNot], short enough for a menu, what keeps it from doing so. It is off
+/// until that is [known].
+AppMenuItem<T> additionItem<T>(
+  T value, {
+  required String? whyNot,
+  bool known = true,
+}) => AppMenuItem(
+  value: value,
+  label: whyNot == null
+      ? 'Add what is taken to this commit…'
+      : 'Add to this commit ($whyNot)',
+  icon: Icons.move_down,
+  enabled: known && whyNot == null,
+);
 
 const nothingTaken = 'nothing is taken yet';
 

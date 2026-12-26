@@ -55,7 +55,7 @@ class AppWindow {
     addTearDown(tester.view.reset);
 
     final db = newInMemoryDb();
-    final container = ProviderContainer(
+    final container = appContainer(
       overrides: [
         appDatabaseProvider.overrideWithValue(db),
         authProfileStoreProvider.overrideWithValue(accounts ?? _NoProfiles()),
@@ -65,6 +65,7 @@ class AppWindow {
         ...overrides,
       ],
     );
+    subscribeRepoSwitch(container);
     final window = AppWindow._(tester, container);
 
     await tester.runAsync(() async {
