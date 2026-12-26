@@ -231,17 +231,31 @@ void main() {
       ]);
     });
 
+    test('an unknown conclusion is neither a pass nor a failure', () async {
+      final client = MockClient(
+        (_) async => answer(
+          page([
+            passed,
+            {'status': 'COMPLETED', 'conclusion': 'UNKNOWN'},
+          ]),
+        ),
+      );
+      final checks = await _api(client).prChecks(_slug, 'a', token: 't');
+      expect(checks.state, CheckState.none);
+    });
+
     test('a failed status is seen next to a passed check run', () async {
       final client = MockClient(
         (_) async => answer(
           page([
             passed,
-            {'state': 'FAILURE'},
+            {'state': 'FAILURE', 'context': 'deploy'},
           ]),
         ),
       );
       final checks = await _api(client).prChecks(_slug, 'a', token: 't');
       expect(checks.state, CheckState.failure);
+      expect(checks.failedNames, ['deploy']);
     });
 
     test('only the last run of a check run again counts', () async {
@@ -271,7 +285,13 @@ void main() {
       );
       expect(
         await checks([other, again]),
-        const CheckSummary(total: 2, succeeded: 1, failed: 1, pending: 0),
+        const CheckSummary(
+          total: 2,
+          succeeded: 1,
+          failed: 1,
+          pending: 0,
+          failedNames: ['build'],
+        ),
       );
     });
 

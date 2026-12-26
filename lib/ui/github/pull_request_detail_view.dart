@@ -146,6 +146,16 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
       )).select((s) => s.verdicts[widget.token]),
     );
     final detailAsync = ref.watch(githubPullRequestDetailProvider(key));
+    final sha = detailAsync.isLoading ? null : detailAsync.value?.headSha;
+    final checks = sha == null || sha.isEmpty
+        ? null
+        : ref.watch(
+            githubChecksProvider((
+              slug: widget.slug,
+              token: widget.token,
+              sha: sha,
+            )),
+          );
     _followCheck(
       isChecking: detailAsync.value?.mergeBlock == MergeBlock.checking,
     );
@@ -179,6 +189,7 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
               children: [
                 _PullRequestHeader(
                   detail: detail,
+                  checks: checks,
                   isApproved: verdict?.commitSha == detail.headSha
                       ? verdict?.approved
                       : null,
@@ -293,6 +304,16 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
 
   void _reload() {
     _followCheck(isChecking: false);
+    final sha = ref.read(githubPullRequestDetailProvider(_key)).value?.headSha;
+    if (sha != null) {
+      ref.invalidate(
+        githubChecksProvider((
+          slug: widget.slug,
+          token: widget.token,
+          sha: sha,
+        )),
+      );
+    }
     ref
       ..invalidate(githubPullRequestDetailProvider(_key))
       ..invalidate(githubPullRequestFilesProvider(_key))
@@ -415,6 +436,7 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
 class _PullRequestHeader extends StatelessWidget {
   const _PullRequestHeader({
     required this.detail,
+    required this.checks,
     required this.isApproved,
     required this.error,
     required this.pending,
@@ -430,6 +452,53 @@ class _PullRequestHeader extends StatelessWidget {
   });
 
   final PullRequestDetail detail;
+  final AsyncValue<CheckSummary>? checks;
+
+  Widget _checks(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final loading = checks?.isLoading ?? false;
+    final value = loading ? null : checks?.asData?.value;
+    final state = value == null ? null : checksState(value, palette);
+    final words = [
+      state?.words ??
+          (loading
+              ? 'Checking progress…'
+              : value?.total == 0
+              ? 'No checks'
+              : 'Checks unknown'),
+      if (value != null && value.failed > 0) ...[
+        ...value.failedNames,
+        if (value.pending > 0) '${value.pending} running',
+      ],
+    ].join(' · ');
+    final uri = Uri.parse(detail.htmlUrl);
+    return Row(
+      children: [
+        Flexible(
+          child: Tooltip(
+            message: words,
+            child: Text(
+              words,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: AppTypography.of(context).bodyStrong.copyWith(
+                color: state?.color ?? palette.fg2,
+              ),
+            ),
+          ),
+        ),
+        AppIconButton(
+          icon: Icons.open_in_new,
+          tooltip: 'View checks on GitHub',
+          onPressed: () => unawaited(
+            openOnTheWeb(
+              uri.replace(path: '${uri.path}/checks'),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 
   /// What the person said of the code that is there now, if anything.
   final bool? isApproved;
@@ -563,6 +632,7 @@ class _PullRequestHeader extends StatelessWidget {
                     ),
                   ],
                 ),
+                _checks(context),
                 SizedBox(height: spacing.xs),
                 Text(
                   detail.body.isEmpty ? 'No description' : detail.body,

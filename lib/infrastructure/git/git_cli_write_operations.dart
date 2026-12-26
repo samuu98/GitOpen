@@ -508,8 +508,10 @@ final class GitCliWriteOperations implements GitWriteOperations {
   ) => _refs.checkoutPullRequest(r, request);
 
   @override
-  Future<GitResult<PullStart>> preparePull(RepoLocation r) =>
-      _sync.preparePull(r);
+  Future<GitResult<PullStart>> preparePull(
+    RepoLocation r, {
+    PullSource? from,
+  }) => _sync.preparePull(r, from: from);
 
   @override
   Stream<GitProgress> fetchForPull(
@@ -526,13 +528,18 @@ final class GitCliWriteOperations implements GitWriteOperations {
   ) => _sync.fetchedByPull(r, start, strategy);
 
   @override
+  Future<GitResult<int?>> rewrittenIncoming(RepoLocation r, PullStart start) =>
+      _sync.rewrittenIncoming(r, start);
+
+  @override
   Future<GitResult<PullStopped?>> integratePull(
     RepoLocation r,
     PullStart start,
     String sha,
     PullStrategy strategy, {
     AuthSpec? auth,
-  }) => _sync.integratePull(r, start, sha, strategy, auth: auth);
+    bool stash = false,
+  }) => _sync.integratePull(r, start, sha, strategy, auth: auth, stash: stash);
 
   @override
   Future<({String id, String? remote})?> openIntegration(RepoLocation r) =>
@@ -586,7 +593,8 @@ final class GitCliWriteOperations implements GitWriteOperations {
   Future<GitResult<ForcePushTarget>> resolveForcePush(
     RepoLocation r, {
     String? branch,
-  }) => _sync.resolveForcePush(r, branch: branch);
+    String? to,
+  }) => _sync.resolveForcePush(r, branch: branch, to: to);
 
   @override
   Future<GitResult<UnknownCommits?>> checkForcePush(

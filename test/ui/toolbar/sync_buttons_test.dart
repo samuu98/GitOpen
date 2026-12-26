@@ -2,13 +2,16 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/ui/common/progress_button.dart';
+import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/toolbar/toolbar_buttons.dart';
 
 import '../../_helpers/hold_button.dart';
 import '../../_helpers/screenshot.dart';
+import '../../_helpers/send_screenshot.dart';
 import '../../_helpers/sync_bar.dart';
 
 final Finder _pull = find.byType(ProgressButton).first;
@@ -40,6 +43,125 @@ Future<void> _settle(WidgetTester tester) async {
 
 void main() {
   setUpAll(loadAppFonts);
+
+  testWidgets('a blocked pull asks before stashing', (tester) async {
+    final bar = await SyncBar.pump(tester, textScale: 1.3);
+    bar.git.dirty = true;
+    await tester.tap(find.text('Pull'));
+    await _settle(tester);
+    bar.git.finish();
+    await _settle(tester);
+    expect(bar.git.runs, ['pull']);
+    expect(find.textContaining('work.txt'), findsOneWidget);
+    await tester.tap(find.text('Stash, pull and bring back'));
+    await _settle(tester);
+    expect(bar.git.runs, ['pull', 'stash and pull']);
+  });
+
+  testWidgets('a rewritten upstream asks before integration', (tester) async {
+    final bar = await SyncBar.pump(tester, textScale: 1.3);
+    bar.git.rewritten = 3;
+    await tester.tap(find.text('Pull'));
+    await _settle(tester);
+    bar.git.finish();
+    await _settle(tester);
+    expect(bar.git.chosen, isNull);
+    expect(find.textContaining('rewritten'), findsOneWidget);
+    expect(find.textContaining('3 commits'), findsOneWidget);
+    expect(find.textContaining('old versions'), findsOneWidget);
+    expect(find.text('Merge'), findsOneWidget);
+    await captureWindow('rewrite');
+    await tester.tap(find.text('Rebase'));
+    await _settle(tester);
+    expect(bar.git.chosen, PullStrategy.rebase);
+  });
+
+  testWidgets('a known rejection offers Pull or the force push question', (
+    tester,
+  ) async {
+    final bar = await SyncBar.pump(tester, textScale: 1.3);
+    bar.git.behind = 2;
+    await tester.tap(find.text('Push'));
+    await _settle(tester);
+    expect(bar.git.runs, isEmpty);
+    expect(find.textContaining('2 commits'), findsOneWidget);
+    expect(find.text('Pull').hitTestable(), findsOneWidget);
+    await captureWindow('push');
+    await tester.tap(find.text('Force push'));
+    await _settle(tester);
+    expect(find.text('Force push?'), findsOneWidget);
+    expect(bar.git.runs, isEmpty);
+  });
+
+  testWidgets('push branch warns about the selected remote', (tester) async {
+    final bar = await SyncBar.pump(tester);
+    bar.git.behind = 1;
+    final pushing = bar.container
+        .read(gitActionsControllerProvider)
+        .push(
+          tester.element(_push),
+          SyncBar.repo,
+          remote: 'backup',
+          branch: 'main',
+        );
+    await _settle(tester);
+    expect(bar.git.runs, isEmpty);
+    expect(find.textContaining('backup/main has 1 commit'), findsOneWidget);
+    await tester.tap(find.text('Pull').hitTestable());
+    await _settle(tester);
+    expect(bar.git.runs, ['pull']);
+    bar.git.fail('offline');
+    await _settle(tester);
+    await tester.tap(find.text('Retry'));
+    await _settle(tester);
+    expect(bar.git.runs, ['pull', 'pull']);
+    for (final pull in bar.git.pulls) {
+      expect(pull.remote, 'backup');
+      expect(pull.source, 'refs/heads/main');
+    }
+    bar.git.finish();
+    await _settle(tester);
+    await pushing;
+  });
+
+  testWidgets('a surprise refusal refreshes the lease before force push', (
+    tester,
+  ) async {
+    final bar = await SyncBar.pump(tester);
+    await tester.tap(find.text('Push'));
+    await _settle(tester);
+    bar.git.fail(' ! [rejected] main -> main (fetch first)');
+    await _settle(tester);
+    await tester.tap(find.text('Force push'));
+    await _settle(tester);
+    expect(bar.git.runs, ['push', 'fetch origin']);
+    expect(find.text('Force push?'), findsNothing);
+    bar.git.behind = 2;
+    bar.git.finish();
+    await _settle(tester);
+    expect(find.text('Force push?'), findsOneWidget);
+    expect(find.textContaining('2222222'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await _settle(tester);
+    expect(bar.git.runs, ['push', 'fetch origin']);
+  });
+
+  testWidgets('an unexpected rejection offers Pull and Force push', (
+    tester,
+  ) async {
+    final bar = await SyncBar.pump(tester);
+    await tester.tap(find.text('Push'));
+    await _settle(tester);
+    bar.git.fail(' ! [rejected] main -> main (non-fast-forward)');
+    await _settle(tester);
+    expect(find.textContaining('server refused'), findsWidgets);
+    expect(find.text('Force push'), findsOneWidget);
+    await tester.tap(find.text('Pull').hitTestable());
+    await _settle(tester);
+    expect(bar.git.runs, ['push', 'pull']);
+    bar.git.finish();
+    await _settle(tester);
+  });
 
   testWidgets('a pull fills its button, says Done, and is Pull again', (
     tester,

@@ -1,5 +1,6 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show Row;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/providers.dart';
@@ -161,6 +162,24 @@ void main() {
     await app.waitFor(inDialog('Add milk'));
     expect(inDialog('Add tea'), findsOneWidget);
     expect(inDialog('goes on top of “Start”'), findsOneWidget);
+    await app.close();
+  });
+
+  testWidgets('a finished interactive rebase offers Undo next to its count', (
+    tester,
+  ) async {
+    final (app, _) = await open(tester);
+    await menuOf(app, 'Add milk');
+    await app.tap(find.text('Interactive rebase from here…'));
+    await app.tap(find.byTooltip('Move down'));
+    await app.tap(find.text('Start rebase'));
+    final count = find.text('2 commits rewritten.');
+    await app.waitFor(count, brief: true);
+    final row = find.ancestor(of: count, matching: find.byType(Row)).first;
+    expect(
+      find.descendant(of: row, matching: find.text('Undo')),
+      findsOneWidget,
+    );
     await app.close();
   });
 

@@ -7,11 +7,13 @@ import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_progress.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings_notifier.dart';
+import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
@@ -28,8 +30,27 @@ import 'restore_points.dart';
 
 /// The network commands of git, held open by the test: each run is a stream
 /// that says what the test says.
-class HeldGit implements GitWriteOperations {
+class HeldGit implements GitWriteOperations, GitReadOperations {
+  int behind = 0;
+  int? rewritten;
+  PullStrategy? chosen;
+  bool dirty = false;
+
+  @override
+  Future<GitResult<int?>> rewrittenIncoming(
+    RepoLocation repo,
+    PullStart start,
+  ) async => GitSuccess(rewritten);
+
+  @override
+  Future<({int left, int right})> countDivergence(
+    RepoLocation repo,
+    CommitSha a,
+    CommitSha b,
+  ) async => (left: behind, right: 0);
+
   final List<String> runs = [];
+  final List<PullStart> pulls = [];
   late StreamController<GitProgress> _run;
 
   void say(String phase, [double? fraction]) =>
@@ -59,29 +80,57 @@ class HeldGit implements GitWriteOperations {
   ) async => null;
 
   @override
-  Future<GitResult<PullStart>> preparePull(RepoLocation r) async =>
-      const GitSuccess(
-        PullStart(
-          branch: 'refs/heads/main',
-          remote: 'origin',
-          source: 'refs/heads/main',
-          fetched: 'refs/gitopen/pull',
-        ),
-      );
+  Future<GitResult<PullStart>> preparePull(
+    RepoLocation r, {
+    PullSource? from,
+  }) async => GitSuccess(
+    PullStart(
+      branch: from?.branch ?? 'main',
+      remote: from?.remote ?? 'origin',
+      source: from?.ref ?? 'refs/heads/main',
+      fetched: 'refs/gitopen/pull',
+    ),
+  );
 
   @override
   Stream<GitProgress> fetchForPull(
     RepoLocation r,
     PullStart start, {
     AuthSpec? auth,
-  }) => _start('pull');
+  }) {
+    pulls.add(start);
+    return _start('pull');
+  }
 
   @override
   Future<GitResult<String?>> fetchedByPull(
     RepoLocation r,
     PullStart start,
     PullStrategy strategy,
-  ) async => const GitSuccess(null);
+  ) async {
+    chosen = strategy;
+    return GitSuccess(dirty ? 'a' * 40 : null);
+  }
+
+  @override
+  Future<GitResult<PullStopped?>> integratePull(
+    RepoLocation r,
+    PullStart start,
+    String sha,
+    PullStrategy strategy, {
+    AuthSpec? auth,
+    bool stash = false,
+  }) async {
+    if (stash) {
+      runs.add('stash and pull');
+      return const GitSuccess(null);
+    }
+    return const GitFailure(
+      GitErrorKind.dirtyWorkingTree,
+      'Your local changes to the following files would be overwritten '
+      'by merge:\n\twork.txt',
+    );
+  }
 
   @override
   Future<GitResult<SubmoduleUpdate?>> submodulesToUpdate(
@@ -116,12 +165,14 @@ class HeldGit implements GitWriteOperations {
   Future<GitResult<ForcePushTarget>> resolveForcePush(
     RepoLocation r, {
     String? branch,
-  }) async => const GitSuccess(
+    String? to,
+  }) async => GitSuccess(
     ForcePushTarget(
+      expected: behind == 0 ? null : '2' * 40,
       branch: 'main',
       sha: '1111111111111111111111111111111111111111',
-      remote: 'origin',
-      urls: ['https://example.com/one.git'],
+      remote: to ?? 'origin',
+      urls: const ['https://example.com/one.git'],
       ref: 'refs/heads/main',
       hasUpstream: true,
     ),
@@ -175,6 +226,7 @@ class SyncBar {
           ),
         ),
         repoGlanceReaderProvider.overrideWithValue(FakeGlanceReader({})),
+        gitReadOperationsProvider.overrideWith((ref) => bar.git),
         gitActionsServiceProvider.overrideWith(
           (ref) => GitActionsService(
             write: bar.git,

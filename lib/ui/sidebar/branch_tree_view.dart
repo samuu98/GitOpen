@@ -35,6 +35,16 @@ typedef BranchSelection = ({Set<String> names, String? anchor});
 
 const BranchSelection noBranchSelection = (names: {}, anchor: null);
 
+final _unpublished = FutureProvider.autoDispose
+    .family<Set<String>, RepoLocation>(
+      (ref, repo) async {
+        final git = ref.watch(gitReadOperationsProvider);
+        await ref.watch(branchesProvider(repo).future);
+        return git.unpublishedTips(repo);
+      },
+      retry: (_, _) => null,
+    );
+
 /// Renders a [BranchTreeNode] forest with collapsible folders, the
 /// current-branch marker, per-ref visibility toggles and the branch context
 /// menu (checkout / merge / rebase / rename / upstream / delete). A sliver, so
@@ -644,6 +654,33 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
                         context,
                       ).meta.copyWith(color: AppPalette.of(context).fg2),
                     ),
+                  ),
+                if (branch != null &&
+                    !branch.isRemote &&
+                    branch.upstreamFullName == null &&
+                    branch.tipSha != null)
+                  Consumer(
+                    builder: (context, ref, _) {
+                      final tips = ref
+                          .watch(_unpublished(widget.repo))
+                          .asData
+                          ?.value;
+                      if (tips == null ||
+                          !tips.contains(branch.tipSha!.value)) {
+                        return const SizedBox.shrink();
+                      }
+                      const words = 'Only on this computer';
+                      return Tooltip(
+                        message: words,
+                        excludeFromSemantics: true,
+                        child: Icon(
+                          Icons.computer_outlined,
+                          semanticLabel: words,
+                          size: AppSpacing.of(context).compactIconSize,
+                          color: AppPalette.of(context).fg2,
+                        ),
+                      );
+                    },
                   ),
                 // Ahead/behind badge for local branches with an upstream.
                 if (branch != null && !branch.isRemote)

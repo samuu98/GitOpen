@@ -170,6 +170,52 @@ final class GitCliReadOperations implements GitReadOperations {
   });
 
   @override
+  Future<Set<String>> unpublishedTips(RepoLocation repo) => _guard(() async {
+    final runner = _classifier.runner;
+    if ((await runner.run(repo.path, [
+          'rev-parse',
+          '--is-shallow-repository',
+        ])).trim() !=
+        'false') {
+      return <String>{};
+    }
+    // Without a server every branch is only here, and the mark says nothing.
+    if ((await runner.run(repo.path, ['remote'])).trim().isEmpty) {
+      return <String>{};
+    }
+    // One history walk for the drawer, retaining the decorated tips.
+    final commits = await runner.run(repo.path, [
+      'rev-list',
+      '--simplify-by-decoration',
+      '--branches',
+      '--not',
+      '--remotes',
+      '--',
+    ], timeout: const Duration(seconds: 3));
+    return commits
+        .split('\n')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toSet();
+  });
+
+  @override
+  Future<String?> publishedOn(RepoLocation repo, CommitSha sha) =>
+      _guard(() async {
+        final names = await _classifier.runner.run(repo.path, [
+          'for-each-ref',
+          '--contains=${sha.value}',
+          '--format=%(if)%(symref)%(then)%(else)%(refname:lstrip=2)%(end)',
+          'refs/remotes',
+        ], timeout: const Duration(seconds: 3));
+        return names
+            .split('\n')
+            .map((s) => s.trim())
+            .where((s) => s.isNotEmpty)
+            .firstOrNull;
+      });
+
+  @override
   Future<bool> commitExists(RepoLocation repo, String ref) => _guard(() async {
     if (invalidPaths([ref])) return false;
     final args = [

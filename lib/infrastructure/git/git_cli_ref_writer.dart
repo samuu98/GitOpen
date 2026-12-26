@@ -420,7 +420,8 @@ final class GitCliRefWriter {
     try {
       final stashes = StashList(_git.runner);
       await stashes.locate(r.path, stash.sha.value, shown: stash.index);
-      await _git.runner.run(r.path, ['stash', 'apply', stash.sha.value]);
+      final result = await stashApply(r, stash);
+      if (result is GitFailure<void>) return result;
       applied = true;
       await stashes.drop(r.path, stash.sha.value, shown: stash.index);
       return const GitSuccess(null);
@@ -436,8 +437,21 @@ final class GitCliRefWriter {
     }
   }
 
-  Future<GitResult<void>> stashApply(RepoLocation r, Stash stash) =>
-      _git.runVoid(r, ['stash', 'apply', stash.sha.value]);
+  Future<GitResult<void>> stashApply(RepoLocation r, Stash stash) => _git.guard(
+    () async {
+      final result = await _git.runVoid(r, ['stash', 'apply', stash.sha.value]);
+      if (result is! GitFailure<void>) return result;
+      final files = await _git.listUnmergedPaths(r);
+      if (files.isNotEmpty) {
+        return GitFailure(
+          GitErrorKind.conflict,
+          'Resolve conflicts in Changes for ${files.join(', ')}. '
+          'Your stash was kept.',
+        );
+      }
+      return result;
+    },
+  );
 
   Future<GitResult<void>> stashDrop(RepoLocation r, Stash stash) async {
     try {

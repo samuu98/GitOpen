@@ -13,6 +13,8 @@ import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/common/app_select.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
+import 'package:gitopen/ui/git/published_warning.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -228,8 +230,47 @@ class _InteractiveRebaseDialogState
     Navigator.pop(context, (start: _start, entries: _entries()));
   }
 
+  bool get _changed {
+    final plan = _plan;
+    if (plan == null) return false;
+    for (final (index, row) in plan.reversed.indexed) {
+      if (row.action != RebaseTodoAction.pick ||
+          row.commit.sha != _start.commits[index]) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<void> _cancel() async {
+    if (_changed &&
+        !await ConfirmDialog.show(
+          context,
+          title: 'Discard rebase changes?',
+          body: 'You will lose your changes to the plan and commit messages.',
+          confirmLabel: 'Discard',
+          dangerous: true,
+        )) {
+      return;
+    }
+    if (mounted) Navigator.pop(context);
+  }
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope<ConfirmedRebase>(
+    canPop: !_changed,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) unawaited(_cancel());
+    },
+    child: _dialog(context),
+  );
+
+  Widget _dialog(BuildContext context) {
+    final publications = {
+      for (final row in _plan ?? const <_PlanRow>[])
+        if (row.action == RebaseTodoAction.reword)
+          row: ref.watch(publishedOnProvider((widget.repo, row.commit.sha))),
+    };
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
     final typography = AppTypography.of(context);
@@ -292,6 +333,7 @@ class _InteractiveRebaseDialogState
                     });
                   },
                   itemBuilder: (context, i) => _PlanRowTile(
+                    publication: publications[plan[i]],
                     key: ValueKey(plan[i].commit.sha.value),
                     index: i,
                     row: plan[i],
@@ -316,7 +358,7 @@ class _InteractiveRebaseDialogState
       actions: [
         AppButton.secondary(
           label: 'Cancel',
-          onPressed: () => Navigator.pop(context),
+          onPressed: _cancel,
         ),
         AppButton.primary(
           label: 'Start rebase',
@@ -324,6 +366,7 @@ class _InteractiveRebaseDialogState
           onPressed:
               (_plan == null ||
                   _plan!.isEmpty ||
+                  publications.values.any((value) => value.isLoading) ||
                   _validationError(_plan!) != null)
               ? null
               : _confirm,
@@ -335,6 +378,7 @@ class _InteractiveRebaseDialogState
 
 class _PlanRowTile extends StatelessWidget {
   const _PlanRowTile({
+    required this.publication,
     required this.index,
     required this.row,
     required this.palette,
@@ -353,6 +397,7 @@ class _PlanRowTile extends StatelessWidget {
   final bool isLast;
   final ValueChanged<RebaseTodoAction> onActionChanged;
   final ValueChanged<String> onMessageChanged;
+  final AsyncValue<String?>? publication;
   final VoidCallback onUp;
   final VoidCallback onDown;
 
@@ -430,6 +475,7 @@ class _PlanRowTile extends StatelessWidget {
               ),
             ],
           ),
+          if (publication case final value?) PublishedWarning(value),
           if (row.wantsMessage)
             Padding(
               padding: EdgeInsets.only(left: spacing.xl, top: spacing.xs),

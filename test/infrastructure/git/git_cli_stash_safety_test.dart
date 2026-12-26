@@ -44,6 +44,7 @@ void main() {
       final restored = (result as GitSuccess<StashRestoreResult>).value;
       final contents = await file.readAsString();
       if (restored.hasConflict) {
+        expect(restored.conflicts, ['file_0.txt']);
         expect(restored.localStash, isNotNull);
         expect(contents, contains('local edit'));
         expect(contents, contains('stash edit'));

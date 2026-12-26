@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
@@ -46,7 +47,12 @@ final class _FakeReadOps implements GitReadOperations {
 
   /// Completes the original messages when set, instead of at once.
   Completer<String>? message;
+  Completer<String?>? publication;
   ({String upstream, int commits})? published;
+
+  @override
+  Future<String?> publishedOn(RepoLocation repo, CommitSha sha) async =>
+      publication == null ? published?.upstream : await publication!.future;
 
   @override
   Future<String?> getCommitFullMessage(
@@ -78,6 +84,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          remoteBranchesProvider.overrideWith((ref, repo) => const []),
           gitReadOperationsProvider.overrideWithValue(reads ?? _FakeReadOps()),
         ],
         child: MaterialApp(
@@ -122,6 +129,40 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text(action).last);
     await tester.pumpAndSettle();
+  }
+
+  for (final how in ['Cancel', 'Escape', 'outside']) {
+    testWidgets('$how asks before losing an edited plan only', (tester) async {
+      Future<void> dismiss() async {
+        switch (how) {
+          case 'Cancel':
+            await tester.tap(find.text('Cancel'));
+          case 'Escape':
+            await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          default:
+            await tester.tapAt(const Offset(2, 2));
+        }
+        await tester.pumpAndSettle();
+      }
+
+      await pump(tester);
+      await dismiss();
+      expect(find.byType(AppDialog), findsNothing);
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      await selectAction(tester, 'second', 'reword');
+      await tester.enterText(find.byType(TextField), 'new message');
+      await dismiss();
+      expect(find.text('Discard'), findsOneWidget);
+      await tester.tap(find.text('Cancel').last);
+      await tester.pumpAndSettle();
+      expect(find.text('new message'), findsOneWidget);
+      await dismiss();
+      await tester.tap(find.text('Discard'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AppDialog), findsNothing);
+      expect(confirmed, isNull);
+    });
   }
 
   testWidgets('reword shows a prefilled message editor and returns it', (
@@ -252,6 +293,47 @@ void main() {
   testWidgets('says nothing about the upstream without one', (tester) async {
     await pump(tester);
     expect(find.textContaining('already on'), findsNothing);
+  });
+
+  testWidgets('reordering and putting the plan back leaves no edits', (
+    tester,
+  ) async {
+    await pump(tester);
+    await tester.tap(find.byTooltip('Move down').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Discard'), findsOneWidget);
+    await tester.tap(find.text('Cancel').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Move down').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AppDialog), findsNothing);
+  });
+
+  testWidgets('reword waits for the server branch lookup', (tester) async {
+    final publication = Completer<String?>();
+    await pump(tester, _FakeReadOps()..publication = publication);
+    await selectAction(tester, 'second', 'reword');
+    expect(startButton(tester).onPressed, isNull);
+    publication.complete('origin/main');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('force push'), findsOneWidget);
+    expect(startButton(tester).onPressed, isNotNull);
+  });
+
+  testWidgets('reword warns before replacing a published commit', (
+    tester,
+  ) async {
+    await pump(
+      tester,
+      _FakeReadOps()..published = (upstream: 'origin/main', commits: 2),
+    );
+    await selectAction(tester, 'second', 'reword');
+    expect(find.textContaining('origin/main'), findsWidgets);
+    expect(find.textContaining('force push'), findsOneWidget);
   });
 
   testWidgets('drag handles render one per row', (tester) async {

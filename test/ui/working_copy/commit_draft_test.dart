@@ -12,6 +12,7 @@ import '../../_helpers/changes_window.dart';
 import '../../_helpers/git_sandbox.dart' show write;
 import '../../_helpers/in_memory_db.dart';
 import '../../_helpers/screenshot.dart' show loadAppFonts;
+import '../../_helpers/send_screenshot.dart';
 
 Future<RepoLocation> _withStagedLine(WidgetTester tester) async {
   final repo = await throwawayRepo(tester, {'rose.ts': 'one\n'});
@@ -33,6 +34,26 @@ void main() {
   const surface = Size(1280, 800);
   final commit = find.text('Commit');
   final taken = find.text('1 line taken');
+
+  testWidgets('Amend warns about a commit on a remote branch', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 500));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final repo = await _withStagedLine(tester);
+    final window = ChangesWindow.open(tester);
+    await window.git(repo, ['update-ref', 'refs/remotes/origin/rose', 'HEAD']);
+    await window.show(repo, textScale: 1.3);
+    await window.untilShown(find.text('Amend'));
+    expect(find.textContaining('force push'), findsNothing);
+    await tester.tap(find.text('Amend'));
+    await tester.pump();
+    window.container.read(triggerCommitProvider.notifier).state++;
+    await window.untilShown(find.textContaining('origin/rose'));
+    expect(find.textContaining('force push'), findsOneWidget);
+    expect(window.container.read(commitActionProvider), isEmpty);
+    expect(window.container.read(operationsProvider), isEmpty);
+    await captureWindow('amend');
+    await window.close();
+  });
 
   testWidgets('a draft survives another view, repository and a restart', (
     tester,

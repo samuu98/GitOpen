@@ -346,6 +346,7 @@ final class GitCliSequencerWriter {
     point,
     onEnded,
     messages: plannedMessages(plan),
+    interactiveHead: start.history.head.value,
     plan: () async {
       if (validateRebasePlan(plan) case final error?) {
         throw _Refused.because(error);
@@ -599,11 +600,13 @@ final class GitCliSequencerWriter {
     OnRebaseEnded? onEnded, {
     required List<PlannedMessage> messages,
     required Future<_Plan> Function() plan,
+    String? interactiveHead,
     String? added,
     bool sign = false,
   }) => _guard(() async {
     final folder = await Directory.systemTemp.createTemp('gitopen-rebase-');
     final stage = RebaseStage(folder);
+    int? rewritten;
     var kept = false;
     var stashed = false;
     try {
@@ -647,6 +650,7 @@ final class GitCliSequencerWriter {
         ownCleanup: cleanup.exitCode == 0,
         messages: messages,
         point: point,
+        interactiveHead: interactiveHead,
         added: added,
       );
       if (await readHistory(_git.runner, r) != expected) return historyChanged;
@@ -712,6 +716,9 @@ final class GitCliSequencerWriter {
       if (result.exitCode != 0) {
         return GitFailure(_git.classify(exc), exc.stderr, err);
       }
+      if (interactiveHead != null) {
+        rewritten = await _rewritten(r, interactiveHead);
+      }
       if (out.contains('up to date')) {
         return const GitSuccess(RebaseUpToDate());
       }
@@ -721,6 +728,7 @@ final class GitCliSequencerWriter {
         onEnded?.call(
           RebaseEnd(
             point: point,
+            rewritten: rewritten,
             unapplied: [
               for (final PlannedMessage(:commit, :text) in messages)
                 if (!stage.applied(commit)) UnappliedMessage(commit, text),
@@ -941,6 +949,28 @@ final class GitCliSequencerWriter {
         !File(p.join(folder.path, 'amend')).existsSync();
   }
 
+  /// Unchanged picks can keep their ids. Count only the original commits
+  /// that disappeared, including those dropped or folded into another.
+  Future<int?> _rewritten(RepoLocation r, String original) async {
+    if (!RegExp(r'^(?:[0-9a-f]{40}|[0-9a-f]{64})$').hasMatch(original)) {
+      return null;
+    }
+    try {
+      final result = await _git.capture(r.path, [
+        'rev-list',
+        '--count',
+        'HEAD..$original',
+        '--',
+      ]);
+      if (result.exitCode == 0) {
+        return int.tryParse(result.stdout.toString().trim());
+      }
+    } on Exception {
+      // The completed rebase and its restore point still stand.
+    }
+    return null;
+  }
+
   /// Runs one more [step] of the rebase in progress. A rebase the app scripted
   /// goes on with its messages and settings.
   Future<GitResult<void>> _nextStep(
@@ -952,6 +982,7 @@ final class GitCliSequencerWriter {
     final gitDir = await _gitDir(r);
     final notes = RebaseNotes.of(gitDir);
     final point = notes?.point;
+    final interactiveHead = notes?.interactiveHead;
     final added = notes?.added;
     final unapplied = notes?.unapplied ?? const [];
     final marks = await Directory.systemTemp.createTemp('gitopen-rebase-');
@@ -972,6 +1003,12 @@ final class GitCliSequencerWriter {
         onEnded?.call(
           RebaseEnd(
             point: point,
+            rewritten:
+                interactiveHead != null &&
+                    step != 'abort' &&
+                    result.exitCode == 0
+                ? await _rewritten(r, interactiveHead)
+                : null,
             unapplied: [
               for (final message in unapplied)
                 if (!File(

@@ -32,7 +32,8 @@ class StashRow extends ConsumerWidget {
         busy.isRunning('${repo.id.value}/stash-drop:${stash.index}');
     return SidebarRowSurface(
       focusNode: focusNode,
-      semanticLabel: 'Stash ${stash.index}: ${stash.message}',
+      semanticLabel: stash.displayName,
+      tooltip: stash.displayName,
       onSecondaryTapDown: pending
           ? null
           : (details) => _showContextMenu(context, ref, details.globalPosition),
@@ -45,7 +46,7 @@ class StashRow extends ConsumerWidget {
           children: [
             Expanded(
               child: Text(
-                'stash@{${stash.index}} — ${stash.message}',
+                stash.displayName,
                 overflow: TextOverflow.ellipsis,
                 style: AppTypography.of(
                   context,
