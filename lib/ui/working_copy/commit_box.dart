@@ -1,0 +1,502 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/main_view_provider.dart';
+import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/settings/settings_open_provider.dart';
+import 'package:gitopen/application/working_copy/change_sheet.dart';
+import 'package:gitopen/application/working_copy/commit_draft.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/common/app_context_menu.dart';
+import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/app_interactive_surface.dart';
+import 'package:gitopen/ui/common/magnetic.dart';
+import 'package:gitopen/ui/git/undo_actions.dart';
+import 'package:gitopen/ui/operations/action_feedback.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
+import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/ui/working_copy/add_to_commit.dart';
+import 'package:gitopen/ui/working_copy/commit_action.dart';
+import 'package:gitopen/ui/working_copy/commit_options.dart';
+import 'package:gitopen/ui/working_copy/flight.dart';
+import 'package:gitopen/ui/working_copy/staging.dart';
+import 'package:gitopen/ui/working_copy/taken_lines.dart';
+
+/// The first line of the message of the last commit.
+final _headSubjectProvider = FutureProvider.autoDispose
+    .family<String?, RepoLocation>((ref, repo) async {
+      final head = (await ref.watch(repoStatusProvider(repo).future)).headSha;
+      if (head == null) return null;
+      final message = await ref
+          .watch(gitReadOperationsProvider)
+          .getCommitFullMessage(repo, head);
+      return message?.trim().split('\n').first;
+    });
+
+/// What a commit would say wrong because only one side of a replaced line is
+/// taken, or null.
+String? halvesTaken(List<SheetFile> files, StagingState staging) {
+  var both = 0;
+  var none = 0;
+  for (final file in files) {
+    if (!file.byLine || staging.takes(file) != null) continue;
+    for (final block in file.blocks) {
+      for (final (:removed, :added) in block.replaced) {
+        final takesOld = staging.isTaken(file, removed);
+        if (takesOld == staging.isTaken(file, added)) continue;
+        takesOld ? none++ : both++;
+      }
+    }
+  }
+  String times(int count) => count == 1 ? '' : ' ($count lines)';
+  return switch ((both, none)) {
+    (0, 0) => null,
+    (_, 0) => 'Takes the new line and keeps the old one too${times(both)}',
+    (0, _) => 'Takes the old line away without the new one${times(none)}',
+    _ => 'Takes only one side of ${both + none} replaced lines',
+  };
+}
+
+/// Whether the message must take the focus. The box consumes it.
+final _messageRequestProvider = StateProvider<bool>((_) => false);
+
+/// Commits, from the shortcut or the palette. From another view it goes to the
+/// message in Changes instead: what is committed must be in sight.
+void askToCommit(WidgetRef ref, RepoLocation repo, {bool thenPush = false}) {
+  final inConflict =
+      ref.read(repoStatusProvider(repo)).value?.hasConflicts ?? false;
+  if (ref.read(settingsOpenProvider) ||
+      ref.read(mainViewProvider) != MainView.changes) {
+    showView(ref, MainView.changes);
+    // A conflict takes the place of the box.
+    if (!inConflict) ref.read(_messageRequestProvider.notifier).state = true;
+  } else if (inConflict) {
+    ref
+        .read(actionFeedbackProvider)
+        .showActionFailure(
+          'Solve the files in conflict before committing.',
+          label: 'Commit',
+        );
+  } else {
+    final trigger = thenPush
+        ? triggerCommitAndPushProvider
+        : triggerCommitProvider;
+    ref.read(trigger.notifier).state++;
+  }
+}
+
+/// The next commit as it is being built: its message, the lines it takes and
+/// the way to make it.
+class CommitBox extends ConsumerStatefulWidget {
+  const CommitBox({
+    required this.repo,
+    required this.inFlight,
+    required this.landing,
+    super.key,
+  });
+  final RepoLocation repo;
+
+  /// Taken already, but still on their way here.
+  final Set<InFlight> inFlight;
+
+  /// The place of the lines, where the others land.
+  final GlobalKey landing;
+
+  @override
+  ConsumerState<CommitBox> createState() => _CommitBoxState();
+}
+
+class _CommitBoxState extends ConsumerState<CommitBox> {
+  _MessageController _message = _MessageController();
+
+  /// Of the field since a commit emptied it; null before.
+  FieldHistory? _history;
+  final FocusNode _focus = FocusNode(debugLabel: 'commit message');
+
+  CommitDraft get _draft =>
+      ref.read(commitDraftsProvider)[widget.repo.id.value] ??
+      const CommitDraft();
+
+  String get _shown =>
+      _draft.message ??
+      ref.read(commitTemplateProvider(widget.repo)).value ??
+      '';
+
+  @override
+  void initState() {
+    super.initState();
+    _message
+      ..text = _shown
+      ..addListener(_onText);
+    _focus.addListener(() => setState(() {}));
+    ref.listenManual(_messageRequestProvider, fireImmediately: true, (
+      _,
+      asked,
+    ) {
+      if (!asked) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        ref.read(_messageRequestProvider.notifier).state = false;
+        _focus.requestFocus();
+      });
+    });
+  }
+
+  @override
+  void didUpdateWidget(CommitBox oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.repo == widget.repo) return;
+    _forgetHistory();
+    _show();
+  }
+
+  @override
+  void dispose() {
+    _message.dispose();
+    _history?.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  void _show() {
+    if (_message.text == _shown) return;
+    // An undone commit brings its message back, over what a redo of the typing
+    // would bring.
+    _history == null ? _message.text = _shown : _startOver();
+  }
+
+  void _forgetHistory() {
+    final history = _history;
+    if (history == null) return;
+    _history = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) => history.dispose());
+  }
+
+  /// Shows the draft as it is after a commit or its undo. With another
+  /// controller the field forgets what was typed before, and keeps the focus.
+  void _startOver() {
+    final before = _message;
+    _forgetHistory();
+    _message = _MessageController()
+      ..text = _shown
+      ..addListener(_onText);
+    _history = FieldHistory(_message);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      before.dispose();
+      if (!mounted || _message.selection.isValid) return;
+      // With a selection this is where the new history starts.
+      _message.selection = TextSelection.collapsed(
+        offset: _message.text.length,
+      );
+    });
+    setState(() {});
+  }
+
+  void _onText() {
+    if (_message.text != _shown) {
+      final message = _message.text;
+      _change((draft) => draft.copyWith(message: message));
+    }
+    setState(() {});
+  }
+
+  void _change(CommitDraft Function(CommitDraft draft) change) =>
+      ref.read(commitDraftsProvider.notifier).change(widget.repo.id, change);
+
+  /// What is taken, whether it has landed or not.
+  bool get _hasTaken => ref.read(hasTakenProvider(widget.repo));
+
+  bool get _isCommitting =>
+      ref.read(commitActionProvider).contains(widget.repo.id);
+
+  String _taken() => countTaken(
+    ref.read(shownFilesProvider(widget.repo)),
+    ref.read(stagingProvider(widget.repo)),
+    widget.inFlight,
+  );
+
+  bool get _canCommit =>
+      !_isCommitting &&
+      (_draft.amend || (_message.text.trim().isNotEmpty && _hasTaken));
+
+  Future<void> _commit({bool thenPush = false}) async {
+    // Guards the keyboard path too, not just the disabled button.
+    if (!_canCommit) {
+      // The button says it already.
+      if (_isCommitting) return;
+      ref
+          .read(actionFeedbackProvider)
+          .showActionFailure(
+            _hasTaken
+                ? 'Write a message before committing.'
+                : 'Nothing taken yet: take a line or a file before committing.',
+            label: 'Commit',
+          );
+      return;
+    }
+    await ref
+        .read(commitActionProvider.notifier)
+        .commit(context, widget.repo, thenPush: thenPush);
+  }
+
+  Future<void> _more(BuildContext anchor) async {
+    final chosen = await AppContextMenu.showFor<String>(
+      anchor,
+      entries: const [
+        AppMenuItem(
+          value: 'push',
+          label: 'Commit and Push',
+          icon: Icons.upload,
+        ),
+      ],
+    );
+    if (chosen == 'push' && mounted) await _commit(thenPush: true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref
+      ..listen(triggerCommitProvider, (_, _) => unawaited(_commit()))
+      ..listen(
+        triggerCommitAndPushProvider,
+        (_, _) => unawaited(_commit(thenPush: true)),
+      )
+      ..listen(commitTemplateProvider(widget.repo), (_, _) => _show())
+      ..listen(commitDraftsProvider, (before, now) {
+        final id = widget.repo.id.value;
+        // Only a commit takes a draft away.
+        (before?.containsKey(id) ?? false) && !now.containsKey(id)
+            ? _startOver()
+            : _show();
+      })
+      ..watch(commitDraftsProvider)
+      ..watch(hasTakenProvider(widget.repo));
+    final committing = ref.watch(commitActionProvider).contains(widget.repo.id);
+    final palette = AppPalette.of(context);
+    return LayoutBuilder(
+      builder: (context, constraints) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: math.max(84, constraints.maxHeight * .4),
+            ),
+            child: _field(context, committing: committing),
+          ),
+          CommitOptions(
+            repo: widget.repo,
+            draft: _draft,
+            onChange: _change,
+            subject: _message.text.trimLeft().split('\n').first.trim(),
+          ),
+          SizedBox(
+            height: 1,
+            child: ColoredBox(
+              color: _focus.hasFocus ? palette.accentCurrent : palette.border,
+            ),
+          ),
+          Expanded(
+            key: widget.landing,
+            child: TakenDrag(
+              enabled: _hasTaken && !committing,
+              words: _taken,
+              child: TakenLines(
+                repo: widget.repo,
+                inFlight: widget.inFlight,
+              ),
+            ),
+          ),
+          _footer(context, committing: committing),
+        ],
+      ),
+    );
+  }
+
+  Widget _field(BuildContext context, {required bool committing}) {
+    final palette = AppPalette.of(context);
+    final typography = AppTypography.of(context);
+    final subject = typography.pageTitle.copyWith(
+      fontSize: 19,
+      fontWeight: FontWeight.w600,
+      height: 1.25,
+      color: palette.fg0,
+    );
+    _message.body = typography.body.copyWith(
+      color: palette.fg2,
+      fontWeight: FontWeight.w400,
+      fontVariations: const [FontVariation('wght', 400)],
+      height: 1.45,
+    );
+    final kept = _draft.amend
+        ? ref.watch(_headSubjectProvider(widget.repo)).value
+        : null;
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.enter, control: true): () =>
+            unawaited(_commit()),
+      },
+      child: TextField(
+        controller: _message,
+        undoController: _history,
+        focusNode: _focus,
+        readOnly: committing,
+        maxLines: null,
+        minLines: 2,
+        style: subject,
+        strutStyle: StrutStyle.disabled,
+        cursorColor: palette.accentCurrent,
+        keyboardType: TextInputType.multiline,
+        decoration: InputDecoration(
+          isCollapsed: true,
+          contentPadding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
+          hintText: kept == null || kept.isEmpty
+              ? 'What does this commit do?'
+              : 'Left empty, it keeps “$kept”',
+          hintMaxLines: 2,
+          hintStyle: subject.copyWith(
+            color: palette.fg2,
+            fontWeight: FontWeight.w400,
+            fontVariations: const [FontVariation('wght', 400)],
+          ),
+          border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
+          filled: false,
+        ),
+      ),
+    );
+  }
+
+  Widget _footer(BuildContext context, {required bool committing}) {
+    final palette = AppPalette.of(context);
+    final style = AppTypography.of(context).body.copyWith(color: palette.fg2);
+    final enabled = _canCommit;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 12, 12, 14),
+      child: Row(
+        children: [
+          Expanded(
+            child: Consumer(
+              builder: (context, ref, _) {
+                final files = ref.watch(shownFilesProvider(widget.repo));
+                final staging = ref.watch(stagingProvider(widget.repo));
+                final half = halvesTaken(files, staging);
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      countTaken(files, staging, widget.inFlight),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: style,
+                    ),
+                    if (half != null)
+                      Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          half,
+                          style: style.copyWith(color: palette.accentWarn),
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ),
+          const SizedBox(width: 10),
+          _CommitButton(
+            label: committing
+                ? 'Committing…'
+                : _draft.amend
+                ? 'Amend'
+                : 'Commit',
+            isReady: enabled,
+            // What is missing is said by the click too.
+            onTap: committing ? null : () => unawaited(_commit()),
+          ),
+          Builder(
+            builder: (anchor) => AppIconButton(
+              icon: Icons.expand_more,
+              tooltip: 'Commit and Push',
+              onPressed: enabled ? () => unawaited(_more(anchor)) : null,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Draws the first line of the message as its title and the rest as a text.
+class _MessageController extends TextEditingController {
+  TextStyle? body;
+
+  @override
+  TextSpan buildTextSpan({
+    required BuildContext context,
+    required bool withComposing,
+    TextStyle? style,
+  }) {
+    final end = text.indexOf('\n');
+    if (end < 0 || (withComposing && value.isComposingRangeValid)) {
+      return super.buildTextSpan(
+        context: context,
+        withComposing: withComposing,
+        style: style,
+      );
+    }
+    return TextSpan(
+      style: style,
+      children: [
+        TextSpan(text: text.substring(0, end + 1)),
+        TextSpan(text: text.substring(end + 1), style: body),
+      ],
+    );
+  }
+}
+
+class _CommitButton extends StatelessWidget {
+  const _CommitButton({
+    required this.label,
+    required this.isReady,
+    required this.onTap,
+  });
+  final String label;
+  final bool isReady;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return Magnetic(
+      enabled: isReady,
+      child: AppInteractiveSurface(
+        onTap: onTap,
+        semanticLabel: label,
+        alignment: null,
+        baseColor: isReady ? palette.accentCurrent : palette.bg3,
+        hoverColor: Color.alphaBlend(
+          palette.interactionHover,
+          isReady ? palette.accentCurrent : palette.bg3,
+        ),
+        foregroundColor: isReady ? palette.onAccentCurrent : palette.fg2,
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+        child: (context, visual) => MagneticLabel(
+          child: Text(
+            label,
+            maxLines: 1,
+            style: AppTypography.of(context).bodyStrong.copyWith(
+              color: isReady ? palette.onAccentCurrent : palette.fg2,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

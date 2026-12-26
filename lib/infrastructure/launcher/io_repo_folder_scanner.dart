@@ -20,16 +20,22 @@ final class IoRepoFolderScanner implements RepoFolderScanner {
   const IoRepoFolderScanner();
 
   @override
-  Future<List<String>> findRepositories(String parentPath) async {
+  Future<List<String>> findRepositories(
+    String parentPath, {
+    bool Function()? isStopped,
+  }) async {
     final parent = Directory(parentPath);
-    if (!parent.existsSync()) return const [];
     final repos = <String>[];
-    await _scan(parent, repos);
+    await _scan(parent, repos, isStopped ?? () => false);
     repos.sort();
     return repos;
   }
 
-  Future<void> _scan(Directory dir, List<String> out) async {
+  Future<void> _scan(
+    Directory dir,
+    List<String> out,
+    bool Function() isStopped,
+  ) async {
     final List<FileSystemEntity> entries;
     try {
       entries = await dir.list(followLinks: false).toList();
@@ -37,15 +43,19 @@ final class IoRepoFolderScanner implements RepoFolderScanner {
       return; // unreadable (permissions, race) — skip this branch
     }
     for (final entity in entries) {
+      if (isStopped()) return;
       if (entity is! Directory) continue;
       final name = p.basename(entity.path);
       if (name.startsWith('.') || name == 'node_modules') continue;
       final gitPath = p.join(entity.path, '.git');
-      if (Directory(gitPath).existsSync() || File(gitPath).existsSync()) {
+      // A dead network folder must not hold the window.
+      // ignore: avoid_slow_async_io
+      final type = await FileSystemEntity.type(gitPath);
+      if (type != FileSystemEntityType.notFound) {
         out.add(entity.path);
         continue; // a repo: don't descend into it (skip submodules etc.)
       }
-      await _scan(entity, out); // a plain folder: look deeper
+      await _scan(entity, out, isStopped); // a plain folder: look deeper
     }
   }
 }

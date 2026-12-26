@@ -1,11 +1,15 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:gitopen/application/commit_graph/commit_node.dart';
 import 'package:gitopen/application/commits/co_authors.dart';
-import 'package:gitopen/ui/commit_graph/lane_painter.dart';
+import 'package:gitopen/ui/commit_graph/graph_layout.dart';
 import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
-import 'package:gitopen/ui/commit_graph/ref_pill.dart';
+import 'package:gitopen/ui/commit_graph/ref_sign.dart';
+import 'package:gitopen/ui/commit_graph/signs_and_message.dart';
 import 'package:gitopen/ui/common/app_animated_row.dart';
+import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/author_avatar.dart';
+import 'package:gitopen/ui/common/relative_time.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:intl/intl.dart';
@@ -13,7 +17,8 @@ import 'package:intl/intl.dart';
 class CommitRow extends StatelessWidget {
   const CommitRow({
     required this.node,
-    required this.maxLane,
+    required this.layout,
+    required this.now,
     required this.refs,
     required this.isSelected,
     required this.onTap,
@@ -22,156 +27,328 @@ class CommitRow extends StatelessWidget {
     this.onRefTap,
     this.onRefDoubleTap,
     this.bisectMarkers = const [],
+    this.focused,
+    this.showFocus = false,
+    this.isOpen,
+    this.isPreview = false,
+    this.isStop = false,
   });
   final CommitNode node;
-  final int maxLane;
+  final GraphLayout layout;
+
+  /// The present for the relative time, which follows it on its own.
+  final ValueListenable<DateTime> now;
   final List<RefDecoration> refs;
   final List<BisectMarker> bisectMarkers;
   final bool isSelected;
   final VoidCallback onTap;
 
+  /// Whether the list, which keeps the focus, is on this row.
+  final bool? focused;
+
+  /// Draws the focus: it came from the keyboard.
+  final bool showFocus;
+
+  /// Whether the commit is open under its row, where rows open.
+  final bool? isOpen;
+
+  /// The commit does not exist yet.
+  final bool isPreview;
+
+  /// It is the one git waits to make, and not only a preview.
+  final bool isStop;
+
   /// Called when the user right-clicks / secondary-taps on this row.
   /// Receives the global position of the tap for context-menu placement.
   final void Function(Offset globalPosition)? onSecondaryTap;
 
-  /// Called when the user left-clicks one of the ref pills.
+  /// Called when the user left-clicks one of the signs.
   final void Function(RefDecoration ref)? onRefTap;
 
-  /// Called when the user double-clicks one of the ref pills.
+  /// Called when the user double-clicks one of the signs, or picks it from
+  /// the full list.
   final void Function(RefDecoration ref)? onRefDoubleTap;
 
+  /// Width of the columns after the message.
+  static double authorWidth(GraphLayout layout) =>
+      layout.showAuthorName ? 150 : 40;
+  static const double shaWidth = 76;
+  static const double timeWidth = 86;
+
+  /// Left of the message and right of the time, inside the row's own hairline.
+  static EdgeInsets paddingOf(GraphLayout layout) =>
+      EdgeInsets.only(left: layout.graphWidth - 1, right: 17);
+
+  /// Signs shown before the rest collapses to "+3".
+  static const _maxSigns = 2;
+
   static final _dateFmt = DateFormat('yyyy-MM-dd HH:mm');
+  static final _fullDateFmt = DateFormat('EEEE d MMMM yyyy, HH:mm');
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final textColor = palette.fg0;
-    final mutedColor = palette.fg1;
-    final dateColor = palette.fg2;
-    final shaColor = isSelected ? palette.fg0 : palette.accentRemote;
-    final date = _dateFmt.format(node.commit.author.when.toLocal());
-    final refLabel = refs.isEmpty
-        ? ''
-        : ', refs ${refs.map((r) => r.name).join(', ')}';
-    final authorEmail = node.commit.author.email.toLowerCase();
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
+    final author = node.commit.author;
+    final when = author.when.toLocal();
+    final here = [
+      for (final ref in refs)
+        if (!ref.isForecast) ref.name,
+    ];
+    final refLabel = [
+      if (here.isNotEmpty) ', refs ${here.join(', ')}',
+      for (final ref in refs)
+        if (ref.isForecast) ', ${ref.name} would move here',
+    ].join();
+    final authorEmail = author.email.toLowerCase();
+    final signs = _signs(context);
+    final leastSign = MediaQuery.textScalerOf(
+      context,
+    ).scale(SignsAndMessage.minSignWidth);
     final coAuthors = parseCoAuthors(
       node.commit.message,
     ).where((c) => c.email.toLowerCase() != authorEmail).toList();
 
     return AppAnimatedRow(
       selected: isSelected,
-      semanticLabel:
-          'Commit ${node.commit.sha.short()}, ${node.commit.summary}, '
-          'by ${node.commit.author.name}, $date$refLabel',
+      focused: focused,
+      visualStates: {if (showFocus) WidgetState.focused},
+      expanded: isOpen,
+      semanticLabel: isPreview
+          ? '${isStop ? 'Not committed yet' : 'Preview'}, '
+                '${node.commit.summary}, by ${author.name}$refLabel'
+          : 'Commit ${node.commit.sha.short()}, ${node.commit.summary}, '
+                'by ${author.name}, ${_dateFmt.format(when)}$refLabel',
       onTap: onTap,
       onSecondaryTapDown: onSecondaryTap == null
           ? null
           : (details) => onSecondaryTap!(details.globalPosition),
-      height: AppSpacing.of(context).graphRowHeight,
-      padding: EdgeInsets.symmetric(horizontal: AppSpacing.of(context).md),
+      height: spacing.graph.rowHeight,
+      borderRadius: BorderRadius.zero,
+      hoverColor: palette.bg2,
+      padding: paddingOf(layout),
       child: Row(
         children: [
-          SizedBox(
-            width: svgWidth(maxLane),
-            height: AppSpacing.of(context).graphRowHeight,
-            child: CustomPaint(
-              painter: LanePainter(
-                node: node,
-                maxLane: maxLane,
-                lanePalette: palette.lanePalette,
-              ),
-            ),
-          ),
-          const SizedBox(width: 12),
-          SizedBox(
-            width: 70,
-            child: Text(
-              node.commit.sha.short(),
-              style: TextStyle(
-                color: shaColor,
-                fontFamily: 'monospace',
-                fontSize: 11.5,
-              ),
-            ),
-          ),
-          const SizedBox(width: 12),
           Expanded(
-            child: ClipRect(
-              child: Row(
-                children: [
-                  for (final r in refs)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 4),
-                      child: RefPill(
-                        decoration: r,
-                        onTap: onRefTap == null ? null : () => onRefTap!(r),
-                        onDoubleTap: onRefDoubleTap == null || r.isCurrent
-                            ? null
-                            : () => onRefDoubleTap!(r),
-                      ),
-                    ),
-                  if (refs.isNotEmpty) const SizedBox(width: 4),
-                  for (final marker in bisectMarkers)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 4),
-                      child: _BisectPill(marker: marker),
-                    ),
-                  if (bisectMarkers.isNotEmpty) const SizedBox(width: 4),
-                  Flexible(
-                    child: Text(
-                      node.commit.summary,
-                      overflow: TextOverflow.ellipsis,
-                      maxLines: 1,
-                      style: TextStyle(color: textColor, fontSize: 12.5),
-                    ),
-                  ),
-                ],
+            child: SignsAndMessage(
+              gap: spacing.sm,
+              signs: [
+                ...signs,
+                for (final marker in bisectMarkers) _BisectSign(marker: marker),
+              ],
+              minWidths: [
+                for (final sign in signs)
+                  sign is RefSign
+                      ? leastSign + sign.besideName(context)
+                      : leastSign,
+                for (final _ in bisectMarkers) leastSign,
+              ],
+              message: Text(
+                node.commit.summary,
+                overflow: TextOverflow.ellipsis,
+                maxLines: 1,
+                style: typography.message.copyWith(color: palette.fg0),
               ),
             ),
           ),
-          const SizedBox(width: 12),
+          SizedBox(width: spacing.md),
           SizedBox(
-            width: 180,
+            width: authorWidth(layout),
             child: Row(
               children: [
                 if (coAuthors.isEmpty)
-                  AuthorAvatar(
-                    name: node.commit.author.name,
-                    email: node.commit.author.email,
-                    size: AppSpacing.of(context).regularIconSize,
+                  Tooltip(
+                    message: author.name,
+                    excludeFromSemantics: true,
+                    child: AuthorAvatar(
+                      name: author.name,
+                      email: author.email,
+                      size: _AvatarCluster.size,
+                    ),
                   )
                 else
                   _AvatarCluster(
                     people: [
-                      (
-                        name: node.commit.author.name,
-                        email: node.commit.author.email,
-                      ),
+                      (name: author.name, email: author.email),
                       ...coAuthors,
                     ],
+                    maxAvatars: layout.showAuthorName ? 3 : 1,
                   ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    node.commit.author.name,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: mutedColor, fontSize: 12),
+                if (layout.showAuthorName) ...[
+                  SizedBox(width: spacing.sm),
+                  Expanded(
+                    child: Text(
+                      _firstName(author.name),
+                      overflow: TextOverflow.ellipsis,
+                      maxLines: 1,
+                      style: typography.body.copyWith(color: palette.fg2),
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
           ),
-          const SizedBox(width: 12),
-          SizedBox(
-            width: 130,
-            child: Text(
-              date,
-              style: TextStyle(
-                color: dateColor,
-                fontSize: 11.5,
-                fontFeatures: const [FontFeature.tabularFigures()],
+          if (layout.showSha) ...[
+            SizedBox(width: spacing.md),
+            SizedBox(
+              width: shaWidth,
+              child: Text(
+                isPreview ? '' : node.commit.sha.short(),
+                maxLines: 1,
+                style: typography.monoSmall.copyWith(color: palette.fg2),
               ),
-              textAlign: TextAlign.right,
+            ),
+          ],
+          SizedBox(width: spacing.md),
+          SizedBox(
+            width: timeWidth,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Tooltip(
+                message: isPreview ? '' : _fullDateFmt.format(when),
+                excludeFromSemantics: true,
+                child: ValueListenableBuilder<DateTime>(
+                  valueListenable: now,
+                  builder: (context, now, _) => Text(
+                    isStop
+                        ? 'now'
+                        : isPreview
+                        ? 'preview'
+                        : relativeTime(when, now),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: typography.body.copyWith(
+                      color: palette.fg2,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static String _firstName(String name) =>
+      name.trim().split(RegExp(r'\s+')).first;
+
+  /// One sign per name: a local branch level with its server branch has two.
+  List<Widget> _signs(BuildContext context) {
+    if (refs.isEmpty) return const [];
+    final lines = AppPalette.of(context).lanePalette;
+    final color = lines[node.color % lines.length];
+    final names = <(RefDecoration, String?)>[
+      for (final ref in refs) ...[
+        (ref, null),
+        for (final server in ref.syncedRemotes) (ref, server),
+      ],
+    ];
+    final locals = refs.where((r) => r.isBranchHere).length;
+    return [
+      for (final (ref, server) in names.take(_maxSigns))
+        RefSign(
+          // One that takes the place of another does not fade into it.
+          key: ValueKey((
+            ref.name,
+            ref.isRemote,
+            ref.isTag,
+            ref.isForecast,
+            server,
+          )),
+          decoration: ref,
+          color: color,
+          commit: isPreview || ref.isForecast ? null : node.commit.sha,
+          server: server,
+          markCurrent: ref.isCurrent && server == null && locals > 1,
+          onTap: onRefTap == null ? null : () => onRefTap!(ref),
+          onDoubleTap: onRefDoubleTap == null || ref.isCurrent
+              ? null
+              : () => onRefDoubleTap!(ref),
+        ),
+      if (names.length > _maxSigns)
+        MoreSigns(
+          count: names.length - _maxSigns,
+          names: [for (final (ref, server) in names) server ?? ref.name],
+          onOpen: _openSignList,
+        ),
+    ];
+  }
+
+  Future<void> _openSignList(BuildContext button) async {
+    final picked = await AppContextMenu.showFor<RefDecoration>(
+      button,
+      entries: [
+        for (final ref in refs)
+          AppMenuItem(
+            value: ref,
+            label: ref.isForecast
+                ? '${ref.name} would move here'
+                : ref.isCurrent
+                ? '${_listName(ref)} (current)'
+                : 'Check out ${_listName(ref)}',
+            icon: ref.isTag
+                ? Icons.local_offer_outlined
+                : ref.isRemote
+                ? Icons.cloud_outlined
+                : Icons.alt_route,
+            enabled:
+                onRefDoubleTap != null && !ref.isCurrent && !ref.isForecast,
+          ),
+      ],
+    );
+    if (picked != null) onRefDoubleTap?.call(picked);
+  }
+
+  static String _listName(RefDecoration ref) => ref.isSynced
+      ? '${ref.name}, level with ${ref.syncedRemotes.join(', ')}'
+      : ref.name;
+}
+
+enum BisectMarker { candidate, good, bad, firstBad }
+
+class _BisectSign extends StatelessWidget {
+  const _BisectSign({required this.marker});
+
+  final BisectMarker marker;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final (label, color, ground) = switch (marker) {
+      BisectMarker.candidate => (
+        'Candidate',
+        palette.accentRemote,
+        palette.bgAccent,
+      ),
+      BisectMarker.good => ('Good', palette.onAdded, palette.addedBg),
+      BisectMarker.bad => ('Bad', palette.accentWarn, palette.warnBg),
+      BisectMarker.firstBad => (
+        'First bad',
+        palette.accentErr,
+        palette.removedBg,
+      ),
+    };
+    return Container(
+      height: spacing.graph.signHeight,
+      padding: EdgeInsets.fromLTRB(spacing.sm, 1, spacing.sm, 0),
+      decoration: BoxDecoration(
+        color: ground,
+        border: Border.all(color: color),
+        borderRadius: AppRadii.of(context).signRadius,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTypography.of(context).sign.copyWith(color: color),
             ),
           ),
         ],
@@ -180,62 +357,28 @@ class CommitRow extends StatelessWidget {
   }
 }
 
-enum BisectMarker { candidate, good, bad, firstBad }
-
-class _BisectPill extends StatelessWidget {
-  const _BisectPill({required this.marker});
-
-  final BisectMarker marker;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    final (label, color) = switch (marker) {
-      BisectMarker.candidate => ('Candidate', palette.accentRemote),
-      BisectMarker.good => ('Good', palette.accentCurrent),
-      BisectMarker.bad => ('Bad', palette.accentWarn),
-      BisectMarker.firstBad => ('First bad', palette.accentErr),
-    };
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: palette.bg2,
-        border: Border.all(color: color),
-        borderRadius: AppRadii.of(context).controlRadius,
-      ),
-      child: Text(
-        label,
-        style: AppTypography.of(context).captionStrong.copyWith(
-          color: color,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
-  }
-}
-
 /// Overlapping avatar stack for a co-authored commit: the author first, then
-/// each co-author, capped at [_maxAvatars] with a `+N` disc for the rest.
+/// each co-author, capped at [maxAvatars] with a `+N` disc for the rest.
 class _AvatarCluster extends StatelessWidget {
-  const _AvatarCluster({required this.people});
+  const _AvatarCluster({required this.people, required this.maxAvatars});
 
   /// Author first, then co-authors.
   final List<CoAuthor> people;
+  final int maxAvatars;
 
-  static const double _size = 16;
+  static const double size = 20;
   static const double _ring = 1.5;
-  static const double _step = 10;
-  static const int _maxAvatars = 3;
+  static const double _step = 13;
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final shown = people.length > _maxAvatars
-        ? people.take(_maxAvatars).toList()
+    final shown = people.length > maxAvatars
+        ? people.take(maxAvatars).toList()
         : people;
     final overflow = people.length - shown.length;
     final slots = shown.length + (overflow > 0 ? 1 : 0);
-    final width = _size + _ring * 2 + (slots - 1) * _step;
+    final width = size + _ring * 2 + (slots - 1) * _step;
 
     final layers = <Widget>[
       for (var i = 0; i < shown.length; i++)
@@ -246,7 +389,7 @@ class _AvatarCluster extends StatelessWidget {
             AuthorAvatar(
               name: shown[i].name,
               email: shown[i].email,
-              size: _size,
+              size: size,
             ),
           ),
         ),
@@ -261,7 +404,7 @@ class _AvatarCluster extends StatelessWidget {
       message: 'Co-authored — ${people.map((p) => p.name).join(', ')}',
       child: SizedBox(
         width: width,
-        height: _size + _ring * 2,
+        height: size + _ring * 2,
         child: Stack(clipBehavior: Clip.none, children: layers),
       ),
     );
@@ -279,15 +422,15 @@ class _AvatarCluster extends StatelessWidget {
 
   Widget _overflowDisc(AppPalette palette, int n) {
     return Container(
-      width: _size,
-      height: _size,
+      width: size,
+      height: size,
       alignment: Alignment.center,
       decoration: BoxDecoration(color: palette.bg4, shape: BoxShape.circle),
       child: Text(
         '+$n',
         style: TextStyle(
-          color: palette.fg1,
-          fontSize: _size * 0.38,
+          color: palette.fg2,
+          fontSize: size * 0.42,
           fontWeight: FontWeight.w700,
           height: 1,
         ),

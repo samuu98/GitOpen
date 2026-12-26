@@ -51,6 +51,7 @@ class AppDatabase extends _$AppDatabase {
 LazyDatabase _open() {
   return LazyDatabase(() async {
     final path = await GitOpenPaths.stateDbPath();
-    return NativeDatabase(File(path));
+    // A slow disk must not hold the window.
+    return NativeDatabase.createInBackground(File(path));
   });
 }

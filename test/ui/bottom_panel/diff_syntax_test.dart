@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/ui/bottom_panel/diff_syntax.dart';
+import 'package:gitopen/ui/theme/app_palette.dart';
 
 void main() {
   group('languageForPath', () {
@@ -75,6 +76,7 @@ void main() {
         'some plain text',
         null,
         baseColor: const Color(0xFFFFFFFF),
+        colors: AppPalette.dark().syntax,
       );
       expect(spans.length, 1);
       expect(spans.first.text, 'some plain text');
@@ -85,6 +87,7 @@ void main() {
         'void main() {}',
         'definitely-not-a-language',
         baseColor: const Color(0xFFFFFFFF),
+        colors: AppPalette.dark().syntax,
       );
       expect(spans.length, 1);
       expect(spans.first.text, 'void main() {}');
@@ -95,6 +98,7 @@ void main() {
         "final x = 'hi';",
         'dart',
         baseColor: const Color(0xFFFFFFFF),
+        colors: AppPalette.dark().syntax,
       );
       final reconstructed = spans.map((s) => s.text ?? '').join();
       expect(reconstructed, "final x = 'hi';");
@@ -105,6 +109,7 @@ void main() {
         "final greeting = 'hello world';",
         'dart',
         baseColor: const Color(0xFFFFFFFF),
+        colors: AppPalette.dark().syntax,
       );
       expect(spans.length, greaterThan(1));
     });
@@ -114,6 +119,7 @@ void main() {
         '',
         'dart',
         baseColor: const Color(0xFFFFFFFF),
+        colors: AppPalette.dark().syntax,
       );
       expect(spans.length, 1);
       expect(spans.first.text, '');
@@ -126,6 +132,7 @@ void main() {
         'a + b',
         'json',
         baseColor: const Color(0xFFFFFFFF),
+        colors: AppPalette.dark().syntax,
       );
       final reconstructed = spans.map((s) => s.text ?? '').join();
       expect(reconstructed, 'a + b');

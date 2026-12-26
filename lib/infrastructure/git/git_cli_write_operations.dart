@@ -1,9 +1,12 @@
+import 'dart:typed_data';
+
 import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/git/commit_request.dart';
 import 'package:gitopen/application/git/git_progress.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
+import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -26,7 +29,8 @@ import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 /// (fetch/pull/push/clone).  Every interface method is a one-line delegation,
 /// so behaviour lives in exactly one collaborator.
 final class GitCliWriteOperations implements GitWriteOperations {
-  GitCliWriteOperations({GitProcessRunner? runner}) {
+  GitCliWriteOperations({GitProcessRunner? runner, RestorePoints? points})
+    : _points = points {
     final r = _runner = runner ?? GitProcessRunner();
     final git = GitResultRunner(r);
     _worktree = GitCliWorktreeWriter(git);
@@ -37,6 +41,8 @@ final class GitCliWriteOperations implements GitWriteOperations {
     _bisect = GitCliBisect(r);
   }
 
+  /// Takes the restore points of the commits, which many places make.
+  final RestorePoints? _points;
   late final GitProcessRunner _runner;
   late final GitCliWorktreeWriter _worktree;
   late final GitCliRefWriter _refs;
@@ -86,11 +92,25 @@ final class GitCliWriteOperations implements GitWriteOperations {
   }) => _worktree.removeWorktree(r, path, force: force);
 
   @override
-  Future<GitResult<void>> writeWorkingFile(
+  Future<GitResult<bool>> writeWorkingFile(
     RepoLocation r,
     String relativePath,
-    String content,
-  ) => _worktree.writeWorkingFile(r, relativePath, content);
+    Uint8List content, {
+    required Uint8List? expected,
+  }) => _worktree.writeWorkingFile(
+    r,
+    relativePath,
+    content,
+    expected: expected,
+  );
+
+  @override
+  Future<GitResult<void>> writeFileVersion(
+    RepoLocation r,
+    String path, {
+    required String blob,
+    required bool executable,
+  }) => _worktree.writeFileVersion(r, path, blob: blob, executable: executable);
 
   @override
   Future<GitResult<void>> stageFiles(RepoLocation r, List<String> paths) =>
@@ -139,14 +159,29 @@ final class GitCliWriteOperations implements GitWriteOperations {
   }) => _worktree.takeConflictSide(r, path, ours: ours);
 
   @override
+  Future<GitResult<void>> keepConflictedFile(RepoLocation r, String path) =>
+      _worktree.keepConflictedFile(r, path);
+
+  @override
   Future<GitResult<void>> discardPatch(
     RepoLocation r,
     String unifiedDiff,
   ) => _worktree.discardPatch(r, unifiedDiff);
 
   @override
-  Future<GitResult<CommitSha>> commit(RepoLocation r, CommitRequest req) =>
-      _worktree.commit(r, req);
+  Future<GitResult<CommitSha>> commit(RepoLocation r, CommitRequest req) {
+    Future<GitResult<CommitSha>> commit() => _worktree.commit(r, req);
+    final points = _points;
+    if (points == null) return commit();
+    final subject = req.message.split('\n').first;
+    final verb = req.amend ? 'Amend' : 'Commit';
+    return points.offerUndo(
+      r,
+      subject.isEmpty ? '$verb without a message' : '$verb "$subject"',
+      const RestoreWriteSet(head: true),
+      commit,
+    );
+  }
 
   // ---- Ref / stash CRUD ---------------------------------------------------
 
@@ -169,14 +204,6 @@ final class GitCliWriteOperations implements GitWriteOperations {
   @override
   Future<GitResult<void>> checkoutTrack(RepoLocation r, String remoteRef) =>
       _refs.checkoutTrack(r, remoteRef);
-
-  @override
-  Future<GitResult<void>> deleteBranch(
-    RepoLocation r,
-    String name, {
-    bool force = false,
-    bool remote = false,
-  }) => _refs.deleteBranch(r, name, force: force, remote: remote);
 
   @override
   Future<GitResult<void>> deleteBranchAt(
@@ -287,17 +314,25 @@ final class GitCliWriteOperations implements GitWriteOperations {
   ) => _refs.reset(r, to, mode, expected);
 
   @override
-  Future<GitResult<void>> updateSubmodule(
+  Future<GitResult<SubmoduleStart>> readSubmodule(
     RepoLocation r,
-    String path, {
-    bool init = true,
-  }) => _refs.updateSubmodule(r, path, init: init);
+    String path,
+  ) => _sync.readSubmodule(r, path);
 
   @override
-  Future<GitResult<void>> updateAllSubmodules(
-    RepoLocation r, {
-    bool init = true,
-  }) => _refs.updateAllSubmodules(r, init: init);
+  Future<GitResult<void>> keepSubmoduleWork(
+    RepoLocation r,
+    String path,
+    SubmoduleWork work,
+  ) => _sync.keepSubmoduleWork(r, path, work);
+
+  @override
+  Stream<GitProgress> updateSubmodule(
+    RepoLocation r,
+    String path, {
+    required bool init,
+    AuthSpec? auth,
+  }) => _sync.updateSubmodule(r, path, init: init, auth: auth);
 
   // ---- Sequencing (merge/rebase/cherry-pick/revert) -----------------------
 
@@ -326,8 +361,9 @@ final class GitCliWriteOperations implements GitWriteOperations {
   Future<GitResult<List<String>>> rebasePaths(
     RepoLocation r,
     String onto,
-    HistoryState expected,
-  ) => _sequencer.rebasePaths(r, onto, expected);
+    HistoryState expected, {
+    required bool scripted,
+  }) => _sequencer.rebasePaths(r, onto, expected, scripted: scripted);
 
   @override
   Future<GitResult<RebaseOutcome>> rebase(
@@ -354,14 +390,14 @@ final class GitCliWriteOperations implements GitWriteOperations {
   }) => _sequencer.rebaseAbort(r, onEnded);
 
   @override
-  Future<GitResult<CommitSha>> rebaseContinue(
+  Future<GitResult<List<String>?>> rebaseContinue(
     RepoLocation r, {
     OnRebaseEnded? onEnded,
     AuthSpec? auth,
   }) => _sequencer.rebaseContinue(r, onEnded, auth);
 
   @override
-  Future<GitResult<void>> rebaseSkip(
+  Future<GitResult<List<String>?>> rebaseSkip(
     RepoLocation r, {
     OnRebaseEnded? onEnded,
     AuthSpec? auth,
@@ -387,6 +423,19 @@ final class GitCliWriteOperations implements GitWriteOperations {
   }) => _sequencer.editAtCommit(r, sha, expected, point, onEnded);
 
   @override
+  Future<GitResult<Addition>> readAddition(RepoLocation r, CommitSha target) =>
+      _sequencer.readAdditionTo(r, target);
+
+  @override
+  Future<GitResult<RebaseOutcome>> addToCommit(
+    RepoLocation r,
+    Addition addition, {
+    bool sign = false,
+    String? point,
+    OnRebaseEnded? onEnded,
+  }) => _sequencer.addToCommit(r, addition, point, onEnded, sign: sign);
+
+  @override
   Future<GitResult<CherryPickOutcome>> cherryPick(
     RepoLocation r,
     CommitSha sha,
@@ -397,8 +446,12 @@ final class GitCliWriteOperations implements GitWriteOperations {
       _sequencer.cherryPickAbort(r);
 
   @override
-  Future<GitResult<CommitSha>> cherryPickContinue(RepoLocation r) =>
+  Future<GitResult<List<String>?>> cherryPickContinue(RepoLocation r) =>
       _sequencer.cherryPickContinue(r);
+
+  @override
+  Future<GitResult<List<String>?>> cherryPickSkip(RepoLocation r) =>
+      _sequencer.cherryPickSkip(r);
 
   @override
   Future<GitResult<RevertOutcome>> revert(RepoLocation r, CommitSha sha) =>
@@ -409,8 +462,19 @@ final class GitCliWriteOperations implements GitWriteOperations {
       _sequencer.revertAbort(r);
 
   @override
-  Future<GitResult<CommitSha>> revertContinue(RepoLocation r) =>
+  Future<GitResult<List<String>?>> revertContinue(RepoLocation r) =>
       _sequencer.revertContinue(r);
+
+  @override
+  Future<GitResult<List<String>?>> revertSkip(RepoLocation r) =>
+      _sequencer.revertSkip(r);
+
+  @override
+  Future<GitResult<List<String>?>> commitEmpty(
+    RepoLocation r, {
+    OnRebaseEnded? onEnded,
+    AuthSpec? auth,
+  }) => _sequencer.commitEmpty(r, onEnded, auth);
 
   // ---- Remote sync (streaming) --------------------------------------------
 
@@ -516,8 +580,13 @@ final class GitCliWriteOperations implements GitWriteOperations {
   );
 
   @override
-  Future<GitResult<ForcePushTarget>> resolveForcePush(RepoLocation r) =>
-      _sync.resolveForcePush(r);
+  Future<GitResult<String>> pushRemote(RepoLocation r) => _sync.pushRemote(r);
+
+  @override
+  Future<GitResult<ForcePushTarget>> resolveForcePush(
+    RepoLocation r, {
+    String? branch,
+  }) => _sync.resolveForcePush(r, branch: branch);
 
   @override
   Future<GitResult<UnknownCommits?>> checkForcePush(

@@ -19,6 +19,7 @@ final class _HomeRunner extends GitProcessRunner {
     String workingDir,
     List<String> args, {
     Duration? timeout,
+    Future<void>? cancel,
   }) async {
     final result = await Process.run(
       'git',

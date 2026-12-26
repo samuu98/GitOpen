@@ -53,14 +53,43 @@ String? sshHost(String url) {
   return match?[1] ?? match?[2];
 }
 
-/// Whether [a] and [b], typed for an account or read from a URL, are one host.
-bool sameHost(String a, String b) {
-  final host = _hostName(a);
-  return host != null && host == _hostName(b);
+/// What comes after the host in a remote [url], scp form included.
+String remotePath(String url) {
+  final text = url.trim();
+  final scheme = text.indexOf('://');
+  if (scheme < 0) {
+    return text.substring(text.indexOf(':', text.indexOf('@') + 1) + 1);
+  }
+  final slash = text.indexOf('/', scheme + 3);
+  return slash < 0 ? '' : text.substring(slash);
 }
 
-String? _hostName(String host) =>
-    remoteHost(host.contains('://') ? host : 'https://${host.trim()}');
+/// The name git gives the folder it clones [url] into: the last part of its
+/// path. Empty for an address that has none yet.
+String repositoryNameOf(String url) {
+  var path = url.trim();
+  final scheme = path.indexOf('://');
+  if (scheme >= 0) {
+    final slash = path.indexOf('/', scheme + 3);
+    path = slash < 0 ? '' : path.substring(slash);
+  }
+  path = path
+      .replaceFirst(RegExp(r'[/\\]+$'), '')
+      .replaceFirst(RegExp(r'[/\\]?\.git$'), '');
+  final from = path.lastIndexOf(RegExp(r'[/\\:]'));
+  return from < 0 ? '' : path.substring(from + 1);
+}
+
+/// Whether [a] and [b], typed for an account or read from a URL, are one host.
+bool sameHost(String a, String b) {
+  final host = accountHost(a);
+  return host != null && host == accountHost(b);
+}
+
+/// A host as [remoteHost] spells it, from what was [typed] for it: a name or an
+/// address. Null when it names none.
+String? accountHost(String typed) =>
+    remoteHost(typed.contains('://') ? typed : 'https://${typed.trim()}');
 
 /// The origin git may ask credentials for when it contacts [url]. HTTPS only,
 /// except on this machine; an SSH remote still reaches Git LFS over HTTPS.

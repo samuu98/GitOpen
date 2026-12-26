@@ -26,12 +26,13 @@ final class _Meanwhile extends GitProcessRunner {
     String workingDir,
     List<String> args, {
     Duration? timeout,
+    Future<void>? cancel,
   }) async {
     if (before case final action? when when(args)) {
       before = null;
       await action();
     }
-    return super.run(workingDir, args, timeout: timeout);
+    return super.run(workingDir, args, timeout: timeout, cancel: cancel);
   }
 }
 

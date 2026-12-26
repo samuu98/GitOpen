@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -38,20 +39,30 @@ Set<String> accountEmails({
 /// Looks up the authenticated GitHub user's login from an OAuth token, so the
 /// UI does not perform HTTP calls itself.
 class GitHubUserService {
-  const GitHubUserService();
+  const GitHubUserService({
+    http.Client? client,
+    this.requestTimeout = const Duration(seconds: 30),
+  }) : _client = client;
+  final http.Client? _client;
 
-  /// `GET https://api.github.com/user` with [token]; returns the `login`, or
-  /// `null` on any failure (the caller falls back to a sentinel label).
-  Future<String?> fetchLogin(String token) async {
-    try {
-      final r = await http.get(
-        Uri.parse('https://api.github.com/user'),
+  /// The most one request may take: whoever signs in waits for the answer.
+  final Duration requestTimeout;
+
+  Future<http.Response> _get(String path, String token) =>
+      (_client?.get ?? http.get)(
+        Uri.parse('https://api.github.com$path'),
         headers: {
           'Authorization': 'Bearer $token',
           'Accept': 'application/vnd.github+json',
           'X-GitHub-Api-Version': '2022-11-28',
         },
-      );
+      ).timeout(requestTimeout);
+
+  /// `GET https://api.github.com/user` with [token]; returns the `login`, or
+  /// `null` on any failure (the caller falls back to a sentinel label).
+  Future<String?> fetchLogin(String token) async {
+    try {
+      final r = await _get('/user', token);
       if (r.statusCode == 200) {
         final m = jsonDecode(r.body) as Map<String, dynamic>;
         final login = m['login'];
@@ -74,30 +85,22 @@ class GitHubUserService {
     int? id;
     String? publicEmail;
     final verified = <String>[];
-    final headers = {
-      'Authorization': 'Bearer $token',
-      'Accept': 'application/vnd.github+json',
-      'X-GitHub-Api-Version': '2022-11-28',
-    };
     try {
-      final r = await http.get(
-        Uri.parse('https://api.github.com/user'),
-        headers: headers,
-      );
+      final r = await _get('/user', token);
       if (r.statusCode == 200) {
         final m = jsonDecode(r.body) as Map<String, dynamic>;
         if (m['login'] is String) login = m['login'] as String;
         if (m['id'] is int) id = m['id'] as int;
         if (m['email'] is String) publicEmail = m['email'] as String;
       }
+    } on TimeoutException {
+      // The next request would only wait as long again.
+      return (login: null, id: null, emails: const <String>{});
     } on Object catch (_) {
       // best-effort
     }
     try {
-      final r = await http.get(
-        Uri.parse('https://api.github.com/user/emails'),
-        headers: headers,
-      );
+      final r = await _get('/user/emails', token);
       if (r.statusCode == 200) {
         for (final e in jsonDecode(r.body) as List<dynamic>) {
           if (e is Map && e['email'] is String) {

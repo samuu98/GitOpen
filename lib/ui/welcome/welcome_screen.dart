@@ -7,9 +7,14 @@ import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/workspaces/workspace.dart';
+import 'package:gitopen/ui/common/app_interactive_surface.dart';
+import 'package:gitopen/ui/common/app_mark.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
+import 'package:gitopen/ui/common/magnetic.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/clone_dialog.dart';
+import 'package:gitopen/ui/repositories/no_history_dialog.dart';
+import 'package:gitopen/ui/repositories/repos_folder.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/welcome/workspace_ready.dart';
@@ -30,66 +35,75 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     final recents = ref.watch(workspaceManagerProvider);
+    ref.listen(openingReposFolderProvider, (_, opening) {
+      if (opening) setState(() => _error = null);
+    });
     return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.folder_special, size: 48, color: palette.accentCurrent),
-          const SizedBox(height: 16),
-          Text(
-            'Welcome to GitOpen',
-            style: TextStyle(
-              color: palette.fg0,
-              fontSize: 18,
-              fontWeight: FontWeight.w600,
+      child: SingleChildScrollView(
+        padding: EdgeInsets.all(spacing.xl),
+        child: Column(
+          children: [
+            AppMark(size: spacing.xxl * 2),
+            SizedBox(height: spacing.lg),
+            Text(
+              'Welcome to GitOpen',
+              style: typography.pageTitle.copyWith(color: palette.fg0),
             ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Open or clone a repository to begin.',
-            style: TextStyle(color: palette.fg2),
-          ),
-          const SizedBox(height: 24),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              AppButton.primary(
-                icon: Icons.folder_open,
-                label: 'Open repository',
-                onPressed: _busy ? null : _openRepo,
-              ),
-              const SizedBox(width: 12),
-              AppButton.secondary(
-                icon: Icons.download,
-                label: 'Clone',
-                onPressed: () => CloneDialog.show(context),
-              ),
-              const SizedBox(width: 12),
-              AppButton.secondary(
-                icon: Icons.fiber_new_outlined,
-                label: 'Init',
-                onPressed: _busy ? null : _initRepo,
+            SizedBox(height: spacing.xs),
+            Text(
+              'Open, clone or create a repository to begin.',
+              style: typography.message.copyWith(color: palette.fg2),
+            ),
+            SizedBox(height: spacing.xl),
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: spacing.sm,
+              runSpacing: spacing.sm,
+              children: [
+                OpenRepositoryButton(onPressed: _busy ? null : _openRepo),
+                AppButton.secondary(
+                  icon: Icons.folder_copy_outlined,
+                  label: 'Open folder of repos',
+                  onPressed: _busy
+                      ? null
+                      : () => unawaited(ref.read(reposFolderProvider).pick()),
+                ),
+                AppButton.secondary(
+                  icon: Icons.download,
+                  label: 'Clone',
+                  onPressed: () => CloneDialog.show(context),
+                ),
+                AppButton.secondary(
+                  icon: Icons.add,
+                  label: 'Create',
+                  onPressed: _busy ? null : _initRepo,
+                ),
+              ],
+            ),
+            if (_busy) ...[
+              SizedBox(height: spacing.xl),
+              const AppLoadingState.detail(),
+              SizedBox(height: spacing.sm),
+              Text(
+                'Opening repository…',
+                style: typography.body.copyWith(color: palette.fg2),
               ),
             ],
-          ),
-          if (_busy) ...[
-            const SizedBox(height: 20),
-            const AppLoadingState.detail(),
-            const SizedBox(height: 8),
-            Text('Opening repository…', style: TextStyle(color: palette.fg2)),
+            if (_error != null) ...[
+              SizedBox(height: spacing.xl),
+              AppErrorState(
+                message: 'Could not load repository',
+                detail: _error,
+                onRetry: _retry,
+              ),
+            ],
+            if (recents.isNotEmpty)
+              _RecentRepos(recents: recents, onOpen: _openPath),
           ],
-          if (_error != null) ...[
-            const SizedBox(height: 20),
-            AppErrorState(
-              message: 'Could not load repository',
-              detail: _error,
-              onRetry: _retry,
-            ),
-          ],
-          if (recents.isNotEmpty)
-            _RecentRepos(recents: recents, onOpen: _openPath),
-        ],
+        ),
       ),
     );
   }
@@ -131,8 +145,11 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen> {
     final ops = ref.read(operationsProvider.notifier);
     final active = ref.read(activeWorkspaceIdProvider.notifier);
     final manager = ref.read(workspaceManagerProvider.notifier);
+    final organizer = ref.read(repoOrganizerProvider.notifier);
     final write = ref.read(gitWriteOperationsProvider);
     final container = ProviderScope.containerOf(context, listen: false);
+    final awaited = askForRepository(container);
+    Object? unopened;
     final opId = ops.start(
       OpKind.other,
       initialize ? 'Initialize repository' : 'Open repository',
@@ -144,20 +161,57 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen> {
         _pendingInit = false;
       }
       final ws = await manager.open(path);
+      await organizer.refresh();
       if (retry) {
         await retryWorkspaceReady(container, ws.location);
       } else {
         await container.read(workspaceReadyProvider(ws.location).future);
       }
       ops.finishSuccess(opId);
-      active.state = ws.location.id;
+      if (awaited()) active.state = ws.location.id;
     } on Object catch (error) {
-      ops.finishFailure(opId, '$error');
-      if (mounted) setState(() => _error = '$error');
+      if (mounted && lacksHistory(error)) unopened = error;
+      ops.finishFailure(opId, '$error', quiet: unopened != null);
+      if (mounted && unopened == null) setState(() => _error = '$error');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+    if (unopened == null || !mounted) return;
+    final choice = await askFolderWithoutHistory(
+      context,
+      path: path,
+      error: unopened,
+    );
+    if (!mounted) return;
+    switch (choice) {
+      case StartHere():
+        await _openPath(path, initialize: true);
+      case AnotherFolder():
+        await _openRepo();
+      case OpenOuter(path: final outer):
+        await _openPath(outer);
+      case OpenFound(:final paths):
+        // Its toast says how far it is.
+        await ref.read(reposFolderProvider).open(paths);
+      case null:
+    }
   }
+}
+
+/// The first thing to do in the app, on its own so an effect can wrap it.
+class OpenRepositoryButton extends StatelessWidget {
+  const OpenRepositoryButton({required this.onPressed, super.key});
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => Magnetic(
+    enabled: onPressed != null,
+    child: AppButton.primary(
+      icon: Icons.folder_open,
+      label: 'Open repository',
+      onPressed: onPressed,
+    ),
+  );
 }
 
 /// The known-repository catalog, shown beneath the actions so a returning user
@@ -167,31 +221,29 @@ class _RecentRepos extends StatelessWidget {
   final List<Workspace> recents;
   final Future<void> Function(String) onOpen;
 
+  static const double _width = 420;
+
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final shown = recents.take(6).toList();
+    final spacing = AppSpacing.of(context);
     return Padding(
-      padding: const EdgeInsets.only(top: 28),
-      child: SizedBox(
-        width: 420,
+      padding: EdgeInsets.only(top: spacing.xxl),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: _width),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
           children: [
             Padding(
-              padding: const EdgeInsets.only(left: 4, bottom: 6),
+              padding: EdgeInsets.only(left: spacing.sm, bottom: spacing.xs),
               child: Text(
-                'RECENT',
-                style: TextStyle(
-                  color: palette.fg3,
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.7,
-                ),
+                'Recent',
+                style: AppTypography.of(
+                  context,
+                ).bodyStrong.copyWith(color: palette.fg0),
               ),
             ),
-            for (final w in shown)
+            for (final w in recents.take(6))
               _RecentTile(
                 workspace: w,
                 onOpen: () => unawaited(onOpen(w.location.path)),
@@ -211,45 +263,44 @@ class _RecentTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     final loc = workspace.location;
-    return Material(
-      color: Colors.transparent,
+    return AppInteractiveSurface(
+      onTap: onOpen,
+      semanticLabel: 'Open ${loc.displayName}, ${loc.path}',
+      alignment: Alignment.centerLeft,
+      padding: EdgeInsets.symmetric(
+        horizontal: spacing.sm,
+        vertical: spacing.xs,
+      ),
       borderRadius: AppRadii.of(context).rowRadius,
-      child: InkWell(
-        onTap: onOpen,
-        borderRadius: AppRadii.of(context).rowRadius,
-        hoverColor: palette.bg3,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-          child: Row(
-            children: [
-              Icon(Icons.folder_outlined, size: 15, color: palette.fg2),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      loc.displayName,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: palette.fg0,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                    Text(
-                      loc.path,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: palette.fg3, fontSize: 11),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+      child: (context, _) => Row(
+        children: [
+          Icon(
+            Icons.folder_outlined,
+            size: spacing.regularIconSize,
+            color: palette.fg2,
           ),
-        ),
+          SizedBox(width: spacing.sm),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  loc.displayName,
+                  overflow: TextOverflow.ellipsis,
+                  style: typography.body.copyWith(color: palette.fg0),
+                ),
+                Text(
+                  loc.path,
+                  overflow: TextOverflow.ellipsis,
+                  style: typography.meta.copyWith(color: palette.fg2),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

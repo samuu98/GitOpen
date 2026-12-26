@@ -12,6 +12,7 @@ import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/application/git/stash_safety_operations.dart';
+import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -24,6 +25,7 @@ import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/operations/toast_overlay.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
+import '../../_helpers/hold_button.dart';
 import '../../_helpers/operations.dart';
 import '../../_helpers/restore_points.dart';
 
@@ -205,8 +207,34 @@ void main() {
     await tester.pump(); // run the tap handler / start the future
     await tester.pump(const Duration(milliseconds: 50)); // complete + toast
 
-    expect(find.textContaining('Merge conflict in 2 file(s)'), findsOneWidget);
+    // The graph shows the conflict by itself.
+    expect(
+      find.text('Merge conflict in 2 files. Solve them to go on.'),
+      findsOneWidget,
+    );
     expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets('a conflict says where it is to a person who is elsewhere', (
+    tester,
+  ) async {
+    final write = _FakeWrite()
+      ..mergeResult = const GitSuccess<MergeOutcome>(MergeConflict(['a.txt']));
+    final container = containerWith([
+      gitActionsServiceProvider.overrideWithValue(service(write)),
+    ]);
+    container.read(mainViewProvider.notifier).state = MainView.activity;
+    await tester.pumpWidget(host(container, mergeButton()));
+    await tester.tap(find.text('merge'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(
+      find.text(
+        'Merge conflict in 1 file. Solve it to go on. Changes shows the '
+        'conflict.',
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets('merge success shows no message at all', (tester) async {
@@ -262,7 +290,7 @@ void main() {
       ),
     );
 
-    Future<void> answer(String button) async {
+    Future<void> answer(Future<void> Function() press) async {
       await tester.tap(find.text('push'));
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
@@ -271,14 +299,14 @@ void main() {
       }
       expect(find.textContaining('never'), findsNothing);
       expect(find.textContaining('merge'), findsNothing);
-      await tester.tap(find.text(button));
+      await press();
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
     }
 
-    await answer('Cancel');
+    await answer(() => tester.tap(find.text('Cancel')));
     expect(write.forced, isEmpty);
-    await answer('Remove them');
+    await answer(() => holdToConfirm(tester, 'Remove them'));
     expect(write.forced, [target]);
     // Lets the timers of the toast end.
     await tester.pump(const Duration(seconds: 10));

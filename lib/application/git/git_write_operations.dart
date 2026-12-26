@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:equatable/equatable.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/git/commit_request.dart';
@@ -89,13 +91,63 @@ final class UnappliedMessage {
   final String text;
 }
 
+/// The staged changes to add to the commit [target], and what is made again
+/// for it.
+final class Addition {
+  const Addition({
+    required this.target,
+    required this.history,
+    required this.onto,
+    required this.commits,
+    required this.paths,
+    required this.staged,
+  });
+
+  final CommitSha target;
+  final HistoryState history;
+
+  /// The parent of [target], or null when it is the first commit.
+  final CommitSha? onto;
+
+  /// [target] and every commit after it, OLDEST-FIRST.
+  final List<CommitSha> commits;
+
+  /// What [commits] change.
+  final List<String> paths;
+
+  /// What is staged, as git names it.
+  final String staged;
+}
+
+/// What a restore point still has to put back after a rebase that ran over
+/// local changes.
+enum PutBack {
+  /// The bytes of the files git wrote again with the same content for it.
+  bytes,
+
+  /// Everything: what the rebase was for did not happen.
+  all,
+}
+
 /// How a rebase that is no longer in progress ended.
 final class RebaseEnd {
-  const RebaseEnd({this.point, this.unapplied = const []});
+  const RebaseEnd({
+    this.point,
+    this.unapplied = const [],
+    this.putBack,
+    this.stashed = false,
+  });
 
   /// Restore point taken before the rebase started.
   final String? point;
   final List<UnappliedMessage> unapplied;
+
+  /// Null when the rebase did not run over local changes.
+  final PutBack? putBack;
+
+  /// Whether the local changes did not fit on the result: git leaves them in
+  /// the stash list.
+  final bool stashed;
 }
 
 /// Called when a rebase step leaves no rebase in progress, even when it
@@ -167,6 +219,7 @@ final class ForcePushTarget extends Equatable {
     required this.hasUpstream,
     this.tracking,
     this.expected,
+    this.named = false,
   });
 
   /// Short name and commit of the local branch.
@@ -185,6 +238,9 @@ final class ForcePushTarget extends Equatable {
   final String? tracking;
   final String? expected;
 
+  /// Asked for by its name, whether it is checked out or not.
+  final bool named;
+
   String get destination => ref.replaceFirst('refs/heads/', '');
 
   @override
@@ -197,6 +253,7 @@ final class ForcePushTarget extends Equatable {
     hasUpstream,
     tracking,
     expected,
+    named,
   ];
 }
 
@@ -255,6 +312,18 @@ typedef SubmoduleUpdate = ({
   Map<String, List<String>> missing,
 });
 
+/// The commits a submodule is at that none of its branches or remotes has: how
+/// many, the last one, and the name of the new branch that keeps them.
+typedef SubmoduleWork = ({int count, String head, String branch});
+
+/// What an update of one submodule starts from: the URLs it can contact,
+/// whether git has to clone it, and the commits it would leave behind.
+typedef SubmoduleStart = ({
+  List<String> urls,
+  bool missing,
+  SubmoduleWork? work,
+});
+
 /// A pull whose merge or rebase waits for Continue.
 final class PullStopped {
   const PullStopped(this.conflicts);
@@ -296,15 +365,25 @@ abstract interface class GitWriteOperations {
     bool force = false,
   });
 
-  /// Overwrites the working-tree file at [relativePath] (relative to `r.path`)
-  /// with [content], creating it if absent.  Used by the in-app merge editor
-  /// to write a resolved file back before staging it.  Writes the string's
-  /// bytes verbatim (UTF-8) so the caller controls line endings.
-  Future<GitResult<void>> writeWorkingFile(
+  /// Writes [content] to the working-tree file at [relativePath] (relative to
+  /// `r.path`) while it still holds [expected], null meaning that there is no
+  /// file. Returns false, and writes nothing, when it holds something else.
+  Future<GitResult<bool>> writeWorkingFile(
     RepoLocation r,
     String relativePath,
-    String content,
-  );
+    Uint8List content, {
+    required Uint8List? expected,
+  });
+
+  /// Writes [blob] to the file at [path] as a checkout would: with the filters,
+  /// line endings and permissions it has now. The index stays as it is, and
+  /// nothing else on disk gives way to the file.
+  Future<GitResult<void>> writeFileVersion(
+    RepoLocation r,
+    String path, {
+    required String blob,
+    required bool executable,
+  });
 
   Future<GitResult<void>> stageFiles(RepoLocation r, List<String> paths);
   Future<GitResult<void>> unstageFiles(RepoLocation r, List<String> paths);
@@ -337,13 +416,18 @@ abstract interface class GitWriteOperations {
     required void Function() onStart,
   });
 
-  /// Resolves a conflicted [path] wholesale with
-  /// `git checkout --ours|--theirs -- <path>`, followed by staging it.
+  /// Resolves a conflicted [path] to what one side has there: its version, or
+  /// no file at all. A submodule changes in the index only. Refuses when the
+  /// path is not in conflict any more.
   Future<GitResult<void>> takeConflictSide(
     RepoLocation r,
     String path, {
     required bool ours,
   });
+
+  /// Resolves a conflicted [path] to the file as it is on disk, or to the
+  /// version a side has when there is none.
+  Future<GitResult<void>> keepConflictedFile(RepoLocation r, String path);
 
   /// Reverses [unifiedDiff], carrying its complete worktree preimage, in the
   /// working tree.
@@ -368,12 +452,6 @@ abstract interface class GitWriteOperations {
   /// (`git checkout --track <remoteRef>`). Git derives the local name by
   /// stripping the remote prefix; fails if that local branch already exists.
   Future<GitResult<void>> checkoutTrack(RepoLocation r, String remoteRef);
-  Future<GitResult<void>> deleteBranch(
-    RepoLocation r,
-    String name, {
-    bool force = false,
-    bool remote = false,
-  });
 
   /// Deletes the local branch [name] only while it is at [sha]. When it is
   /// checked out in [worktree], that one is left detached at [sha].
@@ -508,8 +586,14 @@ abstract interface class GitWriteOperations {
     AuthSpec? auth,
   });
 
+  /// The remote a push of the current branch goes to.
+  Future<GitResult<String>> pushRemote(RepoLocation r);
+
   /// Where a force push of the current branch goes with the settings of now.
-  Future<GitResult<ForcePushTarget>> resolveForcePush(RepoLocation r);
+  Future<GitResult<ForcePushTarget>> resolveForcePush(
+    RepoLocation r, {
+    String? branch,
+  });
 
   /// Refuses when [target] is not what [resolveForcePush] gives any more.
   /// Returns the commits of the server branch the local one does not know.
@@ -588,11 +672,26 @@ abstract interface class GitWriteOperations {
     CommitSha sha,
   );
   Future<GitResult<void>> cherryPickAbort(RepoLocation r);
-  Future<GitResult<CommitSha>> cherryPickContinue(RepoLocation r);
+
+  /// The steps that go on with an operation return null when that ended or
+  /// paused as planned, or the files in conflict, possibly none, when it
+  /// stopped at another commit. A step that leaves it where it was fails.
+  Future<GitResult<List<String>?>> cherryPickContinue(RepoLocation r);
+  Future<GitResult<List<String>?>> cherryPickSkip(RepoLocation r);
 
   Future<GitResult<RevertOutcome>> revert(RepoLocation r, CommitSha sha);
   Future<GitResult<void>> revertAbort(RepoLocation r);
-  Future<GitResult<CommitSha>> revertContinue(RepoLocation r);
+  Future<GitResult<List<String>?>> revertContinue(RepoLocation r);
+  Future<GitResult<List<String>?>> revertSkip(RepoLocation r);
+
+  /// Commits the rebased, picked or reverted commit git stopped at although it
+  /// changes nothing, with the message typed for it or its own, then goes on
+  /// with what is left.
+  Future<GitResult<List<String>?>> commitEmpty(
+    RepoLocation r, {
+    OnRebaseEnded? onEnded,
+    AuthSpec? auth,
+  });
 
   /// Refuses when the worktree is not where [expected] says any more.
   Future<GitResult<void>> checkHistory(RepoLocation r, HistoryState expected);
@@ -605,11 +704,14 @@ abstract interface class GitWriteOperations {
   );
 
   /// Paths changed by the commits a rebase of [expected] onto [onto] replays.
+  /// Fails when the rebase would write over ignored files. One that is
+  /// [scripted] looks for those by itself.
   Future<GitResult<List<String>>> rebasePaths(
     RepoLocation r,
     String onto,
-    HistoryState expected,
-  );
+    HistoryState expected, {
+    required bool scripted,
+  });
 
   /// Every rebase keeps [point], the restore point taken for it, until it
   /// ends, and gives it back to [onEnded].
@@ -637,7 +739,7 @@ abstract interface class GitWriteOperations {
   });
 
   Future<GitResult<void>> rebaseAbort(RepoLocation r, {OnRebaseEnded? onEnded});
-  Future<GitResult<CommitSha>> rebaseContinue(
+  Future<GitResult<List<String>?>> rebaseContinue(
     RepoLocation r, {
     OnRebaseEnded? onEnded,
     AuthSpec? auth,
@@ -645,7 +747,7 @@ abstract interface class GitWriteOperations {
 
   /// Refuses to skip a commit that later ones fold into: git would fold them
   /// into the commit before it.
-  Future<GitResult<void>> rebaseSkip(
+  Future<GitResult<List<String>?>> rebaseSkip(
     RepoLocation r, {
     OnRebaseEnded? onEnded,
     AuthSpec? auth,
@@ -674,22 +776,41 @@ abstract interface class GitWriteOperations {
     OnRebaseEnded? onEnded,
   });
 
+  /// What adding the staged changes to [target] starts from, or why it cannot
+  /// be done. Changes nothing.
+  Future<GitResult<Addition>> readAddition(RepoLocation r, CommitSha target);
+
+  /// Commits what is staged and folds it into the target of [addition], which
+  /// keeps its message, author and date, then makes the commits after it again.
+  /// Unstaged changes are put aside and back by git. A rebase that stops for
+  /// anything but a conflict is aborted.
+  Future<GitResult<RebaseOutcome>> addToCommit(
+    RepoLocation r,
+    Addition addition, {
+    bool sign = false,
+    String? point,
+    OnRebaseEnded? onEnded,
+  });
+
   Stream<GitProgress> clone(String url, String destination, {AuthSpec? auth});
+
+  /// What [updateSubmodule] finds at [path].
+  Future<GitResult<SubmoduleStart>> readSubmodule(RepoLocation r, String path);
+
+  /// Creates the branch that keeps [work] in the submodule at [path].
+  Future<GitResult<void>> keepSubmoduleWork(
+    RepoLocation r,
+    String path,
+    SubmoduleWork work,
+  );
 
   /// Updates a single submodule at [path] (`git submodule update`). When
   /// [init] is true, also registers and clones an uninitialized submodule
-  /// (`--init`).
-  Future<GitResult<void>> updateSubmodule(
+  /// (`--init`). Stopping it removes a clone that is not complete.
+  Stream<GitProgress> updateSubmodule(
     RepoLocation r,
     String path, {
-    bool init = true,
-  });
-
-  /// Updates every submodule in the superproject (`git submodule update`,
-  /// no path). When [init] is true, uninitialized submodules are registered
-  /// and cloned first (`--init`).
-  Future<GitResult<void>> updateAllSubmodules(
-    RepoLocation r, {
-    bool init = true,
+    required bool init,
+    AuthSpec? auth,
   });
 }

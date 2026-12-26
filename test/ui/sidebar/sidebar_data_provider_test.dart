@@ -31,7 +31,10 @@ class _FakeRead implements GitReadOperations {
   @override
   Future<List<Tag>> getTags(RepoLocation repo) async => [];
   @override
-  Future<List<Remote>> getRemotes(RepoLocation repo) async => [];
+  Future<List<Remote>> getRemotes(
+    RepoLocation repo, {
+    Future<List<Branch>>? branches,
+  }) async => [];
   @override
   Future<List<Stash>> getStashes(RepoLocation repo) async => [];
   @override

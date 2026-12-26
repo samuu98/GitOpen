@@ -15,6 +15,7 @@ import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/refs/worktree.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/common/app_mark.dart';
 import 'package:gitopen/ui/dialogs/delete_branch_dialog.dart';
 import 'package:gitopen/ui/dialogs/remove_worktree_dialog.dart';
 import 'package:gitopen/ui/sidebar/branch_tree.dart';
@@ -166,7 +167,7 @@ void main() {
           child: screenshotApp(
             theme: ThemeData(
               brightness: Brightness.dark,
-              scaffoldBackgroundColor: AppPalette.dark().bg0,
+              scaffoldBackgroundColor: AppPalette.dark().bg1,
               extensions: [
                 AppPalette.dark(),
                 const AppSpacing.desktop(),
@@ -192,9 +193,13 @@ void main() {
         alignment: Alignment.topLeft,
         child: SizedBox(
           width: 320,
-          child: BranchTreeView(
-            nodes: BranchTree.build(const [_one, _two, _linked]),
-            repo: _repo,
+          child: CustomScrollView(
+            slivers: [
+              BranchTreeView(
+                nodes: BranchTree.build(const [_one, _two, _linked]),
+                repo: _repo,
+              ),
+            ],
           ),
         ),
       ),
@@ -239,7 +244,10 @@ void main() {
       await tester.pump(const Duration(milliseconds: 20));
     }
     expect(find.text('Deleting 1 of 2…'), findsOneWidget);
-    await pumpUntilPending(tester, find.byType(CircularProgressIndicator));
+    await pumpUntilPending(
+      tester,
+      find.byWidgetPredicate((w) => w is AppMark && w.working),
+    );
     await capture(tester, 'multi_delete_progress.png');
     write.second.complete(
       const GitFailure(GitErrorKind.other, 'remote rejected deletion'),

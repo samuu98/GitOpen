@@ -44,6 +44,7 @@ void main() {
             theme: ThemeData(extensions: [AppPalette.dark()]),
             home: Scaffold(
               body: Stack(
+                fit: StackFit.expand,
                 children: [
                   Consumer(
                     builder: (context, ref, child) {

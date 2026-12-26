@@ -1,18 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/github/github_models.dart';
+import 'package:gitopen/ui/common/app_check_row.dart';
+import 'package:gitopen/ui/common/segmented_choice.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
-
-final class PullRequestCreateFormResult {
-  const PullRequestCreateFormResult(this.request);
-
-  final CreatePullRequestRequest request;
-}
-
-final class PullRequestEditFormResult {
-  const PullRequestEditFormResult(this.request);
-
-  final UpdatePullRequestRequest request;
-}
+import 'package:gitopen/ui/github/stacked_pull_requests.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
+import 'package:gitopen/ui/theme/app_palette.dart';
 
 final class PullRequestMergeFormResult {
   const PullRequestMergeFormResult(this.request);
@@ -20,22 +16,39 @@ final class PullRequestMergeFormResult {
   final MergePullRequestRequest request;
 }
 
-Future<PullRequestCreateFormResult?> showCreatePullRequestDialog(
-  BuildContext context,
-) {
-  return showDialog<PullRequestCreateFormResult>(
+/// The pull request [send] made, or null when it was given up. Open, with what
+/// was typed and why it failed, until [send] succeeds. It starts from [head]
+/// with [title], and goes into [base], or for a branch of [stacked] into the
+/// one it stands on.
+Future<PullRequestDetail?> showCreatePullRequestDialog(
+  BuildContext context, {
+  required Future<PullRequestDetail> Function(CreatePullRequestRequest) send,
+  Map<String, StackedHead> stacked = const {},
+  String? head,
+  String base = 'main',
+  String title = '',
+}) {
+  return showDialog<PullRequestDetail>(
     context: context,
-    builder: (_) => const _CreatePullRequestDialog(),
+    builder: (_) => _CreatePullRequestDialog(
+      send: send,
+      stacked: stacked,
+      head: head,
+      base: base,
+      title: title,
+    ),
   );
 }
 
-Future<PullRequestEditFormResult?> showEditPullRequestDialog(
+/// As [showCreatePullRequestDialog], for the changes to [detail].
+Future<PullRequestDetail?> showEditPullRequestDialog(
   BuildContext context,
-  PullRequestDetail detail,
-) {
-  return showDialog<PullRequestEditFormResult>(
+  PullRequestDetail detail, {
+  required Future<PullRequestDetail> Function(UpdatePullRequestRequest) send,
+}) {
+  return showDialog<PullRequestDetail>(
     context: context,
-    builder: (_) => _EditPullRequestDialog(detail: detail),
+    builder: (_) => _EditPullRequestDialog(detail: detail, send: send),
   );
 }
 
@@ -49,21 +62,72 @@ Future<PullRequestMergeFormResult?> showMergePullRequestDialog(
   );
 }
 
+/// A form that stays open until GitHub has taken it.
+mixin _SendsPullRequest<T extends StatefulWidget> on State<T> {
+  bool _isSending = false;
+  String? _error;
+
+  Future<void> _send(Future<PullRequestDetail> Function() send) async {
+    setState(() {
+      _isSending = true;
+      _error = null;
+    });
+    try {
+      final sent = await send();
+      if (mounted) Navigator.of(context).pop(sent);
+    } on Object catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isSending = false;
+        _error = errorSentence(e);
+      });
+    }
+  }
+}
+
 class _CreatePullRequestDialog extends StatefulWidget {
-  const _CreatePullRequestDialog();
+  const _CreatePullRequestDialog({
+    required this.send,
+    required this.stacked,
+    required this.head,
+    required this.base,
+    required this.title,
+  });
+
+  final Future<PullRequestDetail> Function(CreatePullRequestRequest) send;
+  final Map<String, StackedHead> stacked;
+  final String? head;
+  final String base;
+  final String title;
 
   @override
   State<_CreatePullRequestDialog> createState() =>
       _CreatePullRequestDialogState();
 }
 
-class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog> {
-  final _title = TextEditingController();
+class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog>
+    with _SendsPullRequest {
+  late final _title = TextEditingController(text: widget.title);
   final _body = TextEditingController();
-  final _base = TextEditingController(text: 'main');
-  final _head = TextEditingController();
+  late final _head = TextEditingController(text: widget.head);
+  late final _base = TextEditingController(text: _baseOfHead);
   bool _draft = false;
-  String? _error;
+
+  /// The person wrote the base, so it stays.
+  bool _isBaseChosen = false;
+
+  StackedHead? get _stacked => widget.stacked[_head.text.trim()];
+
+  String get _baseOfHead => _stacked?.base ?? widget.base;
+
+  /// Why the base is what it is, for a branch that stands on another one.
+  String? get _baseReason => switch (_stacked) {
+    (:final parent, :final base?) when base == _base.text.trim() =>
+      'The base is $parent, the branch this one stands on.',
+    (:final parent, base: null) =>
+      'This branch stands on $parent, which is not on the server.',
+    _ => null,
+  };
 
   @override
   void dispose() {
@@ -76,59 +140,88 @@ class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AppDialog(
-      title: 'Create PR',
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          TextField(
-            key: const Key('create-pr-title'),
-            controller: _title,
-            decoration: const InputDecoration(labelText: 'Title'),
-          ),
-          TextField(
-            key: const Key('create-pr-body'),
-            controller: _body,
-            minLines: 2,
-            maxLines: 5,
-            decoration: const InputDecoration(labelText: 'Body'),
-          ),
-          TextField(
-            key: const Key('create-pr-base'),
-            controller: _base,
-            decoration: const InputDecoration(labelText: 'Base branch'),
-          ),
-          TextField(
-            key: const Key('create-pr-head'),
-            controller: _head,
-            decoration: const InputDecoration(labelText: 'Head branch'),
-          ),
-          CheckboxListTile(
-            value: _draft,
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Draft'),
-            onChanged: (value) => setState(() => _draft = value ?? false),
-          ),
-          if (_error != null)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                _error!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
+    return PopScope(
+      canPop: !_isSending,
+      child: AppDialog(
+        title: 'Create PR',
+        busy: _isSending,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              key: const Key('create-pr-title'),
+              controller: _title,
+              readOnly: _isSending,
+              style: _fieldStyle(context),
+              decoration: appInputDecoration(context, label: 'Title'),
             ),
+            const _Gap(),
+            TextField(
+              key: const Key('create-pr-body'),
+              controller: _body,
+              readOnly: _isSending,
+              style: _fieldStyle(context),
+              minLines: 2,
+              maxLines: 5,
+              decoration: appInputDecoration(context, label: 'Body'),
+            ),
+            const _Gap(),
+            TextField(
+              key: const Key('create-pr-base'),
+              controller: _base,
+              readOnly: _isSending,
+              style: _fieldStyle(context),
+              decoration: appInputDecoration(context, label: 'Base branch'),
+              onChanged: (_) => setState(() => _isBaseChosen = true),
+            ),
+            if (_baseReason case final reason?)
+              Padding(
+                padding: EdgeInsets.only(top: AppSpacing.of(context).xs),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Text(
+                    reason,
+                    style: AppTypography.of(
+                      context,
+                    ).meta.copyWith(color: AppPalette.of(context).fg2),
+                  ),
+                ),
+              ),
+            const _Gap(),
+            TextField(
+              key: const Key('create-pr-head'),
+              controller: _head,
+              readOnly: _isSending,
+              onChanged: (_) => setState(() {
+                if (!_isBaseChosen) _base.text = _baseOfHead;
+                // The title was of the branch proposed.
+                if (_title.text == widget.title) _title.clear();
+              }),
+              style: _fieldStyle(context),
+              decoration: appInputDecoration(context, label: 'Head branch'),
+            ),
+            const _Gap(),
+            AppCheckRow(
+              label: 'Draft',
+              value: _draft,
+              onChanged: _isSending
+                  ? null
+                  : (value) => setState(() => _draft = value),
+            ),
+            if (_error case final error?) AppDialogError(error),
+          ],
+        ),
+        actions: [
+          AppButton.secondary(
+            onPressed: _isSending ? null : () => Navigator.of(context).pop(),
+            label: 'Cancel',
+          ),
+          AppButton.primary(
+            onPressed: _isSending ? null : _submit,
+            label: _isSending ? 'Creating…' : 'Create',
+          ),
         ],
       ),
-      actions: [
-        AppButton.secondary(
-          onPressed: () => Navigator.of(context).pop(),
-          label: 'Cancel',
-        ),
-        AppButton.primary(
-          onPressed: _submit,
-          label: 'Create',
-        ),
-      ],
     );
   }
 
@@ -140,34 +233,32 @@ class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog> {
       setState(() => _error = 'Title, base, and head are required.');
       return;
     }
-    Navigator.of(context).pop(
-      PullRequestCreateFormResult(
-        CreatePullRequestRequest(
-          title: title,
-          body: _body.text.trim(),
-          head: head,
-          base: base,
-          draft: _draft,
-        ),
-      ),
+    final request = CreatePullRequestRequest(
+      title: title,
+      body: _body.text.trim(),
+      head: head,
+      base: base,
+      draft: _draft,
     );
+    unawaited(_send(() => widget.send(request)));
   }
 }
 
 class _EditPullRequestDialog extends StatefulWidget {
-  const _EditPullRequestDialog({required this.detail});
+  const _EditPullRequestDialog({required this.detail, required this.send});
 
   final PullRequestDetail detail;
+  final Future<PullRequestDetail> Function(UpdatePullRequestRequest) send;
 
   @override
   State<_EditPullRequestDialog> createState() => _EditPullRequestDialogState();
 }
 
-class _EditPullRequestDialogState extends State<_EditPullRequestDialog> {
+class _EditPullRequestDialogState extends State<_EditPullRequestDialog>
+    with _SendsPullRequest {
   late final _title = TextEditingController(text: widget.detail.title);
   late final _body = TextEditingController(text: widget.detail.body);
   late final _base = TextEditingController(text: widget.detail.baseRef);
-  String? _error;
 
   @override
   void dispose() {
@@ -179,45 +270,50 @@ class _EditPullRequestDialogState extends State<_EditPullRequestDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AppDialog(
-      title: 'Edit PR',
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          TextField(
-            controller: _title,
-            decoration: const InputDecoration(labelText: 'Title'),
-          ),
-          TextField(
-            controller: _body,
-            minLines: 2,
-            maxLines: 5,
-            decoration: const InputDecoration(labelText: 'Body'),
-          ),
-          TextField(
-            controller: _base,
-            decoration: const InputDecoration(labelText: 'Base branch'),
-          ),
-          if (_error != null)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                _error!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
+    return PopScope(
+      canPop: !_isSending,
+      child: AppDialog(
+        title: 'Edit PR',
+        busy: _isSending,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _title,
+              readOnly: _isSending,
+              style: _fieldStyle(context),
+              decoration: appInputDecoration(context, label: 'Title'),
             ),
+            const _Gap(),
+            TextField(
+              controller: _body,
+              readOnly: _isSending,
+              style: _fieldStyle(context),
+              minLines: 2,
+              maxLines: 5,
+              decoration: appInputDecoration(context, label: 'Body'),
+            ),
+            const _Gap(),
+            TextField(
+              controller: _base,
+              readOnly: _isSending,
+              style: _fieldStyle(context),
+              decoration: appInputDecoration(context, label: 'Base branch'),
+            ),
+            if (_error case final error?) AppDialogError(error),
+          ],
+        ),
+        actions: [
+          AppButton.secondary(
+            onPressed: _isSending ? null : () => Navigator.of(context).pop(),
+            label: 'Cancel',
+          ),
+          AppButton.primary(
+            onPressed: _isSending ? null : _submit,
+            label: _isSending ? 'Saving…' : 'Save',
+          ),
         ],
       ),
-      actions: [
-        AppButton.secondary(
-          onPressed: () => Navigator.of(context).pop(),
-          label: 'Cancel',
-        ),
-        AppButton.primary(
-          onPressed: _submit,
-          label: 'Save',
-        ),
-      ],
     );
   }
 
@@ -228,15 +324,12 @@ class _EditPullRequestDialogState extends State<_EditPullRequestDialog> {
       setState(() => _error = 'Title and base are required.');
       return;
     }
-    Navigator.of(context).pop(
-      PullRequestEditFormResult(
-        UpdatePullRequestRequest(
-          title: title,
-          body: _body.text.trim(),
-          base: base,
-        ),
-      ),
+    final request = UpdatePullRequestRequest(
+      title: title,
+      body: _body.text.trim(),
+      base: base,
     );
+    unawaited(_send(() => widget.send(request)));
   }
 }
 
@@ -266,43 +359,37 @@ class _MergePullRequestDialogState extends State<_MergePullRequestDialog> {
   Widget build(BuildContext context) {
     return AppDialog(
       title: 'Merge PR',
-      width: 420,
+      width: AppDialog.narrow,
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            spacing: 8,
-            children: [
-              ChoiceChip(
-                label: const Text('Merge'),
-                selected: _method == PullRequestMergeMethod.merge,
-                onSelected: (_) =>
-                    setState(() => _method = PullRequestMergeMethod.merge),
-              ),
-              ChoiceChip(
-                label: const Text('Squash'),
-                selected: _method == PullRequestMergeMethod.squash,
-                onSelected: (_) =>
-                    setState(() => _method = PullRequestMergeMethod.squash),
-              ),
-              ChoiceChip(
-                label: const Text('Rebase'),
-                selected: _method == PullRequestMergeMethod.rebase,
-                onSelected: (_) =>
-                    setState(() => _method = PullRequestMergeMethod.rebase),
-              ),
-            ],
+          Align(
+            alignment: Alignment.centerLeft,
+            child: SegmentedChoice<PullRequestMergeMethod>(
+              label: 'How to merge',
+              options: const {
+                PullRequestMergeMethod.merge: 'Merge',
+                PullRequestMergeMethod.squash: 'Squash',
+                PullRequestMergeMethod.rebase: 'Rebase',
+              },
+              value: _method,
+              onChanged: (method) => setState(() => _method = method),
+            ),
           ),
+          const _Gap(),
           TextField(
             controller: _title,
-            decoration: const InputDecoration(labelText: 'Commit title'),
+            style: _fieldStyle(context),
+            decoration: appInputDecoration(context, label: 'Commit title'),
           ),
+          const _Gap(),
           TextField(
             controller: _message,
+            style: _fieldStyle(context),
             minLines: 2,
             maxLines: 5,
-            decoration: const InputDecoration(labelText: 'Commit message'),
+            decoration: appInputDecoration(context, label: 'Commit message'),
           ),
         ],
       ),
@@ -327,4 +414,17 @@ class _MergePullRequestDialogState extends State<_MergePullRequestDialog> {
       ],
     );
   }
+}
+
+TextStyle _fieldStyle(BuildContext context) => AppTypography.of(
+  context,
+).body.copyWith(color: AppPalette.of(context).fg0);
+
+/// Between two fields.
+class _Gap extends StatelessWidget {
+  const _Gap();
+
+  @override
+  Widget build(BuildContext context) =>
+      SizedBox(height: AppSpacing.of(context).md);
 }

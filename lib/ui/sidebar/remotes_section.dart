@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/auth/git_url.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
+import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/remote.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -12,6 +14,7 @@ import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/dialogs/remote_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/sidebar/branch_tree.dart';
 import 'package:gitopen/ui/sidebar/branch_tree_view.dart';
@@ -19,7 +22,7 @@ import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
-/// The "+" affordance in the REMOTES section header.
+/// The "+" affordance in the header of the Remotes section.
 class AddRemoteIconButton extends ConsumerWidget {
   const AddRemoteIconButton({
     required this.repo,
@@ -38,7 +41,7 @@ class AddRemoteIconButton extends ConsumerWidget {
       icon: Icons.add,
       tooltip: 'Add remote…',
       size: AppSpacing.of(context).compactControlHeight,
-      onPressed: pending ? null : () => _addRemote(context, ref, repo),
+      onPressed: pending ? null : () => addRemote(context, ref, repo),
     );
   }
 }
@@ -63,7 +66,7 @@ class AddRemoteEmptyState extends ConsumerWidget {
       child: Align(
         alignment: Alignment.centerLeft,
         child: AppButton.secondary(
-          onPressed: pending ? null : () => _addRemote(context, ref, repo),
+          onPressed: pending ? null : () => addRemote(context, ref, repo),
           icon: Icons.add,
           label: 'Add remote…',
           compact: true,
@@ -74,24 +77,32 @@ class AddRemoteEmptyState extends ConsumerWidget {
 }
 
 /// One remote with its collapsible branch tree and a fetch/edit/rename/remove
-/// context menu.
+/// context menu. A sliver, as its branches are.
 class RemoteGroup extends ConsumerStatefulWidget {
   const RemoteGroup({
     required this.remote,
     required this.repo,
     required this.onChanged,
     super.key,
+    this.filter = '',
+    this.firstFocus,
   });
   final Remote remote;
   final RepoLocation repo;
   final VoidCallback onChanged;
+
+  /// The text the branches were filtered by: the remote is open then.
+  final String filter;
+
+  /// Goes to the first branch, or to the remote when it has none.
+  final FocusNode? firstFocus;
 
   @override
   ConsumerState<RemoteGroup> createState() => _RemoteGroupState();
 }
 
 class _RemoteGroupState extends ConsumerState<RemoteGroup> {
-  bool _open = true;
+  String get _key => '${widget.repo.id.value}/remote/${widget.remote.name}';
 
   @override
   Widget build(BuildContext context) {
@@ -102,72 +113,72 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
       (key) =>
           busy.isRunning('${widget.repo.id.value}/$key${widget.remote.name}'),
     );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SidebarRowSurface(
-          tooltip: redactSecrets(widget.remote.url),
-          semanticLabel: 'Remote ${widget.remote.name}',
-          onTap: pending ? null : () => setState(() => _open = !_open),
-          onSecondaryTapDown: pending
-              ? null
-              : (details) => _showMenu(context, ref, details.globalPosition),
-          child: Padding(
-            padding: const EdgeInsets.only(
-              left: kSidebarRowGlyphIndent - 1,
-              right: 6,
-            ),
-            child: Row(
-              children: [
-                // Same glyph column + gap as a branch-tree folder, so the
-                // remote name lands in the shared label column and its
-                // branches nest exactly one step past it. (The cloud icon
-                // that used to sit between chevron and name pushed the
-                // label 17px right of every other level-1 row.)
-                Icon(
-                  _open ? Icons.expand_more : Icons.chevron_right,
-                  size: kSidebarGlyphColumnWidth,
-                  color: palette.fg3,
-                ),
-                const SizedBox(width: kSidebarGlyphGap),
-                Expanded(
-                  child: Text(
-                    widget.remote.name,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: palette.fg1,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ),
-                if (pending)
-                  const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                else
+    final open = isDrawerItemOpen(ref, _key) || widget.filter.isNotEmpty;
+    return SliverMainAxisGroup(
+      slivers: [
+        SliverToBoxAdapter(
+          child: SidebarRowSurface(
+            focusNode: branchCount == 0 ? widget.firstFocus : null,
+            tooltip: redactSecrets(widget.remote.url),
+            semanticLabel: 'Remote ${widget.remote.name}',
+            onTap: pending ? null : () => toggleDrawerItem(ref, _key),
+            onSecondaryTapDown: pending
+                ? null
+                : (details) => _showMenu(context, ref, details.globalPosition),
+            child: Padding(
+              padding: const EdgeInsets.only(
+                left: kSidebarRowGlyphIndent - 1,
+                right: 6,
+              ),
+              child: Row(
+                children: [
+                  // Same glyph column + gap as a branch-tree folder, so the
+                  // remote name lands in the shared label column and its
+                  // branches nest exactly one step past it. (The cloud icon
+                  // that used to sit between chevron and name pushed the
+                  // label 17px right of every other level-1 row.)
                   Icon(
-                    Icons.cloud_outlined,
-                    size: AppSpacing.of(context).compactIconSize,
+                    open ? Icons.expand_more : Icons.chevron_right,
+                    size: kSidebarGlyphColumnWidth,
                     color: palette.fg3,
                   ),
-                if (branchCount > 0) ...[
-                  const SizedBox(width: 6),
-                  Text(
-                    '$branchCount',
-                    style: TextStyle(
-                      color: palette.fg3,
-                      fontSize: 11,
+                  const SizedBox(width: kSidebarGlyphGap),
+                  Expanded(
+                    child: Text(
+                      widget.remote.name,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTypography.of(
+                        context,
+                      ).body.copyWith(color: palette.fg2),
                     ),
                   ),
+                  if (pending)
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  else
+                    Icon(
+                      Icons.cloud_outlined,
+                      size: AppSpacing.of(context).compactIconSize,
+                      color: palette.fg3,
+                    ),
+                  if (branchCount > 0) ...[
+                    const SizedBox(width: 6),
+                    Text(
+                      '$branchCount',
+                      style: AppTypography.of(
+                        context,
+                      ).caption.copyWith(color: palette.fg2),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ),
-        if (_open)
+        if (open)
           BranchTreeView(
             // Remote branches are named "origin/main"; the header above
             // already says "origin", so strip it or the tree renders a second
@@ -178,6 +189,8 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
             ),
             depth: 1,
             repo: widget.repo,
+            filter: widget.filter,
+            firstBranchFocus: widget.firstFocus,
           ),
       ],
     );
@@ -229,7 +242,7 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
           remote.name,
           splitUrlCredential(remote.url).url,
         );
-        if (result == null) return;
+        if (result == null || !context.mounted) return;
         await _runRemoteWrite(
           ref,
           repo,
@@ -239,7 +252,7 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
 
       case 'rename':
         final result = await RemoteDialog.showRename(context, remote.name);
-        if (result == null) return;
+        if (result == null || !context.mounted) return;
         await _runRemoteWrite(
           ref,
           repo,
@@ -248,17 +261,8 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
         );
 
       case 'remove':
-        if (!context.mounted) return;
-        final confirmed = await ConfirmDialog.show(
-          context,
-          title: 'Remove remote?',
-          body:
-              'Remote "${remote.name}" will be removed. Tracking branches '
-              'under it will no longer update.',
-          confirmLabel: 'Remove',
-          dangerous: true,
-        );
-        if (!confirmed) return;
+        final confirmed = await _confirmRemove();
+        if (!confirmed || !context.mounted) return;
         await _runRemoteWrite(
           ref,
           repo,
@@ -267,15 +271,65 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
         );
     }
   }
+
+  Future<bool> _confirmRemove() async {
+    final Remote remote;
+    final List<String> followers;
+    final bool cut;
+    try {
+      final read = ref.read(gitReadOperationsProvider);
+      final branches = read.getRemoteBranches(widget.repo)..ignore();
+      final remotes = await read.getRemotes(widget.repo, branches: branches);
+      cut = await branches is CutBranches;
+      remote = remotes.firstWhere((r) => r.name == widget.remote.name);
+      final names = [for (final remote in remotes) remote.name];
+      followers = [
+        for (final branch in await read.getLocalBranches(widget.repo))
+          if (branch.upstreamFullName case final upstream?
+              when remoteNameForBranch(
+                    upstream.replaceFirst('refs/remotes/', ''),
+                    names,
+                  ) ==
+                  remote.name)
+            branch.name,
+      ];
+    } on Object catch (error) {
+      if (mounted) {
+        ref.read(actionFeedbackProvider).showActionFailure('$error');
+      }
+      return false;
+    }
+    if (!mounted) return false;
+    final copies = switch (remote.branches.length) {
+      _ when cut => ', and so do the copies here of its server branches',
+      0 => '',
+      1 => ', and so does the copy here of its 1 server branch',
+      final count =>
+        ', and so do the copies here of its $count server branches',
+    };
+    final lost = followers.isEmpty
+        ? ''
+        : 'These local branches follow a branch of it and lose that: '
+              '${shortList(followers)}.\n\n';
+    return ConfirmDialog.show(
+      context,
+      title: 'Remove remote?',
+      body:
+          '"${remote.name}" goes away with its settings$copies. The server '
+          'does not change.\n\n${lost}This cannot be undone.',
+      confirmLabel: 'Remove',
+      dangerous: true,
+    );
+  }
 }
 
-Future<void> _addRemote(
+Future<void> addRemote(
   BuildContext context,
   WidgetRef ref,
   RepoLocation repo,
 ) async {
   final result = await RemoteDialog.showAdd(context);
-  if (result == null) return;
+  if (result == null || !context.mounted) return;
   final write = ref.read(gitWriteOperationsProvider);
   await _runRemoteWrite(
     ref,
@@ -291,6 +345,10 @@ Future<void> _runRemoteWrite(
   String key,
   Future<GitResult<void>> Function() action,
 ) async {
+  // The row can be gone when git is done.
+  final accounts = ref.read(authResolverProvider);
+  final container = ProviderScope.containerOf(ref.context, listen: false);
+  final feedback = ref.read(actionFeedbackProvider);
   final run = await ref
       .read(actionRunnerProvider)
       .runAndRefresh(
@@ -302,8 +360,11 @@ Future<void> _runRemoteWrite(
       );
   if (run.status
       case ActionRunStatus.succeeded || ActionRunStatus.refreshFailed) {
-    ref.read(authResolverProvider).clearCache(repo.id.value);
+    accounts.clearCache(repo.id.value);
+    container
+      ..invalidate(githubSlugProvider(repo))
+      ..invalidate(repoGitProfileProvider(repo));
   } else if (run.value case GitFailure<void>(:final message)) {
-    ref.read(actionFeedbackProvider).showActionFailure(message);
+    feedback.showActionFailure(message);
   }
 }

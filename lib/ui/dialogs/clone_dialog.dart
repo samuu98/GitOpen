@@ -1,20 +1,24 @@
 import 'dart:async';
 
-import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
+import 'package:gitopen/application/auth/auth_resolver.dart';
 import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/git/git_progress.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/common/app_check_row.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
+import 'package:gitopen/ui/common/progress_button.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/welcome/workspace_ready.dart';
+import 'package:path/path.dart' as p;
 
 class CloneDialog extends ConsumerStatefulWidget {
   const CloneDialog({super.key});
@@ -26,10 +30,28 @@ class CloneDialog extends ConsumerStatefulWidget {
 }
 
 class _State extends ConsumerState<CloneDialog> {
+  static const _opening = ButtonWork(name: 'Opening');
+
   final _urlCtl = TextEditingController();
-  final _destCtl = TextEditingController();
+  final _parentCtl = TextEditingController();
+  final _nameCtl = TextEditingController();
+  final _urlFocus = FocusNode();
+  final _parentFocus = FocusNode();
+  final _nameFocus = FocusNode();
+
+  /// The field that was empty when Clone was pressed.
+  TextEditingController? _missing;
+
+  /// The name was typed: the address no longer gives it.
+  bool _named = false;
   bool _openAfter = true;
   bool _busy = false;
+
+  /// Where the clone is, for its button. Null at rest.
+  ButtonWork? _work;
+
+  /// Says "Done" on the button until this closes the dialog.
+  Timer? _done;
   bool _cancelled = false;
   String? _operationId;
   StreamSubscription<GitProgress>? _subscription;
@@ -37,93 +59,152 @@ class _State extends ConsumerState<CloneDialog> {
   String? _loadError;
   RepoLocation? _readyRepo;
 
+  /// Where the clone is, once git is done: what is left is to open it.
+  String? _cloned;
+
   @override
   void dispose() {
     final sub = _subscription;
     if (sub != null) unawaited(sub.cancel());
+    _done?.cancel();
     _urlCtl.dispose();
-    _destCtl.dispose();
+    _parentCtl.dispose();
+    _nameCtl.dispose();
+    _urlFocus.dispose();
+    _parentFocus.dispose();
+    _nameFocus.dispose();
     super.dispose();
+  }
+
+  /// The folder the clone makes, or null until its two parts are there.
+  String? get _dest {
+    final parent = _parentCtl.text.trim();
+    final name = _nameCtl.text.trim();
+    return parent.isEmpty || name.isEmpty
+        ? null
+        : p.normalize(p.join(parent, name));
+  }
+
+  bool _isMissing(TextEditingController field) =>
+      _missing == field && field.text.trim().isEmpty;
+
+  /// Leads to the first empty field, if any.
+  bool _askForMissing() {
+    for (final (field, focus) in [
+      (_urlCtl, _urlFocus),
+      (_parentCtl, _parentFocus),
+      (_nameCtl, _nameFocus),
+    ]) {
+      if (field.text.trim().isNotEmpty) continue;
+      setState(() => _missing = field);
+      focus.requestFocus();
+      return true;
+    }
+    return false;
   }
 
   @override
   Widget build(BuildContext context) {
+    final dest = _dest;
+    // Once it runs, what is in the folder is the clone.
+    final taken =
+        dest != null &&
+        !_busy &&
+        _cloned == null &&
+        (ref.watch(folderTakenProvider(dest)).value ?? false);
+    final isSettled = _busy || _cloned != null;
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final body = AppTypography.of(context).body;
     return PopScope(
       canPop: !_busy,
       child: AppDialog(
         title: 'Clone repository',
-        busy: _busy,
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             TextField(
               controller: _urlCtl,
+              focusNode: _urlFocus,
+              readOnly: isSettled,
               autofocus: true,
-              style: TextStyle(color: palette.fg0, fontSize: 13),
+              style: body.copyWith(color: palette.fg0),
               decoration: appInputDecoration(
                 context,
                 label: 'Repository URL',
                 hint: 'https://github.com/user/repo.git',
               ),
+              onChanged: (url) => setState(() {
+                if (!_named) _nameCtl.text = repositoryNameOf(url);
+              }),
             ),
-            const SizedBox(height: 12),
+            if (_isMissing(_urlCtl))
+              const AppDialogError('Enter the address of the repository.'),
+            SizedBox(height: spacing.md),
             Row(
               children: [
                 Expanded(
                   child: TextField(
-                    controller: _destCtl,
-                    style: TextStyle(color: palette.fg0, fontSize: 13),
+                    controller: _parentCtl,
+                    focusNode: _parentFocus,
+                    readOnly: isSettled,
+                    style: body.copyWith(color: palette.fg0),
                     decoration: appInputDecoration(
                       context,
-                      label: 'Destination',
+                      label: 'Folder to put it in',
                     ),
+                    onChanged: (_) => setState(() {}),
                   ),
                 ),
-                const SizedBox(width: 6),
+                SizedBox(width: spacing.xs),
                 AppIconButton(
                   icon: Icons.folder_open,
                   tooltip: 'Browse…',
-                  onPressed: _busy ? null : _pickDest,
+                  onPressed: isSettled ? null : _pickParent,
                 ),
               ],
             ),
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                Checkbox(
-                  value: _openAfter,
-                  onChanged: (v) => setState(() => _openAfter = v ?? true),
-                  visualDensity: VisualDensity.compact,
-                ),
-                Text(
-                  'Open after clone',
-                  style: TextStyle(color: palette.fg1, fontSize: 12.5),
-                ),
-              ],
+            if (_isMissing(_parentCtl))
+              const AppDialogError('Choose the folder to put it in.'),
+            SizedBox(height: spacing.md),
+            TextField(
+              controller: _nameCtl,
+              focusNode: _nameFocus,
+              readOnly: isSettled,
+              style: body.copyWith(color: palette.fg0),
+              decoration: appInputDecoration(
+                context,
+                label: 'Name of the new folder',
+              ),
+              onChanged: (name) =>
+                  setState(() => _named = name.trim().isNotEmpty),
             ),
-            if (_error != null) ...[
-              const SizedBox(height: 8),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(Icons.error_outline, size: 14, color: palette.accentErr),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      _error!,
-                      style: TextStyle(
-                        color: palette.accentErr,
-                        fontSize: 11.5,
-                      ),
-                    ),
-                  ),
-                ],
+            if (_isMissing(_nameCtl))
+              const AppDialogError('Enter the name of the new folder.'),
+            if (dest != null) ...[
+              SizedBox(height: spacing.sm),
+              Text(
+                'It will be in $dest',
+                style: body.copyWith(color: palette.fg2),
               ),
             ],
+            if (taken)
+              const AppDialogError(
+                'That folder is already there and is not empty. Choose another '
+                'name or another folder.',
+              ),
+            SizedBox(height: spacing.xs),
+            AppCheckRow(
+              label: 'Open after clone',
+              value: _openAfter,
+              onChanged: _cloned != null
+                  ? null
+                  : (v) => setState(() => _openAfter = v),
+            ),
+            if (_error case final error?) AppDialogError(error),
             if (_loadError != null) ...[
-              const SizedBox(height: 12),
+              SizedBox(height: spacing.md),
               AppErrorState(
                 message: 'Could not load repository',
                 detail: _loadError,
@@ -134,12 +215,21 @@ class _State extends ConsumerState<CloneDialog> {
         ),
         actions: [
           AppButton.secondary(
-            label: 'Cancel',
+            label: _done == null ? 'Cancel' : 'Close',
             onPressed: _cancel,
           ),
-          AppButton.primary(
-            label: _error == null ? 'Clone' : 'Retry',
-            onPressed: _busy || _loadError != null ? null : _clone,
+          ProgressButton(
+            work: _work,
+            succeeded: _done != null,
+            child: AppButton.primary(
+              icon: Icons.download,
+              label: _error == null ? 'Clone' : 'Retry',
+              onPressed: _busy || _loadError != null
+                  ? null
+                  : _cloned == null
+                  ? _clone
+                  : _retryOpen,
+            ),
           ),
         ],
       ),
@@ -163,29 +253,59 @@ class _State extends ConsumerState<CloneDialog> {
 
   void _close() {
     if (!mounted) return;
-    setState(() => _busy = false);
+    setState(() {
+      _busy = false;
+      _work = null;
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) Navigator.pop(context);
     });
   }
 
-  Future<void> _pickDest() async {
-    final dir = await getDirectoryPath();
-    if (dir != null && mounted) _destCtl.text = dir;
+  /// Leaves "Done" on the button long enough to be read.
+  void _finish() {
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _work = null;
+      _done = Timer(ProgressButton.doneFor, () {
+        if (mounted && (ModalRoute.of(context)?.isCurrent ?? false)) {
+          Navigator.pop(context);
+        }
+      });
+    });
+  }
+
+  Future<void> _pickParent() async {
+    final dir = await ref
+        .read(folderPickerProvider)
+        .pickFolder('Folder to put it in');
+    if (dir == null || !mounted || _busy || _cloned != null) return;
+    setState(() => _parentCtl.text = dir);
   }
 
   Future<void> _clone() async {
-    if (_busy) return;
-    if (_urlCtl.text.isEmpty || _destCtl.text.isEmpty) return;
+    if (_busy || _done != null || _askForMissing()) return;
     final url = _urlCtl.text.trim();
-    final dest = _destCtl.text.trim();
+    final dest = _dest!;
     setState(() {
       _busy = true;
+      _work = const ButtonWork(name: 'Cloning');
       _cancelled = false;
       _error = null;
       _loadError = null;
       _readyRepo = null;
     });
+    // Asked again: the folder may have changed since it was typed.
+    final taken = await ref.refresh(folderTakenProvider(dest).future);
+    if (!mounted || _cancelled) return;
+    if (taken) {
+      setState(() {
+        _busy = false;
+        _work = null;
+      });
+      return;
+    }
     final ops = ref.read(operationsProvider.notifier);
     final done = Completer<void>();
     final id = ops.start(
@@ -205,7 +325,6 @@ class _State extends ConsumerState<CloneDialog> {
     _operationId = id;
     final write = ref.read(gitWriteOperationsProvider);
     final errorText = ref.read(gitErrorTextProvider);
-    var cloneFinished = false;
     try {
       final profiles = await _savedAccounts(url);
       if (!_cancelled) {
@@ -216,7 +335,17 @@ class _State extends ConsumerState<CloneDialog> {
               auth: profiles.length == 1 ? profiles.single.spec : null,
             )
             .listen(
-              (ev) => ops.updateProgress(id, ev.fraction, ev.phase),
+              (ev) {
+                ops.updateProgress(id, ev.fraction, ev.phase);
+                if (!mounted) return;
+                setState(
+                  () => _work = ButtonWork(
+                    name: 'Cloning',
+                    phase: ev.phase,
+                    fraction: ev.fraction,
+                  ),
+                );
+              },
               onError: (Object e, StackTrace s) {
                 if (!done.isCompleted) done.completeError(e, s);
               },
@@ -231,44 +360,69 @@ class _State extends ConsumerState<CloneDialog> {
         _close();
         return;
       }
-      cloneFinished = true;
-      if (_openAfter && mounted) {
-        final manager = ref.read(workspaceManagerProvider.notifier);
-        final active = ref.read(activeWorkspaceIdProvider.notifier);
-        final ws = await manager.open(dest);
-        if (!mounted || _cancelled) {
-          if (_cancelled) _close();
-          return;
-        }
-        _readyRepo = ws.location;
-        await ref.read(workspaceReadyProvider(ws.location).future);
-        if (!mounted || _cancelled) {
-          if (_cancelled) _close();
-          return;
-        }
-        active.state = ws.location.id;
+      _cloned = dest;
+      if (_openAfter && mounted && !await _open(dest)) {
+        if (_cancelled) _close();
+        return;
       }
       ops.finishSuccess(id);
-      _close();
+      _finish();
     } on Object catch (e) {
       final message = errorText(e);
-      if (!_cancelled) ops.finishFailure(id, message);
+      // Said here, not in a toast behind it as well.
+      if (!_cancelled) ops.finishFailure(id, message, quiet: mounted);
       // Inline error + retry: the dialog stays open with the inputs intact
       // so the user can fix the URL/destination and try again.
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          if (cloneFinished && _readyRepo != null) {
-            _loadError = message;
-          } else {
-            _error = message;
-          }
-        });
-      }
+      _failed(message);
     } finally {
       await _subscription?.cancel();
       _subscription = null;
       _operationId = null;
+    }
+  }
+
+  /// Opens the clone in [folder]. False when it was cancelled or the dialog
+  /// went meanwhile.
+  Future<bool> _open(String folder) async {
+    final manager = ref.read(workspaceManagerProvider.notifier);
+    final active = ref.read(activeWorkspaceIdProvider.notifier);
+    final organizer = ref.read(repoOrganizerProvider.notifier);
+    setState(() => _work = _opening);
+    final ws = await manager.open(folder);
+    await organizer.refresh();
+    if (!mounted || _cancelled) return false;
+    _readyRepo = ws.location;
+    await ref.read(workspaceReadyProvider(ws.location).future);
+    if (!mounted || _cancelled) return false;
+    active.state = ws.location.id;
+    return true;
+  }
+
+  void _failed(String message) {
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _work = null;
+      if (_readyRepo != null) {
+        _loadError = message;
+      } else {
+        _error = message;
+      }
+    });
+  }
+
+  Future<void> _retryOpen() async {
+    if (_busy || _done != null) return;
+    final errorText = ref.read(gitErrorTextProvider);
+    setState(() {
+      _busy = true;
+      _cancelled = false;
+      _error = null;
+    });
+    try {
+      if (await _open(_cloned!)) _finish();
+    } on Object catch (error) {
+      _failed(errorText(error));
     }
   }
 
@@ -277,7 +431,8 @@ class _State extends ConsumerState<CloneDialog> {
     final host = remoteHost(url);
     if (host == null) return const [];
     try {
-      return await ref.read(authProfileStoreProvider).forHost(host);
+      final saved = await ref.read(authProfileStoreProvider).forHost(host);
+      return accountsForUrl(url, saved);
     } on Object catch (error) {
       ref.read(loggerProvider).w('clone: saved accounts unavailable: $error');
       return const [];
@@ -289,6 +444,7 @@ class _State extends ConsumerState<CloneDialog> {
     if (_busy || repo == null) return;
     setState(() {
       _busy = true;
+      _work = _opening;
       _loadError = null;
     });
     try {
@@ -298,11 +454,12 @@ class _State extends ConsumerState<CloneDialog> {
       );
       if (!mounted) return;
       ref.read(activeWorkspaceIdProvider.notifier).state = repo.id;
-      _close();
+      _finish();
     } on Object catch (error) {
       if (mounted) {
         setState(() {
           _busy = false;
+          _work = null;
           _loadError = ref.read(gitErrorTextProvider)(error);
         });
       }

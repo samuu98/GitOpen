@@ -10,4 +10,7 @@ abstract interface class GitDirProbe {
 
   /// True when `.git/<name>` exists as a directory.
   bool dirExists(RepoLocation repo, String name);
+
+  /// The first word in the file `.git/<name>`, or null without that file.
+  String? firstWord(RepoLocation repo, String name);
 }

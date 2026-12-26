@@ -9,14 +9,22 @@ import 'package:gitopen/ui/checkout/safe_checkout.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
-/// One tag in the TAGS section, with checkout / push / delete context menu.
+/// One tag in the Tags section, with checkout / push / delete context menu.
 class TagRow extends ConsumerWidget {
-  const TagRow({required this.tag, required this.repo, super.key});
+  const TagRow({
+    required this.tag,
+    required this.repo,
+    super.key,
+    this.focusNode,
+  });
   final Tag tag;
   final RepoLocation repo;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -30,6 +38,7 @@ class TagRow extends ConsumerWidget {
       (a) => a.running && a.key.startsWith('${repo.id.value}/checkout:'),
     );
     return SidebarRowSurface(
+      focusNode: focusNode,
       semanticLabel: 'Tag ${tag.name}',
       onTap: pending ? null : () => revealCommit(ref, tag.targetSha),
       // The checkout refreshes the sidebar through the runner; no extra
@@ -59,10 +68,9 @@ class TagRow extends ConsumerWidget {
               child: Text(
                 tag.name,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: AppPalette.of(context).fg1,
-                  fontSize: 12.5,
-                ),
+                style: AppTypography.of(
+                  context,
+                ).body.copyWith(color: AppPalette.of(context).fg2),
               ),
             ),
             if (pending)
@@ -124,7 +132,9 @@ class TagRow extends ConsumerWidget {
         final confirmed = await ConfirmDialog.show(
           context,
           title: 'Delete tag?',
-          body: 'Tag "${tag.name}" will be deleted. This cannot be undone.',
+          body:
+              'Tag "${tag.name}" is deleted here. On a server it stays. '
+              '$restorePointNote',
           confirmLabel: 'Delete',
           dangerous: true,
         );

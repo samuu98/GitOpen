@@ -2,15 +2,21 @@ import 'dart:async';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/git/branch_deletion_flow.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/workspaces/repository_registry.dart';
+import 'package:gitopen/application/workspaces/repository_validator.dart';
+import 'package:gitopen/application/workspaces/workspace_manager.dart';
 import 'package:gitopen/domain/refs/worktree.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/common/app_mark.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/sidebar/worktree_row.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -52,7 +58,54 @@ class _Write implements GitWriteOperations {
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
 }
 
+/// A folder that is not there, or a share that does not answer.
+class _Unreachable implements RepositoryValidator {
+  @override
+  Future<String> validate(String path) async =>
+      throw RepositoryValidationException(
+        RepositoryValidationError.slow,
+        '$path does not answer.',
+      );
+}
+
+class _Registry implements RepositoryRegistry {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
+}
+
 void main() {
+  testWidgets('a worktree that does not open says why', (tester) async {
+    final container = ProviderContainer(
+      overrides: [
+        workspaceManagerProvider.overrideWith(
+          (ref) => WorkspaceManager(_Registry(), _Unreachable()),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: ThemeData(extensions: [AppPalette.dark()]),
+          home: const Scaffold(
+            body: WorktreeRow(
+              worktree: Worktree(path: 'C:/feature', branch: 'feature'),
+              repo: RepoLocation(RepoId('test'), 'C:/main', 'test'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byType(WorktreeRow));
+    await tester.pumpAndSettle();
+    expect(
+      container.read(operationsProvider).single.errorMessage,
+      'C:/feature does not answer.',
+    );
+    expect(container.read(activeWorkspaceIdProvider), isNull);
+  });
+
   testWidgets('remove menu opens worktree dialog with dirty warning', (
     tester,
   ) async {
@@ -87,6 +140,30 @@ void main() {
     expect(find.textContaining('C:/feature'), findsWidgets);
     expect(find.textContaining('Uncommitted or untracked'), findsOneWidget);
     expect(find.text('Also delete the branch'), findsOneWidget);
+  });
+
+  testWidgets('the row of this checkout opens its menu from the keyboard', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: ThemeData(extensions: [AppPalette.dark()]),
+          home: const Scaffold(
+            body: WorktreeRow(
+              worktree: Worktree(path: 'C:/main', branch: 'main'),
+              repo: RepoLocation(RepoId('test'), 'C:/main', 'test'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.f10);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('Open as workspace'), findsOneWidget);
   });
 
   testWidgets('remove dialog opens after sidebar row is replaced', (
@@ -167,7 +244,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Remove worktree').last);
     await tester.pump();
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(
+      find.byWidgetPredicate((w) => w is AppMark && w.working),
+      findsOneWidget,
+    );
     final removeButton = tester.widget<AppButton>(
       find.byWidgetPredicate(
         (widget) => widget is AppButton && widget.label == 'Remove worktree',

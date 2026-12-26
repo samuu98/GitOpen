@@ -1,21 +1,30 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/worktree.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/dialogs/remove_worktree_dialog.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:path/path.dart' as p;
 
-/// One worktree in the WORKTREES section. Tapping opens it as a workspace;
+/// One worktree in the Worktrees section. Tapping opens it as a workspace;
 /// the context menu can also remove a linked worktree.
 class WorktreeRow extends ConsumerWidget {
-  const WorktreeRow({required this.worktree, required this.repo, super.key});
+  const WorktreeRow({
+    required this.worktree,
+    required this.repo,
+    super.key,
+    this.focusNode,
+  });
   final Worktree worktree;
   final RepoLocation repo;
+  final FocusNode? focusNode;
 
   bool get _isThisCheckout => p.equals(worktree.path, repo.path);
 
@@ -28,6 +37,7 @@ class WorktreeRow extends ConsumerWidget {
             ? (worktree.headSha?.short() ?? 'detached')
             : 'bare');
     return SidebarRowSurface(
+      focusNode: focusNode,
       semanticLabel: 'Worktree ${p.basename(worktree.path)} on $label',
       onSecondaryTapDown: (details) =>
           _showContextMenu(context, ref, details.globalPosition),
@@ -46,10 +56,9 @@ class WorktreeRow extends ConsumerWidget {
               child: _isThisCheckout
                   ? Text(
                       '✓',
-                      style: TextStyle(
-                        color: palette.accentCurrent,
-                        fontSize: 11,
-                      ),
+                      style: AppTypography.of(
+                        context,
+                      ).caption.copyWith(color: palette.onAdded),
                     )
                   : null,
             ),
@@ -61,7 +70,9 @@ class WorktreeRow extends ConsumerWidget {
                 child: Text(
                   p.basename(worktree.path),
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: palette.fg1, fontSize: 12.5),
+                  style: AppTypography.of(
+                    context,
+                  ).body.copyWith(color: palette.fg2),
                 ),
               ),
             ),
@@ -77,11 +88,9 @@ class WorktreeRow extends ConsumerWidget {
                 label,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.right,
-                style: TextStyle(
-                  color: palette.fg3,
-                  fontSize: 11,
-                  fontFamily: 'monospace',
-                ),
+                style: AppTypography.of(
+                  context,
+                ).meta.copyWith(color: palette.fg2),
               ),
             ),
           ],
@@ -91,9 +100,19 @@ class WorktreeRow extends ConsumerWidget {
   }
 
   Future<void> _open(WidgetRef ref) async {
+    // Another repository can take this row away while the folder answers.
     final manager = ref.read(workspaceManagerProvider.notifier);
-    final ws = await manager.open(worktree.path);
-    ref.read(activeWorkspaceIdProvider.notifier).state = ws.location.id;
+    final activeNotifier = ref.read(activeWorkspaceIdProvider.notifier);
+    final awaited = askForRepository(ProviderScope.containerOf(ref.context));
+    final ops = ref.read(operationsProvider.notifier);
+    final opId = ops.start(OpKind.other, 'Open worktree');
+    try {
+      final ws = await manager.open(worktree.path);
+      if (awaited()) activeNotifier.state = ws.location.id;
+      ops.finishSuccess(opId);
+    } on Object catch (error) {
+      ops.finishFailure(opId, '$error');
+    }
   }
 
   Future<void> _showContextMenu(
@@ -120,7 +139,11 @@ class WorktreeRow extends ConsumerWidget {
           ),
       ],
     );
-    if (selected == null || !navigator.mounted) return;
+    if (selected == null ||
+        !navigator.mounted ||
+        !isOnScreen(navigator.context, repo)) {
+      return;
+    }
 
     switch (selected) {
       case 'open':

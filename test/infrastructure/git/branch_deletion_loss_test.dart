@@ -111,6 +111,86 @@ void main() {
     }
   }
 
+  group('merged branches', () {
+    test('are those whose commits are in the default branch', () async {
+      await branch('unmerged');
+      await git(dir, ['push', '-q', '-u', 'origin', 'unmerged']);
+      final done = await branch('done');
+      await git(dir, ['merge', '-q', '--no-ff', '--no-edit', 'done']);
+      // Merged on the server only, and fetched.
+      await git(dir, ['push', '-q', 'origin', 'master']);
+      await git(dir, ['reset', '-q', '--hard', 'HEAD~1']);
+
+      final main = (await flow.inspector.mainBranch(repo))!;
+      expect(main.name, 'master');
+      expect(main.serverName, 'origin/master');
+      expect(
+        await flow.inspector.mergedBranches(repo, main),
+        {'master', 'done'},
+      );
+      final (merged, kept) = (
+        await requestFor(flow, repo, 'done'),
+        await requestFor(flow, repo, 'unmerged'),
+      );
+      expect(merged.sha, done);
+      expect(await flow.isMerged(repo, main, merged), isTrue);
+      expect(await flow.isMerged(repo, main, kept), isFalse);
+    });
+
+    test('follow the default branch the server names', () async {
+      await git(dir, ['branch', 'trunk']);
+      await git(dir, ['push', '-q', 'origin', 'trunk']);
+      await git(dir, [
+        'symbolic-ref',
+        'refs/remotes/origin/HEAD',
+        'refs/remotes/origin/trunk',
+      ]);
+      expect((await flow.inspector.mainBranch(repo))!.name, 'trunk');
+
+      // The server renamed it and nobody told this copy.
+      await git(dir, ['branch', '-D', 'trunk']);
+      await git(dir, ['update-ref', '-d', 'refs/remotes/origin/trunk']);
+      expect((await flow.inspector.mainBranch(repo))!.name, 'master');
+    });
+
+    test('with other names it is the current branch', () async {
+      await git(dir, ['remote', 'remove', 'origin']);
+      await git(dir, ['branch', '-m', 'release']);
+      final main = (await flow.inspector.mainBranch(repo))!;
+      expect((main.name, main.serverName), ('release', null));
+    });
+  });
+
+  test('says who else has the commits, the server first', () async {
+    await branch('mine');
+    await git(dir, ['branch', 'copy', 'mine']);
+    await git(dir, ['push', '-q', 'origin', 'mine:backup', 'mine']);
+    await git(dir, ['branch', 'behind', 'mine~1']);
+    final tips = await flow.inspector.readTips(repo);
+    final request = await requestFor(flow, repo, 'mine');
+    expect(await flow.holders(repo, tips, request), [
+      (name: 'origin/mine', remote: true),
+      (name: 'origin/backup', remote: true),
+      (name: 'copy', remote: false),
+    ]);
+  });
+
+  test('the commits only listed branches hold, one check each', () async {
+    await branch('low');
+    await git(dir, ['checkout', '-q', '-b', 'high', 'low']);
+    final top = await commit(dir, {'high.txt': 'high\n'});
+    await git(dir, ['checkout', '-q', 'master']);
+    final tips = await flow.inspector.readTips(repo);
+    final listed = [
+      await requestFor(flow, repo, 'low'),
+      await requestFor(flow, repo, 'high'),
+    ];
+    final low = await flow.commitsOnlyIn(repo, tips, listed, listed[0]);
+    final high = await flow.commitsOnlyIn(repo, tips, listed, listed[1]);
+    expect(low, hasLength(2));
+    expect(high.difference(low), {top});
+  });
+
   group('commits that exist only there', () {
     test('a pushed branch loses none, an unpushed one all of them', () async {
       await branch('mine');

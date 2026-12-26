@@ -2,11 +2,13 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:collection/collection.dart';
+import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 import 'package:gitopen/infrastructure/git/junction.dart';
 import 'package:gitopen/infrastructure/git/restore_point_store.dart';
+import 'package:gitopen/infrastructure/git/waiting_point.dart';
 import 'package:path/path.dart' as p;
 
 /// Untracked files saved with a restore point, in total.
@@ -20,6 +22,7 @@ const operationFiles = [
   'MERGE_MODE',
   'CHERRY_PICK_HEAD',
   'REVERT_HEAD',
+  WaitingPoint.file,
 ];
 
 const _emptyBlobs = {
@@ -50,7 +53,8 @@ abstract final class SavedFile {
   /// Too large to save, or not saveable; accepted by the user.
   static const uncovered = 'uncovered';
 
-  /// `file <blob>` and `exec <blob>`: the raw bytes.
+  /// `file <blob>` and `exec <blob>`: the raw bytes. Outside Windows the
+  /// permissions follow, in octal; points of 1.15.0 do not have them.
   static const file = 'file';
   static const executable = 'exec';
 
@@ -63,6 +67,15 @@ abstract final class SavedFile {
 
   /// `clean <mode> <blob>`: git writes it again from that index entry.
   static const clean = 'clean';
+
+  /// Whether [now] is what [saved] says, as far as [saved] says it.
+  static bool isStill(String? saved, String? now) =>
+      saved == now ||
+      saved != null &&
+          now != null &&
+          saved.split(' ').length == 2 &&
+          (saved.startsWith('$file ') || saved.startsWith('$executable ')) &&
+          now.startsWith('$saved ');
 }
 
 /// The state of one worktree, limited to the paths an action can write.
@@ -125,6 +138,10 @@ final class WorktreeSnapshot {
   final String? config;
   final String? sparse;
 
+  /// [operation] without the app's own note, which says nothing of the state.
+  Map<String, String> get gitOperation =>
+      {...operation}..remove(WaitingPoint.file);
+
   /// Commits only the operation under way may keep alive.
   Iterable<String> get operationCommits => [
     for (final name in ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'])
@@ -185,7 +202,8 @@ typedef WrittenPaths = ({
   Map<String, PathStatus> status,
 });
 
-/// Reads [WorktreeSnapshot]s without changing the index or any file.
+/// Reads [WorktreeSnapshot]s without changing the index or any file but the
+/// app's own note of an operation that is over.
 final class WorktreeSnapshotReader {
   const WorktreeSnapshotReader(this._runner, {this.gitArgs = const []});
   final GitProcessRunner _runner;
@@ -211,6 +229,37 @@ final class WorktreeSnapshotReader {
     return (
       common: p.normalize(p.join(dir, common)),
       own: p.normalize(p.join(dir, own)),
+    );
+  }
+
+  /// The folders of the worktree at [dir] and where its HEAD is, in one
+  /// command; null when HEAD has no commit yet.
+  Future<
+    ({String common, String own, String root, String? branch, String sha})?
+  >
+  place(String dir) async {
+    final result = await _runner.capture(dir, [
+      ...gitArgs,
+      'rev-parse',
+      '--path-format=absolute',
+      '--git-common-dir',
+      '--git-dir',
+      '--show-toplevel',
+      'HEAD^{commit}',
+      '--symbolic-full-name',
+      'HEAD',
+    ]);
+    if (result.exitCode != 0) return null;
+    final lines = const LineSplitter().convert(result.stdout as String);
+    if (lines.length < 5) return null;
+    // As in [gitDirs], an old git prints the option it does not know.
+    final [common, own, root, sha, branch] = lines.sublist(lines.length - 5);
+    return (
+      common: p.normalize(p.join(dir, common)),
+      own: p.normalize(p.join(dir, own)),
+      root: root,
+      branch: branch == 'HEAD' ? null : branch,
+      sha: sha,
     );
   }
 
@@ -297,6 +346,10 @@ final class WorktreeSnapshotReader {
       index: paths(writes.index).where((path) => !path.endsWith('/')).toSet(),
       files: {...files, ...more}.difference(lossless),
       status: {
+        // What git reports nothing about is clean, and [read] saves the bytes
+        // of what it gets a status for.
+        if (writes.bytes)
+          for (final path in files) path: const PathStatus('.', file: true),
         for (final path in more) path: const PathStatus('?', untracked: true),
         ...reported,
       },
@@ -452,8 +505,14 @@ final class WorktreeSnapshotReader {
     Set<String> uncovered = const {},
     RestorePointStore? store,
   }) async {
-    final dirs = await gitDirs(dir);
-    final current = await head(dir);
+    final place = await this.place(dir);
+    final dirs = place == null
+        ? await gitDirs(dir)
+        : (common: place.common, own: place.own);
+    final current = place == null
+        ? await head(dir)
+        : (branch: place.branch, sha: place.sha);
+    WaitingPoint.current(dirs.own, current.sha);
     final index = await _index(dir, paths.index);
     final entries = store == null
         ? const <String, String>{}
@@ -576,9 +635,12 @@ final class WorktreeSnapshotReader {
         }
       }
       final executable = !Platform.isWindows && stat.mode & 0x49 != 0;
+      final mode = Platform.isWindows
+          ? ''
+          : ' ${(stat.mode & 0x1FF).toRadixString(8)}';
       result[path] =
           '${executable ? SavedFile.executable : SavedFile.file} '
-          '${shas[i++]}';
+          '${shas[i++]}$mode';
     }
     return result;
   }
@@ -645,11 +707,62 @@ final class WorktreeSnapshotReader {
     }
   }
 
+  /// Why the app or git still needs [branch] in some worktree of the repository
+  /// at [dir], as [stackUse] and [gitUse] tell.
+  Future<String?> branchUse(String dir, String branch) async =>
+      await stackUse(dir, branch) ?? await gitUse(dir, branch);
+
+  /// Which worktree of the repository at [dir] has an update of a stack with
+  /// [branch] that is not over; null when none has.
+  Future<String?> stackUse(String dir, String branch) async {
+    final common = (await gitDirs(dir)).common;
+    final same = _sameBranch(common);
+    for (final gitDir in _worktreeDirs(common)) {
+      final file = File(p.join(gitDir, stackStateFile));
+      if (!file.existsSync()) continue;
+      Object? state;
+      try {
+        state = jsonDecode(file.readAsStringSync());
+      } on FormatException {
+        // Edited by hand: nothing goes on from it.
+        continue;
+      }
+      if (state case {'moves': final List<dynamic> moves}
+          when moves.any(
+            (move) => switch (move) {
+              {'branch': final String name} => same(name, branch),
+              _ => false,
+            },
+          )) {
+        return _usedIn(gitDir, 'Being updated with its stack');
+      }
+    }
+    return null;
+  }
+
+  /// The git folders of all worktrees of the repository with the folder
+  /// [common].
+  List<String> _worktreeDirs(String common) {
+    final linked = Directory(p.join(common, 'worktrees'));
+    return [
+      common,
+      if (linked.existsSync())
+        for (final own in linked.listSync().whereType<Directory>()) own.path,
+    ];
+  }
+
+  String _usedIn(String gitDir, String use) {
+    final folder = linkedWorktree(gitDir);
+    return folder == null
+        ? '$use in the main worktree'
+        : '$use in the worktree $folder';
+  }
+
   /// Why git still needs [branch] in some worktree of the repository at [dir],
   /// although `git worktree list` does not name it there; null when it does
   /// not. HEAD is detached during a rebase or a bisect, and is listed with the
   /// branch behind an alias.
-  Future<String?> branchUse(String dir, String branch) async {
+  Future<String?> gitUse(String dir, String branch) async {
     final common = (await gitDirs(dir)).common;
     final same = _sameBranch(common);
     final ref = 'refs/heads/$branch';
@@ -673,12 +786,7 @@ final class WorktreeSnapshotReader {
           : (result.stdout as String).trim();
     }
 
-    final linked = Directory(p.join(common, 'worktrees'));
-    for (final gitDir in [
-      common,
-      if (linked.existsSync())
-        for (final own in linked.listSync().whereType<Directory>()) own.path,
-    ]) {
+    for (final gitDir in _worktreeDirs(common)) {
       final use =
           [
             for (final name in ['head-name', 'update-refs'])
@@ -695,10 +803,7 @@ final class WorktreeSnapshotReader {
           ? 'Checked out'
           : null;
       if (use == null) continue;
-      final folder = linkedWorktree(gitDir);
-      return folder == null
-          ? '$use in the main worktree'
-          : '$use in the worktree $folder';
+      return _usedIn(gitDir, use);
     }
     return null;
   }
@@ -777,6 +882,29 @@ final class WorktreeSnapshotReader {
     };
   }
 
+  /// Paths that differ between two commits, with their `<mode> <blob>` in
+  /// [from], or null where it does not have them.
+  Future<Map<String, String?>> moved(
+    String dir,
+    String from,
+    String to,
+  ) async {
+    final records = await _names(dir, [
+      'diff-tree',
+      '--no-renames',
+      '--no-abbrev',
+      '-r',
+      '-z',
+      from,
+      to,
+    ]);
+    return {
+      for (final [change, path] in records.slices(2))
+        if (change.substring(1).split(' ') case [final mode, _, final sha, ...])
+          path: mode == _noMode ? null : '$mode $sha',
+    };
+  }
+
   /// Paths of [commit] with their mode.
   Future<Map<String, String>> _tree(String dir, String commit) async => {
     // `<mode> <type> <object>`, a tab and the path.
@@ -848,6 +976,22 @@ final class WorktreeSnapshotReader {
         default:
           throw FormatException('Unexpected git status record: $record');
       }
+    }
+    return result;
+  }
+
+  /// The stages of each path in conflict or, when [solved], of each that was
+  /// until it was solved, written as in [WorktreeSnapshot.index].
+  Future<Map<String, String>> stages(String dir, {bool solved = false}) async {
+    final result = <String, String>{};
+    for (final record in await _names(dir, [
+      'ls-files',
+      if (solved) '--resolve-undo' else '--unmerged',
+      '-z',
+    ])) {
+      final tab = record.indexOf('\t');
+      final path = record.substring(tab + 1);
+      result[path] = '${result[path] ?? ''}${record.substring(0, tab)}\n';
     }
     return result;
   }

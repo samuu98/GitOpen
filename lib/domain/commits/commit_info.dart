@@ -19,6 +19,9 @@ final class CommitInfo extends Equatable {
   final CommitSignature author;
   final CommitSignature committer;
   final String summary;
+
+  /// The summary and the co-author trailers when read in bulk, without the
+  /// rest of the body.
   final String message;
   final GpgSignatureStatus signatureStatus;
 

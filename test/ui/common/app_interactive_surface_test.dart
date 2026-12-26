@@ -56,6 +56,12 @@ void main() {
     expect(pressed.background, palette.interactionPressed);
     expect(focused.border, palette.interactionFocusRing);
     expect(selectedHover.background, palette.interactionSelectedHover);
+    // The selection fades in and out without another colour on the way.
+    final idle = AppInteractiveSurface.resolve(palette, {});
+    final selected = AppInteractiveSurface.resolve(palette, {
+      WidgetState.selected,
+    });
+    expect(idle.background, selected.background.withValues(alpha: 0));
     expect(disabled.foreground, palette.interactionDisabledForeground);
     expect(disabled.opacity, palette.interactionDisabledOpacity);
   });
@@ -113,6 +119,40 @@ void main() {
       ),
     );
     expect(semantics.properties.enabled, isFalse);
+  });
+
+  testWidgets('a surface with only a menu opens it from the keyboard', (
+    tester,
+  ) async {
+    var menus = 0;
+    await tester.pumpWidget(
+      _host(
+        AppInteractiveSurface(
+          onTap: null,
+          onSecondaryTapDown: (_) => menus++,
+          semanticLabel: 'Only a menu',
+          child: (context, visual) => const Text('Row'),
+        ),
+      ),
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.f10);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(menus, 2);
+    expect(
+      tester
+          .widget<Semantics>(
+            find.byWidgetPredicate(
+              (w) => w is Semantics && w.properties.label == 'Only a menu',
+            ),
+          )
+          .properties
+          .onTap,
+      isNull,
+    );
   });
 
   testWidgets('AppButton keeps its intrinsic width inside a column', (

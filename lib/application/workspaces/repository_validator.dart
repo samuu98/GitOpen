@@ -1,12 +1,24 @@
 /// Why a folder cannot be opened as a GitOpen workspace.
-enum RepositoryValidationError { missing, notRepository }
+enum RepositoryValidationError {
+  missing,
+  notRepository,
+  insideRepository,
+  slow,
+}
 
 /// A user-facing validation failure raised before a repository is persisted.
 final class RepositoryValidationException implements Exception {
-  const RepositoryValidationException(this.kind, this.message);
+  const RepositoryValidationException(
+    this.kind,
+    this.message, {
+    this.repository,
+  });
 
   final RepositoryValidationError kind;
   final String message;
+
+  /// The repository the folder is inside of, when it is in one.
+  final String? repository;
 
   @override
   String toString() => message;

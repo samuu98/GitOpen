@@ -74,31 +74,30 @@ Future<void> confirmAndDiscardAll(
   BuildContext context,
   WidgetRef ref,
   RepoLocation repo,
-  List<WorkingFileEntry> entries,
-) async {
+  List<WorkingFileEntry> entries, {
+  required int inConflict,
+}) async {
   final untrackedCount = entries
       .where((e) => e.workingTreeState == WorkingFileState.untracked)
       .length;
   final trackedCount = entries.length - untrackedCount;
-  final parts = <String>[];
-  if (trackedCount > 0) {
-    parts.add(
-      'discard local changes to $trackedCount tracked file'
-      '${trackedCount == 1 ? '' : 's'}',
-    );
-  }
-  if (untrackedCount > 0) {
-    parts.add(
-      'delete $untrackedCount untracked file'
-      '${untrackedCount == 1 ? '' : 's'}',
-    );
-  }
+  String files(int count, String kind) =>
+      '$count $kind${count == 1 ? 'file' : 'files'}';
+  final body = [
+    if (trackedCount > 0) 'The changes to ${files(trackedCount, '')} go away.',
+    if (untrackedCount > 0)
+      'Deletes ${files(untrackedCount, 'new ')} that no commit has.',
+    if (inConflict == 1) 'The file in conflict stays as it is.',
+    if (inConflict > 1) 'The $inConflict files in conflict stay as they are.',
+    'What is already taken for the next commit stays.',
+    restorePointNote,
+  ].join(' ');
   final confirmed = await ConfirmDialog.show(
     context,
-    title: 'Discard all unstaged changes?',
-    body: 'This will ${parts.join(' and ')}. $restorePointNote',
+    title: 'Discard all changes not taken yet?',
+    body: body,
     confirmLabel: 'Discard all',
-    dangerous: true,
+    hold: true,
   );
   if (!confirmed || !context.mounted) return;
   await discardEntries(context, ref, repo, entries);

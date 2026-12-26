@@ -55,7 +55,9 @@ void main() {
 
     await tester.pumpWidget(
       _host(
-        BranchTreeView(nodes: nodes, repo: repo),
+        CustomScrollView(
+          slivers: [BranchTreeView(nodes: nodes, repo: repo)],
+        ),
         overrides: [
           branchDivergenceProvider(repo).overrideWith(
             (ref) async => const <String, ({int ahead, int behind})>{},

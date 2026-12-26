@@ -5,6 +5,121 @@ All notable changes to GitOpen are documented here. The format is based on
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each release maps to a
 `v*` Git tag — the same tags the in-app updater checks.
 
+## [1.16.0] — 2026-12-26
+
+GitOpen has a new look. The history is drawn as a line map: thick coloured
+lines, a stop for each commit and a sign for each branch.
+
+### Added
+- **See a merge or a rebase before it happens.** Drag a branch onto another, or
+  choose **Merge or move…** from its menu. The graph shows the result with
+  dashed lines, and a card says what changes, which files will conflict and
+  which commands Git will run. Nothing moves until you confirm.
+- **Undo any action** with `Ctrl+Z`, from the notice at the bottom or from
+  Activity, and redo it. Undo stops and says why when something else has moved
+  in the meantime. A merge that stopped at a conflict is one action from its
+  start. A push is not undone: it has already reached the server.
+- **Recover lost work.** Commits, branches and stashes that nothing leads to any
+  more, in one list. Bringing one back makes a new branch or a new stash.
+- **Take single lines into the next commit.** All the changes are on one sheet:
+  click the lines you want and write the message beside them.
+- **Add to that commit.** Drop what you have taken on one of your last commits
+  that are not pushed yet.
+- **Stacked branches.** Start a branch on top of another one, and
+  **Update the stack** when the first one moves. Their pull requests get the
+  right base.
+- **The history of a file on a slider.** Move through its versions and watch the
+  code change, also across renames.
+- **Resolve conflicts inside the graph**, with both sides next to the result.
+  When a rebase, cherry-pick or revert stops you can skip the commit or keep it
+  empty, and each choice says what it does.
+- **All your repositories on one page**: branch, changes, commits to push and to
+  pull, last fetch. **Fetch all** goes on when one of them fails.
+- **Review comments on their lines** in the diff of a pull request: read, reply,
+  resolve, comment on a line, send a review. What you write is kept while the
+  app is open.
+- **Delete merged branches** in one go. Every branch says whether it is merged,
+  where else its commits are, or how many would be lost.
+- **Ignore a file, its kind or its folder** from the menu of a new file.
+- **Open a folder that holds many repositories**, all at once.
+- **Read the Git commands** that an action ran, and copy them. Passwords and
+  tokens are left out.
+
+### Changed
+- **One bar, a narrow rail and the branches on demand** leave the window to the
+  history. A commit opens under its row.
+- **Everything can be done from the keyboard**: menus with `Shift+F10`, dividers
+  with the arrows. A shortcut that is already in use is named before you take
+  it, and no key acts while an operation keeps the window shut.
+- **Discard, hard reset, force push and deletions** with the mouse are confirmed
+  by holding the button.
+- **Pull says what it will do**: the branch it takes from, and whether it merges,
+  rebases or only moves forward.
+- **Push sends only the branch it names**, also when Git is set up to send others
+  with it.
+- **When a GitHub sign-in expires** you can sign in again from the same place.
+  Signing in as someone else adds an account and leaves the others alone.
+- **A folder without Git** offers to start a repository there, and a clone shows
+  the folder it will make before it starts.
+- **Names of branches and tags are checked while you type.**
+- **Errors are written in words**, also when a remote repository cannot be
+  reached. What Git said is in Activity.
+- **From the search to the results** with `Enter` or the down arrow.
+- **A folder inside a repository** offers to open that repository.
+- **Push tags** asks first, with the tags the server does not have yet.
+- **A conflict or a failure in another repository** says which one it is, and
+  opens it.
+- **Removing a remote** says which branches go with it and which ones lose the
+  branch they follow.
+- **Closing the window or updating waits for the work that is running**, by name.
+  You can still close at once.
+- **When a new version is out**, a mark on Settings says so.
+- **An SSH key and a token of the same server** can be saved together: Git takes
+  the one its address needs, the GitHub pages the token.
+- **Updating a submodule** uses your saved account. Commits that would be left
+  on no branch are kept on a new one.
+- **The Actions list can be read again**, and running all the jobs again asks
+  first.
+- Long histories are read a page at a time, and a diff of thousands of lines
+  draws only what is on screen.
+
+### Fixed
+- **Undoing a rebase also puts back the other branches it moved**
+  (`rebase.updateRefs`), and the preview names them.
+- **A merge follows the options of its branch**
+  (`branch.<name>.mergeOptions`) in the preview too.
+- **Conflicts in renamed, deleted or binary files** can be resolved in the app,
+  and the ends of lines stay as they were. What you wrote in one is still there
+  after closing the app.
+- **A comment or an error of one pull request** never shows on another one.
+- **A worktree whose folder is gone** says so instead of doing nothing.
+- **When your changes are in the way of another branch**, GitOpen names the files
+  and offers to stash them, instead of stopping at Git's refusal. When the
+  switch fails after that, it offers them back.
+- **Files that Git ignores**, such as `.env`, are never overwritten without a
+  word by a bisect, a merge, a rebase, a cherry-pick or a revert.
+- **A repository you come back to** shows its history and branches as they are
+  now.
+- **History opens when Git is set to show signatures** (`log.showSignature`).
+- **The preview of a stash** also shows the new files in it.
+- **A tag is pushed where its branch is pushed**, and keeps the lines of its
+  message that start with `#`.
+- **The file selected in one repository** is no longer used in another one, and
+  the branches hidden in one stay visible in the others.
+- **The checks of a pull request** count every service that reports them, and a
+  check that ran again counts once.
+- **The GitHub pages follow the remote** when its address changes, and
+  repositories that changed name on GitHub.
+- **Saved accounts that cannot be read** are never written over.
+- **Stopping a Git LFS transfer** ends it, and so does stopping a search or a
+  file history.
+- **When only some branches could be deleted**, the notice says how many, and
+  which ones stayed.
+- **A list of server branches that is not whole** says so.
+
+### Removed
+- The text size setting, which had no effect.
+
 ## [1.15.1] — 2026-12-24
 
 ### Fixed

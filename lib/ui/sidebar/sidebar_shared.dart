@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/scroll_request_provider.dart';
@@ -49,6 +50,29 @@ const double kSidebarLabelIndent =
     kSidebarRowGlyphIndent + kSidebarGlyphColumnWidth + kSidebarGlyphGap;
 const double kSidebarRowIndent = kSidebarLabelIndent;
 
+/// Whether the section or folder [key] of the drawer is open.
+bool isDrawerItemOpen(WidgetRef ref, String key, {bool atFirst = true}) =>
+    ref.watch(drawerToggledProvider.select((s) => s.contains(key))) != atFirst;
+
+void toggleDrawerItem(WidgetRef ref, String key) => ref
+    .read(drawerToggledProvider.notifier)
+    .update((s) => s.contains(key) ? ({...s}..remove(key)) : {...s, key});
+
+/// Lazily built rows of one kind: a section can have thousands.
+class SidebarRows extends StatelessWidget {
+  const SidebarRows({required this.count, required this.row, super.key});
+
+  final int count;
+  final Widget Function(BuildContext context, int index) row;
+
+  @override
+  Widget build(BuildContext context) => SliverFixedExtentList.builder(
+    itemExtent: AppSpacing.of(context).listRowHeight,
+    itemCount: count,
+    itemBuilder: row,
+  );
+}
+
 /// Shared density and interaction for section headers and sidebar rows.
 class SidebarRowSurface extends StatelessWidget {
   const SidebarRowSurface({
@@ -61,6 +85,7 @@ class SidebarRowSurface extends StatelessWidget {
     this.semanticLabel,
     this.selected = false,
     this.padding,
+    this.focusNode,
   });
 
   final Widget child;
@@ -74,6 +99,7 @@ class SidebarRowSurface extends StatelessWidget {
   final String? semanticLabel;
   final bool selected;
   final EdgeInsetsGeometry? padding;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -85,6 +111,8 @@ class SidebarRowSurface extends StatelessWidget {
       selected: selected,
       height: AppSpacing.of(context).listRowHeight,
       padding: padding,
+      focusNode: focusNode,
+      focusOnTap: true,
       child: (context, visual) => child,
     );
     // Always wrapped, so toggling the callback keeps the element tree (and
@@ -111,14 +139,45 @@ class SidebarData {
     this.remotes,
     this.stashes,
     this.submodules,
-    this.worktrees,
-  );
+    this.worktrees, {
+    this.remotesCut = false,
+  });
   final List<Branch> branches;
   final List<Tag> tags;
   final List<Remote> remotes;
   final List<Stash> stashes;
   final List<Submodule> submodules;
   final List<Worktree> worktrees;
+
+  /// Whether the time ran out before all the server branches were read.
+  final bool remotesCut;
+
+  /// What has [text] in its name, or everything when it is empty. The remotes
+  /// left keep only their matching branches, unless their own name matches.
+  SidebarData matching(String text) {
+    final wanted = text.trim().toLowerCase();
+    if (wanted.isEmpty) return this;
+    bool has(String name) => name.toLowerCase().contains(wanted);
+    return SidebarData(
+      branches.where((b) => has(b.name)).toList(),
+      tags.where((t) => has(t.name)).toList(),
+      [
+        for (final r in remotes)
+          if (has(r.name))
+            r
+          else if (r.branches.any((b) => has(b.name)))
+            Remote(
+              name: r.name,
+              url: r.url,
+              branches: r.branches.where((b) => has(b.name)).toList(),
+            ),
+      ],
+      stashes.where((s) => has('stash@{${s.index}} ${s.message}')).toList(),
+      submodules.where((s) => has(s.path)).toList(),
+      worktrees.where((w) => has('${w.path} ${w.branch ?? ''}')).toList(),
+      remotesCut: remotesCut,
+    );
+  }
 }
 
 final sidebarDataProvider = FutureProvider.family<SidebarData, RepoLocation>((
@@ -128,12 +187,13 @@ final sidebarDataProvider = FutureProvider.family<SidebarData, RepoLocation>((
   final logger = ref.read(loggerProvider);
   final git = ref.watch(gitReadOperationsProvider);
   logger.i('sidebar: loading all sections for ${repo.displayName}');
-  // All six loads are independent — run them concurrently; the panel still
-  // appears atomically once the slowest completes.
+  final remoteBranches = ref.watch(remoteBranchesProvider(repo).future);
+  // Run the six loads concurrently; the panel still appears atomically once
+  // the slowest completes.
   final (branches, tags, remotes, stashes, submodules, worktrees) = await (
     ref.watch(branchesProvider(repo).future),
     git.getTags(repo),
-    git.getRemotes(repo),
+    git.getRemotes(repo, branches: remoteBranches),
     git.getStashes(repo),
     git.getSubmodules(repo),
     git.getWorktrees(repo),
@@ -143,5 +203,13 @@ final sidebarDataProvider = FutureProvider.family<SidebarData, RepoLocation>((
     '${remotes.length} remotes, ${stashes.length} stashes, '
     '${submodules.length} submodules, ${worktrees.length} worktrees',
   );
-  return SidebarData(branches, tags, remotes, stashes, submodules, worktrees);
+  return SidebarData(
+    branches,
+    tags,
+    remotes,
+    stashes,
+    submodules,
+    worktrees,
+    remotesCut: await remoteBranches is CutBranches,
+  );
 });

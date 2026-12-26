@@ -57,6 +57,22 @@ void main() {
     expect(await sha(box.dir, 'HEAD'), own);
   });
 
+  test('an undo puts back every branch a rebase moved', () async {
+    await git(box.dir, ['config', 'rebase.updateRefs', 'true']);
+    final first = await commit(box.dir, {'one.txt': '1\n'}, 'one');
+    await git(box.dir, ['branch', 'first']);
+    final second = await commit(box.dir, {'two.txt': '1\n'}, 'two');
+    await box.onServer(_master, base, {'new.txt': '1\n'});
+
+    expect((await pull(PullStrategy.rebase)).message, isNull);
+    expect(await sha(box.dir, 'first'), await sha(box.dir, 'master~1'));
+    expect(await sha(box.dir, 'first'), isNot(first));
+    final undone = await box.points.restore(box.repo, (await saved()).first.id);
+    expect(undone, isA<GitSuccess<String>>());
+    expect(await sha(box.dir, 'master'), second);
+    expect(await sha(box.dir, 'first'), first);
+  });
+
   test('a cancelled fetch changes nothing and says so', () async {
     await box.onServer(_master, base, {'new.txt': '1\n'});
     await box.holdFetch();
@@ -139,6 +155,20 @@ void main() {
     await box.onServer(_master, second, {'a.txt': 'theirs\n'});
     final conflict = await pull(PullStrategy.merge);
     expect(conflict.outcome, ActionOutcome.conflict);
+    expect(conflict.message, contains('Pull conflict in 1 file.'));
+    expect(conflict.message, isNot(contains('git ')));
+
+    // With the resolution on record, git stops with no file in conflict.
+    await git(box.dir, ['merge', '--abort']);
+    await git(box.dir, ['config', 'rerere.enabled', 'true']);
+    await git(box.dir, ['config', 'rerere.autoUpdate', 'true']);
+    await pull(PullStrategy.merge);
+    write(box.dir, 'a.txt', 'both\n');
+    await git(box.dir, ['commit', '-qam', 'merged']);
+    await git(box.dir, ['reset', '-q', '--hard', 'HEAD~1']);
+    final recorded = await pull(PullStrategy.merge);
+    expect(recorded.outcome, ActionOutcome.conflict);
+    expect(recorded.message, contains('already resolved'));
   });
 
   test('a rebase keeps an ignored folder its commits would replace', () async {

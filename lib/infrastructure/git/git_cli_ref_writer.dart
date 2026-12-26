@@ -215,27 +215,6 @@ final class GitCliRefWriter {
         .firstOrNull;
   }
 
-  Future<GitResult<void>> deleteBranch(
-    RepoLocation r,
-    String name, {
-    bool force = false,
-    bool remote = false,
-  }) => _git.guard(() async {
-    if (remote) {
-      final target = await _git.remoteBranch(r, name);
-      return _git.runVoid(r, [
-        'push',
-        '--delete',
-        '--',
-        target.remote,
-        'refs/heads/${target.branch}',
-      ]);
-    }
-    await _git.checkBranchName(r, name);
-    final flag = force ? '-D' : '-d';
-    return _git.runVoid(r, ['branch', flag, '--', name]);
-  });
-
   Future<GitResult<void>> deleteBranchAt(
     RepoLocation r,
     String name,
@@ -307,6 +286,11 @@ final class GitCliRefWriter {
   ) => _git.guard(() async {
     await _git.checkBranchName(r, oldName);
     await _git.checkBranchName(r, newName);
+    // Git refuses the rest by itself.
+    final use = await WorktreeSnapshotReader(
+      _git.runner,
+    ).stackUse(r.path, oldName);
+    if (use != null) return GitFailure(GitErrorKind.other, '$use.');
     return _git.runVoid(r, ['branch', '-m', '--', oldName, newName]);
   });
 
@@ -363,7 +347,10 @@ final class GitCliRefWriter {
   }) => _git.guard(() async {
     await _checkTagName(r, name);
     final args = <String>['tag'];
-    if (message != null) args.addAll(['-a', '-m', message]);
+    if (message != null) {
+      // Without it git takes the lines that start with "#" for comments.
+      args.addAll(['-a', '--cleanup=whitespace', '-m', message]);
+    }
     args.addAll(['--', name]);
     if (at != null) args.add(at.value);
     return _git.runVoid(r, args);
@@ -484,35 +471,5 @@ final class GitCliRefWriter {
     final checked = await checkHistory(r, expected);
     if (checked is GitFailure<void>) return checked;
     return _git.runVoid(r, ['reset', flag, to.value]);
-  }
-
-  Future<GitResult<void>> updateSubmodule(
-    RepoLocation r,
-    String path, {
-    bool init = true,
-  }) => _git.runVoid(r, _submoduleUpdateArgs(init: init, path: path));
-
-  Future<GitResult<void>> updateAllSubmodules(
-    RepoLocation r, {
-    bool init = true,
-  }) => _git.runVoid(r, _submoduleUpdateArgs(init: init));
-
-  /// Builds the argv for `git submodule update`, optionally `--init` and
-  /// optionally scoped to a single [path] (after `--`).
-  ///
-  /// We deliberately do NOT force `protocol.file.allow=always`: that would
-  /// re-enable the local/`file://` submodule transport git disables by default
-  /// (CVE-2022-39253 mitigation). Submodules over https/ssh initialize fine;
-  /// users who genuinely vendor local-path submodules can opt in via their own
-  /// `git config protocol.file.allow` rather than have the client weaken it
-  /// for everyone.
-  List<String> _submoduleUpdateArgs({required bool init, String? path}) {
-    return <String>[
-      if (path != null) '--literal-pathspecs',
-      'submodule',
-      'update',
-      if (init) '--init',
-      if (path != null) ...['--', path],
-    ];
   }
 }

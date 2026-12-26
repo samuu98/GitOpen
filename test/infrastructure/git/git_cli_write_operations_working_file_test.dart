@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/git/git_result.dart';
@@ -8,6 +10,7 @@ import 'package:gitopen/infrastructure/git/git_cli_read_operations.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
 import 'package:path/path.dart' as p;
 
+import '../../_helpers/git_sandbox.dart' show git;
 import '../../_helpers/repo_fixture.dart';
 
 void main() {
@@ -20,8 +23,12 @@ void main() {
       try {
         const resolved = 'resolved content\n';
         final sut = GitCliWriteOperations();
-        final res =
-            await sut.writeWorkingFile(loc(f), 'file_0.txt', resolved);
+        final res = await sut.writeWorkingFile(
+          loc(f),
+          'file_0.txt',
+          utf8.encode(resolved),
+          expected: File(p.join(f.path, 'file_0.txt')).readAsBytesSync(),
+        );
         expect(res, isA<GitSuccess<void>>());
         expect(
           File(p.join(f.path, 'file_0.txt')).readAsStringSync(),
@@ -32,11 +39,40 @@ void main() {
       }
     });
 
+    test('writes nothing over a file that changed since it was read', () async {
+      final f = await RepoFixture.withLinearHistory(1);
+      addTearDown(f.dispose);
+      final file = File(p.join(f.path, 'file_0.txt'))
+        ..writeAsStringSync('by hand\n');
+      final sut = GitCliWriteOperations();
+      Future<void> expectRefused(Uint8List? expected) async {
+        final res = await sut.writeWorkingFile(
+          loc(f),
+          'file_0.txt',
+          utf8.encode('resolved\n'),
+          expected: expected,
+        );
+        expect((res as GitSuccess<bool>).value, isFalse);
+      }
+
+      await expectRefused(utf8.encode('before\n'));
+      await expectRefused(null);
+      expect(file.readAsStringSync(), 'by hand\n');
+      file.deleteSync();
+      await expectRefused(utf8.encode('by hand\n'));
+      expect(file.existsSync(), isFalse);
+    });
+
     test('creates the file when it does not yet exist', () async {
       final f = await RepoFixture.withLinearHistory(1);
       try {
         final sut = GitCliWriteOperations();
-        final res = await sut.writeWorkingFile(loc(f), 'new.txt', 'hello\n');
+        final res = await sut.writeWorkingFile(
+          loc(f),
+          'new.txt',
+          utf8.encode('hello\n'),
+          expected: null,
+        );
         expect(res, isA<GitSuccess<void>>());
         expect(File(p.join(f.path, 'new.txt')).existsSync(), isTrue);
       } finally {
@@ -49,10 +85,17 @@ void main() {
       try {
         const body = 'one\r\ntwo\r\nthree';
         final write = GitCliWriteOperations();
-        await write.writeWorkingFile(loc(f), 'rt.txt', body);
-        final read =
-            await GitCliReadOperations().readWorkingFile(loc(f), 'rt.txt');
-        expect(read, body);
+        await write.writeWorkingFile(
+          loc(f),
+          'rt.txt',
+          utf8.encode(body),
+          expected: null,
+        );
+        final read = await GitCliReadOperations().readWorkingFile(
+          loc(f),
+          'rt.txt',
+        );
+        expect(utf8.decode(read!), body);
       } finally {
         await f.dispose();
       }
@@ -66,26 +109,38 @@ void main() {
       try {
         final file = File(p.join(f.path, 'conflict.txt'));
         await file.writeAsString('base\n');
-        await _git(f.path, ['add', 'conflict.txt']);
-        await _git(f.path, ['commit', '-q', '-m', 'base']);
+        await git(f.path, ['add', 'conflict.txt']);
+        await git(f.path, ['commit', '-q', '-m', 'base']);
 
-        await _git(f.path, ['checkout', '-q', '-b', 'feature']);
+        await git(f.path, ['checkout', '-q', '-b', 'feature']);
         await file.writeAsString('theirs\n');
-        await _git(f.path, ['add', 'conflict.txt']);
-        await _git(f.path, ['commit', '-q', '-m', 'feature change']);
+        await git(f.path, ['add', 'conflict.txt']);
+        await git(f.path, ['commit', '-q', '-m', 'feature change']);
 
-        await _git(f.path, ['checkout', '-q', 'master']);
+        await git(f.path, ['checkout', '-q', 'master']);
         await file.writeAsString('ours\n');
-        await _git(f.path, ['add', 'conflict.txt']);
-        await _git(f.path, ['commit', '-q', '-m', 'master change']);
+        await git(f.path, ['add', 'conflict.txt']);
+        await git(f.path, ['commit', '-q', '-m', 'master change']);
 
         // Trigger the conflict (merge exits non-zero — that's expected).
-        await Process.run('git', ['merge', 'feature'],
-            workingDirectory: f.path);
+        final merge = await Process.run('git', [
+          'merge',
+          'feature',
+        ], workingDirectory: f.path);
+        expect(merge.exitCode, 1, reason: '${merge.stderr}');
+        expect(
+          await git(f.path, ['diff', '--name-only', '--diff-filter=U']),
+          'conflict.txt\n',
+        );
 
         final loc0 = loc(f);
         final write = GitCliWriteOperations();
-        await write.writeWorkingFile(loc0, 'conflict.txt', 'resolved\n');
+        await write.writeWorkingFile(
+          loc0,
+          'conflict.txt',
+          utf8.encode('resolved\n'),
+          expected: file.readAsBytesSync(),
+        );
         final staged = await write.stageFiles(loc0, ['conflict.txt']);
         expect(staged, isA<GitSuccess<void>>());
 
@@ -103,8 +158,4 @@ void main() {
       }
     });
   });
-}
-
-Future<void> _git(String cwd, List<String> args) async {
-  await Process.run('git', args, workingDirectory: cwd);
 }

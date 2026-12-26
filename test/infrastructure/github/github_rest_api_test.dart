@@ -182,26 +182,254 @@ void main() {
     );
   });
 
-  test('prChecks aggregates check runs into a summary', () async {
-    final client = MockClient((request) async {
-      expect(request.url.path, '/repos/o/r/commits/abc1234/check-runs');
-      return http.Response(
-        jsonEncode({
-          'check_runs': [
-            {'status': 'completed', 'conclusion': 'success'},
-            {'status': 'completed', 'conclusion': 'neutral'},
-            {'status': 'completed', 'conclusion': 'failure'},
-            {'status': 'in_progress', 'conclusion': null},
-          ],
-        }),
-        200,
+  group('prChecks', () {
+    http.Response answer(Object? rollup) => http.Response(
+      jsonEncode({
+        'data': {
+          'repository': {
+            'object': {'statusCheckRollup': rollup},
+          },
+        },
+      }),
+      200,
+    );
+    Map<String, Object?> page(List<Object?> nodes, {String? next}) => {
+      'contexts': {
+        'pageInfo': {'hasNextPage': next != null, 'endCursor': next},
+        'nodes': nodes,
+      },
+    };
+    const passed = {'status': 'COMPLETED', 'conclusion': 'SUCCESS'};
+
+    test('counts check runs and commit statuses in one request', () async {
+      final asked = <Map<String, dynamic>>[];
+      final client = MockClient((request) async {
+        expect(request.url.path, '/graphql');
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        asked.add(body['variables'] as Map<String, dynamic>);
+        return answer(
+          page([
+            passed,
+            {'status': 'COMPLETED', 'conclusion': 'NEUTRAL'},
+            {'status': 'COMPLETED', 'conclusion': 'SKIPPED'},
+            {'status': 'COMPLETED', 'conclusion': 'TIMED_OUT'},
+            {'status': 'IN_PROGRESS', 'conclusion': null},
+            {'state': 'SUCCESS'},
+            {'state': 'FAILURE'},
+            {'state': 'ERROR'},
+            {'state': 'PENDING'},
+            {'state': 'EXPECTED'},
+          ]),
+        );
+      });
+      expect(
+        await _api(client).prChecks(_slug, 'abc1234', token: 't'),
+        const CheckSummary(total: 10, succeeded: 4, failed: 3, pending: 3),
+      );
+      expect(asked, [
+        {'owner': 'o', 'repo': 'r', 'sha': 'abc1234', 'after': null},
+      ]);
+    });
+
+    test('a failed status is seen next to a passed check run', () async {
+      final client = MockClient(
+        (_) async => answer(
+          page([
+            passed,
+            {'state': 'FAILURE'},
+          ]),
+        ),
+      );
+      final checks = await _api(client).prChecks(_slug, 'a', token: 't');
+      expect(checks.state, CheckState.failure);
+    });
+
+    test('only the last run of a check run again counts', () async {
+      Map<String, Object?> run(String? started, String? conclusion) => {
+        'name': 'build',
+        'status': conclusion == null ? 'QUEUED' : 'COMPLETED',
+        'conclusion': conclusion,
+        'startedAt': started,
+        'checkSuite': {'id': 'suite'},
+      };
+      final failed = run('2026-01-01T10:00:00Z', 'FAILURE');
+      final again = run('2026-01-01T11:00:00Z', 'SUCCESS');
+      final other = {
+        ...failed,
+        'checkSuite': {'id': 'other'},
+      };
+      Future<CheckSummary> checks(List<Object?> nodes) => _api(
+        MockClient((_) async => answer(page(nodes))),
+      ).prChecks(_slug, 'a', token: 't');
+
+      const green = CheckSummary(total: 1, succeeded: 1, failed: 0, pending: 0);
+      expect(await checks([failed, again]), green);
+      expect(await checks([again, failed]), green);
+      expect(
+        await checks([run(null, null), failed]),
+        const CheckSummary(total: 1, succeeded: 0, failed: 0, pending: 1),
+      );
+      expect(
+        await checks([other, again]),
+        const CheckSummary(total: 2, succeeded: 1, failed: 1, pending: 0),
       );
     });
-    final summary = await _api(client).prChecks(_slug, 'abc1234', token: 't');
-    expect(summary.total, 4);
-    expect(summary.succeeded, 2);
-    expect(summary.failed, 1);
-    expect(summary.pending, 1);
+
+    test('reads every page', () async {
+      final client = MockClient(
+        (request) async => request.body.contains('"after":"next"')
+            ? answer(
+                page([
+                  {'state': 'FAILURE'},
+                ]),
+              )
+            : answer(page([passed], next: 'next')),
+      );
+      expect(
+        await _api(client).prChecks(_slug, 'a', token: 't'),
+        const CheckSummary(total: 2, succeeded: 1, failed: 1, pending: 0),
+      );
+    });
+
+    test('a commit with nothing has none', () async {
+      final client = MockClient((_) async => answer(null));
+      final checks = await _api(client).prChecks(_slug, 'a', token: 't');
+      expect(checks.state, CheckState.none);
+    });
+  });
+
+  test('a token that cannot be sent is refused without being shown', () async {
+    final client = MockClient(
+      (request) async => throw FormatException(
+        'Invalid HTTP header field value: '
+        '"${request.headers['Authorization']}"',
+      ),
+    );
+    await expectLater(
+      _api(client).listPullRequests(_slug, token: 'secret\u2026'),
+      throwsA(
+        isA<GitHubApiException>()
+            .having((e) => e.kind, 'kind', GitHubApiErrorKind.auth)
+            .having((e) => '$e', 'text', isNot(contains('secret'))),
+      ),
+    );
+  });
+
+  group('a repository renamed on GitHub', () {
+    /// Answers for the old name with a redirect to [location].
+    ({GitHubRestApi api, List<http.Request> requests}) moved(
+      String location, {
+      int status = 307,
+    }) {
+      final requests = <http.Request>[];
+      final client = MockClient((request) async {
+        requests.add(request);
+        return request.url.path.startsWith('/repos/')
+            ? http.Response('{}', status, headers: {'location': location})
+            : http.Response(
+                jsonEncode(
+                  request.url.path.endsWith('/reviews')
+                      ? {'id': 1, 'state': 'APPROVED'}
+                      : _detailJson(),
+                ),
+                200,
+              );
+      });
+      return (api: _api(client), requests: requests);
+    }
+
+    const at = 'https://api.github.com/repositories/42/pulls';
+    final calls = <String, (String, Future<Object?> Function(GitHubRestApi))>{
+      'create': (
+        at,
+        (api) => api.createPullRequest(
+          _slug,
+          const CreatePullRequestRequest(
+            title: 'T',
+            body: '',
+            head: 'h',
+            base: 'b',
+            draft: false,
+          ),
+          token: 't',
+        ),
+      ),
+      'edit': (
+        '$at/7',
+        (api) => api.updatePullRequest(
+          _slug,
+          7,
+          const UpdatePullRequestRequest(title: 'T'),
+          token: 't',
+        ),
+      ),
+      'review': (
+        '$at/7/reviews',
+        (api) => api.createReview(
+          _slug,
+          7,
+          const SubmitReviewRequest(
+            event: 'APPROVE',
+            body: '',
+            comments: [],
+            commitSha: 'a',
+          ),
+          token: 't',
+        ),
+      ),
+      'merge': (
+        '$at/7/merge',
+        (api) => api
+            .mergePullRequest(
+              _slug,
+              7,
+              const MergePullRequestRequest(
+                method: PullRequestMergeMethod.merge,
+                sha: 'a',
+              ),
+              token: 't',
+            )
+            .then((_) => null),
+      ),
+    };
+    for (final MapEntry(key: name, value: (location, call)) in calls.entries) {
+      for (final status in [307, 308]) {
+        test('$name follows a $status with the same words', () async {
+          final (:api, :requests) = moved(location, status: status);
+          await call(api);
+          final [first, second] = requests;
+          expect(second.url, Uri.parse(location));
+          expect(second.method, first.method);
+          expect(second.body, first.body);
+          expect(second.headers['Authorization'], 'Bearer t');
+        });
+      }
+    }
+
+    for (final elsewhere in [
+      'https://evil.example/repositories/42/pulls',
+      'http://api.github.com/repositories/42/pulls',
+      'https://api.github.com:8443/repositories/42/pulls',
+      '//evil.example/x',
+    ]) {
+      test('the token does not go to $elsewhere', () async {
+        final (:api, :requests) = moved(elsewhere);
+        await expectLater(
+          calls['create']!.$2(api),
+          throwsA(isA<GitHubApiException>()),
+        );
+        expect(requests, hasLength(1));
+      });
+    }
+
+    test('it is followed once', () async {
+      final (:api, :requests) = moved('/repos/o/again/pulls');
+      await expectLater(
+        calls['create']!.$2(api),
+        throwsA(isA<GitHubApiException>()),
+      );
+      expect(requests, hasLength(2));
+    });
   });
 
   group('pull request details and mutations', () {
@@ -230,6 +458,19 @@ void main() {
       expect(detail.baseRef, 'main');
       expect(detail.headRef, 'feat/x');
       expect(detail.headSha, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+      expect(detail.isMerged, isFalse);
+    });
+
+    test('getPullRequest tells a merged one from a closed one', () async {
+      final client = MockClient(
+        (_) async => http.Response(
+          jsonEncode({..._detailJson(), 'state': 'closed', 'merged': true}),
+          200,
+        ),
+      );
+      final detail = await _api(client).getPullRequest(_slug, 7, token: 't');
+      expect(detail.isOpen, isFalse);
+      expect(detail.isMerged, isTrue);
     });
 
     test('listPullRequestFiles parses file patches', () async {
@@ -281,6 +522,45 @@ void main() {
       expect(files, hasLength(101));
       expect(files.last.filename, 'lib/file_100.dart');
       expect(pages, ['1', '2']);
+    });
+
+    group('mergedPullRequestOf', () {
+      Future<MergedPullRequest?> ask(List<Map<String, Object?>> pulls) {
+        final client = MockClient((request) async {
+          expect(request.url.path, '/repos/o/r/pulls');
+          expect(request.url.queryParameters, {
+            'state': 'all',
+            'head': 'o:feat/x',
+            'sort': 'created',
+            'direction': 'desc',
+          });
+          return http.Response(jsonEncode(pulls), 200);
+        });
+        return _api(client).mergedPullRequestOf(_slug, 'feat/x', token: 't');
+      }
+
+      Map<String, Object?> pull(int number, String state, String? mergedAt) => {
+        'number': number,
+        'state': state,
+        'merged_at': mergedAt,
+        'base': {'ref': 'main'},
+      };
+
+      test('skips one that was closed without a merge', () async {
+        final merged = await ask([
+          pull(9, 'closed', null),
+          pull(8, 'closed', '2026-06-11T09:00:00Z'),
+        ]);
+        expect(merged, (number: 8, base: 'main'));
+      });
+
+      test('is null when the branch has a newer one open', () async {
+        final merged = await ask([
+          pull(9, 'open', null),
+          pull(8, 'closed', '2026-06-11T09:00:00Z'),
+        ]);
+        expect(merged, isNull);
+      });
     });
 
     test('createPullRequest posts the expected body', () async {

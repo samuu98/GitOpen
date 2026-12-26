@@ -13,7 +13,7 @@ import 'package:gitopen/infrastructure/git/worktree_snapshot.dart';
 
 import '../../_helpers/branch_deletion.dart';
 import '../../_helpers/git_sandbox.dart';
-import '../../_helpers/history.dart';
+import '../../_helpers/history_state.dart';
 import '../../_helpers/remote_sandbox.dart';
 
 T ok<T>(GitResult<T> result) => switch (result) {

@@ -11,6 +11,7 @@ import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/dialogs/checkout_changes_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
 import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 
@@ -105,6 +106,7 @@ Future<bool> safeCheckout({
     ref: ref,
     repo: repo,
     label: label,
+    target: exactRef,
     targetExists: () =>
         _checkoutTargetExists(context, ref, repo, exactRef, label),
     checkout: (discard) => trackRemote
@@ -172,6 +174,9 @@ Future<bool> checkoutPullRequest({
       return true;
     }
     final result = await controller.checkoutPullRequest(repo, request);
+    if (result case ActionResult(inTheWay: _?, :final message?)) {
+      feedback.showActionFailure(message);
+    }
     return result.outcome == ActionOutcome.success;
   }
   final chosen = request;
@@ -180,6 +185,7 @@ Future<bool> checkoutPullRequest({
     ref: ref,
     repo: repo,
     label: chosen.branch,
+    target: chosen.sha,
     targetExists: () async => true,
     checkout: (discard) => controller.checkoutPullRequest(
       repo,
@@ -202,53 +208,148 @@ Future<T?> _valueOrReport<T>(WidgetRef ref, Future<GitResult<T>> read) async {
   }
 }
 
-/// Settles the uncommitted changes with the user, then runs [checkout].
+/// Whether [entries] are all new files, none of them where [target] has
+/// something: a switch leaves them alone.
+Future<bool> _staysOutOfTheWay(
+  GitReadOperations git,
+  RepoLocation repo,
+  List<WorkingFileEntry> entries,
+  String target,
+) async {
+  if (entries.any((e) => e.workingTreeState != WorkingFileState.untracked)) {
+    return false;
+  }
+  try {
+    final tip = await git
+        .getCommits(repo, CommitQuery(refSpec: target, take: 1))
+        .toList();
+    if (tip.isEmpty) return false;
+    final there = await git.getFileTree(
+      repo,
+      tip.single.sha,
+      '',
+      recursive: true,
+    );
+    // A new folder is one entry, and ends with a slash. The disk of Windows
+    // makes no difference between Menu.txt and menu.txt.
+    final files = {for (final file in there) file.fullPath.toLowerCase()};
+    final taken = {...files};
+    for (final path in files) {
+      for (var i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1)) {
+        taken.add(path.substring(0, i));
+      }
+    }
+    return !entries.any((entry) {
+      final path = entry.path.toLowerCase();
+      if (taken.contains(
+        path.endsWith('/') ? path.substring(0, path.length - 1) : path,
+      )) {
+        return true;
+      }
+      // A file of the target can be where the new one has a folder.
+      for (var i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1)) {
+        if (files.contains(path.substring(0, i))) return true;
+      }
+      return false;
+    });
+  } on GitReadException {
+    return false;
+  }
+}
+
+/// Whether [path] is what [entry] is about, or in the new folder it is about.
+bool _holds(WorkingFileEntry entry, String path) =>
+    entry.path == path ||
+    entry.oldPath == path ||
+    entry.path.endsWith('/') && path.startsWith(entry.path);
+
+/// Settles the uncommitted changes with the user, then runs [checkout] of
+/// [target]. When git refuses to keep them, asks again.
 Future<bool> _leaveCurrent({
   required BuildContext context,
   required WidgetRef ref,
   required RepoLocation repo,
   required String label,
+  required String target,
   required Future<bool> Function() targetExists,
   required Future<ActionResult> Function(DiscardSelection? discard) checkout,
 }) async {
+  final read = ref.read(gitReadOperationsProvider);
+  // What asked may be gone by the time git refuses.
+  final feedback = ref.read(actionFeedbackProvider);
   final RepoStatus status;
   try {
-    status = await ref.read(gitReadOperationsProvider).getStatus(repo);
+    status = await read.getStatus(repo);
   } on GitReadException catch (error) {
     if (context.mounted) {
       ref.read(actionFeedbackProvider).showActionFailure(error.message);
     }
     return false;
   }
-  final hasChanges = status.entries.any(
-    (e) =>
-        e.workingTreeState != WorkingFileState.unmodified ||
-        e.indexState != WorkingFileState.unmodified,
-  );
+  final changed = [
+    for (final e in status.entries)
+      if (e.workingTreeState != WorkingFileState.unmodified ||
+          e.indexState != WorkingFileState.unmodified)
+        e,
+  ];
 
-  CheckoutAction? action;
-  if (hasChanges) {
-    if (!context.mounted) return false;
+  Future<CheckoutAction?> ask({List<String>? inTheWay}) async {
+    if (!context.mounted) return null;
     final undiscardable = await _valueOrReport(
       ref,
       ref.read(gitWriteOperationsProvider).undiscardablePaths(repo),
     );
-    if (undiscardable == null || !context.mounted) return false;
-    action = await CheckoutChangesDialog.show(
+    if (undiscardable == null || !context.mounted) return null;
+    return CheckoutChangesDialog.show(
       context,
       label,
+      changed: {for (final entry in changed) entry.path}.toList(),
       undiscardable: undiscardable,
+      inTheWay: inTheWay,
     );
-    if (action == null) return false;
+  }
+
+  var action = CheckoutAction.keep;
+  if (changed.isNotEmpty &&
+      !await _staysOutOfTheWay(read, repo, changed, target)) {
+    final chosen = await ask();
+    if (chosen == null) return false;
+    action = chosen;
   }
 
   if (!context.mounted) return false;
+  if (action == CheckoutAction.keep) {
+    final result = await checkout(null);
+    final inTheWay = result.inTheWay;
+    if (inTheWay == null) return result.outcome == ActionOutcome.success;
+    if (!context.mounted) {
+      feedback.showActionFailure(result.message!);
+      return false;
+    }
+    // Neither a stash nor a discard moves a file that git ignores.
+    final staying = [
+      for (final path in inTheWay)
+        if (!changed.any((entry) => _holds(entry, path))) path,
+    ];
+    if (staying.isNotEmpty) {
+      feedback.showActionFailure(
+        'Nothing has moved. "$label" has its own '
+        '${staying.length == 1 ? 'copy of this file' : 'copies of these files'}'
+        ', which would replace what is here:\n'
+        '${shortList(staying, separator: '\n')}\n'
+        'Move or rename ${staying.length == 1 ? 'it' : 'them'} first.',
+      );
+      return false;
+    }
+    final chosen = await ask(inTheWay: inTheWay);
+    if (chosen == null || !context.mounted) return false;
+    action = chosen;
+  }
+
   final controller = ref.read(gitActionsControllerProvider);
 
-  if (action == CheckoutAction.discard || action == CheckoutAction.stash) {
-    if (!await targetExists()) return false;
-    if (!context.mounted) return false;
-  }
+  if (!await targetExists()) return false;
+  if (!context.mounted) return false;
 
   DiscardSelection? discard;
   switch (action) {
@@ -268,6 +369,7 @@ Future<bool> _leaveCurrent({
             'Deleted:\n${discard.deleted.keys.join('\n')}',
           restorePointNote,
         ].join('\n\n'),
+        // It was held already to come here.
         confirmLabel: 'Discard and switch',
         dangerous: true,
       );
@@ -280,13 +382,27 @@ Future<bool> _leaveCurrent({
         includeUntracked: true,
       );
       if (stashRes.outcome != ActionOutcome.success) return false;
+      if (!context.mounted) {
+        feedback.showActionFailure(_leftInStash(label), repo: repo);
+        return false;
+      }
     case CheckoutAction.keep:
-    case null:
       break;
   }
 
   if (!context.mounted) return false;
   final result = await checkout(discard);
+  if (result case ActionResult(inTheWay: _?, :final message?)) {
+    feedback.showActionFailure(message, repo: repo);
+  }
+  if (action == CheckoutAction.stash &&
+      result.outcome != ActionOutcome.success) {
+    if (!context.mounted || !isOnScreen(context, repo)) {
+      feedback.showActionFailure(_leftInStash(label), repo: repo);
+    } else {
+      await _offerStashBack(context, ref, repo, label);
+    }
+  }
   if (result.restorePoint case final id? when context.mounted) {
     final restore = await ConfirmDialog.show(
       context,
@@ -299,6 +415,43 @@ Future<bool> _leaveCurrent({
     if (restore) await controller.restorePoint(repo, id);
   }
   return result.outcome == ActionOutcome.success;
+}
+
+String _leftInStash(String label) =>
+    'The switch to "$label" did not happen. Your changes are in the stash '
+    '"Auto-stash before checkout to $label".';
+
+/// Offers the changes that were put away for a switch that did not happen.
+Future<void> _offerStashBack(
+  BuildContext context,
+  WidgetRef ref,
+  RepoLocation repo,
+  String label,
+) async {
+  final wanted = await ConfirmDialog.show(
+    context,
+    title: 'Bring back your changes?',
+    body:
+        '${_leftInStash(label)} Bringing them back puts them in the files '
+        'again.',
+    confirmLabel: 'Bring back',
+  );
+  if (!wanted || !context.mounted) return;
+  try {
+    final stashes = await ref.read(gitReadOperationsProvider).getStashes(repo);
+    if (!context.mounted) return;
+    final own = stashes.where(
+      (s) => s.message.endsWith('Auto-stash before checkout to $label'),
+    );
+    if (own.isEmpty) return;
+    await ref
+        .read(gitActionsControllerProvider)
+        .stashPop(context, repo, own.first);
+  } on GitReadException catch (error) {
+    if (context.mounted) {
+      ref.read(actionFeedbackProvider).showActionFailure(error.message);
+    }
+  }
 }
 
 Future<bool> _checkoutTargetExists(

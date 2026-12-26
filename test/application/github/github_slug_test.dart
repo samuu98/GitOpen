@@ -24,10 +24,62 @@ void main() {
       );
     });
 
+    test('parses every form git takes', () {
+      for (final url in [
+        'https://ada@github.com/a/b.git',
+        'https://ada:secret@github.com/a/b.git',
+        'https://GitHub.com/a/b',
+        'https://github.com:443/a/b.git',
+        'https://github.com/a/b/',
+        'http://github.com/a/b.git',
+        'ssh://git@github.com/a/b.git',
+        'ssh://git@github.com:22/a/b.git',
+        'SSH://git@GITHUB.com/a/b',
+        'git+ssh://git@github.com/a/b.git',
+        'git://github.com/a/b.git',
+        'git@GitHub.com:a/b.git',
+        'github.com:a/b.git',
+        'git@github.com:/a/b.git',
+        ' git@github.com:a/b.git\n',
+      ]) {
+        expect(
+          githubSlugFromRemoteUrl(url),
+          (owner: 'a', repo: 'b'),
+          reason: url,
+        );
+      }
+      expect(
+        githubSlugFromRemoteUrl('https://github.com/a-b/c.d_e.git'),
+        (owner: 'a-b', repo: 'c.d_e'),
+      );
+    });
+
+    test('another host never becomes GitHub', () {
+      for (final url in [
+        'https://www.github.com/a/b.git',
+        'https://github.com.example.org/a/b.git',
+        'https://github.com@example.org/a/b.git',
+        'https://example.org/github.com/a/b.git',
+        'https://github.com:8443/a/b.git',
+        'https://notgithub.com/a/b.git',
+        'git@example.org:github.com/a/b.git',
+        'ssh://github.com@example.org/a/b.git',
+        'file://github.com/a/b.git',
+        '/srv/github.com/a/b.git',
+        r'C:\github.com\a\b.git',
+        'github.com/a/b',
+      ]) {
+        expect(githubSlugFromRemoteUrl(url), isNull, reason: url);
+      }
+    });
+
     test('null for non-github hosts and malformed URLs', () {
       expect(githubSlugFromRemoteUrl('https://gitlab.com/a/b.git'), isNull);
       expect(githubSlugFromRemoteUrl('git@bitbucket.org:a/b.git'), isNull);
-      expect(githubSlugFromRemoteUrl('https://github.com/onlyowner'), isNull);
+      for (final path in ['', '/', '/onlyowner', '/a/b/pulls', '/a/b?x=1']) {
+        expect(githubSlugFromRemoteUrl('https://github.com$path'), isNull);
+      }
+      expect(githubSlugFromRemoteUrl('git@github.com:'), isNull);
       expect(githubSlugFromRemoteUrl('not a url'), isNull);
     });
   });

@@ -4,11 +4,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
+import 'package:gitopen/ui/common/line_icon.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/toolbar/toolbar_buttons.dart';
 
-Widget _host(Widget child) => MaterialApp(
+Widget _host({
+  VoidCallback? onTap,
+  VoidCallback? onMenu,
+  int count = 0,
+  bool filled = false,
+}) => MaterialApp(
   theme: ThemeData(
     extensions: [
       AppPalette.dark(),
@@ -17,129 +23,88 @@ Widget _host(Widget child) => MaterialApp(
       const AppTypography.desktop(),
     ],
   ),
-  home: Scaffold(body: child),
+  home: Scaffold(
+    body: Center(
+      child: ToolbarSplitButton(
+        icon: LineIcons.push,
+        label: 'Push',
+        count: count,
+        semanticLabel: count == 0 ? 'Push' : 'Push, 3 commits',
+        tooltip: 'Push (Ctrl+Shift+P)',
+        onTap: onTap,
+        menuTooltip: 'More ways to push',
+        onMenu: (_) => onMenu?.call(),
+        filled: filled,
+      ),
+    ),
+  ),
 );
 
 void main() {
-  testWidgets(
-    'toolbar states and shortcut tooltip use the shared surface',
-    (tester) async {
-      await tester.pumpWidget(
-        _host(
-          ToolbarButton(
-            icon: Icons.cloud_download_outlined,
-            label: 'Fetch',
-            tooltip: 'Fetch (F5)',
-            enabled: false,
-            onTap: () {},
-          ),
-        ),
-      );
-      var surface = tester.widget<AppInteractiveSurface>(
-        find.byType(AppInteractiveSurface),
-      );
-      expect(surface.onTap, isNull);
-      expect(surface.height, 38);
-      expect(find.byTooltip('Fetch (F5)'), findsOneWidget);
+  BoxDecoration decorationOf(WidgetTester tester, Finder button) =>
+      tester
+              .widget<AnimatedContainer>(
+                find.descendant(
+                  of: button,
+                  matching: find.byType(AnimatedContainer),
+                ),
+              )
+              .decoration!
+          as BoxDecoration;
 
-      await tester.pumpWidget(
-        _host(
-          ToolbarButton(
-            icon: Icons.cloud_download_outlined,
-            label: 'Fetch',
-            tooltip: 'Fetch (F5)',
-            enabled: true,
-            onTap: () {},
-          ),
-        ),
-      );
-      surface = tester.widget<AppInteractiveSurface>(
-        find.byType(AppInteractiveSurface),
-      );
-      expect(surface.onTap, isNotNull);
-      await tester.ensureVisible(find.text('Fetch'));
-      final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
-      await gesture.addPointer();
-      await gesture.moveTo(tester.getCenter(find.text('Fetch')));
+  testWidgets('without a repository neither part answers, tooltips stay', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_host());
+    for (final surface in tester.widgetList<AppInteractiveSurface>(
+      find.byType(AppInteractiveSurface),
+    )) {
+      expect(surface.onTap, isNull);
+      expect(surface.height, 28);
+    }
+    expect(find.byTooltip('Push (Ctrl+Shift+P)'), findsOneWidget);
+    expect(find.byTooltip('More ways to push'), findsOneWidget);
+  });
+
+  testWidgets('hover and keyboard focus show on both parts', (tester) async {
+    await tester.pumpWidget(_host(onTap: () {}));
+    final palette = AppPalette.dark();
+    final parts = find.byType(AppInteractiveSurface);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    for (var i = 0; i < 2; i++) {
+      await mouse.moveTo(tester.getCenter(parts.at(i)));
       await tester.pumpAndSettle();
-      final hovered = tester.widget<AnimatedContainer>(
-        find.byType(AnimatedContainer),
-      );
-      expect(
-        (hovered.decoration! as BoxDecoration).color,
-        AppPalette.dark().interactionHover,
-      );
-      expect(
-        tester.widget<InkWell>(find.byType(InkWell)).hoverColor,
-        Colors.transparent,
-      );
-      await gesture.removePointer();
+      expect(decorationOf(tester, parts.at(i)).color, palette.bg4);
+    }
+    await mouse.removePointer();
+    for (var i = 0; i < 2; i++) {
       await tester.sendKeyEvent(LogicalKeyboardKey.tab);
       await tester.pumpAndSettle();
-      final focused = tester.widget<AnimatedContainer>(
-        find.byType(AnimatedContainer),
-      );
       expect(
-        (focused.decoration! as BoxDecoration).border!.top.color,
-        AppPalette.dark().interactionFocusRing,
+        decorationOf(tester, parts.at(i)).border!.top.color,
+        palette.interactionFocusRing,
       );
-    },
-  );
-  testWidgets('compact toolbar action keeps its tooltip and hides its label', (
-    tester,
-  ) async {
-    var taps = 0;
-    await tester.pumpWidget(
-      _host(
-        ToolbarButton(
-          icon: Icons.cloud_download_outlined,
-          label: 'Fetch',
-          tooltip: 'Fetch from origin',
-          compact: true,
-          enabled: true,
-          onTap: () => taps++,
-        ),
-      ),
-    );
-
-    expect(find.text('Fetch'), findsNothing);
-    await tester.tap(find.byTooltip('Fetch from origin'));
-    expect(taps, 1);
+    }
   });
 
-  testWidgets('regular toolbar action keeps its visible label', (tester) async {
+  testWidgets('the button and its caret do different things', (tester) async {
+    final done = <String>[];
     await tester.pumpWidget(
-      _host(
-        ToolbarButton(
-          icon: Icons.cloud_download_outlined,
-          label: 'Fetch',
-          enabled: true,
-          onTap: () {},
-        ),
-      ),
+      _host(onTap: () => done.add('push'), onMenu: () => done.add('menu')),
     );
-
-    expect(find.text('Fetch'), findsOneWidget);
+    await tester.tap(find.text('Push'));
+    await tester.tap(find.byTooltip('More ways to push'));
+    expect(done, ['push', 'menu']);
   });
 
-  testWidgets('compact dropdown stays available with an icon tooltip', (
-    tester,
-  ) async {
-    var taps = 0;
-    await tester.pumpWidget(
-      _host(
-        ToolbarDropdownButton(
-          icon: Icons.account_tree_outlined,
-          label: 'Branch',
-          compact: true,
-          enabled: true,
-          onTap: () => taps++,
-        ),
-      ),
+  testWidgets('filled, it shows its count in the accent', (tester) async {
+    await tester.pumpWidget(_host(onTap: () {}, count: 3, filled: true));
+    expect(find.text('Push 3'), findsOneWidget);
+    expect(find.bySemanticsLabel('Push, 3 commits'), findsOneWidget);
+    expect(
+      decorationOf(tester, find.byType(AppInteractiveSurface).first).color,
+      AppPalette.dark().accentCurrent,
     );
-
-    expect(find.text('Branch'), findsNothing);
-    await tester.tap(find.byTooltip('Branch'));
-    expect(taps, 1);
   });
 }

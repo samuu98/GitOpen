@@ -33,21 +33,32 @@ void main() {
       expect(result, {'old@x.com', 'new@x.com'});
     });
 
-    test('returns current unchanged for a non-github host without fetching',
-        () async {
-      var called = false;
+    test('knows GitHub however its host was typed', () async {
       final result = await populatedEmails(
-        host: 'gitlab.com',
-        spec: const AuthHttpsPat(username: 'a', token: 't'),
-        current: {'keep@x.com'},
-        fetch: (_) async {
-          called = true;
-          return {'x@x.com'};
-        },
+        host: 'https://GitHub.com',
+        spec: const AuthGitHubOauth('t'),
+        fetch: (_) async => {'new@x.com'},
       );
-      expect(result, {'keep@x.com'});
-      expect(called, isFalse);
+      expect(result, {'new@x.com'});
     });
+
+    test(
+      'returns current unchanged for a non-github host without fetching',
+      () async {
+        var called = false;
+        final result = await populatedEmails(
+          host: 'gitlab.com',
+          spec: const AuthHttpsPat(username: 'a', token: 't'),
+          current: {'keep@x.com'},
+          fetch: (_) async {
+            called = true;
+            return {'x@x.com'};
+          },
+        );
+        expect(result, {'keep@x.com'});
+        expect(called, isFalse);
+      },
+    );
 
     test('returns current unchanged when the spec has no API token', () async {
       final result = await populatedEmails(

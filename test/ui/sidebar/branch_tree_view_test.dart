@@ -96,11 +96,10 @@ Widget _host(List<Branch> branches) => ProviderScope(
   child: MaterialApp(
     theme: ThemeData(extensions: [AppPalette.dark()]),
     home: Scaffold(
-      body: SingleChildScrollView(
-        child: BranchTreeView(
-          nodes: BranchTree.build(branches),
-          repo: _repo,
-        ),
+      body: CustomScrollView(
+        slivers: [
+          BranchTreeView(nodes: BranchTree.build(branches), repo: _repo),
+        ],
       ),
     ),
   ),
@@ -219,7 +218,7 @@ void main() {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.delete);
     await tester.pumpAndSettle();
-    expect(find.text('Delete 2 branches?'), findsOneWidget);
+    expect(find.text('Delete 0 of 2 branches?'), findsOneWidget);
     expect(find.text('origin/feature'), findsOneWidget);
     expect(find.text('origin/other'), findsOneWidget);
   });
@@ -282,19 +281,19 @@ void main() {
     final container = ProviderScope.containerOf(
       tester.element(find.byType(BranchTreeView).first),
     );
-    expect(container.read(hiddenRefsProvider), isEmpty);
+    expect(container.read(hiddenRefsProvider(_repo.id)), isEmpty);
     // Single branch → single visibility eye. The row's double-tap handler
     // keeps the gesture arena open for the double-tap window, so pump past
     // it before asserting.
     await tester.tap(find.byIcon(Icons.visibility));
     await tester.pump(const Duration(milliseconds: 500));
     expect(
-      container.read(hiddenRefsProvider),
+      container.read(hiddenRefsProvider(_repo.id)),
       contains('refs/heads/develop'),
     );
     // Hidden rows render the off icon; tapping again unhides.
     await tester.tap(find.byIcon(Icons.visibility_off));
     await tester.pump(const Duration(milliseconds: 500));
-    expect(container.read(hiddenRefsProvider), isEmpty);
+    expect(container.read(hiddenRefsProvider(_repo.id)), isEmpty);
   });
 }

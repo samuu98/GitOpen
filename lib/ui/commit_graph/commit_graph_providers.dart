@@ -1,75 +1,48 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/branch_visibility_provider.dart';
-import 'package:gitopen/application/commit_graph/commit_graph_layout.dart';
 import 'package:gitopen/application/commit_graph/commit_node.dart';
+import 'package:gitopen/application/commit_graph/graph_pages.dart';
 import 'package:gitopen/application/commit_search_provider.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/providers.dart';
-import 'package:gitopen/domain/commits/commit_info.dart';
+import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/branch.dart';
+import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
 
-/// Top-level wrapper required by [compute] to run the layout in a
-/// background isolate.  The layout pass is O(N×L) on the commit count and
-/// the active-lane count; for big repos it can pin the UI thread for
-/// hundreds of milliseconds, which is enough to look frozen during scroll.
-List<CommitNode> _layoutInIsolate(List<CommitInfo> commits) {
-  return const DefaultCommitGraphLayout().compute(commits);
-}
-
-/// Hard ceiling so the graph never appears to hang indefinitely on a slow
-/// or corrupted repo.  60s is generous — most large monorepos return
-/// 2000 commits in <5s.  When exceeded we surface a clear error to the
-/// UI rather than spinning forever.
-const _gitLogTimeout = Duration(seconds: 60);
-
-/// Cancelling the subscription also runs the log reader's cleanup, which
-/// terminates its git process.
-Future<List<CommitInfo>> collectGraphCommits(
-  Stream<CommitInfo> stream,
-  Duration timeout,
-) async {
-  final commits = <CommitInfo>[];
-  final result = Completer<List<CommitInfo>>();
-  final subscription = stream.listen(
-    commits.add,
-    onError: (Object error, StackTrace stack) {
-      if (!result.isCompleted) result.completeError(error, stack);
-    },
-    onDone: () {
-      if (!result.isCompleted) result.complete(commits);
-    },
-  );
-  final timer = Timer(timeout, () {
-    if (result.isCompleted) return;
-    unawaited(subscription.cancel());
-    result.completeError(TimeoutException('git log timed out', timeout));
-  });
-  try {
-    return await result.future;
-  } finally {
-    timer.cancel();
-    unawaited(subscription.cancel());
-  }
-}
-
-/// Commits fetched in the first page and added on each scroll-to-load. A small
-/// first page paints fast; more stream in as the user scrolls, so large repos
-/// no longer block on a single 2000-commit `git log` + full layout.
-const int graphPageSize = 300;
-
 /// Per-repo upper bound on how many commits the graph currently loads. Starts
 /// at [graphPageSize] and grows by a page each time the user scrolls near the
-/// bottom; [commitGraphDataProvider] re-runs and re-lays-out the larger
-/// window (keeping the visible graph via skipLoadingOnReload).
+/// bottom; [commitGraphDataProvider] then adds the missing commits (keeping
+/// the visible graph via skipLoadingOnReload).
 /// Keep this small user setting across repository switches.
 final graphLimitProvider =
     StateProvider.family<int, RepoLocation>((ref, repo) => graphPageSize);
+
+/// The pages behind [commitGraphDataProvider]. They stay when the repository
+/// leaves the screen, so that one that did not change comes back at once.
+final graphPagesProvider = Provider.family<GraphPages, RepoLocation>(
+  (_, _) => GraphPages(),
+);
+
+/// Ends the read in progress when History goes away, not when it reads again.
+final _graphReadProvider = Provider.autoDispose.family<void, RepoLocation>(
+  (ref, repo) => ref.onDispose(ref.watch(graphPagesProvider(repo)).close),
+);
+
+/// What History showed last, for when the repository comes back.
+class LastGraph {
+  GraphData? data;
+  double offset = 0;
+}
+
+final lastGraphProvider = Provider.family<LastGraph, RepoLocation>(
+  (_, _) => LastGraph(),
+);
 
 class GraphData {
   GraphData(
@@ -77,6 +50,8 @@ class GraphData {
     this.refsBySha,
     this.maxLane, {
     required this.hasMore,
+    this.headSha,
+    this.isDetached = false,
   });
   final List<CommitNode> nodes;
   final Map<String, List<RefDecoration>> refsBySha;
@@ -84,6 +59,13 @@ class GraphData {
 
   /// Whether the last page came back full — i.e. older commits likely remain.
   final bool hasMore;
+
+  /// The tip of the current branch.
+  final CommitSha? headSha;
+
+  /// Whether no branch is checked out: the repository status then knows the
+  /// commit, and may come later than the graph.
+  final bool isDetached;
 }
 
 final commitGraphDataProvider =
@@ -92,69 +74,64 @@ final commitGraphDataProvider =
   repo,
 ) async {
   final git = ref.watch(gitReadOperationsProvider);
+  ref.watch(_graphReadProvider(repo));
+  final pages = ref.watch(graphPagesProvider(repo));
+  final last = ref.watch(lastGraphProvider(repo));
 
   // Watch hidden refs so the provider re-runs when visibility changes.
-  final hidden = ref.watch(hiddenRefsProvider);
+  final hidden = ref.watch(hiddenRefsProvider(repo.id));
 
   // Watch the search terms so the provider re-runs when the query changes.
   // When empty, the CommitQuery below carries null search fields and the
   // graph behaves exactly as before search existed.
   final logger = ref.read(loggerProvider);
-  final search = ref.watch(commitSearchProvider);
-  final takeCommits = ref.watch(graphLimitProvider(repo));
+  final search = ref.watch(commitSearchProvider(repo.id));
+  final limit = ref.watch(graphLimitProvider(repo));
 
   logger.i('graph: start load for ${repo.displayName}');
+  final readingTags = git.getTags(repo)..ignore();
   // Share the branch fetch with the sidebar — same repo, same data, no
   // need to spawn a second `git for-each-ref`.
   final branches = await ref.watch(branchesProvider(repo).future);
-  logger.i('graph: branches=${branches.length}');
+  final tags = await readingTags;
+  logger.i('graph: branches=${branches.length}, tags=${tags.length}');
 
-  // Compute the set of visible branch fullNames to pass to git log.
-  final visibleBranches = branches
-      .where((b) => !hidden.contains(b.fullName))
-      .toList();
-  final refsForLog = visibleBranches.map((b) => b.fullName).toList();
+  // The history starts from the visible branches, from HEAD when it is on no
+  // branch, and from the tags.
+  final current = branches.where((b) => b.isCurrent).firstOrNull;
+  final tips = {
+    for (final branch in branches)
+      if (!hidden.contains(branch.fullName)) ?branch.tipSha?.value,
+    if (current == null && (branches.isNotEmpty || tags.isNotEmpty))
+      ?await _headTip(git, repo),
+    for (final tag in tags) tag.targetSha.value,
+  };
 
-  // Fall back to HEAD (via --all) when every branch is hidden so the panel
-  // does not go completely empty.
+  // With no tip at all git reads every ref, so the panel does not go
+  // completely empty when every branch is hidden.
   // Load only the current page window; it grows as the user scrolls toward the
   // bottom. Bodies are loaded on demand in the details panel, so each row
   // costs ~150 bytes.
-  final query = CommitQuery(
-    take: takeCommits,
-    refs: refsForLog.isEmpty ? null : refsForLog,
-    grep: search.grep,
-    author: search.author,
-    touchingContent: search.touchingContent,
-  );
-
-  logger.i(
-    'graph: running git log '
-    '(max=$takeCommits, refs=${refsForLog.length}, '
-    'search=${search.isEmpty ? 'none' : 'active'})',
-  );
-  final List<CommitInfo> commits;
   try {
-    commits = await collectGraphCommits(
-      git.getCommits(repo, query),
-      _gitLogTimeout,
+    await pages.load(
+      git,
+      repo,
+      GraphQuery(tips.toList(), search),
+      pages.rowsInUse ?? limit,
+      opened: () =>
+          ref.mounted ? ref.read(openedCommitProvider(repo.id)) : null,
     );
   } on TimeoutException {
     final error = TimeoutException(
-      'git log did not return within ${_gitLogTimeout.inSeconds}s '
+      'git log did not return within ${graphReadTimeout.inSeconds}s '
       'on ${repo.displayName}.  Repo is likely very large; try '
       'hiding some branches or check that .git is on local disk.',
-      _gitLogTimeout,
+      graphReadTimeout,
     );
     logger.w('graph: git log timeout — ${error.message}');
     throw error;
   }
-  logger.i('graph: commits=${commits.length} — computing layout (isolate)');
-  // Run the layout in a background isolate so a big graph cannot pin the
-  // UI thread.  The overhead of [compute] (~tens of ms to spawn) is
-  // dwarfed by the layout cost on any non-trivial history.
-  final nodes = await compute(_layoutInIsolate, commits);
-  logger.i('graph: layout done (${nodes.length} nodes)');
+  logger.i('graph: commits=${pages.nodes.length}, tips=${tips.length}');
 
   // Bucket all branches by tip sha, splitting locals from remotes.
   final localsBySha = <String, List<Branch>>{};
@@ -228,7 +205,6 @@ final commitGraphDataProvider =
   }
 
   // Tags (never merged with branches).
-  final tags = await git.getTags(repo);
   for (final t in tags) {
     (refsBySha[t.targetSha.value] ??= []).add(
       RefDecoration(
@@ -242,34 +218,34 @@ final commitGraphDataProvider =
 
   // Sort within each sha: current first, then locals, then tags, then remotes.
   for (final list in refsBySha.values) {
-    list.sort((a, b) {
-      int rank(RefDecoration r) {
-        if (r.isCurrent) return 0;
-        if (!r.isRemote && !r.isTag) return 1;
-        if (r.isTag) return 2;
-        return 3;
-      }
-
-      final cmp = rank(a).compareTo(rank(b));
-      if (cmp != 0) return cmp;
-      return a.name.compareTo(b.name);
-    });
+    list.sort(compareDecorations);
   }
 
-  var maxLane = 0;
-  for (final n in nodes) {
-    if (n.lane > maxLane) maxLane = n.lane;
-    for (final s in n.topSegments) {
-      if (s.fromLane > maxLane) maxLane = s.fromLane;
-      if (s.toLane > maxLane) maxLane = s.toLane;
-    }
-    for (final s in n.bottomSegments) {
-      if (s.fromLane > maxLane) maxLane = s.fromLane;
-      if (s.toLane > maxLane) maxLane = s.toLane;
-    }
-  }
-  // A full window back from git means there are (probably) older commits to
-  // page in as the user keeps scrolling.
-  final hasMore = commits.length >= takeCommits;
-  return GraphData(nodes, refsBySha, maxLane, hasMore: hasMore);
+  return last.data = GraphData(
+    pages.nodes,
+    refsBySha,
+    pages.maxLane,
+    hasMore: pages.hasMore,
+    headSha: current?.tipSha,
+    isDetached: current == null && branches.isNotEmpty,
+  );
 });
+
+/// Index of the colour of the line HEAD is on, as the graph last drew it. It
+/// stays when the graph goes away, and keeps nothing of the graph alive.
+final headLineColorProvider = StateProvider.family<int?, RepoId>(
+  (ref, repo) => null,
+);
+
+/// The commit HEAD is on, or null on a branch that has none yet.
+Future<String?> _headTip(GitReadOperations git, RepoLocation repo) async {
+  try {
+    final head = git.getCommits(
+      repo,
+      const CommitQuery(refSpec: 'HEAD', take: 1),
+    );
+    return (await head.toList()).firstOrNull?.sha.value;
+  } on GitReadException {
+    return null;
+  }
+}

@@ -3,6 +3,8 @@ import 'dart:math';
 
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:gitopen/application/auth/git_url.dart';
+import 'package:gitopen/application/error_sentence.dart';
+import 'package:gitopen/application/operations/action_record.dart';
 import 'package:gitopen/application/operations/activity_log_store.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -14,7 +16,12 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
     unawaited(_hydrate());
   }
   final ActivityLogStore _log;
-  static const _stderrMax = 50;
+
+  /// Finished ones the user cleared from the list, which can still be undone.
+  List<RunningOperation> _cleared = const [];
+
+  /// The ones of the times the app ran before.
+  Set<String> _earlier = const {};
 
   Future<void> _hydrate() async {
     final recent = await _log.recent();
@@ -26,7 +33,8 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
       final op = stored.copyWith(
         label: label,
         errorMessage: switch (stored.errorMessage) {
-          final message? => redactSecrets(message),
+          // They wrote the class of the error too.
+          final message? => redactSecrets(errorWords(message)),
           null => null,
         },
       );
@@ -45,6 +53,7 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
       }
       return op;
     }).toList();
+    _earlier = {for (final op in cleaned) op.id};
     // An operation can start while the asynchronous read above is in flight.
     // Keep those live entries and merge history behind them instead of
     // replacing state (which would make finishSuccess/finishFailure lose the
@@ -59,6 +68,7 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
     RepoLocation? repo,
     void Function()? onCancel,
     void Function()? onRetry,
+    String retryLabel = 'Retry',
   }) {
     final id = _id();
     final op = RunningOperation(
@@ -70,25 +80,140 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
       startedAt: DateTime.now(),
       onCancel: onCancel,
       onRetry: onRetry,
+      retryLabel: retryLabel,
     );
     state = [op, ...state];
     unawaited(_log.upsert(op));
     return id;
   }
 
-  void updateProgress(String id, double? fraction, String phase) {
-    _update(
-      id,
-      (op) => op.copyWith(progress: fraction, phase: redactSecrets(phase)),
-    );
+  /// Lists an action that has ended, with what [record] holds of it. A null
+  /// [error] says that it succeeded. A [quiet] one shows no toast.
+  String add(
+    String label,
+    ActionRecord record, {
+    required RepoLocation repo,
+    required DateTime startedAt,
+    required bool quiet,
+    String? error,
+  }) {
+    final op = RunningOperation(
+      id: _id(),
+      kind: OpKind.other,
+      label: redactSecrets(label),
+      repo: repo,
+      status: error == null ? OperationStatus.success : OperationStatus.failed,
+      startedAt: startedAt,
+      finishedAt: DateTime.now(),
+      commands: record.commands,
+      point: record.point,
+      quiet: quiet,
+    ).saying(error);
+    state = [op, ...state];
+    unawaited(_log.upsert(op));
+    return op.id;
   }
 
-  void appendStderr(String id, String line) {
-    _update(id, (op) {
-      final next = [...op.stderrTail, redactSecrets(line)];
-      if (next.length > _stderrMax) next.removeAt(0);
-      return op.copyWith(stderrTail: next);
-    });
+  /// Gives the operation [id] what [record] holds of the action it was for.
+  void attach(String id, ActionRecord record) => _update(
+    id,
+    (op) => op.copyWith(commands: record.commands, point: record.point),
+  );
+
+  /// Shows the toast of the finished operation [id], with [label] or, when it
+  /// failed, with [error] in words for the user.
+  void tell(
+    String id, {
+    String? label,
+    String? error,
+    void Function()? onRetry,
+    String? retryLabel,
+  }) => _update(
+    id,
+    (op) => op
+        .copyWith(
+          label: label == null ? null : redactSecrets(label),
+          onRetry: onRetry,
+          retryLabel: retryLabel,
+          quiet: false,
+        )
+        .saying(error),
+  );
+
+  /// Takes away the toast of the finished operation [id].
+  void hush(String id) => _update(id, (op) => op.copyWith(quiet: true));
+
+  /// The failure listed last, when it is the one [message] tells about and
+  /// nothing has told it yet.
+  String? untold(String message) => switch (state.firstOrNull) {
+    RunningOperation(
+      :final id,
+      status: OperationStatus.failed,
+      quiet: true,
+      :final errorMessage?,
+    )
+        when errorMessage.isNotEmpty &&
+            (redactSecrets(message).contains(errorMessage) ||
+                remoteTroubleIn(message) == errorMessage) =>
+      id,
+    _ => null,
+  };
+
+  /// The operation the undo of [id] took back.
+  void markUndone(String id) {
+    _cleared = [
+      for (final op in _cleared) op.id == id ? op.copyWith(undone: true) : op,
+    ];
+    if (state.any((op) => op.id == id)) {
+      _update(id, (op) => op.copyWith(undone: true));
+    }
+  }
+
+  Iterable<RunningOperation> _inRepo(RepoLocation repo) => [
+    ...state,
+    ..._cleared,
+  ].where((op) => op.repo?.id == repo.id);
+
+  /// The latest action in [repo] that can be undone.
+  RunningOperation? undoable(RepoLocation repo) =>
+      _inRepo(repo).where((op) => op.canUndo && !op.isUndo).firstOrNull;
+
+  /// The latest undo in [repo] that can be taken back: none after a new action.
+  RunningOperation? redoable(RepoLocation repo) {
+    for (final op in _inRepo(repo)) {
+      if (op.point == null || op.isRedo) continue;
+      if (!op.isUndo) return null;
+      if (op.canUndo) return op;
+    }
+    return null;
+  }
+
+  /// Whether something was done in the repository of [op] after it that an
+  /// undo of [op] does not take back, or can have been: the app was closed.
+  bool isFollowed(RunningOperation op) =>
+      _earlier.contains(op.id) ||
+      _inRepo(op.repo!)
+          .takeWhile((other) => other.id != op.id)
+          .any(
+            (other) =>
+                other.kind != OpKind.fetch &&
+                other.status == OperationStatus.success &&
+                other.commands.isNotEmpty &&
+                !other.undone &&
+                !other.isUndo,
+          );
+
+  /// A null [fraction] says that how much of [phase] is done is not known.
+  /// Neither is stored, so a step costs no write.
+  void updateProgress(String id, double? fraction, String phase) {
+    _change(
+      id,
+      (op) => op.copyWith(
+        progress: fraction,
+        unknownProgress: fraction == null,
+        phase: redactSecrets(phase),
+      ),
+    );
   }
 
   void finishSuccess(String id) {
@@ -101,15 +226,23 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
     );
   }
 
-  void finishFailure(String id, String message, {void Function()? onRetry}) {
+  /// A [quiet] one shows no toast: something else on screen tells it.
+  void finishFailure(
+    String id,
+    String message, {
+    void Function()? onRetry,
+    bool quiet = false,
+  }) {
     _update(
       id,
-      (op) => op.copyWith(
-        status: OperationStatus.failed,
-        finishedAt: DateTime.now(),
-        errorMessage: redactSecrets(message),
-        onRetry: onRetry,
-      ),
+      (op) => op
+          .copyWith(
+            status: OperationStatus.failed,
+            finishedAt: DateTime.now(),
+            onRetry: onRetry,
+            quiet: quiet,
+          )
+          .saying(errorWords(message)),
     );
   }
 
@@ -130,6 +263,7 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
   }
 
   Future<void> clearCompleted() async {
+    _cleared = [...state.where((op) => op.point != null), ..._cleared];
     state = state
         .where(
           (o) =>
@@ -140,16 +274,41 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
     await _log.clearCompleted();
   }
 
-  void _update(String id, RunningOperation Function(RunningOperation) f) {
+  void _update(String id, RunningOperation Function(RunningOperation) f) =>
+      unawaited(_log.upsert(_change(id, f)));
+
+  /// Changes the operation [id] on screen only.
+  RunningOperation _change(
+    String id,
+    RunningOperation Function(RunningOperation) f,
+  ) {
     state = state.map((o) => o.id == id ? f(o) : o).toList();
-    final updated = state.firstWhere(
+    return state.firstWhere(
       (o) => o.id == id,
       orElse: () => throw StateError('no op $id'),
     );
-    unawaited(_log.upsert(updated));
   }
 
   String _id() =>
       '${DateTime.now().microsecondsSinceEpoch}_'
       '${Random().nextInt(1 << 32).toRadixString(16)}';
+}
+
+extension on RunningOperation {
+  /// With [error] as what went wrong. Where a sentence takes the place of what
+  /// git said, that goes under it in Activity.
+  RunningOperation saying(String? error) {
+    if (error == null) return this;
+    final words = redactSecrets(error);
+    final sentence = remoteTroubleIn(words);
+    if (sentence == null) return copyWith(errorMessage: words);
+    final said = words.trim().split('\n');
+    return copyWith(
+      errorMessage: sentence,
+      stderrTail: [
+        ...stderrTail,
+        if (!stderrTail.join('\n').contains(said.join('\n'))) ...said,
+      ],
+    );
+  }
 }

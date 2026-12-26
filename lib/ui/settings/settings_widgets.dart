@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// Title strip at the top of every settings section: bold page name plus an
@@ -11,25 +12,25 @@ class SettingsPageHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 18),
+      padding: EdgeInsets.only(bottom: spacing.lg),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             title,
-            style: TextStyle(
-              color: palette.fg0,
-              fontSize: 18,
-              fontWeight: FontWeight.w600,
-              letterSpacing: -0.1,
-            ),
+            style: AppTypography.of(
+              context,
+            ).pageTitle.copyWith(color: palette.fg0),
           ),
           if (description != null) ...[
-            const SizedBox(height: 4),
+            SizedBox(height: spacing.xxs),
             Text(
               description!,
-              style: TextStyle(color: palette.fg2, fontSize: 12.5),
+              style: AppTypography.of(
+                context,
+              ).body.copyWith(color: palette.fg2),
             ),
           ],
         ],
@@ -38,8 +39,7 @@ class SettingsPageHeader extends StatelessWidget {
   }
 }
 
-/// Subsection title — small uppercase label with a hairline underline
-/// for the card that follows it.
+/// Title of the card that follows it.
 class SettingsSectionTitle extends StatelessWidget {
   const SettingsSectionTitle(this.text, {super.key});
   final String text;
@@ -47,41 +47,43 @@ class SettingsSectionTitle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
     return Padding(
-      padding: const EdgeInsets.only(top: 4, bottom: 8),
+      padding: EdgeInsets.only(top: spacing.xxs, bottom: spacing.sm),
       child: Text(
-        text.toUpperCase(),
-        style: TextStyle(
-          color: palette.fg2,
-          fontSize: 10.5,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 0.7,
-        ),
+        text,
+        style: AppTypography.of(
+          context,
+        ).bodyStrong.copyWith(color: palette.fg0),
       ),
     );
   }
 }
 
 /// Rounded panel used for groups of settings rows. Matches the dialog frame
-/// look — bg2 with a 1px border and 8px radius.
+/// look: chrome with a hairline.
 class SettingsCard extends StatelessWidget {
   const SettingsCard({
-    required this.child, super.key,
-    this.padding = const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+    required this.child,
+    super.key,
+    this.padding,
   });
   final Widget child;
-  final EdgeInsetsGeometry padding;
+
+  /// Null for the padding of a list of rows.
+  final EdgeInsetsGeometry? padding;
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
     return Container(
       decoration: BoxDecoration(
         color: palette.bg2,
         border: Border.all(color: palette.border),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: AppRadii.of(context).panelRadius,
       ),
-      padding: padding,
+      padding: padding ?? EdgeInsets.symmetric(horizontal: spacing.lg),
       child: child,
     );
   }
@@ -91,10 +93,12 @@ class SettingsCard extends StatelessWidget {
 /// divider below.
 class SettingsRow extends StatelessWidget {
   const SettingsRow({
-    required this.label, required this.child, super.key,
+    required this.label,
+    required this.child,
+    super.key,
     this.description,
     this.divider = true,
-    this.labelWidth = 180,
+    this.labelWidth = 240,
   });
   final String label;
   final String? description;
@@ -105,11 +109,13 @@ class SettingsRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 12),
+      padding: EdgeInsets.symmetric(vertical: spacing.md),
       decoration: divider
           ? BoxDecoration(
-              border: Border(bottom: BorderSide(color: palette.border)))
+              border: Border(bottom: BorderSide(color: palette.border)),
+            )
           : null,
       child: Row(
         children: [
@@ -121,16 +127,19 @@ class SettingsRow extends StatelessWidget {
               children: [
                 Text(
                   label,
-                  style: TextStyle(color: palette.fg0, fontSize: 12.5),
+                  style: AppTypography.of(
+                    context,
+                  ).body.copyWith(color: palette.fg0),
                 ),
                 if (description != null) ...[
-                  const SizedBox(height: 2),
+                  SizedBox(height: spacing.xxs),
                   Padding(
-                    padding: const EdgeInsets.only(right: 12),
+                    padding: EdgeInsets.only(right: spacing.md),
                     child: Text(
                       description!,
-                      style:
-                          TextStyle(color: palette.fg3, fontSize: 11),
+                      style: AppTypography.of(
+                        context,
+                      ).meta.copyWith(color: palette.fg2),
                     ),
                   ),
                 ],
@@ -148,5 +157,36 @@ class SettingsRow extends StatelessWidget {
 class SettingsGap extends StatelessWidget {
   const SettingsGap({super.key});
   @override
-  Widget build(BuildContext context) => const SizedBox(height: 22);
+  Widget build(BuildContext context) =>
+      SizedBox(height: AppSpacing.of(context).xl);
+}
+
+/// Why the list of a section is not there, where it would be.
+class SettingsHint extends StatelessWidget {
+  const SettingsHint({required this.icon, required this.text, super.key});
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    return SettingsCard(
+      padding: EdgeInsets.all(spacing.lg),
+      child: Row(
+        children: [
+          Icon(icon, size: spacing.lg, color: palette.fg3),
+          SizedBox(width: spacing.sm),
+          Expanded(
+            child: Text(
+              text,
+              style: AppTypography.of(
+                context,
+              ).body.copyWith(color: palette.fg2),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

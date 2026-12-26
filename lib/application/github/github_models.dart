@@ -187,6 +187,9 @@ enum PullRequestMergeMethod { merge, squash, rebase }
 /// branch-protection rules). [none] means it is mergeable.
 enum MergeBlock { none, notOpen, draft, conflicts, blocked, behind, checking }
 
+/// A pull request that is merged, and the branch it went into.
+typedef MergedPullRequest = ({int number, String base});
+
 final class PullRequestDetail extends Equatable {
   const PullRequestDetail({
     required this.number,
@@ -204,6 +207,7 @@ final class PullRequestDetail extends Equatable {
     required this.htmlUrl,
     required this.createdAt,
     required this.updatedAt,
+    this.isMerged = false,
   });
 
   final int number;
@@ -221,6 +225,9 @@ final class PullRequestDetail extends Equatable {
   final String htmlUrl;
   final DateTime createdAt;
   final DateTime updatedAt;
+
+  /// GitHub calls it closed too, and does not reopen it.
+  final bool isMerged;
 
   bool get isOpen => state == 'open';
 
@@ -272,6 +279,7 @@ final class PullRequestDetail extends Equatable {
     htmlUrl,
     createdAt,
     updatedAt,
+    isMerged,
   ];
 }
 
@@ -388,6 +396,19 @@ final class IssueCommentInfo extends Equatable {
   List<Object?> get props => [id, user, body, createdAt, updatedAt, htmlUrl];
 }
 
+/// What the account said on a pull request itself: a review, with its [state],
+/// or a comment in the conversation, without one.
+final class OwnPost extends Equatable {
+  const OwnPost({required this.id, required this.body, this.state});
+
+  final String id;
+  final String body;
+  final String? state;
+
+  @override
+  List<Object?> get props => [id, body, state];
+}
+
 final class CreatePullRequestRequest extends Equatable {
   const CreatePullRequestRequest({
     required this.title,
@@ -447,24 +468,21 @@ final class DraftReviewComment extends Equatable {
   const DraftReviewComment({
     required this.path,
     required this.body,
-    required this.line,
-    required this.side,
+    required this.anchor,
   });
 
   final String path;
   final String body;
-  final int line;
-  final String side;
+  final DiffAnchor anchor;
 
   Map<String, Object?> toJson() => {
     'path': path,
     'body': body,
-    'line': line,
-    'side': side,
+    ...anchor.toJson(),
   };
 
   @override
-  List<Object?> get props => [path, body, line, side];
+  List<Object?> get props => [path, body, anchor];
 }
 
 final class SubmitReviewRequest extends Equatable {
@@ -472,20 +490,25 @@ final class SubmitReviewRequest extends Equatable {
     required this.event,
     required this.body,
     required this.comments,
+    required this.commitSha,
   });
 
   final String event;
   final String body;
   final List<DraftReviewComment> comments;
 
+  /// The head the reviewer was looking at; the lines of [comments] are in it.
+  final String commitSha;
+
   Map<String, Object?> toJson() => {
+    'commit_id': commitSha,
     'event': event,
     'body': body,
     if (comments.isNotEmpty) 'comments': [for (final c in comments) c.toJson()],
   };
 
   @override
-  List<Object?> get props => [event, body, comments];
+  List<Object?> get props => [event, body, comments, commitSha];
 }
 
 final class MergePullRequestRequest extends Equatable {
@@ -513,4 +536,150 @@ final class MergePullRequestRequest extends Equatable {
 
   @override
   List<Object?> get props => [sha, method, commitTitle, commitMessage];
+}
+
+/// The lines of a pull request's diff a comment is about: one, or a range that
+/// begins at [startLine]. A side is `LEFT` for a line of the old file, `RIGHT`
+/// for one of the new.
+final class DiffAnchor extends Equatable {
+  const DiffAnchor({
+    required this.line,
+    required this.side,
+    this.startLine,
+    String? startSide,
+  }) : startSide = startSide ?? side;
+
+  final int line;
+  final String side;
+  final int? startLine;
+  final String startSide;
+
+  Map<String, Object?> toJson() => {
+    'line': line,
+    'side': side,
+    if (startLine != null) ...{
+      'start_line': startLine,
+      'start_side': startSide,
+    },
+  };
+
+  @override
+  List<Object?> get props => [line, side, startLine, startSide];
+}
+
+/// One comment of a [ReviewThread].
+final class ReviewThreadComment extends Equatable {
+  const ReviewThreadComment({
+    required this.id,
+    required this.author,
+    required this.body,
+    required this.createdAt,
+    required this.htmlUrl,
+    this.diffHunk = '',
+    this.isPending = false,
+    this.isMine = false,
+  });
+
+  final String id;
+  final String author;
+  final String body;
+  final DateTime createdAt;
+  final String htmlUrl;
+
+  /// The hunk it was written on, down to its line.
+  final String diffHunk;
+
+  /// Part of a review its author has not submitted: nobody else sees it.
+  final bool isPending;
+  final bool isMine;
+
+  @override
+  List<Object?> get props => [
+    id,
+    author,
+    body,
+    createdAt,
+    htmlUrl,
+    diffHunk,
+    isPending,
+    isMine,
+  ];
+}
+
+/// A conversation on some lines of a pull request, or on a whole file.
+final class ReviewThread extends Equatable {
+  const ReviewThread({
+    required this.id,
+    required this.path,
+    required this.comments,
+    this.anchor,
+    this.originalAnchor,
+    this.isOnFile = false,
+    this.isResolved = false,
+    this.isOutdated = false,
+    this.resolvedBy,
+    this.canReply = true,
+    this.canResolve = true,
+  });
+
+  final String id;
+  final String path;
+
+  /// In order of time; the first opened the thread.
+  final List<ReviewThreadComment> comments;
+
+  /// Where it is in the diff of today. Null when its lines are gone.
+  final DiffAnchor? anchor;
+
+  /// Where it was in the diff it was written on.
+  final DiffAnchor? originalAnchor;
+  final bool isOnFile;
+  final bool isResolved;
+  final bool isOutdated;
+  final String? resolvedBy;
+
+  /// What GitHub lets the account do. [canResolve] also covers reopening.
+  final bool canReply;
+  final bool canResolve;
+
+  @override
+  List<Object?> get props => [
+    id,
+    path,
+    comments,
+    anchor,
+    originalAnchor,
+    isOnFile,
+    isResolved,
+    isOutdated,
+    resolvedBy,
+    canReply,
+    canResolve,
+  ];
+}
+
+/// Why some threads are missing from a [ReviewThreads].
+enum ReviewThreadsGap {
+  /// GitHub refused more requests for now.
+  limited,
+
+  /// More than the app reads.
+  tooMany,
+}
+
+/// Why the account may not comment on a pull request.
+enum CommentsClosed { archived, locked }
+
+/// The threads of a pull request.
+final class ReviewThreads extends Equatable {
+  const ReviewThreads(this.threads, {this.gap, this.closed});
+
+  final List<ReviewThread> threads;
+  final ReviewThreadsGap? gap;
+
+  /// Null when the account may comment.
+  final CommentsClosed? closed;
+
+  @override
+  List<Object?> get props => [threads, gap, closed];
 }

@@ -10,8 +10,9 @@ import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/commits/commit_signature.dart';
 import 'package:gitopen/ui/commit_graph/commit_row.dart';
+import 'package:gitopen/ui/commit_graph/graph_layout.dart';
 import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
-import 'package:gitopen/ui/commit_graph/ref_pill.dart';
+import 'package:gitopen/ui/commit_graph/ref_sign.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:intl/intl.dart';
@@ -30,6 +31,8 @@ Widget _host(
     ),
   );
 }
+
+const _line = Color(0xFF55D6BE);
 
 CommitInfo _commit() {
   final author = CommitSignature(
@@ -69,7 +72,8 @@ void main() {
         _host(
           CommitRow(
             node: node,
-            maxLane: 0,
+            layout: const GraphLayout(graphWidth: 64),
+            now: ValueNotifier(DateTime.utc(2026, 6, 13, 12)),
             refs: const [
               RefDecoration(
                 name: 'main',
@@ -103,22 +107,7 @@ void main() {
     },
   );
 
-  testWidgets('ref pill preserves branch and remote labels', (tester) async {
-    const decoration = RefDecoration(
-      name: 'main',
-      syncedRemotes: ['origin/main'],
-      isRemote: false,
-      isTag: false,
-      isCurrent: true,
-    );
-    await tester.pumpWidget(_host(const RefPill(decoration: decoration)));
-
-    expect(find.text('main'), findsOneWidget);
-    expect(find.text('origin/main'), findsOneWidget);
-    expect(find.byIcon(Icons.check), findsOneWidget);
-  });
-
-  testWidgets('double-click-only ref pill ignores a single click', (
+  testWidgets('double-click-only sign ignores a single click', (
     tester,
   ) async {
     const decoration = RefDecoration(
@@ -129,7 +118,13 @@ void main() {
     );
     var doubleTaps = 0;
     await tester.pumpWidget(
-      _host(RefPill(decoration: decoration, onDoubleTap: () => doubleTaps++)),
+      _host(
+        RefSign(
+          decoration: decoration,
+          color: _line,
+          onDoubleTap: () => doubleTaps++,
+        ),
+      ),
     );
     expect(
       find.byTooltip('Double-click to check out branch feature/login'),
@@ -140,7 +135,44 @@ void main() {
     expect(doubleTaps, 0);
   });
 
-  testWidgets('clickable ref pill has shared focus and named action tooltip', (
+  testWidgets('the sign of the current branch says so', (tester) async {
+    final semantics = tester.ensureSemantics();
+    const current = RefDecoration(
+      name: 'main',
+      isRemote: false,
+      isTag: false,
+      isCurrent: true,
+    );
+    for (final onTap in [null, () {}]) {
+      await tester.pumpWidget(
+        _host(
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              RefSign(decoration: current, color: _line, onTap: onTap),
+              RefSign(
+                decoration: current,
+                server: 'origin/main',
+                color: _line,
+                onTap: onTap,
+              ),
+            ],
+          ),
+        ),
+      );
+      expect(
+        tester.getSemantics(find.text('main')).label,
+        contains(RegExp('current branch', caseSensitive: false)),
+      );
+      expect(
+        tester.getSemantics(find.text('origin/main')).label,
+        isNot(contains(RegExp('current branch', caseSensitive: false))),
+      );
+    }
+    semantics.dispose();
+  });
+
+  testWidgets('clickable sign has shared focus and named action tooltip', (
     tester,
   ) async {
     const decoration = RefDecoration(
@@ -150,7 +182,7 @@ void main() {
       isCurrent: false,
     );
     await tester.pumpWidget(
-      _host(RefPill(decoration: decoration, onTap: () {})),
+      _host(RefSign(decoration: decoration, color: _line, onTap: () {})),
     );
     expect(find.byType(AppInteractiveSurface), findsOneWidget);
     expect(find.byTooltip('Select branch feature/login'), findsOneWidget);
@@ -183,7 +215,7 @@ void main() {
           .border!
           .top
           .color,
-      AppPalette.dark().interactionFocusRing,
+      AppPalette.dark().fg0,
     );
   });
 }

@@ -1,25 +1,31 @@
-import 'dart:async';
-
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/app_select.dart';
+import 'package:gitopen/ui/common/app_switch.dart';
+import 'package:gitopen/ui/common/segmented_choice.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/settings/settings_widgets.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 class GeneralSection extends ConsumerWidget {
   const GeneralSection({super.key});
 
+  static const double _choiceWidth = 200;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     final s = ref.watch(appSettingsProvider);
     final notifier = ref.read(appSettingsProvider.notifier);
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(28, 24, 28, 32),
+      padding: EdgeInsets.all(spacing.xl),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -33,44 +39,62 @@ class GeneralSection extends ConsumerWidget {
               children: [
                 SettingsRow(
                   label: 'Theme',
-                  description: 'Dark works best with the default palette.',
-                  child: SegmentedButton<AppTheme>(
-                    showSelectedIcon: false,
-                    style: ButtonStyle(
-                      visualDensity: VisualDensity.compact,
-                      textStyle: WidgetStateProperty.all(
-                        const TextStyle(fontSize: 12),
-                      ),
+                  description: 'Colours of the whole window.',
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: SegmentedChoice<AppTheme>(
+                      label: 'Theme',
+                      options: const {
+                        AppTheme.dark: 'Dark',
+                        AppTheme.light: 'Light',
+                      },
+                      value: s.theme,
+                      onChanged: notifier.setTheme,
                     ),
-                    segments: const [
-                      ButtonSegment(value: AppTheme.dark, label: Text('Dark')),
-                      ButtonSegment(
-                        value: AppTheme.light,
-                        label: Text('Light'),
-                      ),
-                    ],
-                    selected: {s.theme},
-                    onSelectionChanged: (v) => notifier.setTheme(v.first),
                   ),
                 ),
                 SettingsRow(
-                  label: 'Font size',
-                  description: 'Used by the diff view and lists.',
-                  divider: false,
-                  child: SizedBox(
-                    width: 90,
-                    child: TextFormField(
-                      key: ValueKey('font-${s.fontSize}'),
-                      initialValue: '${s.fontSize}',
-                      keyboardType: TextInputType.number,
-                      style: TextStyle(color: palette.fg0, fontSize: 13),
-                      decoration: appInputDecoration(context, label: ''),
-                      onFieldSubmitted: (v) {
-                        final i = int.tryParse(v);
-                        if (i != null && i >= 10 && i <= 24) {
-                          unawaited(notifier.setFontSize(i));
-                        }
+                  label: 'History density',
+                  description: 'Compact fits more commits on the screen.',
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: SegmentedChoice<GraphDensity>(
+                      label: 'History density',
+                      options: const {
+                        GraphDensity.comfortable: 'Comfortable',
+                        GraphDensity.compact: 'Compact',
                       },
+                      value: s.graphDensity,
+                      onChanged: notifier.setGraphDensity,
+                    ),
+                  ),
+                ),
+                SettingsRow(
+                  label: 'Reduce motion',
+                  description:
+                      'Changes appear at once instead of moving. Always on '
+                      'when the system asks for it.',
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: AppSwitch(
+                      label: 'Reduce motion',
+                      value: s.reduceMotion,
+                      onChanged: notifier.setReduceMotion,
+                    ),
+                  ),
+                ),
+                SettingsRow(
+                  label: 'Author pictures from Gravatar',
+                  description:
+                      'Sends a hash of the commit email to gravatar.com. When '
+                      'off, the initials of the author are drawn instead.',
+                  divider: false,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: AppSwitch(
+                      label: 'Author pictures from Gravatar',
+                      value: s.gravatarPictures,
+                      onChanged: notifier.setGravatarPictures,
                     ),
                   ),
                 ),
@@ -91,7 +115,7 @@ class GeneralSection extends ConsumerWidget {
                     child: TextFormField(
                       key: ValueKey('editor-${s.externalEditorPath}'),
                       initialValue: s.externalEditorPath ?? '',
-                      style: TextStyle(color: palette.fg0, fontSize: 13),
+                      style: typography.body.copyWith(color: palette.fg0),
                       decoration: appInputDecoration(
                         context,
                         label: '',
@@ -101,7 +125,7 @@ class GeneralSection extends ConsumerWidget {
                           notifier.setExternalEditorPath(v.isEmpty ? null : v),
                     ),
                   ),
-                  const SizedBox(width: 6),
+                  SizedBox(width: spacing.xs),
                   AppIconButton(
                     icon: Icons.folder_open,
                     tooltip: 'Browse…',
@@ -128,30 +152,21 @@ class GeneralSection extends ConsumerWidget {
                 SettingsRow(
                   label: 'Pull strategy',
                   description: 'Behaviour when pull diverges from upstream.',
-                  child: DropdownButton<DefaultPullStrategy>(
-                    value: s.defaultPullStrategy,
-                    isDense: true,
-                    underline: const SizedBox.shrink(),
-                    style: TextStyle(color: palette.fg0, fontSize: 12.5),
-                    items: const [
-                      DropdownMenuItem(
-                        value: DefaultPullStrategy.merge,
-                        child: Text('Merge'),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: SizedBox(
+                      width: _choiceWidth,
+                      child: AppSelect<DefaultPullStrategy>(
+                        label: 'Pull strategy',
+                        value: s.defaultPullStrategy,
+                        options: const {
+                          DefaultPullStrategy.merge: 'Merge',
+                          DefaultPullStrategy.rebase: 'Rebase',
+                          DefaultPullStrategy.ffOnly: 'Fast-forward only',
+                        },
+                        onChanged: notifier.setDefaultPullStrategy,
                       ),
-                      DropdownMenuItem(
-                        value: DefaultPullStrategy.rebase,
-                        child: Text('Rebase'),
-                      ),
-                      DropdownMenuItem(
-                        value: DefaultPullStrategy.ffOnly,
-                        child: Text('Fast-forward only'),
-                      ),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) {
-                        unawaited(notifier.setDefaultPullStrategy(v));
-                      }
-                    },
+                    ),
                   ),
                 ),
                 SettingsRow(
@@ -159,7 +174,8 @@ class GeneralSection extends ConsumerWidget {
                   description: 'Adds Signed-off-by to every commit message.',
                   child: Align(
                     alignment: Alignment.centerLeft,
-                    child: Switch(
+                    child: AppSwitch(
+                      label: 'Sign-off by default',
                       value: s.commitSignoffDefault,
                       onChanged: notifier.setCommitSignoffDefault,
                     ),
@@ -172,7 +188,8 @@ class GeneralSection extends ConsumerWidget {
                       'configured signing key.',
                   child: Align(
                     alignment: Alignment.centerLeft,
-                    child: Switch(
+                    child: AppSwitch(
+                      label: 'Sign commits (GPG) by default',
                       value: s.gpgSignByDefault,
                       onChanged: notifier.setGpgSignByDefault,
                     ),
@@ -187,7 +204,8 @@ class GeneralSection extends ConsumerWidget {
                       'regains focus.',
                   child: Align(
                     alignment: Alignment.centerLeft,
-                    child: Switch(
+                    child: AppSwitch(
+                      label: 'Auto-refresh',
                       value: s.autoRefresh,
                       onChanged: notifier.setAutoRefresh,
                     ),
@@ -197,11 +215,12 @@ class GeneralSection extends ConsumerWidget {
                   label: 'Confirm before pull/push',
                   description:
                       'Ask for confirmation before pulling from or '
-                      'pushing to the remote from the toolbar.',
+                      'pushing to the remote from the toolbar or the palette.',
                   divider: false,
                   child: Align(
                     alignment: Alignment.centerLeft,
-                    child: Switch(
+                    child: AppSwitch(
+                      label: 'Confirm before pull/push',
                       value: s.confirmPushPull,
                       onChanged: notifier.setConfirmPushPull,
                     ),

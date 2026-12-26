@@ -44,41 +44,45 @@ class _Fake implements GitReadOperations {
   ];
 
   @override
-  Future<List<Branch>> getLocalBranches(RepoLocation repo) async =>
-      [localBranch];
+  Future<List<Branch>> getLocalBranches(RepoLocation repo) async => [
+    localBranch,
+  ];
   @override
   Future<List<Branch>> getRemoteBranches(RepoLocation repo) async =>
       originBranches;
   @override
   Future<List<Branch>> getBranches(RepoLocation repo) async => [
-        localBranch,
-        ...originBranches,
-      ];
+    localBranch,
+    ...originBranches,
+  ];
   @override
   Future<List<Tag>> getTags(RepoLocation repo) async => const [];
   @override
-  Future<List<Remote>> getRemotes(RepoLocation repo) async => [
-        Remote(
-          name: 'origin',
-          url: 'https://github.com/o/r.git',
-          branches: originBranches,
-        ),
-      ];
+  Future<List<Remote>> getRemotes(
+    RepoLocation repo, {
+    Future<List<Branch>>? branches,
+  }) async => [
+    Remote(
+      name: 'origin',
+      url: 'https://github.com/o/r.git',
+      branches: originBranches,
+    ),
+  ];
   @override
   Future<List<Stash>> getStashes(RepoLocation repo) async => const [];
   @override
   Future<List<Submodule>> getSubmodules(RepoLocation repo) async => const [];
   @override
   Future<List<Worktree>> getWorktrees(RepoLocation repo) async => const [
-        // Same path as the repo, so the row renders its current-checkout
-        // tick. The branch is deliberately longer than the panel — that is
-        // what used to starve the folder name to zero width — and is not
-        // "develop" so the local branch row stays unambiguous below.
-        Worktree(
-          path: '/workspace-main',
-          branch: 'feature/a-very-long-branch-name-wider-than-the-sidebar',
-        ),
-      ];
+    // Same path as the repo, so the row renders its current-checkout
+    // tick. The branch is deliberately longer than the panel — that is
+    // what used to starve the folder name to zero width — and is not
+    // "develop" so the local branch row stays unambiguous below.
+    Worktree(
+      path: '/workspace-main',
+      branch: 'feature/a-very-long-branch-name-wider-than-the-sidebar',
+    ),
+  ];
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnimplementedError('${invocation.memberName} not faked');
@@ -101,6 +105,9 @@ class _FakeRegistry implements RepositoryRegistry {
 double _labelLeft(WidgetTester tester, String text) =>
     tester.getTopLeft(find.text(text)).dx;
 
+/// The header of a section, which shows its title and its count.
+Finder _section(String title) => find.textContaining(RegExp('^$title  '));
+
 void main() {
   const repo = RepoLocation(RepoId('r'), '/workspace-main', 't');
 
@@ -121,15 +128,23 @@ void main() {
       ],
     );
     addTearDown(container.dispose);
-    await container.read(workspaceManagerProvider.notifier).open('/workspace-main');
+    await container
+        .read(workspaceManagerProvider.notifier)
+        .open('/workspace-main');
 
+    final filterFocus = FocusNode();
+    addTearDown(filterFocus.dispose);
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
         child: MaterialApp(
           theme: ThemeData(extensions: [AppPalette.dark()]),
-          home: const Scaffold(
-            body: SizedBox(width: 320, height: 900, child: Sidebar()),
+          home: Scaffold(
+            body: SizedBox(
+              width: 320,
+              height: 900,
+              child: Sidebar(repo: repo, filterFocus: filterFocus),
+            ),
           ),
         ),
       ),
@@ -137,17 +152,18 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('every top-level label starts in the same column',
-      (tester) async {
+  testWidgets('every top-level label starts in the same column', (
+    tester,
+  ) async {
     await pumpSidebar(tester);
 
-    // Sections other than LOCAL BRANCHES start collapsed.
-    await tester.tap(find.text('WORKTREES'));
-    await tester.tap(find.text('SUBMODULES'));
-    await tester.tap(find.text('REMOTES'));
+    // Sections other than Local branches start collapsed.
+    await tester.tap(_section('Worktrees'));
+    await tester.tap(_section('Submodules'));
+    await tester.tap(_section('Remotes'));
     await tester.pumpAndSettle();
 
-    final title = _labelLeft(tester, 'LOCAL BRANCHES');
+    final title = tester.getTopLeft(_section('Local branches')).dx;
     // Rows are children of their section header, so they sit one step in.
     final column = title + kSidebarIndentStep;
 
@@ -164,7 +180,7 @@ void main() {
       moreOrLessEquals(column, epsilon: 0.5),
       reason: 'branch names share the label column',
     );
-    // The remote header is a level-1 row, indented inside REMOTES.
+    // The remote header is a level-1 row, indented inside Remotes.
     expect(
       _labelLeft(tester, 'origin'),
       moreOrLessEquals(column, epsilon: 0.5),
@@ -172,8 +188,8 @@ void main() {
     );
     expect(
       _labelLeft(tester, 'origin'),
-      greaterThan(_labelLeft(tester, 'REMOTES')),
-      reason: 'a remote is a child of the REMOTES header',
+      greaterThan(tester.getTopLeft(_section('Remotes')).dx),
+      reason: 'a remote is a child of the Remotes header',
     );
     // A worktree row is glyph-led (it carries the current-checkout tick), so
     // its tick belongs in the glyph column and its name in the label column —
@@ -191,7 +207,8 @@ void main() {
       expect(
         tester.getTopLeft(ticks.at(i)).dx,
         moreOrLessEquals(kSidebarRowGlyphIndent, epsilon: 0.5),
-        reason: 'a current-checkout tick sits in the glyph column, so it '
+        reason:
+            'a current-checkout tick sits in the glyph column, so it '
             'stays next to its label instead of drifting away from it',
       );
     }
@@ -204,7 +221,7 @@ void main() {
     // worktree's folder name was squeezed to width 0. On screen that left a
     // lone tick followed by an overflowing branch name.
     await pumpSidebar(tester);
-    await tester.tap(find.text('WORKTREES'));
+    await tester.tap(_section('Worktrees'));
     await tester.pumpAndSettle();
 
     final name = tester.getRect(find.text('workspace-main'));
@@ -216,18 +233,21 @@ void main() {
     // Tick, then the name right next to it — one glyph column apart.
     expect(
       name.left - tester.getRect(find.text('✓').last).left,
-      moreOrLessEquals(kSidebarGlyphColumnWidth + kSidebarGlyphGap,
-          epsilon: 0.5,),
+      moreOrLessEquals(
+        kSidebarGlyphColumnWidth + kSidebarGlyphGap,
+        epsilon: 0.5,
+      ),
     );
   });
 
-  testWidgets('a remote does not repeat its own name as a folder',
-      (tester) async {
+  testWidgets('a remote does not repeat its own name as a folder', (
+    tester,
+  ) async {
     await pumpSidebar(tester);
-    await tester.tap(find.text('REMOTES'));
+    await tester.tap(_section('Remotes'));
     await tester.pumpAndSettle();
 
-    // "REMOTES > origin > origin > main" — the inner "origin" came from
+    // "Remotes > origin > origin > main" — the inner "origin" came from
     // BranchTree splitting the fully-qualified branch name.
     expect(
       find.text('origin'),

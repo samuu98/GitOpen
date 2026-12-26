@@ -1,26 +1,32 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/commit_graph/commit_node.dart';
 import 'package:gitopen/application/git/bisect_state.dart';
 import 'package:gitopen/application/git_lfs/git_lfs_models.dart';
+import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/settings/app_settings_notifier.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/commits/commit_signature.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
-import 'package:gitopen/ui/bottom_panel/bottom_panel.dart';
 import 'package:gitopen/ui/commit_graph/bisect_banner.dart';
 import 'package:gitopen/ui/commit_graph/commit_row.dart';
+import 'package:gitopen/ui/commit_graph/graph_layout.dart';
 import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
-import 'package:gitopen/ui/shell/view_selector.dart';
+import 'package:gitopen/ui/shell/side_rail.dart';
+import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
+import '../../_helpers/fake_settings_store.dart';
+import '../../_helpers/operations.dart';
 import '../../_helpers/screenshot.dart';
 
 final _screenshots = PipelineScreenshotComparator('ux-l5-graph-panels');
@@ -74,6 +80,15 @@ Widget _gallery(AppPalette palette, RepoLocation repo, Key key) {
         ),
       ),
       githubSlugProvider(repo).overrideWith((_) async => null),
+      appSettingsProvider.overrideWith(
+        (_) => AppSettingsNotifier(FakeSettingsStore()),
+      ),
+      operationsProvider.overrideWith(
+        (_) => OperationsNotifier(InMemoryActivityLog()),
+      ),
+      sidebarDataProvider(repo).overrideWith(
+        (_) async => SidebarData([], [], [], [], [], []),
+      ),
       gitLfsStatusProvider(repo).overrideWith(
         (_) async => const GitLfsStatus(
           isInstalled: false,
@@ -85,7 +100,7 @@ Widget _gallery(AppPalette palette, RepoLocation repo, Key key) {
     ],
     child: screenshotApp(
       theme: ThemeData(
-        fontFamily: 'Roboto',
+        fontFamily: AppTypography.family,
         extensions: [
           palette,
           const AppSpacing.desktop(),
@@ -95,25 +110,29 @@ Widget _gallery(AppPalette palette, RepoLocation repo, Key key) {
         ],
       ),
       home: Scaffold(
-        backgroundColor: palette.bg0,
+        backgroundColor: palette.bg1,
         body: RepaintBoundary(
           key: key,
           child: ColoredBox(
-            color: palette.bg0,
+            color: palette.bg1,
             child: Padding(
               padding: const EdgeInsets.all(20),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Graph row and ref pills',
+                    'Graph row and signs',
                     style: TextStyle(color: palette.fg0),
                   ),
                   SizedBox(
                     width: 950,
                     child: CommitRow(
                       node: node,
-                      maxLane: 0,
+                      layout: const GraphLayout(
+                        graphWidth: 64,
+                        showAuthorName: false,
+                      ),
+                      now: ValueNotifier(DateTime(2026, 1, 3)),
                       refs: const [
                         RefDecoration(
                           name: 'main',
@@ -134,15 +153,8 @@ Widget _gallery(AppPalette palette, RepoLocation repo, Key key) {
                     ),
                   ),
                   const SizedBox(height: 20),
-                  Text('View selector', style: TextStyle(color: palette.fg0)),
-                  SizedBox(width: 950, child: ViewSelector(repo: repo)),
-                  const SizedBox(height: 20),
-                  Text('Bottom tabs', style: TextStyle(color: palette.fg0)),
-                  SizedBox(
-                    width: 950,
-                    height: 150,
-                    child: BottomPanel(repo: repo),
-                  ),
+                  Text('Rail', style: TextStyle(color: palette.fg0)),
+                  SizedBox(height: 300, child: SideRail(repo: repo)),
                   const SizedBox(height: 20),
                   for (final title in ['Commit details', 'Diff', 'File tree'])
                     Row(
@@ -188,7 +200,7 @@ void main() {
     ('light', AppPalette.light()),
   ]) {
     testWidgets('renders $name graph and panel gallery', (tester) async {
-      await tester.binding.setSurfaceSize(const Size(1000, 1300));
+      await tester.binding.setSurfaceSize(const Size(1000, 1560));
       final previous = goldenFileComparator;
       goldenFileComparator = _screenshots;
       addTearDown(() => goldenFileComparator = previous);
@@ -205,27 +217,30 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
       await expectLater(
         find.byKey(key),
-        matchesGoldenFile('graph_pill_hover_$name.png'),
+        matchesGoldenFile('graph_sign_hover_$name.png'),
       );
-      await mouse.moveTo(const Offset(990, 1250));
+      await mouse.moveTo(const Offset(990, 1540));
       Focus.of(tester.element(find.text('v1.2.3'))).requestFocus();
       await tester.pump(const Duration(milliseconds: 200));
       await expectLater(
         find.byKey(key),
-        matchesGoldenFile('graph_pill_focus_$name.png'),
+        matchesGoldenFile('graph_sign_focus_$name.png'),
       );
-      await mouse.moveTo(tester.getCenter(find.text('Changes').first));
+      final changes = find.bySemanticsLabel('Changes');
+      await mouse.moveTo(tester.getCenter(changes));
       await tester.pump(const Duration(milliseconds: 200));
       await expectLater(
         find.byKey(key),
-        matchesGoldenFile('view_selector_hover_$name.png'),
+        matchesGoldenFile('rail_hover_$name.png'),
       );
-      await mouse.moveTo(const Offset(990, 1250));
-      Focus.of(tester.element(find.text('Changes').first)).requestFocus();
+      await mouse.moveTo(const Offset(990, 1540));
+      await tester.tap(changes);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.pump(const Duration(milliseconds: 200));
       await expectLater(
         find.byKey(key),
-        matchesGoldenFile('view_selector_focus_$name.png'),
+        matchesGoldenFile('rail_focus_$name.png'),
       );
     });
   }

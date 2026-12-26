@@ -1,12 +1,13 @@
 import 'package:gitopen/application/auth/auth_spec.dart';
+import 'package:gitopen/application/auth/git_url.dart';
 
 /// The GitHub-API-capable bearer token carried by [spec], if any. PATs and
 /// OAuth tokens can call the GitHub API; SSH / Basic / system cannot.
 String? githubApiToken(AuthSpec spec) => switch (spec) {
-      AuthHttpsPat(:final token) => token,
-      AuthGitHubOauth(:final accessToken) => accessToken,
-      _ => null,
-    };
+  AuthHttpsPat(:final token) => token,
+  AuthGitHubOauth(:final accessToken) => accessToken,
+  _ => null,
+};
 
 /// Computes the email set to persist for an account when (re)populating.
 ///
@@ -21,7 +22,7 @@ Future<Set<String>> populatedEmails({
   required Future<Set<String>> Function(String token) fetch,
   Set<String> current = const {},
 }) async {
-  if (host != 'github.com') return current;
+  if (!sameHost(host, 'github.com')) return current;
   final token = githubApiToken(spec);
   if (token == null) return current;
   final fetched = await fetch(token);

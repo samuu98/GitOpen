@@ -5,6 +5,7 @@ import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/auth/remote_auth.dart';
 import 'package:gitopen/application/git/auth_failure_classifier.dart';
+import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_progress.dart';
 import 'package:gitopen/application/git/git_result.dart';
@@ -12,6 +13,8 @@ import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/application/git/rebase_plan.dart';
 import 'package:gitopen/application/git/restore_points.dart';
+import 'package:gitopen/application/git/stopped_operation.dart';
+import 'package:gitopen/application/operations/action_record.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/stash.dart';
@@ -52,6 +55,8 @@ final class ActionResult {
     this.operationId,
     this.restorePoint,
     this.unapplied = const [],
+    this.moved = const {},
+    this.inTheWay,
   });
 
   /// What happened.
@@ -75,6 +80,13 @@ final class ActionResult {
   /// Messages the user typed for a rebase that ended without them.
   final List<UnappliedMessage> unapplied;
 
+  /// The branches the update of a stack moved, and where they are now.
+  final Map<String, String> moved;
+
+  /// The files whose changes a switch would have overwritten, as far as git
+  /// named them. Null when it did not refuse for that.
+  final List<String>? inTheWay;
+
   /// The same result, carrying [id] as its unfinished progress record.
   ActionResult withOperation(String? id) => ActionResult(
     outcome,
@@ -83,6 +95,8 @@ final class ActionResult {
     operationId: id ?? operationId,
     restorePoint: restorePoint,
     unapplied: unapplied,
+    moved: moved,
+    inTheWay: inTheWay,
   );
 }
 
@@ -101,9 +115,11 @@ final class GitActionsService {
     required RestorePoints restorePoints,
     required Future<RemoteAuth?> Function(RemoteRequest request) resolveProfile,
     required String Function(Object error) errorText,
+    BranchStackOperations? stacks,
     AuthFailureClassifier classifier = const AuthFailureClassifier(),
     LoggerPort? log,
   }) : _write = write,
+       _stacks = stacks,
        _restorePoints = restorePoints,
        _resolveProfile = resolveProfile,
        _errorText = errorText,
@@ -112,6 +128,9 @@ final class GitActionsService {
 
   final GitWriteOperations _write;
   final RestorePoints _restorePoints;
+
+  /// Without it, no branch has a parent.
+  final BranchStackOperations? _stacks;
   final Future<RemoteAuth?> Function(RemoteRequest request) _resolveProfile;
   final String Function(Object error) _errorText;
   final AuthFailureClassifier _classifier;
@@ -204,14 +223,6 @@ final class GitActionsService {
             message: 'Fetched, not integrated: $message',
             severity: MessageSeverity.error,
           );
-        case GitSuccess(value: PullStopped(conflicts: [])):
-          return const ActionResult(
-            ActionOutcome.conflict,
-            message:
-                'Pull is waiting: git already resolved every conflict. Check '
-                'the files, then press Continue in the conflicts panel below.',
-            severity: MessageSeverity.error,
-          );
         case GitSuccess(value: PullStopped()):
           return _conflictable(integrated, 'Pull', (stop) => stop?.conflicts);
         case GitSuccess():
@@ -288,7 +299,7 @@ final class GitActionsService {
       case GitSuccess(value: null):
         return const GitSuccess(null);
       case GitSuccess(value: final sha?):
-        return _restorePoints.protect(
+        return _restorePoints.offerUndo(
           repo,
           'Pull ${start.branch}',
           RestoreWriteSet(
@@ -296,6 +307,7 @@ final class GitActionsService {
             index: RestoreScope.changed,
             files: RestoreScope.changed,
             target: sha,
+            rebase: strategy == PullStrategy.rebase,
           ),
           () => _write.integratePull(repo, start, sha, strategy, auth: auth),
         );
@@ -374,8 +386,10 @@ final class GitActionsService {
   }
 
   /// Where [forcePush] would send the current branch, for the confirmation.
-  Future<GitResult<ForcePushTarget>> resolveForcePush(RepoLocation repo) =>
-      _write.resolveForcePush(repo);
+  Future<GitResult<ForcePushTarget>> resolveForcePush(
+    RepoLocation repo, {
+    String? branch,
+  }) => _write.resolveForcePush(repo, branch: branch);
 
   /// Force-pushes the confirmed [target], and nothing when the branch or its
   /// push settings are not the confirmed ones any more. [confirmUnknown] is
@@ -407,13 +421,15 @@ final class GitActionsService {
       }
     }
     // The push moves the local ref that still holds the replaced commits, and
-    // can set the upstream of the branch.
+    // can set the upstream of the branch. The branch itself stays, and a commit
+    // made on it meanwhile is not the push's.
     final String point;
     switch (await _restorePoints.captureConfirmed(
       repo,
       'Force push ${target.branch}',
       RestoreWriteSet(
-        refs: {'refs/heads/${target.branch}', ?target.tracking},
+        refs: {?target.tracking},
+        settings: {'refs/heads/${target.branch}'},
       ),
     )) {
       case GitFailure(:final message):
@@ -440,18 +456,28 @@ final class GitActionsService {
     }
   }
 
-  /// `git push <remote> <tag>` — pushes exactly one tag ref, with progress +
-  /// auth-retry.
+  /// `git push <remote> <tag>` — pushes exactly one tag ref to the remote a
+  /// push of the current branch goes to, with progress + auth-retry.
   Future<ActionResult> pushTag(
     RepoLocation repo,
     String tagName, {
     required AuthPrompt prompt,
     required ProgressSink progress,
-    String remote = 'origin',
-  }) {
+  }) async {
+    final String remote;
+    switch (await _write.pushRemote(repo)) {
+      case GitFailure(:final message):
+        return ActionResult(
+          ActionOutcome.failed,
+          message: 'Push tag failed: $message',
+          severity: MessageSeverity.error,
+        );
+      case GitSuccess(:final value):
+        remote = value;
+    }
     return _runStream(
       OpKind.push,
-      'Pushing tag $tagName',
+      'Pushing tag $tagName to ${redactSecrets(remote)}',
       RemoteRequest(repo, remote: remote, push: true),
       (auth) => _write.push(
         repo,
@@ -521,6 +547,63 @@ final class GitActionsService {
       progress: progress,
     );
   }
+
+  /// `git submodule update` for the one at [path], with progress + auth-retry.
+  /// [confirmKeep] is asked before it leaves commits that nothing else in the
+  /// submodule has: a new branch there keeps them.
+  Future<ActionResult> updateSubmodule(
+    RepoLocation repo,
+    String path, {
+    required bool init,
+    required Future<bool> Function(SubmoduleWork work) confirmKeep,
+    required AuthPrompt prompt,
+    required ProgressSink progress,
+  }) async {
+    SubmoduleWork? confirmed;
+    // Read again after the question: it can stay open for long.
+    while (true) {
+      switch (await _write.readSubmodule(repo, path)) {
+        case GitFailure(:final message):
+          return _submoduleFailed(message);
+        case GitSuccess(value: (urls: _, missing: _, :final work?))
+            when work != confirmed:
+          if (!await confirmKeep(work)) {
+            return const ActionResult(ActionOutcome.failed);
+          }
+          confirmed = work;
+        case GitSuccess(value: (:final urls, :final missing, :final work)):
+          if (work != null) {
+            if (await _write.keepSubmoduleWork(repo, path, work)
+                case GitFailure(:final message)) {
+              return _submoduleFailed(message);
+            }
+          }
+          return _runStream(
+            OpKind.other,
+            'Updating submodule $path',
+            RemoteRequest(repo),
+            (auth) =>
+                _write.updateSubmodule(repo, path, init: init, auth: auth),
+            others: urls,
+            prompt: prompt,
+            progress: progress,
+            // Git does not repair a checkout that was stopped halfway.
+            cancelable: missing,
+            stopped: const ActionResult(
+              ActionOutcome.failed,
+              message: 'The update of the submodule was stopped.',
+              severity: MessageSeverity.info,
+            ),
+          );
+      }
+    }
+  }
+
+  static ActionResult _submoduleFailed(String message) => ActionResult(
+    ActionOutcome.failed,
+    message: 'Submodule update failed: $message',
+    severity: MessageSeverity.error,
+  );
 
   /// Fetches GitHub PR [number] into a private ref, with progress +
   /// auth-retry. No local branch moves.
@@ -601,10 +684,26 @@ final class GitActionsService {
     RepoLocation repo,
     String ref,
     MergeStrategy strategy,
-  ) async => _conflictable(
-    await _write.merge(repo, ref, strategy: strategy),
-    'Merge',
-    (o) => o is MergeConflict ? o.conflictedPaths : null,
+  ) => _restorePoints.offerUndo(
+    repo,
+    'Merge ${_shortName(ref)}',
+    _moveTo(ref),
+    () async => _conflictable(
+      await _write.merge(repo, ref, strategy: strategy),
+      'Merge',
+      (o) => o is MergeConflict ? o.conflictedPaths : null,
+    ),
+  );
+
+  static String _shortName(String ref) =>
+      ref.replaceFirst(RegExp('^refs/[^/]+/'), '');
+
+  /// HEAD moves, and only the paths in which it differs from [target] change.
+  static RestoreWriteSet _moveTo(String? target) => RestoreWriteSet(
+    head: true,
+    index: RestoreScope.listed,
+    files: RestoreScope.listed,
+    target: target,
   );
 
   /// `git rebase <upstream>`.
@@ -614,7 +713,7 @@ final class GitActionsService {
     HistoryState expected,
   ) => _startRebase(
     repo,
-    'Rebase onto ${upstream.replaceFirst(RegExp('^refs/[^/]+/'), '')}',
+    'Rebase onto ${_shortName(upstream)}',
     upstream,
     expected,
     (point, onEnded) async => _rebaseResult(
@@ -627,22 +726,34 @@ final class GitActionsService {
       ),
       'Rebase',
     ),
+    ownSettings: true,
   );
 
   /// `git cherry-pick <sha>`.
-  Future<ActionResult> cherryPick(RepoLocation repo, CommitSha sha) async =>
-      _conflictable(
-        await _write.cherryPick(repo, sha),
-        'Cherry-pick',
-        (o) => o is CherryPickConflict ? o.conflictedPaths : null,
+  Future<ActionResult> cherryPick(RepoLocation repo, CommitSha sha) =>
+      _restorePoints.offerUndo(
+        repo,
+        'Cherry-pick ${sha.short()}',
+        _moveTo(sha.value),
+        () async => _conflictable(
+          await _write.cherryPick(repo, sha),
+          'Cherry-pick',
+          (o) => o is CherryPickConflict ? o.conflictedPaths : null,
+        ),
       );
 
   /// `git revert <sha>`.
-  Future<ActionResult> revert(RepoLocation repo, CommitSha sha) async =>
-      _conflictable(
-        await _write.revert(repo, sha),
-        'Revert',
-        (o) => o is RevertConflict ? o.conflictedPaths : null,
+  Future<ActionResult> revert(RepoLocation repo, CommitSha sha) =>
+      _restorePoints.offerUndo(
+        repo,
+        'Revert ${sha.short()}',
+        // A revert brings back what was there before the commit.
+        _moveTo('${sha.value}^'),
+        () async => _conflictable(
+          await _write.revert(repo, sha),
+          'Revert',
+          (o) => o is RevertConflict ? o.conflictedPaths : null,
+        ),
       );
 
   /// `git reset --<mode>` to [to].
@@ -740,14 +851,12 @@ final class GitActionsService {
         ActionOutcome.success,
         message:
             'Rebase paused at the commit — amend it, then Continue '
-            'in the panel below.',
+            'in the banner above.',
         severity: MessageSeverity.info,
       ),
       GitSuccess(value: final RebaseConflict c) => ActionResult(
         ActionOutcome.conflict,
-        message:
-            'Edit conflict in ${c.conflictedPaths.length} file(s). '
-            'Resolve in the conflicts panel below.',
+        message: 'Edit conflict in ${_filesToSolve(c.conflictedPaths.length)}',
         severity: MessageSeverity.error,
       ),
       GitSuccess() => const ActionResult(
@@ -761,9 +870,57 @@ final class GitActionsService {
     },
   );
 
+  /// Folds the staged changes into the commit [target] of the current branch,
+  /// and makes the commits after it again. Everything else stays as it is, and
+  /// comes back when it fails. Conflict-bearing like [rebase].
+  Future<ActionResult> addToCommit(
+    RepoLocation repo,
+    CommitSha target, {
+    required bool sign,
+  }) async {
+    final Addition addition;
+    switch (await _write.readAddition(repo, target)) {
+      case GitFailure(:final message):
+        return _refused(message);
+      case GitSuccess(:final value):
+        addition = value;
+    }
+    switch (await _restorePoints.captureConfirmed(
+      repo,
+      'Add to ${target.short()}',
+      RestoreWriteSet(
+        head: true,
+        index: RestoreScope.changed,
+        files: RestoreScope.changed,
+        target: (addition.onto ?? target).value,
+        paths: addition.paths,
+        stashList: true,
+        bytes: true,
+      ),
+    )) {
+      case GitFailure(:final message):
+        return _refused(message);
+      case GitSuccess(value: final point):
+        return _rebaseStep(
+          repo,
+          (onEnded) async => _rebaseResult(
+            await _write.addToCommit(
+              repo,
+              addition,
+              sign: sign,
+              point: point,
+              onEnded: onEnded,
+            ),
+            'Add to commit',
+          ),
+        );
+    }
+  }
+
   /// Runs [start] behind a restore point, which stays open while the rebase
   /// is in progress. Nothing runs when the history is not the [expected] one,
-  /// and the [typed] messages come back.
+  /// and the [typed] messages come back. With [ownSettings] it follows those of
+  /// the user.
   Future<ActionResult> _startRebase(
     RepoLocation repo,
     String action,
@@ -771,9 +928,15 @@ final class GitActionsService {
     HistoryState expected,
     Future<ActionResult> Function(String point, OnRebaseEnded onEnded) start, {
     List<UnappliedMessage> typed = const [],
+    bool ownSettings = false,
   }) async {
     final List<String> paths;
-    switch (await _write.rebasePaths(repo, onto, expected)) {
+    switch (await _write.rebasePaths(
+      repo,
+      onto,
+      expected,
+      scripted: !ownSettings,
+    )) {
       case GitFailure(:final message):
         return _refused(message, typed);
       case GitSuccess(:final value):
@@ -788,6 +951,7 @@ final class GitActionsService {
         files: RestoreScope.changed,
         target: onto,
         paths: paths,
+        rebase: ownSettings,
       ),
     )) {
       case GitFailure(:final message):
@@ -806,7 +970,33 @@ final class GitActionsService {
     RebaseEnd? ended;
     final result = await step((end) => ended = end);
     if (ended?.point case final point?) {
-      await _restorePoints.complete(repo, point);
+      if (ended!.putBack == PutBack.all) {
+        final back = await _restorePoints.takeBack(repo, point);
+        if (back case GitFailure(:final message)) {
+          return _refused(
+            [
+              ?result.message,
+              'What was there before could not be put back: $message',
+              'It is saved under Recover.',
+            ].join('\n'),
+          );
+        }
+      } else {
+        if (ended!.putBack == PutBack.bytes) {
+          await _restorePoints.keepBytes(repo, point);
+        }
+        await _restorePoints.complete(repo, point);
+      }
+    }
+    if (result.outcome == ActionOutcome.success && (ended?.stashed ?? false)) {
+      return const ActionResult(
+        ActionOutcome.success,
+        message:
+            'The commits are made, but your unstaged changes do not fit on '
+            'them. They are in the stash list: solve what the files show, or '
+            'undo this action.',
+        severity: MessageSeverity.error,
+      );
     }
     return ActionResult(
       result.outcome,
@@ -878,9 +1068,16 @@ final class GitActionsService {
   Future<ActionResult> removeLeftLock(String path) =>
       _simple('Remove lock', _write.removeLeftLock(path));
 
+  /// What undoing the action of restore point [id] would mean now.
+  Future<GitResult<UndoPlan>> undoPlan(RepoLocation repo, String id) =>
+      _restorePoints.plan(repo, id);
+
   /// Undoes what restore point [id] was taken for.
-  Future<ActionResult> restorePoint(RepoLocation repo, String id) =>
-      _simple('Restore', _restorePoints.restore(repo, id));
+  Future<ActionResult> restorePoint(RepoLocation repo, String id) async =>
+      switch (await _restorePoints.restore(repo, id)) {
+        GitSuccess() => const ActionResult(ActionOutcome.success),
+        GitFailure(:final message) => _refused(message),
+      };
 
   /// Copies what restore point [id] saved to the new [folder], new branches
   /// and the stash list; the message says what was made.
@@ -918,7 +1115,8 @@ final class GitActionsService {
   }
 
   /// Discards [discard] and moves the worktree to [target] with [move], behind
-  /// one restore point. [move] never starts when the discard fails.
+  /// one restore point. [move] never starts when the discard fails. Without a
+  /// discard nothing can be lost, so it does not need the point.
   Future<ActionResult> _leaveFor(
     RepoLocation repo,
     String action,
@@ -928,17 +1126,37 @@ final class GitActionsService {
     DiscardSelection? discard,
     Future<bool> Function(List<String> files)? confirmUncovered,
   }) async {
+    final writes = RestoreWriteSet(
+      head: true,
+      index: RestoreScope.listed,
+      files: RestoreScope.listed,
+      target: target,
+      refs: refs,
+      paths: [...?discard?.restored.keys, ...?discard?.deleted.keys],
+    );
+    if (discard == null) {
+      final moved = await _restorePoints.offerUndo(repo, action, writes, move);
+      if (moved case GitFailure(
+        kind: GitErrorKind.dirtyWorkingTree,
+        :final message,
+      )) {
+        return ActionResult(
+          ActionOutcome.failed,
+          message: 'Checkout failed: $message',
+          severity: MessageSeverity.error,
+          // Git lists them one on each line, after a tab.
+          inTheWay: [
+            for (final line in message.split('\n'))
+              if (line.startsWith('\t')) line.trim(),
+          ],
+        );
+      }
+      return _simple('Checkout', Future.value(moved));
+    }
     final saved = await _restorePoints.captureConfirmed(
       repo,
       action,
-      RestoreWriteSet(
-        head: true,
-        index: RestoreScope.listed,
-        files: RestoreScope.listed,
-        target: target,
-        refs: refs,
-        paths: [...?discard?.restored.keys, ...?discard?.deleted.keys],
-      ),
+      writes,
       confirmUncovered: confirmUncovered,
     );
     final String id;
@@ -955,13 +1173,11 @@ final class GitActionsService {
     var discarded = false;
     GitResult<void> result = const GitSuccess(null);
     try {
-      if (discard != null) {
-        result = await _write.discardSelected(
-          repo,
-          discard,
-          onStart: () => discarded = true,
-        );
-      }
+      result = await _write.discardSelected(
+        repo,
+        discard,
+        onStart: () => discarded = true,
+      );
       if (result is GitSuccess<void>) result = await move();
     } finally {
       await _restorePoints.complete(repo, id);
@@ -977,15 +1193,43 @@ final class GitActionsService {
     };
   }
 
-  /// `git branch <name>` (optionally at [at], optionally checked out).
+  /// `git branch <name>` (optionally at [at], optionally checked out). It
+  /// remembers [parent], the branch it was created on. [configure] gives it
+  /// more settings, which Undo takes back with it.
   Future<ActionResult> createBranch(
     RepoLocation repo,
     String name, {
     CommitSha? at,
     bool checkout = false,
+    String? parent,
+    Future<void> Function()? configure,
   }) => _simple(
     'Create branch',
-    _write.createBranch(repo, name, at: at, checkout: checkout),
+    _restorePoints.offerUndo(
+      repo,
+      'Create branch $name',
+      RestoreWriteSet(
+        head: checkout,
+        index: checkout && at != null ? RestoreScope.listed : RestoreScope.none,
+        files: checkout && at != null ? RestoreScope.listed : RestoreScope.none,
+        target: checkout ? at?.value : null,
+        refs: {'refs/heads/$name'},
+      ),
+      () async {
+        final created = await _write.createBranch(
+          repo,
+          name,
+          at: at,
+          checkout: checkout,
+        );
+        if (created is GitSuccess<void> && parent != null) {
+          // The branch is there all the same: its menu can set the parent.
+          await _stacks?.setParent(repo, name, parent);
+        }
+        if (created is GitSuccess<void>) await configure?.call();
+        return created;
+      },
+    ),
   );
 
   /// `git branch -m <old> <new>`.
@@ -993,14 +1237,162 @@ final class GitActionsService {
     RepoLocation repo,
     String oldName,
     String newName,
-  ) => _simple('Rename branch', _write.renameBranch(repo, oldName, newName));
+  ) async {
+    final children = await childrenOf(_stacks, repo, {oldName});
+    return _simple(
+      'Rename branch',
+      _restorePoints.offerUndo(
+        repo,
+        'Rename $oldName to $newName',
+        // HEAD goes with the branch when it is on it.
+        RestoreWriteSet(
+          headOnRefs: true,
+          refs: {
+            'refs/heads/$oldName',
+            'refs/heads/$newName',
+            for (final child in children) 'refs/heads/$child',
+          },
+        ),
+        () async {
+          final renamed = await _write.renameBranch(repo, oldName, newName);
+          return renamed is GitSuccess<void> && children.isNotEmpty
+              ? _stacks!.renamed(repo, oldName, newName)
+              : renamed;
+        },
+      ),
+    );
+  }
+
+  /// Puts [branch] on [parent] in the stack, or on nothing. No commit moves.
+  Future<ActionResult> setParent(
+    RepoLocation repo,
+    String branch,
+    String? parent,
+  ) => _simple(
+    'Set parent',
+    _restorePoints.offerUndo(
+      repo,
+      parent == null
+          ? 'Remove the parent of $branch'
+          : 'Set the parent of $branch to $parent',
+      RestoreWriteSet(refs: {'refs/heads/$branch'}),
+      () => _stacks!.setParent(repo, branch, parent),
+    ),
+  );
+
+  /// Moves every branch of [plan] onto the new tip of its parent, behind one
+  /// restore point, which stays open while a conflict waits.
+  Future<ActionResult> updateStack(RepoLocation repo, StackPlan plan) async {
+    final List<String> paths;
+    switch (await _stacks!.pathsOf(repo, plan)) {
+      case GitFailure(:final message):
+        return _refused(message);
+      case GitSuccess(:final value):
+        paths = value;
+    }
+    switch (await _restorePoints.captureConfirmed(
+      repo,
+      'Update the stack on ${plan.trunk}',
+      RestoreWriteSet(
+        head: true,
+        index: RestoreScope.changed,
+        files: RestoreScope.changed,
+        paths: paths,
+        refs: {for (final step in plan.steps) 'refs/heads/${step.branch}'},
+      ),
+    )) {
+      case GitFailure(:final message):
+        return _refused(message);
+      case GitSuccess(value: final point):
+        return _stackResult(
+          repo,
+          point,
+          await _stacks.start(repo, plan, point),
+        );
+    }
+  }
+
+  Future<ActionResult> _continueStack(
+    RepoLocation repo,
+    StackPlace stack,
+  ) async => _stackResult(repo, stack.point, await _stacks!.resume(repo));
+
+  Future<ActionResult> _abortStack(RepoLocation repo, StackPlace stack) async {
+    final result = await _stacks!.abort(repo);
+    await _completeStack(repo, stack.point);
+    return switch (result) {
+      GitFailure(:final message) => _refused(
+        'Abort stack update failed: $message',
+      ),
+      GitSuccess(value: []) => const ActionResult(ActionOutcome.success),
+      GitSuccess(value: final untouched) => ActionResult(
+        ActionOutcome.success,
+        message:
+            'Every other branch is back where it was. Changed or removed '
+            'meanwhile, and left as it is: ${_named(untouched)}.',
+        severity: MessageSeverity.info,
+      ),
+    };
+  }
+
+  static String _named(List<String> branches) =>
+      branches.map((name) => '"$name"').join(', ');
+
+  /// Records in [point] what the update left, once it is over.
+  Future<void> _completeStack(RepoLocation repo, String point) async {
+    if (await _stacks!.place(repo) == null) {
+      await _restorePoints.complete(repo, point);
+    }
+  }
+
+  Future<ActionResult> _stackResult(
+    RepoLocation repo,
+    String point,
+    GitResult<StackProgress> result,
+  ) async {
+    await _completeStack(repo, point);
+    switch (result) {
+      case GitFailure(:final message):
+        return _refused(message);
+      case GitSuccess(value: StackUpdated(:final moved, :final untouched)):
+        return ActionResult(
+          ActionOutcome.success,
+          moved: moved,
+          message: untouched.isEmpty
+              ? null
+              : 'The update left these as they are, because a branch was '
+                    'renamed or deleted meanwhile: ${_named(untouched)}.',
+          severity: untouched.isEmpty ? null : MessageSeverity.info,
+        );
+      case GitSuccess(value: StackStopped(:final branch, :final conflicts)):
+        final files = conflicts.length == 1
+            ? '1 file is in conflict'
+            : '${conflicts.length} files are in conflict';
+        return ActionResult(
+          ActionOutcome.conflict,
+          message:
+              'The update stopped at $branch: '
+              '${conflicts.isEmpty ? 'Git waits for you' : files}. '
+              'Continue goes on with the rest of the stack.',
+          severity: MessageSeverity.error,
+        );
+    }
+  }
 
   /// `git branch --set-upstream-to=<upstream> <branch>`.
   Future<ActionResult> setUpstream(
     RepoLocation repo,
     String branch,
     String upstream,
-  ) => _simple('Set upstream', _write.setUpstream(repo, branch, upstream));
+  ) => _simple(
+    'Set upstream',
+    _restorePoints.offerUndo(
+      repo,
+      'Set upstream of $branch to $upstream',
+      RestoreWriteSet(refs: {'refs/heads/$branch'}),
+      () => _write.setUpstream(repo, branch, upstream),
+    ),
+  );
 
   /// `git tag <name>` (optionally annotated, optionally at [at]).
   Future<ActionResult> createTag(
@@ -1010,12 +1402,24 @@ final class GitActionsService {
     String? message,
   }) => _simple(
     'Create tag',
-    _write.createTag(repo, name, at: at, message: message),
+    _restorePoints.offerUndo(
+      repo,
+      'Create tag $name',
+      RestoreWriteSet(refs: {'refs/tags/$name'}),
+      () => _write.createTag(repo, name, at: at, message: message),
+    ),
   );
 
   /// `git tag -d <name>`.
-  Future<ActionResult> deleteTag(RepoLocation repo, String name) =>
-      _simple('Delete tag', _write.deleteTag(repo, name));
+  Future<ActionResult> deleteTag(RepoLocation repo, String name) => _simple(
+    'Delete tag',
+    _restorePoints.protect(
+      repo,
+      'Delete tag $name',
+      RestoreWriteSet(refs: {'refs/tags/$name'}),
+      () => _write.deleteTag(repo, name),
+    ),
+  );
 
   /// `git stash push`.
   Future<ActionResult> stashSave(
@@ -1026,23 +1430,27 @@ final class GitActionsService {
     List<String> paths = const [],
   }) => _simple(
     'Stash',
-    _write.stashSave(
+    _restorePoints.offerUndo(
       repo,
-      message,
-      includeUntracked: includeUntracked,
-      stagedOnly: stagedOnly,
-      paths: paths,
+      message.isEmpty ? 'Stash changes' : 'Stash "$message"',
+      RestoreWriteSet(
+        index: paths.isEmpty ? RestoreScope.changed : RestoreScope.listed,
+        files: paths.isNotEmpty
+            ? RestoreScope.listed
+            : includeUntracked
+            ? RestoreScope.everything
+            : RestoreScope.changed,
+        paths: paths,
+        stashList: true,
+      ),
+      () => _write.stashSave(
+        repo,
+        message,
+        includeUntracked: includeUntracked,
+        stagedOnly: stagedOnly,
+        paths: paths,
+      ),
     ),
-  );
-
-  Future<ActionResult> stashPatch(
-    RepoLocation repo,
-    List<String> patches,
-    String message, {
-    List<String>? worktreePatches,
-  }) => _simple(
-    'Stash',
-    _write.stashPatch(repo, patches, message, worktreePatches: worktreePatches),
   );
 
   /// Applies exactly [stash].
@@ -1078,24 +1486,197 @@ final class GitActionsService {
     ),
   );
 
-  /// Resolves a conflicted file by taking one side wholesale.
+  /// Resolves a conflicted file by taking one side wholesale: its version, or
+  /// its deletion. A file with edits of the user, [edited], is saved first.
   Future<ActionResult> takeConflictSide(
     RepoLocation repo,
     String path, {
     required bool ours,
-  }) => _simple(
-    'Resolve',
-    _write.takeConflictSide(repo, path, ours: ours),
-  );
+    bool edited = false,
+    bool submodule = false,
+    Future<bool> Function(List<String> files)? confirmUncovered,
+  }) async {
+    Future<GitResult<void>> take() =>
+        _write.takeConflictSide(repo, path, ours: ours);
+    final result = await _simple(
+      'Resolve',
+      edited
+          ? _restorePoints.protect(
+              repo,
+              'Resolve $path',
+              RestoreWriteSet(
+                index: RestoreScope.listed,
+                files: RestoreScope.listed,
+                paths: [path],
+              ),
+              take,
+              confirmUncovered: confirmUncovered,
+            )
+          : take(),
+    );
+    if (result.outcome != ActionOutcome.success || !submodule) return result;
+    return ActionResult(
+      ActionOutcome.success,
+      message:
+          'Resolved. The folder of the submodule $path was not moved: update '
+          'the submodule to do that.',
+      severity: MessageSeverity.info,
+    );
+  }
 
-  /// Discards the hunks in [patch] from the working tree.
-  Future<ActionResult> discardHunk(RepoLocation repo, String patch) =>
-      _simple('Discard', _write.discardPatch(repo, patch));
+  /// Resolves a conflicted file by keeping it although a side deleted it.
+  Future<ActionResult> keepConflictedFile(RepoLocation repo, String path) =>
+      _simple('Resolve', _write.keepConflictedFile(repo, path));
+
+  /// Resolves a conflicted file with what it holds on disk.
+  Future<ActionResult> markResolved(RepoLocation repo, String path) =>
+      _simple('Mark resolved', _write.stageFiles(repo, [path]));
+
+  /// Makes the file at [path] what it was in [version], given as the user reads
+  /// it, whose content is [blob]. A change to commit, behind a restore point.
+  Future<ActionResult> bringFileBack(
+    RepoLocation repo,
+    String path, {
+    required String version,
+    required String blob,
+    required bool executable,
+    Future<bool> Function(List<String> files)? confirmUncovered,
+  }) async {
+    final result = await _simple(
+      'Bring back',
+      _restorePoints.protect(
+        repo,
+        'Bring back $path, $version',
+        RestoreWriteSet.files([path]),
+        () => _write.writeFileVersion(
+          repo,
+          path,
+          blob: blob,
+          executable: executable,
+        ),
+        confirmUncovered: confirmUncovered,
+      ),
+    );
+    return result.outcome == ActionOutcome.success
+        ? ActionResult(
+            ActionOutcome.success,
+            message:
+                '$path is what it was in $version. Commit it to keep the '
+                'change.',
+            severity: MessageSeverity.success,
+          )
+        : result;
+  }
 
   // ---- In-progress-op flow control ---------------------------------------
   // Abort/continue for merge/cherry-pick/revert/rebase. These end (or advance)
   // an in-progress op, so they refresh the repo state too — and, on continue,
   // the reads cache, since a continue creates a commit.
+
+  /// Runs [step] of the operation in progress. Skip and abort drop what was
+  /// resolved so far, so they keep a restore point first.
+  Future<ActionResult> operationStep(
+    RepoLocation repo,
+    StoppedOperation stopped,
+    OperationStep step, {
+    Future<bool> Function(List<String> files)? confirmUncovered,
+  }) async {
+    final stack = stopped.stack;
+    if (stack != null && !stack.rebasing && step != OperationStep.abort) {
+      // Nothing is half done: every commit is in the point of the update.
+      return _continueStack(repo, stack);
+    }
+    final runStep = switch ((step, stopped.op)) {
+      (OperationStep.commitEmpty, _) => (RepoLocation repo) => commitEmpty(
+        repo,
+        stopped.label,
+      ),
+      (OperationStep.resume, InProgressOp.merge) => mergeContinue,
+      (OperationStep.resume, InProgressOp.cherryPick) => cherryPickContinue,
+      (OperationStep.resume, InProgressOp.revert) => revertContinue,
+      (OperationStep.resume, _) => rebaseContinue,
+      (OperationStep.skip, InProgressOp.cherryPick) => cherryPickSkip,
+      (OperationStep.skip, InProgressOp.revert) => revertSkip,
+      (OperationStep.skip, _) => rebaseSkip,
+      (OperationStep.abort, InProgressOp.merge) => mergeAbort,
+      (OperationStep.abort, InProgressOp.cherryPick) => cherryPickAbort,
+      (OperationStep.abort, InProgressOp.revert) => revertAbort,
+      (OperationStep.abort, _) when stack != null =>
+        (RepoLocation repo) => _abortStack(repo, stack),
+      // No rebase is there, only a record of an update that cannot be read.
+      (OperationStep.abort, InProgressOp.rebase)
+          when _stacks != null && stopped.start == null =>
+        (RepoLocation repo) =>
+            _simple('Abort stack update', _stacks.abort(repo)),
+      (OperationStep.abort, _) => rebaseAbort,
+    };
+    Future<ActionResult> run(RepoLocation repo) async {
+      final result = await runStep(repo);
+      return stack != null &&
+              step != OperationStep.abort &&
+              result.outcome == ActionOutcome.success
+          ? _continueStack(repo, stack)
+          : result;
+    }
+
+    final waits =
+        stopped.op != InProgressOp.rebase &&
+        await _restorePoints.waiting(repo) != null;
+    Future<ActionResult> runAndSettle() async {
+      try {
+        return await run(repo);
+      } finally {
+        if (waits) await _restorePoints.settle(repo, stepped: true);
+      }
+    }
+
+    if (step == OperationStep.resume || step == OperationStep.commitEmpty) {
+      // The operation has the point of its start, unless it started elsewhere.
+      // The list of the commits to come is not in a point, so one inside a
+      // sequence could not be undone whole.
+      return stopped.op == InProgressOp.rebase || waits || stopped.sequence
+          ? runAndSettle()
+          : _restorePoints.offerUndo(
+              repo,
+              'Continue ${stopped.label.toLowerCase()}',
+              const RestoreWriteSet(head: true),
+              () => run(repo),
+            );
+    }
+    final skip = step == OperationStep.skip;
+    switch (await _restorePoints.captureConfirmed(
+      repo,
+      skip
+          ? 'Skip ${stopped.commitLabel}'
+          : 'Abort ${stopped.label.toLowerCase()}',
+      RestoreWriteSet(
+        head: true,
+        index: RestoreScope.changed,
+        files: RestoreScope.changed,
+        target: skip ? null : stopped.start?.value,
+        paths: stopped.paths,
+        refs: {
+          // The branches can have commits the update did not make.
+          if (!skip)
+            for (final branch in stack?.branches ?? const <String>[])
+              'refs/heads/$branch',
+        },
+      ),
+      confirmUncovered: confirmUncovered,
+    )) {
+      case GitFailure(:final message):
+        return _refused(message);
+      case GitSuccess(value: final point):
+        try {
+          return await runAndSettle();
+        } finally {
+          final whole = ActionRecord.current?.point;
+          await _restorePoints.complete(repo, point);
+          // The step ended the operation: Undo takes back all of it.
+          if (skip && whole != null) ActionRecord.current?.point = whole;
+        }
+    }
+  }
 
   /// `git merge --abort`.
   Future<ActionResult> mergeAbort(RepoLocation repo) =>
@@ -1114,9 +1695,18 @@ final class GitActionsService {
   );
 
   /// `git cherry-pick --continue`.
-  Future<ActionResult> cherryPickContinue(RepoLocation repo) => _simple(
-    'Continue cherry-pick',
-    _write.cherryPickContinue(repo),
+  Future<ActionResult> cherryPickContinue(RepoLocation repo) async =>
+      _stepResult(
+        await _write.cherryPickContinue(repo),
+        'Continue cherry-pick',
+        'Cherry-pick',
+      );
+
+  /// `git cherry-pick --skip`.
+  Future<ActionResult> cherryPickSkip(RepoLocation repo) async => _stepResult(
+    await _write.cherryPickSkip(repo),
+    'Skip commit',
+    'Cherry-pick',
   );
 
   /// `git revert --abort`.
@@ -1126,10 +1716,31 @@ final class GitActionsService {
   );
 
   /// `git revert --continue`.
-  Future<ActionResult> revertContinue(RepoLocation repo) => _simple(
+  Future<ActionResult> revertContinue(RepoLocation repo) async => _stepResult(
+    await _write.revertContinue(repo),
     'Continue revert',
-    _write.revertContinue(repo),
+    'Revert',
   );
+
+  /// `git revert --skip`.
+  Future<ActionResult> revertSkip(RepoLocation repo) async =>
+      _stepResult(await _write.revertSkip(repo), 'Skip commit', 'Revert');
+
+  /// Commits the stopped commit without changes, then goes on with the
+  /// [operation].
+  Future<ActionResult> commitEmpty(RepoLocation repo, String operation) =>
+      _rebaseStep(
+        repo,
+        (onEnded) async => _stepResult(
+          await _write.commitEmpty(
+            repo,
+            onEnded: onEnded,
+            auth: await _accountToContinue(repo),
+          ),
+          'Commit it empty',
+          operation,
+        ),
+      );
 
   /// `git rebase --abort`.
   Future<ActionResult> rebaseAbort(RepoLocation repo) => _rebaseStep(
@@ -1141,26 +1752,28 @@ final class GitActionsService {
   /// `git rebase --continue`.
   Future<ActionResult> rebaseContinue(RepoLocation repo) => _rebaseStep(
     repo,
-    (onEnded) async => _simple(
-      'Continue rebase',
-      _write.rebaseContinue(
+    (onEnded) async => _stepResult(
+      await _write.rebaseContinue(
         repo,
         onEnded: onEnded,
         auth: await _accountToContinue(repo),
       ),
+      'Continue rebase',
+      'Rebase',
     ),
   );
 
   /// `git rebase --skip`.
   Future<ActionResult> rebaseSkip(RepoLocation repo) => _rebaseStep(
     repo,
-    (onEnded) async => _simple(
-      'Skip commit',
-      _write.rebaseSkip(
+    (onEnded) async => _stepResult(
+      await _write.rebaseSkip(
         repo,
         onEnded: onEnded,
         auth: await _accountToContinue(repo),
       ),
+      'Skip commit',
+      'Rebase',
     ),
   );
 
@@ -1178,6 +1791,22 @@ final class GitActionsService {
       ),
     };
   }
+
+  /// The result of a [step] that goes on with an [operation], which can stop
+  /// again at the next conflict.
+  ActionResult _stepResult(
+    GitResult<List<String>?> result,
+    String step,
+    String operation,
+  ) => _conflictable(
+    result,
+    result is GitFailure ? step : operation,
+    (paths) => paths,
+  );
+
+  static String _filesToSolve(int count) => count == 1
+      ? '1 file. Solve it to go on.'
+      : '$count files. Solve them to go on.';
 
   /// Maps a conflict-bearing write result to an [ActionResult]: success,
   /// conflict (with a count message), or failure. [conflictPaths] returns the
@@ -1197,9 +1826,12 @@ final class GitActionsService {
         }
         return ActionResult(
           ActionOutcome.conflict,
-          message:
-              '$label conflict in ${paths.length} file(s). '
-              'Resolve in the conflicts panel below.',
+          message: paths.isEmpty
+              ? '$label stopped with no file in conflict: Git already '
+                    'resolved it with a resolution recorded before, or '
+                    'nothing is left to commit. Check the staged changes, '
+                    'then press Continue or Skip in the banner above.'
+              : '$label conflict in ${_filesToSolve(paths.length)}',
           severity: MessageSeverity.error,
         );
       case GitFailure(:final message):

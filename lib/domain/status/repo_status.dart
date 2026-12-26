@@ -13,6 +13,8 @@ final class RepoStatus extends Equatable {
     this.headSha,
     this.ahead = 0,
     this.behind = 0,
+    this.upstream,
+    this.isUpstreamGone = false,
   });
   final String? currentBranch;
   final CommitSha? headSha;
@@ -20,13 +22,32 @@ final class RepoStatus extends Equatable {
   final bool isBare;
   final List<WorkingFileEntry> entries;
 
+  bool get hasConflicts => entries.any(
+    (entry) => entry.workingTreeState == WorkingFileState.conflicted,
+  );
+
   /// Ahead/behind of the current branch vs its upstream.  Parsed from the
   /// `# branch.ab +N -M` line in `git status --porcelain=v2 --branch`.
   /// Both default to 0 when the branch has no upstream.
   final int ahead;
   final int behind;
 
+  /// The remote branch the current one follows, such as "origin/main".
+  final String? upstream;
+
+  /// The branch follows [upstream], which is no longer there.
+  final bool isUpstreamGone;
+
   @override
-  List<Object?> get props =>
-      [currentBranch, headSha, isDetached, isBare, entries, ahead, behind];
+  List<Object?> get props => [
+    currentBranch,
+    headSha,
+    isDetached,
+    isBare,
+    entries,
+    ahead,
+    behind,
+    upstream,
+    isUpstreamGone,
+  ];
 }

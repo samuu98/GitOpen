@@ -1,6 +1,69 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+
+/// Makes the bars of a placeholder breathe, so it reads as loading.
+class SkeletonPulse extends StatefulWidget {
+  const SkeletonPulse({required this.child, super.key});
+
+  final Widget child;
+
+  @override
+  State<SkeletonPulse> createState() => _SkeletonPulseState();
+}
+
+class _SkeletonPulseState extends State<SkeletonPulse>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctl = AnimationController(
+    vsync: this,
+    value: 0.5,
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final period = AppMotion.of(context).cycle;
+    if (period == Duration.zero) {
+      _ctl.value = 0.5;
+    } else if (!_ctl.isAnimating) {
+      unawaited(_ctl.repeat(reverse: true, period: period));
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FadeTransition(
+    opacity: Tween<double>(begin: 0.35, end: 0.7).animate(
+      CurvedAnimation(parent: _ctl, curve: Curves.easeInOut),
+    ),
+    child: widget.child,
+  );
+}
+
+/// Stands for a piece of text or a sign.
+class SkeletonBar extends StatelessWidget {
+  const SkeletonBar({super.key, this.width, this.height = 10});
+
+  final double? width;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: width,
+    height: height,
+    decoration: BoxDecoration(
+      color: AppPalette.of(context).bg4,
+      borderRadius: AppRadii.of(context).controlRadius,
+    ),
+  );
+}
 
 /// A loading placeholder: a column of rounded grey bars that gently pulse,
 /// shown in place of a bare spinner so the UI hints at the shape of the
@@ -8,7 +71,7 @@ import 'package:gitopen/ui/theme/app_palette.dart';
 ///
 /// One repeating opacity animation — no shimmer dependency. The row count
 /// adapts to the available height so it never overflows a short panel.
-class SkeletonList extends StatefulWidget {
+class SkeletonList extends StatelessWidget {
   const SkeletonList({
     super.key,
     this.rows = 12,
@@ -22,62 +85,34 @@ class SkeletonList extends StatefulWidget {
   final double gap;
   final EdgeInsets padding;
 
-  @override
-  State<SkeletonList> createState() => _SkeletonListState();
-}
-
-class _SkeletonListState extends State<SkeletonList>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _ctl = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 900),
-  )..repeat(reverse: true);
-
   // Deterministic pseudo-random widths so the bars read like varied content
   // without needing Random (unavailable in some contexts / breaks resume).
-  static const _widths = [0.9, 0.6, 0.75, 0.5, 0.85, 0.65, 0.7, 0.55];
-
-  @override
-  void dispose() {
-    _ctl.dispose();
-    super.dispose();
-  }
+  static const widths = [0.9, 0.6, 0.75, 0.5, 0.85, 0.65, 0.7, 0.55];
 
   @override
   Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    final radii = AppRadii.of(context);
     return LayoutBuilder(
       builder: (context, constraints) {
         // Draw only as many bars as fit the available height — a fixed count
         // overflows a short panel. Fall back to [rows] when unbounded.
-        final available = constraints.maxHeight - widget.padding.vertical;
-        final perRow = widget.rowHeight + widget.gap;
+        final available = constraints.maxHeight - padding.vertical;
+        final perRow = rowHeight + gap;
         final fit = available.isFinite
-            ? ((available + widget.gap) / perRow).floor()
-            : widget.rows;
-        final count = fit.clamp(0, widget.rows);
+            ? ((available + gap) / perRow).floor()
+            : rows;
+        final count = fit.clamp(0, rows);
         return Padding(
-          padding: widget.padding,
-          child: FadeTransition(
-            opacity: Tween<double>(begin: 0.35, end: 0.7).animate(
-              CurvedAnimation(parent: _ctl, curve: Curves.easeInOut),
-            ),
+          padding: padding,
+          child: SkeletonPulse(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 for (var i = 0; i < count; i++) ...[
                   FractionallySizedBox(
-                    widthFactor: _widths[i % _widths.length],
-                    child: Container(
-                      height: widget.rowHeight,
-                      decoration: BoxDecoration(
-                        color: palette.bg4,
-                        borderRadius: radii.controlRadius,
-                      ),
-                    ),
+                    widthFactor: widths[i % widths.length],
+                    child: SkeletonBar(height: rowHeight),
                   ),
-                  if (i != count - 1) SizedBox(height: widget.gap),
+                  if (i != count - 1) SizedBox(height: gap),
                 ],
               ],
             ),

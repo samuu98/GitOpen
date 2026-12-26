@@ -2,137 +2,404 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/auth/git_url.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
+import 'package:gitopen/application/git/git_write_operations.dart';
+import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
-import 'package:gitopen/application/workspaces/workspace.dart';
+import 'package:gitopen/application/settings/app_settings.dart';
+import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
-import 'package:gitopen/ui/common/app_interactive_surface.dart';
+import 'package:gitopen/ui/common/line_icon.dart';
+import 'package:gitopen/ui/common/progress_button.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/dialogs/push_branch_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
+import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
+import 'package:gitopen/ui/operations/sync_operations.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
-import 'package:gitopen/ui/toolbar/branch_dropdown.dart';
-import 'package:gitopen/ui/toolbar/open_dropdown.dart';
-import 'package:gitopen/ui/toolbar/stash_dropdown.dart';
+import 'package:gitopen/ui/toolbar/repo_action.dart';
 import 'package:gitopen/ui/toolbar/toolbar_buttons.dart';
 
-/// Three-button toolbar for Fetch / Pull / Push, plus Branch, Stash and Open
-/// dropdowns (each in its own file). Sync actions funnel through
-/// [GitActionsController], which owns progress + auth-retry.
-class GitToolbar extends ConsumerStatefulWidget {
-  const GitToolbar({super.key, this.compact = false});
+/// Fetch, and the ways to pull. The way chosen is the one Pull uses from then
+/// on, as in the settings.
+List<RepoActionEntry> pullActions(
+  RepoLocation repo, {
+  required DefaultPullStrategy strategy,
+}) => [
+  AppMenuItem(
+    icon: Icons.cloud_download_outlined,
+    label: 'Fetch',
+    value: (context, ref) async => SyncActions(context, ref).fetch(repo),
+  ),
+  const AppMenuDivider(),
+  for (final (way, label) in const [
+    (DefaultPullStrategy.merge, 'Pull with a merge'),
+    (DefaultPullStrategy.rebase, 'Pull with a rebase'),
+    (DefaultPullStrategy.ffOnly, 'Pull only as a fast-forward'),
+  ])
+    AppMenuItem(
+      icon: Icons.south,
+      label: label,
+      selected: way == strategy,
+      value: (context, ref) => SyncActions(context, ref).pull(repo, way: way),
+    ),
+];
 
-  final bool compact;
+/// The special ways to push.
+List<RepoActionEntry> pushActions(RepoLocation repo) => [
+  for (final (id, icon, label) in const [
+    ('force', Icons.warning_amber_outlined, 'Force push (--force-with-lease)'),
+    ('tags', Icons.local_offer_outlined, 'Push tags'),
+    ('branch', Icons.alt_route, 'Push branch…'),
+  ])
+    AppMenuItem(
+      icon: icon,
+      label: label,
+      danger: id == 'force',
+      value: (context, ref) =>
+          SyncActions(context, ref)._runFromPushMenu(repo, id),
+    ),
+];
+
+/// Pull and Push of the bar, each with its count and the caret of its menu.
+class GitToolbar extends ConsumerWidget {
+  const GitToolbar({required this.repo, super.key});
+
+  /// Null while no repository is open: both are off then.
+  final RepoLocation? repo;
 
   @override
-  ConsumerState<GitToolbar> createState() => _GitToolbarState();
-}
-
-class _GitToolbarState extends ConsumerState<GitToolbar> {
-  /// Human-readable form of the configured shortcut for [action] (e.g.
-  /// "F5"), or null when unbound — surfaced in tooltips so the bindings
-  /// are discoverable outside the settings page.
-  String? _shortcutLabel(String action) {
-    final binding = ref.watch(appSettingsProvider).keybindings[action];
-    if (binding == null) return null;
-    return binding.keys
-        .map((k) => k.keyLabel.isNotEmpty ? k.keyLabel : k.debugName ?? '?')
-        .join(' + ');
-  }
-
-  String _tooltip(String base, String action) {
-    final shortcut = _shortcutLabel(action);
-    return shortcut == null ? base : '$base ($shortcut)';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final activeId = ref.watch(activeWorkspaceIdProvider);
-    final workspaces = ref.watch(workspaceManagerProvider);
-    final active = workspaces
-        .where((w) => w.location.id == activeId)
-        .cast<Workspace?>()
-        .firstOrNull;
-    final enabled = active != null;
-    final repo = active?.location;
-
+  Widget build(BuildContext context, WidgetRef ref) {
+    final repo = this.repo;
+    final status = repo == null
+        ? null
+        : ref.watch(repoStatusProvider(repo)).value;
+    final ahead = status?.ahead ?? 0;
+    final behind = status?.behind ?? 0;
+    final sync = ref.watch(syncOperationsProvider).buttons;
+    final way = ref.watch(
+      appSettingsProvider.select((settings) => settings.defaultPullStrategy),
+    );
+    final how = switch (way) {
+      DefaultPullStrategy.merge when _fastForwards(status) =>
+        'as a fast-forward',
+      DefaultPullStrategy.merge => 'with a merge',
+      DefaultPullStrategy.rebase => 'with a rebase',
+      DefaultPullStrategy.ffOnly => 'only as a fast-forward',
+    };
+    // Git does one of the two at a time.
+    final off =
+        repo == null ||
+        sync.values.any(
+          (shown) =>
+              shown.settling ||
+              shown.operation.status == OperationStatus.running,
+        );
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        ToolbarButton(
-          icon: Icons.cloud_download_outlined,
-          label: 'Fetch',
-          enabled: enabled,
-          tooltip: _tooltip('Fetch from origin', 'fetch'),
-          compact: widget.compact,
-          onTap: () => _fetch(repo!),
+        _SyncProgress(
+          key: ValueKey((repo?.id, SyncButton.pull)),
+          shown: sync[SyncButton.pull],
+          child: ToolbarSplitButton(
+            icon: LineIcons.pull,
+            label: 'Pull',
+            count: behind,
+            semanticLabel: behind == 0
+                ? 'Pull'
+                : 'Pull, ${commitsInWords(behind)} to pull',
+            tooltip: 'Pull ${status?.upstream ?? 'the remote branch'} $how',
+            onTap: off
+                ? null
+                : () => unawaited(SyncActions(context, ref).pull(repo)),
+            menuTooltip: 'Fetch and ways to pull',
+            onMenu: (context) => unawaited(
+              showActionMenu(
+                context,
+                ref,
+                pullActions(
+                  repo!,
+                  strategy: way,
+                ),
+              ),
+            ),
+          ),
         ),
-        ToolbarButton(
-          icon: Icons.south,
-          label: 'Pull',
-          enabled: enabled,
-          tooltip: _tooltip('Pull from origin', 'pull'),
-          compact: widget.compact,
-          onTap: () => unawaited(_pull(repo!)),
-        ),
-        _PushSplitButton(
-          enabled: enabled,
-          compact: widget.compact,
-          tooltip: _tooltip('Push to origin', 'push'),
-          onPush: () => unawaited(_push(repo!)),
-          onMenu: (pos) => unawaited(_pushMenu(repo!, pos)),
-        ),
-        const SizedBox(width: 4),
-        BranchDropdown(
-          enabled: enabled,
-          repo: repo,
-          compact: widget.compact,
-        ),
-        const SizedBox(width: 2),
-        StashDropdown(
-          enabled: enabled,
-          repo: repo,
-          compact: widget.compact,
-        ),
-        const SizedBox(width: 2),
-        OpenDropdown(
-          enabled: enabled,
-          repo: repo,
-          compact: widget.compact,
+        SizedBox(width: AppSpacing.of(context).sm),
+        _SyncProgress(
+          key: ValueKey((repo?.id, SyncButton.push)),
+          shown: sync[SyncButton.push],
+          child: ToolbarSplitButton(
+            icon: LineIcons.push,
+            label: 'Push',
+            count: ahead,
+            filled: ahead > 0,
+            semanticLabel: ahead == 0
+                ? 'Push'
+                : 'Push, ${commitsInWords(ahead)} to push',
+            tooltip: 'Push to origin',
+            onTap: off
+                ? null
+                : () => unawaited(SyncActions(context, ref).push(repo)),
+            menuTooltip: 'More push options',
+            onMenu: (context) =>
+                unawaited(showActionMenu(context, ref, pushActions(repo!))),
+          ),
         ),
       ],
     );
   }
+}
 
-  void _fetch(RepoLocation repo) =>
+/// Pull or Push, with the operation it shows, if any.
+class _SyncProgress extends ConsumerWidget {
+  const _SyncProgress({required this.shown, required this.child, super.key});
+
+  final SyncOperation? shown;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final shown = this.shown;
+    if (shown == null) {
+      return ProgressButton(work: null, succeeded: false, child: child);
+    }
+    final (:operation, action: _, :settling) = shown;
+    final status = operation.status;
+    final (doing, title) = switch (operation.kind) {
+      OpKind.fetch => ('Fetching', 'Fetch failed'),
+      OpKind.pull => ('Pulling', 'Pull failed'),
+      _ => ('Pushing', 'Push failed'),
+    };
+    void dismiss() =>
+        ref.read(syncOperationsProvider.notifier).dismiss(operation);
+    return ProgressButton(
+      succeeded: status == OperationStatus.success,
+      work: switch (status) {
+        OperationStatus.running => ButtonWork(
+          name: doing,
+          phase: operation.phase,
+          fraction: operation.progress,
+          onCancel: operation.onCancel == null
+              ? null
+              : () =>
+                    ref.read(operationsProvider.notifier).cancel(operation.id),
+        ),
+        OperationStatus.cancelled when settling => const ButtonWork(
+          name: 'Stopping',
+        ),
+        OperationStatus.failed when settling => ButtonWork(name: doing),
+        _ => null,
+      },
+      failure: status == OperationStatus.failed && !settling
+          ? ButtonFailure(
+              // Git did its part when what can be tried again is not git.
+              title: operation.onRetry == null ? title : 'Views not updated',
+              reason: operation.errorMessage ?? 'Git did not say why.',
+              onDismiss: dismiss,
+              onRetry: () {
+                dismiss();
+                SyncActions(context, ref)._again(shown);
+              },
+            )
+          : null,
+      child: child,
+    );
+  }
+}
+
+String commitsInWords(int count) => count == 1 ? '1 commit' : '$count commits';
+
+/// Whether a merge has nothing of the current branch to merge.
+bool _fastForwards(RepoStatus? status) =>
+    status != null &&
+    status.upstream != null &&
+    !status.isUpstreamGone &&
+    status.ahead == 0;
+
+class SyncActions {
+  const SyncActions(this.context, this.ref);
+  final BuildContext context;
+  final WidgetRef ref;
+
+  void fetch(RepoLocation repo) =>
       unawaited(ref.read(gitActionsControllerProvider).fetch(context, repo));
 
-  Future<void> _pull(RepoLocation repo) async {
+  /// Pulls the usual way, or the given [way], which is the usual one from then
+  /// on.
+  Future<void> pull(RepoLocation repo, {DefaultPullStrategy? way}) async {
+    final status = ref.read(repoStatusProvider(repo)).value;
+    final source = status?.upstream ?? 'the remote branch';
     if (!await _confirm(
-      'Pull from origin?',
-      'This merges the latest changes from origin into the current branch.',
+      'Pull from $source?',
+      switch (way ?? ref.read(appSettingsProvider).defaultPullStrategy) {
+        DefaultPullStrategy.merge when _fastForwards(status) =>
+          'This moves the current branch forward to the latest changes from '
+              '$source: it has no commits of its own to merge.',
+        DefaultPullStrategy.merge =>
+          'This merges the latest changes from $source into the current '
+              'branch.',
+        DefaultPullStrategy.rebase =>
+          'This rebases the current branch onto the latest changes from '
+              '$source.',
+        DefaultPullStrategy.ffOnly =>
+          'This moves the current branch to the latest changes from $source, '
+              'only if it can fast-forward.',
+      },
       'Pull',
     )) {
       return;
     }
-    if (!mounted) return;
+    if (!context.mounted) return;
+    if (way != null) {
+      await ref.read(appSettingsProvider.notifier).setDefaultPullStrategy(way);
+      if (!context.mounted) return;
+    }
     await ref.read(gitActionsControllerProvider).pull(context, repo);
   }
 
-  Future<void> _push(RepoLocation repo) async {
-    if (!await _confirm(
-      'Push to origin?',
-      'This sends the current branch to origin.',
-      'Push',
-    )) {
-      return;
+  Future<void> push(RepoLocation repo) async {
+    if (ref.read(appSettingsProvider).confirmPushPull) {
+      final (remote, body) = await _whatGoes(repo);
+      // Asked twice meanwhile, the first question is there already.
+      if (!context.mounted ||
+          !(ModalRoute.of(context)?.isCurrent ?? true) ||
+          !await _confirm('Push to $remote?', body, 'Push')) {
+        return;
+      }
+      if (!context.mounted) return;
     }
-    if (!mounted) return;
     await ref.read(gitActionsControllerProvider).push(context, repo);
+  }
+
+  /// Where a push of the current branch goes, and what it sends there.
+  Future<(String remote, String words)> _whatGoes(RepoLocation repo) async {
+    final git = ref.read(gitReadOperationsProvider);
+    final resolved = await ref
+        .read(gitActionsServiceProvider)
+        .resolveForcePush(repo);
+    if (resolved is! GitSuccess<ForcePushTarget>) {
+      // The push says why it cannot be done.
+      return ('origin', 'This sends the current branch to origin.');
+    }
+    final target = resolved.value;
+    final ForcePushTarget(:branch, :destination, :remote, :expected) = target;
+    // A remote that is not set up has no address but its name.
+    final address = target.urls.join() == remote
+        ? ''
+        : ':\n${target.urls.map(redactSecrets).join('\n')}';
+    final where = destination == branch ? remote : '"$destination" on $remote';
+    const most = 100;
+    final int count;
+    var cut = false;
+    try {
+      final others = expected == null
+          ? await git.getRemoteBranches(repo)
+          : const <Branch>[];
+      cut = others is CutBranches;
+      count = expected != null
+          ? (await git.countDivergence(
+              repo,
+              CommitSha(expected),
+              CommitSha(target.sha),
+            )).right
+          : (await git
+                    .getCommits(
+                      repo,
+                      CommitQuery(
+                        refs: [
+                          target.sha,
+                          for (final other in others)
+                            if (other.name.startsWith('$remote/'))
+                              if (other.tipSha case final tip?) '^${tip.value}',
+                        ],
+                        take: most,
+                      ),
+                    )
+                    .toList())
+                .length;
+    } on GitReadException {
+      return (remote, 'This sends "$branch" to $where$address');
+    }
+    if (expected == null) {
+      final commits = count == most
+          ? 'more than ${most - 1} commits'
+          : commitsInWords(count);
+      final doubt = cut
+          ? '\n\nReading the server branches took too long, so $remote can '
+                'have some of these commits already.'
+          : '';
+      return (
+        remote,
+        '$remote does not have "$destination" yet. This sends "$branch" with '
+            '$commits that are not there$address$doubt',
+      );
+    }
+    return (
+      remote,
+      count == 0
+          ? '$remote has every commit of "$branch" already$address'
+          : 'This sends ${commitsInWords(count)} of "$branch" to '
+                '$where$address',
+    );
+  }
+
+  /// Asks before the tags go, with the ones the server does not have.
+  Future<bool> _confirmTags(RepoLocation repo) async {
+    if (!ref.read(appSettingsProvider).confirmPushPull) return true;
+    final key = '${repo.id.value}/push-tags';
+    final busy = ref.read(busyProvider.notifier);
+    if (ref.read(busyProvider).isRunning(key)) return false;
+    busy.begin(key, 'Reading the tags of the server…');
+    final TagsToPush tags;
+    try {
+      tags = await ref.read(tagsToPushReaderProvider)(repo);
+    } on Object catch (error) {
+      if (context.mounted) {
+        ref
+            .read(actionFeedbackProvider)
+            .showActionFailure(
+              ref.read(gitErrorTextProvider)(error),
+              repo: repo,
+            );
+      }
+      return false;
+    } finally {
+      busy.end(key);
+    }
+    // Asked twice meanwhile, or about a repository that went away.
+    if (!context.mounted ||
+        !isOnScreen(context, repo) ||
+        !(ModalRoute.of(context)?.isCurrent ?? true)) {
+      return false;
+    }
+    final (:remote, :urls, :local, :missing) = tags;
+    final sent = missing ?? local;
+    final count = sent.length == 1 ? '1 tag' : '${sent.length} tags';
+    return _confirm(
+      'Push tags to $remote?',
+      [
+        if (local.isEmpty)
+          'This repository has no tags.'
+        else if (missing == null)
+          '$remote could not be asked which tags it has. This sends the ones '
+              'of this repository that are not there:'
+        else if (missing.isEmpty)
+          '$remote has every tag of this repository already.'
+        else
+          'This sends $count that $remote does not have:',
+        if (sent.isNotEmpty) shortList(sent, separator: '\n'),
+        if (urls.isNotEmpty) '\nTo ${urls.map(redactSecrets).join('\n')}',
+      ].join('\n'),
+      'Push tags',
+    );
   }
 
   /// Returns whether the action may proceed: shows a confirmation dialog when
@@ -147,41 +414,46 @@ class _GitToolbarState extends ConsumerState<GitToolbar> {
     );
   }
 
-  Future<void> _pushMenu(RepoLocation repo, Offset pos) async {
-    final selected = await AppContextMenu.show<String>(
-      context,
-      globalPosition: pos,
-      entries: const [
-        AppMenuItem(value: 'push', label: 'Push', icon: Icons.north),
-        AppMenuItem(
-          value: 'force',
-          label: 'Force push (--force-with-lease)',
-          icon: Icons.warning_amber_outlined,
-          danger: true,
-        ),
-        AppMenuItem(
-          value: 'tags',
-          label: 'Push tags',
-          icon: Icons.local_offer_outlined,
-        ),
-        AppMenuItem(
-          value: 'branch',
-          label: 'Push branch…',
-          icon: Icons.alt_route,
-        ),
-      ],
-    );
-    if (selected == null || !mounted) return;
+  /// Runs once more what [failed] was.
+  void _again(SyncOperation failed) {
+    final (:operation, :action, settling: _) = failed;
+    final onRetry = operation.onRetry;
+    if (onRetry != null) return onRetry();
+    final repo = operation.repo!;
+    final actions = ref.read(gitActionsControllerProvider);
+    final colon = action.indexOf(':');
+    final target = colon < 0 ? '' : action.substring(colon + 1);
+    final run = switch (colon < 0 ? action : action.substring(0, colon)) {
+      'fetch' when target.isEmpty => actions.fetch(context, repo),
+      'fetch' => actions.fetchRemote(context, repo, target),
+      'pull' => actions.pull(context, repo),
+      'push-tag' => actions.pushTag(context, repo, target),
+      // What it replaces may have changed since, so it is confirmed again.
+      'push' when target == 'force' => _runFromPushMenu(repo, 'force'),
+      _ when target.length > 1 => actions.push(
+        context,
+        repo,
+        remote: target.substring(0, target.indexOf('/')),
+        branch: target.substring(target.indexOf('/') + 1),
+      ),
+      _ => actions.push(
+        context,
+        repo,
+        // The one trace the service leaves of how it pushed.
+        pushTags: operation.label == 'Pushing tags',
+      ),
+    };
+    unawaited(run);
+  }
 
+  Future<void> _runFromPushMenu(RepoLocation repo, String selected) async {
     final actions = ref.read(gitActionsControllerProvider);
     switch (selected) {
-      case 'push':
-        await actions.push(context, repo);
       case 'force':
         final resolved = await ref
             .read(gitActionsServiceProvider)
             .resolveForcePush(repo);
-        if (!mounted) return;
+        if (!context.mounted) return;
         switch (resolved) {
           case GitFailure(:final message):
             ref.read(actionFeedbackProvider).showActionFailure(message);
@@ -202,16 +474,17 @@ class _GitToolbarState extends ConsumerState<GitToolbar> {
                             'seen at $replaced. If it has commits your branch '
                             'does not know, you are asked again.'}',
               confirmLabel: 'Force push',
-              dangerous: true,
+              hold: true,
             );
-            if (!confirmed || !mounted) return;
+            if (!confirmed || !context.mounted) return;
             await actions.forcePush(context, repo, target);
         }
       case 'tags':
+        if (!await _confirmTags(repo) || !context.mounted) return;
         await actions.push(context, repo, pushTags: true);
       case 'branch':
         final picked = await PushBranchDialog.show(context, ref, repo);
-        if (picked == null || !mounted) return;
+        if (picked == null || !context.mounted) return;
         await actions.push(
           context,
           repo,
@@ -219,81 +492,5 @@ class _GitToolbarState extends ConsumerState<GitToolbar> {
           branch: picked.branch,
         );
     }
-  }
-}
-
-/// Push button + caret as one unit. The caret sits the same 3px after the
-/// label as the other toolbar dropdowns ([ToolbarDropdownButton]), so every
-/// toolbar caret is equidistant from its label. Tapping the label pushes;
-/// tapping the caret opens the advanced push menu.
-class _PushSplitButton extends StatelessWidget {
-  const _PushSplitButton({
-    required this.enabled,
-    required this.compact,
-    required this.tooltip,
-    required this.onPush,
-    required this.onMenu,
-  });
-  final bool enabled;
-  final bool compact;
-  final String tooltip;
-  final VoidCallback onPush;
-  final void Function(Offset globalPosition) onMenu;
-
-  @override
-  Widget build(BuildContext context) {
-    final spacing = AppSpacing.of(context);
-    final typography = AppTypography.of(context);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        AppInteractiveSurface(
-          onTap: enabled ? onPush : null,
-          tooltip: tooltip,
-          semanticLabel: 'Push',
-          height: spacing.regularControlHeight,
-          alignment: null,
-          padding: EdgeInsets.only(left: compact ? spacing.sm : spacing.md),
-          child: (context, visual) => Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.north,
-                size: spacing.regularIconSize,
-                color: visual.foreground,
-              ),
-              if (!compact) ...[
-                SizedBox(width: spacing.xs),
-                Text(
-                  'Push',
-                  style: typography.body.copyWith(color: visual.foreground),
-                ),
-              ],
-            ],
-          ),
-        ),
-        AppInteractiveSurface(
-          onTap: enabled ? () => onMenu(_menuPosition(context)) : null,
-          tooltip: 'More push options',
-          semanticLabel: 'More push options',
-          height: spacing.regularControlHeight,
-          alignment: null,
-          padding: EdgeInsets.only(
-            left: spacing.xxs,
-            right: compact ? spacing.sm : spacing.md,
-          ),
-          child: (context, visual) => Icon(
-            Icons.expand_more,
-            size: spacing.compactIconSize,
-            color: visual.foreground,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Offset _menuPosition(BuildContext context) {
-    final box = context.findRenderObject()! as RenderBox;
-    return box.localToGlobal(Offset(box.size.width, box.size.height));
   }
 }
