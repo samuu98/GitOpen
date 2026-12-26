@@ -10,6 +10,7 @@ import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
@@ -297,7 +298,12 @@ class SyncActions {
     final where = destination == branch ? remote : '"$destination" on $remote';
     const most = 100;
     final int count;
+    var cut = false;
     try {
+      final others = expected == null
+          ? await git.getRemoteBranches(repo)
+          : const <Branch>[];
+      cut = others is CutBranches;
       count = expected != null
           ? (await git.countDivergence(
               repo,
@@ -310,7 +316,7 @@ class SyncActions {
                       CommitQuery(
                         refs: [
                           target.sha,
-                          for (final other in await git.getRemoteBranches(repo))
+                          for (final other in others)
                             if (other.name.startsWith('$remote/'))
                               if (other.tipSha case final tip?) '^${tip.value}',
                         ],
@@ -326,10 +332,14 @@ class SyncActions {
       final commits = count == most
           ? 'more than ${most - 1} commits'
           : commitsInWords(count);
+      final doubt = cut
+          ? '\n\nReading the server branches took too long, so $remote can '
+                'have some of these commits already.'
+          : '';
       return (
         remote,
         '$remote does not have "$destination" yet. This sends "$branch" with '
-            '$commits that are not there$address',
+            '$commits that are not there$address$doubt',
       );
     }
     return (

@@ -223,6 +223,7 @@ class BranchDeleteResult {
     this.needsForce = false,
     this.changed = false,
     this.worktreeRemoved = false,
+    this.worktreeLeft = false,
   });
   final String name;
   final String? error;
@@ -234,6 +235,9 @@ class BranchDeleteResult {
   /// True when nothing was deleted because something is no longer as shown.
   final bool changed;
   final bool worktreeRemoved;
+
+  /// True when the branch was deleted, but not the worktree it was in.
+  final bool worktreeLeft;
 }
 
 /// Checks a whole batch against what the user confirmed, saves a restore
@@ -581,6 +585,7 @@ class BranchDeletionFlow {
           : 'The branch was deleted, but its worktree at ${worktree.path} was '
                 'not removed: $error A restore point holds both.',
       worktreeRemoved: error == null,
+      worktreeLeft: error != null && !request._worktreeOnly,
     );
   }
 

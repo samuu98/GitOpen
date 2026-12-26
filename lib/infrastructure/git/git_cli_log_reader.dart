@@ -43,7 +43,33 @@ final class GitCliLogReader {
   GitCliLogReader(this._runner);
   final GitProcessRunner _runner;
 
-  Stream<CommitInfo> getCommits(RepoLocation repo, CommitQuery query) async* {
+  /// The commits as git finds them. A generator notices a cancel only at its
+  /// next commit, which a search can take long to find: git is ended at once.
+  Stream<CommitInfo> getCommits(RepoLocation repo, CommitQuery query) {
+    final stop = Completer<void>();
+    late final StreamSubscription<CommitInfo> read;
+    late final StreamController<CommitInfo> commits;
+    commits = StreamController(
+      onListen: () => read = _read(repo, query, stop).listen(
+        commits.add,
+        onError: commits.addError,
+        onDone: commits.close,
+      ),
+      onPause: () => read.pause(),
+      onResume: () => read.resume(),
+      onCancel: () {
+        stop.complete();
+        return read.cancel();
+      },
+    );
+    return commits.stream;
+  }
+
+  Stream<CommitInfo> _read(
+    RepoLocation repo,
+    CommitQuery query,
+    Completer<void> stop,
+  ) async* {
     // NOTE: format intentionally omits the commit body (%b).  For very large
     // repos the body dominates `git log` output (multi-paragraph merges,
     // generated changelogs, etc.) and was causing the graph load to blow up
@@ -118,6 +144,7 @@ final class GitCliLogReader {
     appLog.d('git[$tag] start (streaming)');
 
     final proc = await _runner.start(repo.path, args);
+    unawaited(stop.future.then((_) => _runner.end(proc)));
     final stderr = proc.stderr.transform(gitOutputDecoder).join();
     final input = refs == null || refs.isEmpty
         ? Future<IOException?>.value()
@@ -152,6 +179,8 @@ final class GitCliLogReader {
           }
         }
       }
+
+      if (stop.isCompleted) return;
 
       // Flush the trailing partial field (only non-empty if git didn't
       // terminate its last record with a NUL — defensive, shouldn't happen
@@ -196,7 +225,7 @@ final class GitCliLogReader {
       if (!completedNormally) {
         // Caller bailed out (timeout, cancel, error) — terminate the
         // subprocess so we don't leak a wedged git.exe.
-        proc.kill();
+        unawaited(_runner.end(proc));
         unawaited(stderr.catchError((_) => ''));
         unawaited(input.then<void>((_) {}, onError: (Object _) {}));
       }

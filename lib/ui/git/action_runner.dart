@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/git/branch_deletion_flow.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
@@ -13,6 +14,7 @@ import 'package:gitopen/application/watch/repo_change.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
+import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/github/github_providers.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
@@ -325,6 +327,10 @@ class ActionRunner {
         message,
       ),
       GitFailure<Object?>(:final message) => (true, message),
+      BranchDeleteResult(:final error?) => (true, error),
+      final List<BranchDeleteResult> results
+          when results.any((result) => result.error != null) =>
+        (true, notDeleted(results)),
       _ => (false, null),
     };
     final started = failed && error == null ? record.operationId : operationId;
@@ -530,6 +536,21 @@ class ActionRunner {
       RepoRefreshScope.refs,
     if (scopes.contains(RefreshScope.repoState)) RepoRefreshScope.state,
   };
+}
+
+/// What a deletion of several branches left, one line for each reason.
+String notDeleted(List<BranchDeleteResult> results) {
+  final left = <String, List<String>>{};
+  final worktrees = <String>[];
+  for (final BranchDeleteResult(:name, :error, :worktreeLeft) in results) {
+    if (error == null) continue;
+    worktreeLeft ? worktrees.add(error) : (left[error] ??= []).add(name);
+  }
+  return [
+    for (final MapEntry(key: reason, value: names) in left.entries)
+      '${names.length} not deleted: ${shortList(names)}. $reason',
+    ...worktrees,
+  ].join('\n');
 }
 
 /// Whether a scope is served by the git read cache. `repoState` has its own

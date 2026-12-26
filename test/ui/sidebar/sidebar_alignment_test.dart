@@ -58,7 +58,10 @@ class _Fake implements GitReadOperations {
   @override
   Future<List<Tag>> getTags(RepoLocation repo) async => const [];
   @override
-  Future<List<Remote>> getRemotes(RepoLocation repo) async => [
+  Future<List<Remote>> getRemotes(
+    RepoLocation repo, {
+    Future<List<Branch>>? branches,
+  }) async => [
     Remote(
       name: 'origin',
       url: 'https://github.com/o/r.git',

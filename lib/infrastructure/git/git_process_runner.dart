@@ -126,6 +126,15 @@ class GitProcessRunner {
   /// Locks left by the processes [stop] ended, by path.
   final Map<String, _LeftLock> _leftLocks = {};
 
+  /// The processes that did not end yet.
+  final Set<Process> _running = {};
+
+  /// Ends [process] and everything it started, for a read: it holds no lock.
+  /// Nothing is ended twice, or once its number can be of another program.
+  Future<void> end(Process process) async {
+    if (_running.remove(process)) await _killTree(process);
+  }
+
   /// Ends [process] and everything it started, and waits for it. When the
   /// command ran with `core.lockfilePid`, remembers an index lock it held in
   /// the repository at [repoDir].
@@ -277,6 +286,10 @@ class GitProcessRunner {
               environment: env,
               includeParentEnvironment: false,
             );
+      _running.add(process);
+      unawaited(
+        process.exitCode.whenComplete(() => _running.remove(process)),
+      );
       if (ended != null) unawaited(process.exitCode.then(ended));
       return process;
     } on ProcessException catch (error) {
@@ -290,11 +303,11 @@ class GitProcessRunner {
 
   /// Runs `git args` in [workingDir] and returns stdout, throwing a
   /// [GitProcessException] on a non-zero exit. When [timeout] is given and the
-  /// child outlives it, the process is killed and a timeout
+  /// child outlives it, its process tree is ended and a timeout
   /// [GitProcessException] (exit `-1`) is thrown, so a hung git can never wedge
   /// the caller. Uses `Process.start` (not `Process.run`) so the child can be
   /// killed; stdout/stderr are drained concurrently to avoid a pipe deadlock on
-  /// large output. The child is also killed when [cancel] completes.
+  /// large output. The tree is also ended when [cancel] completes.
   Future<String> run(
     String workingDir,
     List<String> args, {
@@ -333,7 +346,7 @@ class GitProcessRunner {
   }) async {
     final proc = await start(workingDir, args, environment: environment);
     if (input?.isNotEmpty ?? false) ActionRecord.current?.gaveInput(args);
-    unawaited(cancel?.then((_) => proc.kill()));
+    unawaited(cancel?.then((_) => end(proc)));
     final pipes = (
       proc.stdout.transform(gitOutputDecoder).join(),
       proc.stderr.transform(gitOutputDecoder).join(),
@@ -353,7 +366,7 @@ class GitProcessRunner {
       }
       return ProcessResult(proc.pid, exit, out, err);
     } on TimeoutException {
-      proc.kill();
+      unawaited(end(proc));
       throw GitProcessException(
         args,
         -1,

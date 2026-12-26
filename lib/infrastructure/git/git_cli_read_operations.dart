@@ -218,8 +218,10 @@ final class GitCliReadOperations implements GitReadOperations {
       _guard(() => _refs.getTags(repo));
 
   @override
-  Future<List<Remote>> getRemotes(RepoLocation repo) =>
-      _guard(() => _refs.getRemotes(repo));
+  Future<List<Remote>> getRemotes(
+    RepoLocation repo, {
+    Future<List<Branch>>? branches,
+  }) => _guard(() => _refs.getRemotes(repo, branches: branches));
 
   @override
   Future<List<Stash>> getStashes(RepoLocation repo) =>

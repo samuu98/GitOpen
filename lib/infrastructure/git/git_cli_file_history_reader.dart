@@ -125,7 +125,7 @@ final class GitCliFileHistoryReader implements FileHistoryReader {
       ..._asVersions,
     ];
     final byNames = await _runner.start(repo.path, args);
-    unawaited(cancel?.then((_) => byNames.kill()));
+    unawaited(cancel?.then((_) => _runner.end(byNames)));
     final answer = (
       byNames.stdout.transform(gitOutputDecoder).join(),
       byNames.stderr.transform(gitOutputDecoder).join(),

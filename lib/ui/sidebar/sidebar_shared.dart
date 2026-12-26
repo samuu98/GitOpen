@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/scroll_request_provider.dart';
@@ -138,14 +139,18 @@ class SidebarData {
     this.remotes,
     this.stashes,
     this.submodules,
-    this.worktrees,
-  );
+    this.worktrees, {
+    this.remotesCut = false,
+  });
   final List<Branch> branches;
   final List<Tag> tags;
   final List<Remote> remotes;
   final List<Stash> stashes;
   final List<Submodule> submodules;
   final List<Worktree> worktrees;
+
+  /// Whether the time ran out before all the server branches were read.
+  final bool remotesCut;
 
   /// What has [text] in its name, or everything when it is empty. The remotes
   /// left keep only their matching branches, unless their own name matches.
@@ -170,6 +175,7 @@ class SidebarData {
       stashes.where((s) => has('stash@{${s.index}} ${s.message}')).toList(),
       submodules.where((s) => has(s.path)).toList(),
       worktrees.where((w) => has('${w.path} ${w.branch ?? ''}')).toList(),
+      remotesCut: remotesCut,
     );
   }
 }
@@ -181,12 +187,13 @@ final sidebarDataProvider = FutureProvider.family<SidebarData, RepoLocation>((
   final logger = ref.read(loggerProvider);
   final git = ref.watch(gitReadOperationsProvider);
   logger.i('sidebar: loading all sections for ${repo.displayName}');
-  // All six loads are independent — run them concurrently; the panel still
-  // appears atomically once the slowest completes.
+  final remoteBranches = ref.watch(remoteBranchesProvider(repo).future);
+  // Run the six loads concurrently; the panel still appears atomically once
+  // the slowest completes.
   final (branches, tags, remotes, stashes, submodules, worktrees) = await (
     ref.watch(branchesProvider(repo).future),
     git.getTags(repo),
-    git.getRemotes(repo),
+    git.getRemotes(repo, branches: remoteBranches),
     git.getStashes(repo),
     git.getSubmodules(repo),
     git.getWorktrees(repo),
@@ -196,5 +203,13 @@ final sidebarDataProvider = FutureProvider.family<SidebarData, RepoLocation>((
     '${remotes.length} remotes, ${stashes.length} stashes, '
     '${submodules.length} submodules, ${worktrees.length} worktrees',
   );
-  return SidebarData(branches, tags, remotes, stashes, submodules, worktrees);
+  return SidebarData(
+    branches,
+    tags,
+    remotes,
+    stashes,
+    submodules,
+    worktrees,
+    remotesCut: await remoteBranches is CutBranches,
+  );
 });

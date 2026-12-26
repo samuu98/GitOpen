@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/auth/git_url.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/providers.dart';
@@ -274,9 +275,12 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
   Future<bool> _confirmRemove() async {
     final Remote remote;
     final List<String> followers;
+    final bool cut;
     try {
       final read = ref.read(gitReadOperationsProvider);
-      final remotes = await read.getRemotes(widget.repo);
+      final branches = read.getRemoteBranches(widget.repo)..ignore();
+      final remotes = await read.getRemotes(widget.repo, branches: branches);
+      cut = await branches is CutBranches;
       remote = remotes.firstWhere((r) => r.name == widget.remote.name);
       final names = [for (final remote in remotes) remote.name];
       followers = [
@@ -297,6 +301,7 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
     }
     if (!mounted) return false;
     final copies = switch (remote.branches.length) {
+      _ when cut => ', and so do the copies here of its server branches',
       0 => '',
       1 => ', and so does the copy here of its 1 server branch',
       final count =>
