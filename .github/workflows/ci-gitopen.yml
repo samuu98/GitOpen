@@ -15,6 +15,8 @@ permissions:
 jobs:
   version-check:
     runs-on: ubuntu-latest
+    outputs:
+      packages: ${{ steps.version.outputs.packages }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -23,6 +25,7 @@ jobs:
           fetch-depth: 0
 
       - name: Verify app version is publishable
+        id: version
         run: |
           set -euo pipefail
           base="origin/${{ github.base_ref }}"
@@ -34,6 +37,15 @@ jobs:
           # block branch protection).
           inputs=$(bash scripts/ci/release-inputs.sh)
           mapfile -t inputs <<< "$inputs"
+
+          # The packages are built when what is in them, or what builds and
+          # checks them, changed.
+          if git diff --quiet "$base"...HEAD -- "${inputs[@]}" .github scripts/ci; then
+            echo "packages=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "packages=true" >> "$GITHUB_OUTPUT"
+          fi
+
           if git diff --quiet "$base"...HEAD -- "${inputs[@]}"; then
             echo "No release input changed — version bump not required."
             exit 0
@@ -241,15 +253,26 @@ jobs:
           REPORT_RESULT: ${{ needs.report.result }}
           WINDOWS_RESULT: ${{ needs['build-windows'].result }}
           LINUX_RESULT: ${{ needs['build-linux'].result }}
+          PACKAGES: ${{ needs['version-check'].outputs.packages }}
         run: |
-          for result in "$VERSION_RESULT" "$ANALYZE_RESULT" "$TEST_RESULT" "$REPORT_RESULT" "$WINDOWS_RESULT" "$LINUX_RESULT"; do
-            if [ "$result" != success ]; then
-              echo "Gate failed or skipped: version=$VERSION_RESULT analyze=$ANALYZE_RESULT test=$TEST_RESULT report=$REPORT_RESULT windows=$WINDOWS_RESULT linux=$LINUX_RESULT"
-              exit 1
-            fi
+          failed=false
+          for result in "$VERSION_RESULT" "$ANALYZE_RESULT" "$TEST_RESULT" "$REPORT_RESULT"; do
+            if [ "$result" != success ]; then failed=true; fi
           done
+          # A package may be skipped only when version-check said that nothing
+          # in it changed.
+          for result in "$WINDOWS_RESULT" "$LINUX_RESULT"; do
+            if [ "$result" = skipped ] && [ "$PACKAGES" = false ]; then continue; fi
+            if [ "$result" != success ]; then failed=true; fi
+          done
+          if [ "$failed" = true ]; then
+            echo "Gate failed or skipped: version=$VERSION_RESULT analyze=$ANALYZE_RESULT test=$TEST_RESULT report=$REPORT_RESULT windows=$WINDOWS_RESULT linux=$LINUX_RESULT packages=$PACKAGES"
+            exit 1
+          fi
 
   build-windows:
+    needs: version-check
+    if: needs['version-check'].outputs.packages == 'true'
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -284,6 +307,8 @@ jobs:
         run: scripts/ci/check-installer.ps1 "build/installer/GitOpen-Setup-$env:APP_VERSION.exe" $env:APP_VERSION
 
   build-linux:
+    needs: version-check
+    if: needs['version-check'].outputs.packages == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

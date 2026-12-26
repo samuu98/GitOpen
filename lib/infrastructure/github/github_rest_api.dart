@@ -225,29 +225,74 @@ final class GitHubRestApi implements GitHubApi {
     String headSha, {
     required String token,
   }) async {
-    final runs = await _getMapListPages(
-      '/repos/${slug.owner}/${slug.repo}/commits/$headSha/check-runs',
-      token,
-      key: 'check_runs',
-    );
+    // A run started again is listed beside the one before it.
+    final runs = <(Object?, Object?), Map<String, dynamic>>{};
+    final contexts = <Map<String, dynamic>>[];
+    String? after;
+    do {
+      final data = await _graphql(
+        token,
+        query: r'''
+query Checks($owner: String!, $repo: String!, $sha: GitObjectID!, $after: String) {
+  repository(owner: $owner, name: $repo) {
+    object(oid: $sha) {
+      ... on Commit {
+        statusCheckRollup {
+          contexts(first: 100, after: $after) {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              ... on CheckRun {
+                name status conclusion startedAt checkSuite { id }
+              }
+              ... on StatusContext { state }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+''',
+        variables: {
+          'owner': slug.owner,
+          'repo': slug.repo,
+          'sha': headSha,
+          'after': after,
+        },
+      );
+      final commit = _mapOf(_mapOf(data['repository'])['object']);
+      final page = _mapOf(_mapOf(commit['statusCheckRollup'])['contexts']);
+      for (final context in _nodesOf(page)) {
+        if (context['name'] == null) {
+          contexts.add(context);
+          continue;
+        }
+        runs.update(
+          (_mapOf(context['checkSuite'])['id'], context['name']),
+          (other) => _startedAfter(context, other) ? context : other,
+          ifAbsent: () => context,
+        );
+      }
+      after = _nextOf(page);
+    } while (after != null);
     var succeeded = 0;
     var failed = 0;
     var pending = 0;
-    for (final raw in runs) {
-      final run = raw as Map<String, dynamic>;
-      if (run['status'] != 'completed') {
-        pending++;
-        continue;
-      }
-      switch (run['conclusion']) {
-        case 'success' || 'neutral' || 'skipped':
+    for (final context in contexts.followedBy(runs.values)) {
+      // A check run that has not ended has no conclusion, and a commit status
+      // has only a state.
+      switch (context['state'] ??
+          (context['status'] == 'COMPLETED' ? context['conclusion'] : null)) {
+        case 'SUCCESS' || 'NEUTRAL' || 'SKIPPED':
           succeeded++;
+        case null || 'PENDING' || 'EXPECTED':
+          pending++;
         default:
           failed++;
       }
     }
     return CheckSummary(
-      total: runs.length,
+      total: succeeded + failed + pending,
       succeeded: succeeded,
       failed: failed,
       pending: pending,
@@ -262,6 +307,33 @@ final class GitHubRestApi implements GitHubApi {
   }) async {
     final body = await _get(_pullPath(slug, number), token);
     return _parsePullRequestDetail(body as Map<String, dynamic>);
+  }
+
+  @override
+  Future<MergedPullRequest?> mergedPullRequestOf(
+    RepoSlug slug,
+    String branch, {
+    required String token,
+  }) async {
+    final body = await _get(
+      '/repos/${slug.owner}/${slug.repo}/pulls',
+      token,
+      query: {
+        'state': 'all',
+        'head': '${slug.owner}:$branch',
+        'sort': 'created',
+        'direction': 'desc',
+      },
+    );
+    for (final pr in (body as List<dynamic>).cast<Map<String, dynamic>>()) {
+      if (pr['state'] == 'open') return null;
+      if (pr['merged_at'] == null) continue;
+      return (
+        number: pr['number'] as int,
+        base: (pr['base'] as Map<String, dynamic>)['ref'] as String,
+      );
+    }
+    return null;
   }
 
   @override
@@ -430,20 +502,315 @@ mutation MarkReady($id: ID!) {
     return _parseReview(body as Map<String, dynamic>);
   }
 
+  /// Bounds of what one pull request reads: a thousand threads, and five
+  /// hundred comments in a thread.
+  static const _threadPages = 20;
+  static const _commentPages = 5;
+
+  static const _commentFields = '''
+pageInfo { hasNextPage endCursor }
+nodes {
+  id body createdAt url diffHunk state viewerDidAuthor
+  author { login }
+}''';
+
   @override
-  Future<PullRequestComment> createReviewCommentReply(
+  Future<ReviewThreads> listReviewThreads(
     RepoSlug slug,
-    int number,
-    int commentId,
-    String body, {
+    int number, {
     required String token,
   }) async {
-    final response = await _post(
-      '${_pullPath(slug, number)}/comments/$commentId/replies',
-      token,
-      body: {'body': body},
+    final threads = <ReviewThread>[];
+    var isCut = false;
+    CommentsClosed? closed;
+    String? after;
+    try {
+      for (var page = 0; page < _threadPages; page++) {
+        final data = await _graphql(
+          token,
+          query:
+              '''
+query ReviewThreads(\$owner: String!, \$repo: String!, \$number: Int!, \$after: String) {
+  repository(owner: \$owner, name: \$repo) {
+    isArchived
+    viewerPermission
+    pullRequest(number: \$number) {
+      locked
+      reviewThreads(first: 50, after: \$after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id path isResolved isOutdated subjectType
+          line diffSide startLine startDiffSide
+          originalLine originalStartLine
+          resolvedBy { login }
+          viewerCanReply viewerCanResolve viewerCanUnresolve
+          comments(first: 100) { $_commentFields }
+        }
+      }
+    }
+  }
+}
+''',
+          variables: {
+            'owner': slug.owner,
+            'repo': slug.repo,
+            'number': number,
+            'after': after,
+          },
+        );
+        final repository = _mapOf(data['repository']);
+        final pull = _mapOf(repository['pullRequest']);
+        closed = _closedOf(repository, pull);
+        final connection = _mapOf(pull['reviewThreads']);
+        for (final node in _nodesOf(connection)) {
+          final (thread, :isWhole) = await _readThread(node, token);
+          if (thread.comments.isNotEmpty) threads.add(thread);
+          if (!isWhole) isCut = true;
+        }
+        after = _nextOf(connection);
+        if (after == null) {
+          return ReviewThreads(
+            threads,
+            gap: isCut ? ReviewThreadsGap.tooMany : null,
+            closed: closed,
+          );
+        }
+      }
+    } on GitHubApiException catch (e) {
+      if (e.kind != GitHubApiErrorKind.rateLimit || threads.isEmpty) rethrow;
+      return ReviewThreads(
+        threads,
+        gap: ReviewThreadsGap.limited,
+        closed: closed,
+      );
+    }
+    return ReviewThreads(
+      threads,
+      gap: ReviewThreadsGap.tooMany,
+      closed: closed,
     );
-    return _parseReviewComment(response as Map<String, dynamic>);
+  }
+
+  /// A thread with its comments, and whether they are all there.
+  Future<(ReviewThread, {bool isWhole})> _readThread(
+    Map<String, dynamic> node,
+    String token,
+  ) async {
+    final id = node['id'] as String;
+    var connection = _mapOf(node['comments']);
+    final comments = [
+      for (final comment in _nodesOf(connection)) _parseThreadComment(comment),
+    ];
+    for (var page = 1; page < _commentPages; page++) {
+      final after = _nextOf(connection);
+      if (after == null) break;
+      final data = await _graphql(
+        token,
+        query:
+            '''
+query ThreadComments(\$id: ID!, \$after: String) {
+  node(id: \$id) {
+    ... on PullRequestReviewThread {
+      comments(first: 100, after: \$after) { $_commentFields }
+    }
+  }
+}
+''',
+        variables: {'id': id, 'after': after},
+      );
+      connection = _mapOf(_mapOf(data['node'])['comments']);
+      comments.addAll(_nodesOf(connection).map(_parseThreadComment));
+    }
+    final side = node['diffSide'] as String? ?? 'RIGHT';
+    final startSide = node['startDiffSide'] as String?;
+    DiffAnchor? anchor(String line, String startLine) => switch ((
+      node[line],
+      node[startLine],
+    )) {
+      (final int line, final int? start) => DiffAnchor(
+        line: line,
+        side: side,
+        startLine: start == line && (startSide ?? side) == side ? null : start,
+        startSide: startSide,
+      ),
+      _ => null,
+    };
+    final isResolved = node['isResolved'] as bool? ?? false;
+    final thread = ReviewThread(
+      id: id,
+      path: node['path'] as String? ?? '',
+      comments: comments,
+      anchor: anchor('line', 'startLine'),
+      originalAnchor: anchor('originalLine', 'originalStartLine'),
+      isOnFile: node['subjectType'] == 'FILE',
+      isResolved: isResolved,
+      isOutdated: node['isOutdated'] as bool? ?? false,
+      resolvedBy: _loginOf(node['resolvedBy']),
+      canReply: node['viewerCanReply'] as bool? ?? false,
+      canResolve:
+          node[isResolved ? 'viewerCanUnresolve' : 'viewerCanResolve']
+              as bool? ??
+          false,
+    );
+    return (thread, isWhole: _nextOf(connection) == null);
+  }
+
+  ReviewThreadComment _parseThreadComment(Map<String, dynamic> comment) =>
+      ReviewThreadComment(
+        id: comment['id'] as String? ?? '',
+        // GitHub shows a deleted account under this name.
+        author: _loginOf(comment['author']) ?? 'ghost',
+        body: comment['body'] as String? ?? '',
+        createdAt: _parseDate(comment['createdAt'] as String?),
+        htmlUrl: comment['url'] as String? ?? '',
+        diffHunk: comment['diffHunk'] as String? ?? '',
+        isPending: comment['state'] == 'PENDING',
+        isMine: comment['viewerDidAuthor'] as bool? ?? false,
+      );
+
+  static CommentsClosed? _closedOf(
+    Map<String, dynamic> repository,
+    Map<String, dynamic> pull,
+  ) {
+    if (repository['isArchived'] == true) return CommentsClosed.archived;
+    const writers = {'WRITE', 'MAINTAIN', 'ADMIN'};
+    return pull['locked'] == true &&
+            !writers.contains(repository['viewerPermission'])
+        ? CommentsClosed.locked
+        : null;
+  }
+
+  static String? _loginOf(Object? user) => _mapOf(user)['login'] as String?;
+
+  static Map<String, dynamic> _mapOf(Object? value) =>
+      value is Map<String, dynamic> ? value : const {};
+
+  static Iterable<Map<String, dynamic>> _nodesOf(
+    Map<String, dynamic> connection,
+  ) => (connection['nodes'] as List<dynamic>? ?? const [])
+      .whereType<Map<String, dynamic>>();
+
+  /// The cursor of the next page, or null on the last.
+  static String? _nextOf(Map<String, dynamic> connection) =>
+      switch (_mapOf(connection['pageInfo'])) {
+        {'hasNextPage': true, 'endCursor': final String cursor} => cursor,
+        _ => null,
+      };
+
+  @override
+  Future<List<OwnPost>> listOwnPosts(
+    RepoSlug slug,
+    int number, {
+    required String token,
+  }) async {
+    final data = await _graphql(
+      token,
+      query: r'''
+query OwnPosts($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      reviews(last: 100) { nodes { id body state viewerDidAuthor } }
+      comments(last: 100) { nodes { id body viewerDidAuthor } }
+    }
+  }
+}
+''',
+      variables: {'owner': slug.owner, 'repo': slug.repo, 'number': number},
+    );
+    final pull = _mapOf(_mapOf(data['repository'])['pullRequest']);
+    return [
+      for (final kind in ['reviews', 'comments'])
+        for (final post in _nodesOf(_mapOf(pull[kind])))
+          if (post['viewerDidAuthor'] == true)
+            OwnPost(
+              id: post['id'] as String,
+              body: post['body'] as String? ?? '',
+              state: post['state'] as String?,
+            ),
+    ];
+  }
+
+  @override
+  Future<void> replyToReviewThread(
+    String threadId,
+    String body, {
+    required String token,
+  }) => _graphql(
+    token,
+    query: r'''
+mutation Reply($id: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(
+    input: {pullRequestReviewThreadId: $id, body: $body}
+  ) {
+    comment { id }
+  }
+}
+''',
+    variables: {'id': threadId, 'body': body},
+  );
+
+  @override
+  Future<void> setReviewThreadResolved(
+    String threadId, {
+    required bool resolved,
+    required String token,
+  }) => _graphql(
+    token,
+    query: resolved
+        ? r'''
+mutation Resolve($id: ID!) {
+  resolveReviewThread(input: {threadId: $id}) { thread { id } }
+}
+'''
+        : r'''
+mutation Reopen($id: ID!) {
+  unresolveReviewThread(input: {threadId: $id}) { thread { id } }
+}
+''',
+    variables: {'id': threadId},
+  );
+
+  @override
+  Future<void> createReviewComment(
+    RepoSlug slug,
+    int number,
+    String body, {
+    required String commitSha,
+    required String path,
+    required DiffAnchor? anchor,
+    required String token,
+  }) async {
+    await _post(
+      '${_pullPath(slug, number)}/comments',
+      token,
+      body: {
+        'body': body,
+        'commit_id': commitSha,
+        'path': path,
+        ...?anchor?.toJson(),
+        if (anchor == null) 'subject_type': 'file',
+      },
+    );
+  }
+
+  @override
+  Future<int> countOpenPullRequests(
+    RepoSlug slug, {
+    required String token,
+  }) async {
+    final data = await _graphql(
+      token,
+      query: r'''
+query OpenPullRequests($owner: String!, $repo: String!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequests(states: OPEN) { totalCount }
+  }
+}
+''',
+      variables: {'owner': slug.owner, 'repo': slug.repo},
+    );
+    final pulls = _mapOf(_mapOf(data['repository'])['pullRequests']);
+    return pulls['totalCount'] as int;
   }
 
   PullRequestInfo _parsePullRequest(Map<String, dynamic> pr) {
@@ -472,6 +839,7 @@ mutation MarkReady($id: ID!) {
       body: pr['body'] as String? ?? '',
       author: (pr['user'] as Map<String, dynamic>?)?['login'] as String? ?? '',
       state: pr['state'] as String? ?? '',
+      isMerged: pr['merged'] as bool? ?? false,
       isDraft: pr['draft'] as bool? ?? false,
       mergeable: pr['mergeable'] as bool?,
       mergeStateStatus:
@@ -628,7 +996,7 @@ mutation MarkReady($id: ID!) {
   }
 
   /// Pagination variant for endpoints whose list is nested in a JSON object
-  /// (Actions jobs and check runs).
+  /// (Actions jobs).
   Future<List<dynamic>> _getMapListPages(
     String path,
     String token, {
@@ -666,24 +1034,50 @@ mutation MarkReady($id: ID!) {
     return _request('PUT', path, token, body: body);
   }
 
-  Future<dynamic> _graphql(
+  /// The `data` of the answer.
+  Future<Map<String, dynamic>> _graphql(
     String token, {
     required String query,
     required Map<String, Object?> variables,
   }) async {
-    final body = await _post(
-      '/graphql',
-      token,
-      body: {'query': query, 'variables': variables},
+    final body = _mapOf(
+      await _post(
+        '/graphql',
+        token,
+        body: {'query': query, 'variables': variables},
+      ),
     );
     if (body case {'errors': final List<dynamic> errors}) {
-      throw GitHubApiException(
-        GitHubApiErrorKind.validation,
-        errors.isEmpty ? 'GitHub GraphQL request failed.' : errors.toString(),
-      );
+      throw _graphqlError(errors);
     }
-    return body;
+    return _mapOf(body['data']);
   }
+
+  /// GraphQL answers 200 also when it refuses, and names the reason.
+  static GitHubApiException _graphqlError(List<dynamic> errors) {
+    final all = errors.whereType<Map<String, dynamic>>();
+    final message = all.map((e) => e['message']).whereType<String>().join(' ');
+    return switch (all.firstOrNull?['type']) {
+      'RATE_LIMITED' || 'RATE_LIMIT' => _limited,
+      'NOT_FOUND' => GitHubApiException(
+        GitHubApiErrorKind.notFound,
+        message.isEmpty ? 'Not found on GitHub.' : message,
+      ),
+      'FORBIDDEN' || 'INSUFFICIENT_SCOPES' => GitHubApiException(
+        GitHubApiErrorKind.auth,
+        'GitHub denied access. $message'.trim(),
+      ),
+      _ => GitHubApiException(
+        GitHubApiErrorKind.validation,
+        message.isEmpty ? 'GitHub GraphQL request failed.' : message,
+      ),
+    };
+  }
+
+  static const _limited = GitHubApiException(
+    GitHubApiErrorKind.rateLimit,
+    'GitHub API rate limit reached. Try again later.',
+  );
 
   Future<dynamic> _request(
     String method,
@@ -701,23 +1095,25 @@ mutation MarkReady($id: ID!) {
       if (body != null) 'Content-Type': 'application/json',
     };
     final encodedBody = body == null ? null : jsonEncode(body);
+    Future<http.Response> send(Uri uri) => switch (method) {
+      'GET' => _client.get(uri, headers: headers),
+      'POST' => _client.post(
+        uri,
+        headers: headers,
+        body: encodedBody,
+      ),
+      'PATCH' => _client.patch(
+        uri,
+        headers: headers,
+        body: encodedBody,
+      ),
+      'PUT' => _client.put(uri, headers: headers, body: encodedBody),
+      _ => throw StateError('Unsupported HTTP method $method'),
+    }.timeout(requestTimeout);
     try {
-      final request = switch (method) {
-        'GET' => _client.get(uri, headers: headers),
-        'POST' => _client.post(
-          uri,
-          headers: headers,
-          body: encodedBody,
-        ),
-        'PATCH' => _client.patch(
-          uri,
-          headers: headers,
-          body: encodedBody,
-        ),
-        'PUT' => _client.put(uri, headers: headers, body: encodedBody),
-        _ => throw StateError('Unsupported HTTP method $method'),
-      };
-      response = await request.timeout(requestTimeout);
+      final first = await send(uri);
+      final moved = _movedTo(uri, first);
+      response = moved == null ? first : await send(moved);
     } on http.ClientException catch (e) {
       throw GitHubApiException(GitHubApiErrorKind.network, e.message);
     } on SocketException catch (e) {
@@ -727,14 +1123,52 @@ mutation MarkReady($id: ID!) {
         GitHubApiErrorKind.network,
         'GitHub did not respond in time. Try again.',
       );
+    } on FormatException {
+      // Its text has the token in it.
+      throw const GitHubApiException(
+        GitHubApiErrorKind.auth,
+        'The token has a character that cannot be sent. Copy it again.',
+      );
     }
     return _decodeResponse(response);
+  }
+
+  /// Whether [run] is newer than [other]. One that waits has no start yet.
+  static bool _startedAfter(
+    Map<String, dynamic> run,
+    Map<String, dynamic> other,
+  ) => switch ((run['startedAt'], other['startedAt'])) {
+    (final String start, final String before) => start.compareTo(before) > 0,
+    (final start, _) => start == null,
+  };
+
+  /// Where GitHub sends a change of a repository that has another name now:
+  /// Dart follows only the reads. Never to another server, which would get the
+  /// token.
+  static Uri? _movedTo(Uri uri, http.Response response) {
+    final location = response.headers['location'];
+    if (location == null || !const {307, 308}.contains(response.statusCode)) {
+      return null;
+    }
+    final to = Uri.tryParse(location);
+    final target = to == null ? null : uri.resolveUri(to);
+    return target?.scheme == uri.scheme && target?.authority == uri.authority
+        ? target
+        : null;
   }
 
   dynamic _decodeResponse(http.Response response) {
     if (response.statusCode >= 200 && response.statusCode < 300) {
       if (response.body.trim().isEmpty) return null;
-      return jsonDecode(response.body);
+      try {
+        return jsonDecode(response.body);
+      } on FormatException {
+        // The sign-in page of a network, or a proxy, answered instead.
+        throw const GitHubApiException(
+          GitHubApiErrorKind.network,
+          'The answer did not come from GitHub. Check the connection.',
+        );
+      }
     }
     final message = _messageOf(response);
     switch (response.statusCode) {
@@ -744,11 +1178,12 @@ mutation MarkReady($id: ID!) {
           'GitHub rejected the credential (401). Sign in again.',
         );
       case 403 || 429:
-        if (response.headers['x-ratelimit-remaining'] == '0') {
-          throw const GitHubApiException(
-            GitHubApiErrorKind.rateLimit,
-            'GitHub API rate limit reached. Try again later.',
-          );
+        // The second limit, on requests close together, leaves the first
+        // counter alone and says how long to wait.
+        if (response.headers['x-ratelimit-remaining'] == '0' ||
+            response.headers.containsKey('retry-after') ||
+            response.statusCode == 429) {
+          throw _limited;
         }
         throw const GitHubApiException(
           GitHubApiErrorKind.auth,
@@ -776,8 +1211,17 @@ mutation MarkReady($id: ID!) {
   String _messageOf(http.Response response) {
     try {
       final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-      return decoded['message'] as String? ??
+      final message =
+          decoded['message'] as String? ??
           'GitHub API returned ${response.statusCode}.';
+      // "Validation Failed" alone does not say what to change.
+      final reasons = [
+        for (final error in decoded['errors'] as List<dynamic>? ?? const [])
+          if (error
+              case final String reason || {'message': final String reason})
+            reason,
+      ];
+      return reasons.isEmpty ? message : '$message: ${reasons.join(', ')}';
     } on Object {
       return 'GitHub API returned ${response.statusCode}.';
     }

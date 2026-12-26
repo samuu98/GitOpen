@@ -38,7 +38,8 @@ class _CountingRead implements GitReadOperations {
 }
 
 void main() {
-  test('unwatched repo status and graph data reload after a switch', () async {
+  test('after a switch the status is read when asked for, and the graph keeps '
+      'the commits it had', () async {
     final repo = RepoLocation(RepoId.newId(), 'unused', 'repo');
     final read = _CountingRead();
     final container = ProviderContainer(
@@ -66,6 +67,8 @@ void main() {
       commitGraphDataProvider(repo),
       (_, _) {},
     );
+    expect(container.read(repoStatusProvider(repo)).hasValue, isTrue);
+    container.invalidate(repoStatusProvider(repo));
     await container.read(repoStatusProvider(repo).future);
     await container.read(commitGraphDataProvider(repo).future);
     expect(read.statusCalls, 2);

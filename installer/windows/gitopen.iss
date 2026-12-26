@@ -10,6 +10,7 @@
 AppId={{A2D8F37C-2D31-4F3D-99A1-7D8B6C7E2A11}
 AppName=GitOpen
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}
 AppPublisher=s.porta & zN3utr4l
 AppPublisherURL=https://github.com/samuu98/GitOpen
 DefaultDirName={autopf}\GitOpen

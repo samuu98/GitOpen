@@ -9,7 +9,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
 import 'package:path/path.dart' as p;
 
-import '../../_helpers/history.dart';
+import '../../_helpers/history_state.dart';
 import '../../_helpers/repo_fixture.dart';
 
 RepoLocation loc(RepoFixture f) => RepoLocation(const RepoId('t'), f.path, 't');
@@ -126,7 +126,7 @@ void main() {
           expect(head, 'c2');
 
           final cont = await sut.rebaseContinue(loc(f));
-          expect(cont, isA<GitSuccess<CommitSha>>());
+          expect(cont, isA<GitSuccess<List<String>?>>());
           expect(
             Directory(p.join(f.path, '.git', 'rebase-merge')).existsSync(),
             isFalse,

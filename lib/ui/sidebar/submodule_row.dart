@@ -1,26 +1,28 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/submodule.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
-import 'package:gitopen/ui/git/action_runner.dart';
-import 'package:gitopen/ui/operations/action_feedback.dart';
+import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:path/path.dart' as p;
 
-/// One submodule in the SUBMODULES section: status badge + update context
+/// One submodule in the Submodules section: status badge + update context
 /// menu.
 class SubmoduleRow extends ConsumerWidget {
   const SubmoduleRow({
     required this.submodule,
     required this.repo,
     super.key,
+    this.focusNode,
   });
   final Submodule submodule;
   final RepoLocation repo;
+  final FocusNode? focusNode;
 
   bool get _isUninitialized =>
       submodule.status == SubmoduleStatus.uninitialized;
@@ -32,16 +34,12 @@ class SubmoduleRow extends ConsumerWidget {
         .watch(busyProvider)
         .isRunning('${repo.id.value}/submodule-update:${submodule.path}');
     return SidebarRowSurface(
+      focusNode: focusNode,
       semanticLabel: 'Submodule ${submodule.path}, ${submodule.status.name}',
       onSecondaryTapDown: pending
           ? null
           : (details) => _showContextMenu(context, ref, details.globalPosition),
-      // Initialized submodules point at a real commit; reveal it in the
-      // graph. Uninitialized ones still record the expected SHA, but it may
-      // not be present locally yet, so tapping is a no-op there.
-      onTap: pending || _isUninitialized
-          ? null
-          : () => revealCommit(ref, submodule.sha),
+      onTap: pending || _isUninitialized ? null : () => _open(ref),
       child: Padding(
         padding: const EdgeInsets.only(left: kSidebarRowIndent - 1, right: 26),
         child: Row(
@@ -50,17 +48,17 @@ class SubmoduleRow extends ConsumerWidget {
               child: Text(
                 submodule.path,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: palette.fg1, fontSize: 12.5),
+                style: AppTypography.of(
+                  context,
+                ).body.copyWith(color: palette.fg2),
               ),
             ),
             const SizedBox(width: 6),
             Text(
               submodule.sha.short(),
-              style: TextStyle(
-                color: palette.fg3,
-                fontSize: 11,
-                fontFamily: 'monospace',
-              ),
+              style: AppTypography.of(
+                context,
+              ).monoSmall.copyWith(color: palette.fg2),
             ),
             const SizedBox(width: 6),
             if (pending)
@@ -77,6 +75,12 @@ class SubmoduleRow extends ConsumerWidget {
     );
   }
 
+  Future<void> _open(WidgetRef ref) => openSidebarWorkspace(
+    ref,
+    p.normalize(p.join(repo.path, submodule.path)),
+    label: 'Open submodule',
+  );
+
   Future<void> _showContextMenu(
     BuildContext context,
     WidgetRef ref,
@@ -86,6 +90,12 @@ class SubmoduleRow extends ConsumerWidget {
       context,
       globalPosition: globalPos,
       entries: [
+        if (!_isUninitialized)
+          const AppMenuItem(
+            value: 'open',
+            label: 'Open as workspace',
+            icon: Icons.open_in_new,
+          ),
         if (_isUninitialized)
           const AppMenuItem(
             value: 'init',
@@ -100,27 +110,18 @@ class SubmoduleRow extends ConsumerWidget {
           ),
       ],
     );
-    if (selected == null || !context.mounted) return;
-    final write = ref.read(gitWriteOperationsProvider);
-    // `init` and `update` both go through updateSubmodule; `init: true`
-    // additionally registers + clones an uninitialized submodule.
-    final run = await ref
-        .read(actionRunnerProvider)
-        .runAndRefresh(
-          key: 'submodule-update:${submodule.path}',
-          repo: repo,
-          scopes: const {RefreshScope.sidebar, RefreshScope.status},
-          label: 'Updating submodule…',
-          action: () => write.updateSubmodule(
-            repo,
-            submodule.path,
-            init: selected == 'init',
-          ),
-          failed: (result) => result is GitFailure<void>,
-        );
-    if (run.value case GitFailure<void>(:final message)) {
-      ref.read(actionFeedbackProvider).showActionFailure(message);
+    if (selected == null || !context.mounted || !isOnScreen(context, repo)) {
+      return;
     }
+    if (selected == 'open') return _open(ref);
+    await ref
+        .read(gitActionsControllerProvider)
+        .updateSubmodule(
+          context,
+          repo,
+          submodule.path,
+          init: selected == 'init',
+        );
   }
 }
 
@@ -131,21 +132,29 @@ class _SubmoduleStatusBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final (label, color) = switch (status) {
-      SubmoduleStatus.uninitialized => ('uninit', palette.fg3),
-      SubmoduleStatus.upToDate => ('ok', palette.accentCurrent),
-      SubmoduleStatus.modified => ('modified', palette.accentWarn),
-      SubmoduleStatus.mergeConflict => ('conflict', palette.accentErr),
+    final (label, color, ground) = switch (status) {
+      SubmoduleStatus.uninitialized => ('uninit', palette.fg2, palette.bg3),
+      SubmoduleStatus.upToDate => ('ok', palette.onAdded, palette.addedBg),
+      SubmoduleStatus.modified => (
+        'modified',
+        palette.accentWarn,
+        palette.warnBg,
+      ),
+      SubmoduleStatus.mergeConflict => (
+        'conflict',
+        palette.accentErr,
+        palette.removedBg,
+      ),
     };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.15),
-        borderRadius: BorderRadius.circular(3),
+        color: ground,
+        borderRadius: AppRadii.of(context).signRadius,
       ),
       child: Text(
         label,
-        style: TextStyle(color: color, fontSize: 10),
+        style: AppTypography.of(context).caption.copyWith(color: color),
       ),
     );
   }

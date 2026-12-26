@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:gitopen/application/git/git_dir_probe.dart';
@@ -18,6 +19,13 @@ class IoGitDirProbe implements GitDirProbe {
   bool dirExists(RepoLocation repo, String name) {
     final gitDir = _gitDir(repo);
     return gitDir != null && Directory(p.join(gitDir, name)).existsSync();
+  }
+
+  @override
+  String? firstWord(RepoLocation repo, String name) {
+    if (!fileExists(repo, name)) return null;
+    final bytes = File(p.join(_gitDir(repo)!, name)).readAsBytesSync();
+    return latin1.decode(bytes).trimLeft().split(RegExp(r'\s')).first;
   }
 
   String? _gitDir(RepoLocation repo) {

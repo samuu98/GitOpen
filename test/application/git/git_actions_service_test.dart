@@ -9,6 +9,7 @@ import 'package:gitopen/application/git/auth_failure_classifier.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_progress.dart';
+import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
@@ -58,6 +59,10 @@ class _FakeWrite implements GitWriteOperations {
     lastFetchRemote = remote;
     return _next();
   }
+
+  @override
+  Future<GitResult<String>> pushRemote(RepoLocation r) async =>
+      const GitSuccess('fork');
 
   @override
   Stream<GitProgress> push(
@@ -318,7 +323,7 @@ void main() {
     expect(write.calls, 2); // initial + retry
   });
 
-  test('pushTag pushes the single tag ref to the named remote', () async {
+  test('pushTag pushes the single tag ref where a push goes', () async {
     final write = _FakeWrite([_ok]);
     final prompt = _FakePrompt(null);
     final progress = _FakeProgress();
@@ -328,7 +333,7 @@ void main() {
     ).pushTag(repo, 'v1.2.3', prompt: prompt, progress: progress);
 
     expect(result.outcome, ActionOutcome.success);
-    expect(write.lastPushRemote, 'origin');
+    expect(write.lastPushRemote, 'fork');
     expect(write.lastPushRef, 'refs/tags/v1.2.3');
     expect(write.lastPushTags, isFalse); // --tags would push EVERY tag
     expect(prompt.calls, 0);

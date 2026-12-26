@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:gitopen/application/settings/app_settings_notifier.dart';
+import 'package:gitopen/ui/common/shortcut_label.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 class KeyCombinationCapture extends StatefulWidget {
@@ -51,14 +54,33 @@ class _State extends State<KeyCombinationCapture> {
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
-    final pressed = HardwareKeyboard.instance.logicalKeysPressed;
-    final nonModifier = pressed.where((k) => !_isModifier(k)).toList();
-    if (nonModifier.isEmpty) {
-      setState(() => _error = 'Need at least one non-modifier key.');
+    final key = event.logicalKey;
+    if (_isModifier(key)) return KeyEventResult.handled;
+    final modifiers = HardwareKeyboard.instance.logicalKeysPressed
+        .where(_isModifier)
+        .toSet();
+    final keys = LogicalKeySet.fromSet({...modifiers, key});
+    if (!isShortcut(keys)) {
+      // These are for the dialog itself.
+      switch (key) {
+        case LogicalKeyboardKey.tab:
+          return KeyEventResult.ignored;
+        case LogicalKeyboardKey.escape:
+          widget.onCancel();
+          return KeyEventResult.handled;
+        case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter:
+          if (_captured case final captured?) widget.onCaptured(captured);
+          return KeyEventResult.handled;
+      }
+      setState(
+        () => _error =
+            'Hold Ctrl, Alt or the Windows key with another key, or press a '
+            'function key.',
+      );
       return KeyEventResult.handled;
     }
     setState(() {
-      _captured = LogicalKeySet.fromSet(pressed);
+      _captured = keys;
       _error = null;
     });
     return KeyEventResult.handled;
@@ -67,40 +89,23 @@ class _State extends State<KeyCombinationCapture> {
   @override
   Widget build(BuildContext context) {
     final p = AppPalette.of(context);
+    final typography = AppTypography.of(context);
     return AppDialog(
       title: 'Press a key combination',
-      width: 360,
+      width: AppDialog.narrow,
       content: Focus(
         focusNode: _focusNode,
         onKeyEvent: _onKey,
         autofocus: true,
-        child: Container(
-          width: 320,
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: p.bg2,
-            borderRadius: BorderRadius.circular(6),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                _describe(_captured),
-                style: TextStyle(
-                  color: p.fg0,
-                  fontSize: 16,
-                  fontFamily: 'monospace',
-                ),
-              ),
-              if (_error != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  _error!,
-                  style: TextStyle(color: p.accentErr, fontSize: 12),
-                ),
-              ],
-            ],
-          ),
+        child: Column(
+          children: [
+            Text(
+              _describe(_captured),
+              textAlign: TextAlign.center,
+              style: typography.title.copyWith(color: p.fg0),
+            ),
+            if (_error case final error?) AppDialogError(error),
+          ],
         ),
       ),
       actions: [
@@ -115,10 +120,6 @@ class _State extends State<KeyCombinationCapture> {
     );
   }
 
-  String _describe(LogicalKeySet? set) {
-    if (set == null) return '(press keys...)';
-    return set.keys
-        .map((k) => k.keyLabel.isNotEmpty ? k.keyLabel : k.debugName ?? '?')
-        .join(' + ');
-  }
+  String _describe(LogicalKeySet? set) =>
+      set == null ? 'Press the keys…' : shortcutLabel(set);
 }

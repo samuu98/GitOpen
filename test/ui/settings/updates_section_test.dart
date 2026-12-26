@@ -9,6 +9,7 @@ import 'package:gitopen/application/settings/settings_store.dart';
 import 'package:gitopen/application/updates/app_release.dart';
 import 'package:gitopen/application/updates/update_controller.dart';
 import 'package:gitopen/infrastructure/updates/github_release_updater.dart';
+import 'package:gitopen/ui/common/progress_button.dart';
 import 'package:gitopen/ui/services/app_quitter.dart';
 import 'package:gitopen/ui/settings/sections/updates_section.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -63,8 +64,9 @@ Future<void> _pump(
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
-        appSettingsProvider
-            .overrideWith((ref) => AppSettingsNotifier(_FakeSettingsStore())),
+        appSettingsProvider.overrideWith(
+          (ref) => AppSettingsNotifier(_FakeSettingsStore()),
+        ),
         appVersionProvider.overrideWith((ref) async => '1.0.0'),
         updaterProvider.overrideWithValue(updater),
         appQuitterProvider.overrideWithValue(() async => quits.add('quit')),
@@ -104,7 +106,7 @@ void main() {
   });
 
   testWidgets('confirm installs then quits', (tester) async {
-    final updater = _FakeUpdater();
+    final updater = _FakeUpdater()..download = Completer<void>();
     final quits = <String>[];
     await _pump(tester, updater, quits);
 
@@ -116,7 +118,45 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(updater.installCalls, 1);
+    expect(quits, isEmpty);
+    updater.download!.complete();
+    await tester.pumpAndSettle();
     expect(quits, ['quit']);
+    expect(find.text('Done'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('a download that fails says why and can be tried again', (
+    tester,
+  ) async {
+    final updater = _FakeUpdater()..download = Completer<void>();
+    final quits = <String>[];
+    await _pump(tester, updater, quits);
+    await tester.tap(find.text('Check now'));
+    await tester.pumpAndSettle();
+    final button = find.byType(ProgressButton);
+    final atRest = tester.getSize(button);
+    await tester.tap(find.text('Download & install'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Update & restart'));
+    await tester.pumpAndSettle();
+    expect(find.text('40%'), findsOneWidget);
+    expect(tester.getSize(button), atRest);
+
+    updater.download!.completeError(StateError('connection closed'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('connection closed'), findsOneWidget);
+    expect(find.text('40%'), findsNothing);
+    expect(quits, isEmpty);
+
+    updater.download = null;
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Update & restart'));
+    await tester.pumpAndSettle();
+    expect(updater.installCalls, 2);
+    expect(quits, ['quit']);
+    await tester.pump(const Duration(seconds: 1));
   });
 
   testWidgets('closing settings does not stop the update', (tester) async {
@@ -137,13 +177,8 @@ void main() {
     expect(find.byType(UpdatesSection), findsNothing);
     _open.value = true;
     await tester.pump();
-    expect(
-      tester
-          .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
-          .value,
-      0.4,
-    );
-    await tester.tap(find.text('Downloading…'), warnIfMissed: false);
+    expect(find.text('40%'), findsOneWidget);
+    await tester.tap(find.text('40%'), warnIfMissed: false);
     await tester.pumpAndSettle();
     expect(find.text('Install update & restart'), findsNothing);
 

@@ -19,7 +19,7 @@ import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:path/path.dart' as p;
 
 import '../../_helpers/git_sandbox.dart' show stashAt;
-import '../../_helpers/history.dart';
+import '../../_helpers/history_state.dart';
 import '../../_helpers/repo_fixture.dart';
 
 Future<String> git(RepoLocation repo, List<String> args) async {
@@ -475,12 +475,10 @@ void main() {
         ),
         isNull,
       );
-      await expectLater(
-        read.readWorkingFile(repo, 'file_0.txt'),
-        throwsA(isA<GitReadException>()),
+      expect(
+        await read.readWorkingFile(repo, 'file_0.txt'),
+        latin1.encode('naïve\n'),
       );
-      await file.writeAsString('\uFEFFvalid\n');
-      expect(await read.readWorkingFile(repo, 'file_0.txt'), '\uFEFFvalid\n');
     },
   );
 

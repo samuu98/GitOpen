@@ -1,15 +1,18 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:gitopen/application/diff/diff_cap.dart';
 import 'package:gitopen/application/git/bisect_state.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
+import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/domain/blame/blame_line.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/diff/diff_result.dart';
 import 'package:gitopen/domain/diff/diff_spec.dart';
+import 'package:gitopen/domain/diff/file_diff.dart';
 import 'package:gitopen/domain/files/file_content.dart';
 import 'package:gitopen/domain/files/file_revision.dart';
 import 'package:gitopen/domain/files/file_tree_entry.dart';
@@ -93,6 +96,19 @@ final class GitCliReadOperations implements GitReadOperations {
           test: (e) => e is GitProcessException,
         );
   }
+
+  @override
+  Future<String?> getDefaultBranch(RepoLocation repo, String remote) =>
+      _guard(() async {
+        final prefix = 'refs/remotes/$remote/';
+        final head = await _classifier.runner.capture(repo.path, [
+          'symbolic-ref',
+          '-q',
+          '${prefix}HEAD',
+        ]);
+        final name = (head.stdout as String).trim();
+        return name.startsWith(prefix) ? name.substring(prefix.length) : null;
+      });
 
   @override
   Future<HistoryState> getHistory(RepoLocation repo) =>
@@ -181,13 +197,6 @@ final class GitCliReadOperations implements GitReadOperations {
   ) => _guard(() => _log.countDivergence(repo, a, b));
 
   @override
-  Future<List<CommitInfo>> getFileHistory(
-    RepoLocation repo,
-    String path, {
-    int? take,
-  }) => _guard(() => _log.getFileHistory(repo, path, take: take));
-
-  @override
   Future<List<Branch>> getLocalBranches(RepoLocation repo) =>
       _guard(() => _refs.getLocalBranches(repo));
 
@@ -209,8 +218,10 @@ final class GitCliReadOperations implements GitReadOperations {
       _guard(() => _refs.getTags(repo));
 
   @override
-  Future<List<Remote>> getRemotes(RepoLocation repo) =>
-      _guard(() => _refs.getRemotes(repo));
+  Future<List<Remote>> getRemotes(
+    RepoLocation repo, {
+    Future<List<Branch>>? branches,
+  }) => _guard(() => _refs.getRemotes(repo, branches: branches));
 
   @override
   Future<List<Stash>> getStashes(RepoLocation repo) =>
@@ -237,15 +248,24 @@ final class GitCliReadOperations implements GitReadOperations {
     RepoLocation repo,
     DiffSpec spec, {
     bool ignoreWhitespace = false,
+    Future<void>? cancel,
   }) => _guard(
     () async => capDiffResult(
       await _files.getDiff(
         repo,
         spec,
         ignoreWhitespace: ignoreWhitespace,
+        cancel: cancel,
       ),
     ),
   );
+
+  @override
+  Future<List<FileDiff>> getCommitFiles(
+    RepoLocation repo,
+    CommitSha sha, {
+    Future<void>? cancel,
+  }) => _guard(() => _files.getCommitFiles(repo, sha, cancel: cancel));
 
   @override
   Future<DiffResult> getDiffForFile(
@@ -257,7 +277,7 @@ final class GitCliReadOperations implements GitReadOperations {
     () => _files.getDiff(
       repo,
       spec,
-      path: path,
+      paths: [path],
       ignoreWhitespace: ignoreWhitespace,
     ),
   );
@@ -288,6 +308,33 @@ final class GitCliReadOperations implements GitReadOperations {
   );
 
   @override
-  Future<String> readWorkingFile(RepoLocation repo, String relativePath) =>
+  Future<Uint8List?> readWorkingFile(RepoLocation repo, String relativePath) =>
       _guard(() => _files.readWorkingFile(repo, relativePath));
+
+  @override
+  Future<Uint8List?> readConflictSide(
+    RepoLocation repo,
+    String path, {
+    required bool ours,
+  }) => _guard(() => _files.readConflictSide(repo, path, ours: ours));
+
+  @override
+  Future<StoppedOperation> getStoppedOperation(
+    RepoLocation repo,
+    InProgressOp op,
+  ) => _guard(() => _status.getStoppedOperation(repo, op));
+
+  @override
+  Future<int> conflictMarkerSize(RepoLocation repo, String path) =>
+      _guard(() => _files.conflictMarkerSize(repo, path));
+
+  @override
+  Future<Map<String, int?>> conflictMarkersLeft(
+    RepoLocation repo,
+    List<String> paths,
+  ) => _guard(() => _files.conflictMarkersLeft(repo, paths));
+
+  @override
+  Future<bool> isConflictEdited(RepoLocation repo, String path) =>
+      _guard(() => _files.isConflictEdited(repo, path));
 }

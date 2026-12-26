@@ -144,6 +144,25 @@ void main() {
     },
   );
 
+  test('git names the files it would overwrite, and nothing moves', () async {
+    const names = ['network conflict.txt', 'new rejected.txt'];
+    await git(dir, ['switch', '-q', 'other']);
+    await commit(dir, {for (final name in names) name: 'theirs\n'});
+    await git(dir, ['switch', '-q', '-']);
+    await commit(dir, {names.first: 'ours\n'});
+    write(dir, names.first, 'mine\n');
+    var result = await service.checkout(repo, 'other');
+    expect(result.outcome, ActionOutcome.failed);
+    expect(result.inTheWay, [names.first]);
+
+    await git(dir, ['checkout', '-q', '--', '.']);
+    write(dir, names.last, 'mine, new\n');
+    final before = await stateOf(dir);
+    result = await service.checkout(repo, 'other');
+    expect(result.inTheWay, [names.last]);
+    expect(await stateOf(dir), before);
+  });
+
   for (final (name, change) in <(String, void Function())>[
     ('a listed file changed', () => write(dir, 'unstaged.txt', 'again\n')),
     ('a file appeared', () => write(dir, 'new dir/late.txt', 'late\n')),

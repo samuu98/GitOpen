@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git/bisect_state.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
@@ -37,7 +38,7 @@ class _BisectBannerState extends State<BisectBanner> {
     try {
       error = await widget.onAction(action);
     } on Object catch (e) {
-      error = e.toString();
+      error = errorSentence(e);
     }
     if (!mounted) return;
     setState(() {
@@ -53,7 +54,7 @@ class _BisectBannerState extends State<BisectBanner> {
     final found = state.firstBad;
     return Container(
       width: double.infinity,
-      color: palette.accentWarn.withValues(alpha: 0.12),
+      color: palette.warnBg,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

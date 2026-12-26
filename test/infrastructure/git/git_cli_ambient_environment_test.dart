@@ -4,7 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/diff/build_patch_for_selection.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
-import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/diff/diff_line.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -143,7 +142,7 @@ void main() {
         };
         expect(
           result,
-          isA<GitSuccess<CommitSha>>(),
+          isA<GitSuccess<Object?>>(),
           reason: switch (result) {
             GitFailure(:final message) => message,
             _ => null,

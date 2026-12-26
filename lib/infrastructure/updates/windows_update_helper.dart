@@ -8,7 +8,8 @@ $app = Get-Process -Id $env:GITOPEN_UPDATE_PID
 [void]$app.Handle
 [IO.File]::WriteAllText($env:GITOPEN_UPDATE_READY, '')
 try {
-  if (-not $app.WaitForExit(120000)) { throw 'GitOpen did not close in time.' }
+  # As long as it takes: GitOpen stays open while git works.
+  $app.WaitForExit()
   $setup = [Diagnostics.Process]::Start(
     $env:GITOPEN_UPDATE_SETUP, $env:GITOPEN_UPDATE_FLAGS)
   $setup.WaitForExit()

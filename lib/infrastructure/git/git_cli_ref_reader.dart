@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/branch.dart';
@@ -85,8 +86,8 @@ final class GitCliRefReader {
   ///
   /// When [timeout] is set, the underlying git process is killed if it
   /// hasn't completed by then.  Whatever rows we managed to parse so far
-  /// are returned — partial data is better than no data, and not blocking
-  /// the UI is the highest priority.
+  /// are returned as [CutBranches] — partial data is better than no data, and
+  /// not blocking the UI is the highest priority.
   Future<List<Branch>> _forEachRef(
     RepoLocation repo, {
     required String scope,
@@ -104,9 +105,9 @@ final class GitCliRefReader {
 
     // Race the stdout consumer against the timeout.  If git is wedged in
     // a kernel I/O wait (AV scanning a huge refs/ directory, slow network
-    // FS, etc.), `proc.kill()` alone may not unblock the consumer — the
+    // FS, etc.), ending it alone may not unblock the consumer — the
     // OS holds the handle until the syscall returns.  So instead of
-    // relying on kill+exitCode, we fire-and-forget the kill and return
+    // relying on its exitCode, we fire-and-forget the end and return
     // the partial list immediately when the deadline passes.
     final stdoutCompleter = Completer<void>();
     var timedOut = false;
@@ -132,7 +133,8 @@ final class GitCliRefReader {
         appLog.w('git[for-each-ref $scope] timeout after '
             '${timeout.inMilliseconds}ms — killing process; '
             'returning ${branches.length} partial result(s)');
-        proc.kill(); // best-effort; may not unblock if stuck in kernel I/O
+        // Best-effort; may not unblock if stuck in kernel I/O.
+        unawaited(_runner.end(proc));
         unawaited(sub.cancel());
         stdoutCompleter.complete();
       });
@@ -149,7 +151,7 @@ final class GitCliRefReader {
         'git[for-each-ref $scope] returning ${branches.length} '
         'partial branches after timeout (${sw.elapsedMilliseconds}ms)',
       );
-      return branches;
+      return CutBranches(branches);
     }
 
     final exit = await proc.exitCode;
@@ -260,7 +262,10 @@ final class GitCliRefReader {
     return tags;
   }
 
-  Future<List<Remote>> getRemotes(RepoLocation repo) async {
+  Future<List<Remote>> getRemotes(
+    RepoLocation repo, {
+    Future<List<Branch>>? branches,
+  }) async {
     // Step 1: parse remote names and urls from `git remote -v`
     final remoteVOutput = await _runner.run(repo.path, ['remote', '-v']);
     if (remoteVOutput.trim().isEmpty) return [];
@@ -287,57 +292,15 @@ final class GitCliRefReader {
 
     if (remoteUrls.isEmpty) return [];
 
-    // Step 2: get remote branches grouped by remote name
-    const branchFormat = '--format=%(refname)%00%(objectname)%00%(HEAD)%00'
-        '%(upstream)%00%(upstream:track)';
-    final branchArgs = [
-      'for-each-ref',
-      branchFormat,
-      'refs/remotes',
-    ];
-    final branchOut = await _runner.run(repo.path, branchArgs);
-    final remoteBranches = <String, List<Branch>>{};
-    for (final name in remoteUrls.keys) {
-      remoteBranches[name] = [];
-    }
-
-    if (branchOut.trim().isNotEmpty) {
-      for (final line in branchOut.split('\n')) {
-        if (line.isEmpty) continue;
-        final fields = _nulFields(line, 5);
-        if (fields == null) continue;
-
-        final refname = fields[0];
-        final sha = fields[1];
-        final headMarker = fields[2];
-        final upstream = fields[3];
-        final track = fields[4];
-
-        if (!refname.startsWith('refs/remotes/')) continue;
-        final withoutPrefix = refname.substring('refs/remotes/'.length);
-
-        // Determine which remote this belongs to
-        final remoteName = remoteNameForBranch(withoutPrefix, remoteUrls.keys);
-        if (remoteName == null) continue;
-
-        // Skip the HEAD symbolic ref (e.g., refs/remotes/origin/HEAD)
-        if (withoutPrefix == '$remoteName/HEAD') continue;
-
-        final ab = parseAheadBehind(track);
-        final ahead = ab.ahead;
-        final behind = ab.behind;
-
-        remoteBranches[remoteName]!.add(Branch(
-          name: withoutPrefix,
-          fullName: refname,
-          isRemote: true,
-          isCurrent: headMarker == '*',
-          tipSha: sha.isNotEmpty ? CommitSha(sha) : null,
-          upstreamFullName: upstream.isNotEmpty ? upstream : null,
-          ahead: ahead,
-          behind: behind,
-        ));
-      }
+    // Step 2: group the remote branches by remote name
+    final remoteBranches = {
+      for (final name in remoteUrls.keys) name: <Branch>[],
+    };
+    for (final branch in await (branches ?? getRemoteBranches(repo))) {
+      final remoteName = remoteNameForBranch(branch.name, remoteUrls.keys);
+      // Without the HEAD symbolic ref (e.g., refs/remotes/origin/HEAD)
+      if (remoteName == null || branch.name == '$remoteName/HEAD') continue;
+      remoteBranches[remoteName]!.add(branch);
     }
 
     return remoteUrls.entries

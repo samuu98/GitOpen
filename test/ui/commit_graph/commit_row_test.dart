@@ -8,6 +8,7 @@ import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/commits/commit_signature.dart';
 import 'package:gitopen/ui/commit_graph/commit_row.dart';
+import 'package:gitopen/ui/commit_graph/graph_layout.dart';
 import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
 import 'package:gitopen/ui/common/author_avatar.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -41,7 +42,8 @@ void main() {
       _host(
         CommitRow(
           node: _node(),
-          maxLane: 0,
+          layout: const GraphLayout(graphWidth: 64),
+          now: ValueNotifier(DateTime(2026, 6, 13, 12)),
           refs: const [],
           isSelected: false,
           onTap: () {},
@@ -59,7 +61,8 @@ void main() {
       _host(
         CommitRow(
           node: _node(),
-          maxLane: 0,
+          layout: const GraphLayout(graphWidth: 64),
+          now: ValueNotifier(DateTime(2026, 6, 13, 12)),
           refs: const [],
           isSelected: true,
           onTap: () => taps++,
@@ -73,6 +76,59 @@ void main() {
       find.bySemanticsLabel(RegExp('Commit aaaaaaa.*Fix crash.*Alice')),
     );
     expect(semantics.flagsCollection.isSelected, Tristate.isTrue);
+  });
+
+  testWidgets('a sign that would come says so, and cannot be checked out', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    var checkedOut = 0;
+    await tester.pumpWidget(
+      _host(
+        CommitRow(
+          node: _node(),
+          layout: const GraphLayout(graphWidth: 64),
+          now: ValueNotifier(DateTime(2026, 6, 13, 12)),
+          refs: const [
+            RefDecoration(
+              name: 'main',
+              isRemote: false,
+              isTag: false,
+              isCurrent: false,
+              isForecast: true,
+            ),
+            RefDecoration(
+              name: 'side',
+              isRemote: false,
+              isTag: false,
+              isCurrent: true,
+            ),
+          ],
+          isSelected: false,
+          onTap: () {},
+          onRefDoubleTap: (_) => checkedOut++,
+        ),
+      ),
+    );
+
+    expect(
+      find.bySemanticsLabel(
+        RegExp(', refs side, main would move here'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byTooltip('main would move here. Nothing has moved yet.'),
+      findsOneWidget,
+    );
+    // The current branch is alone on the commit: no tick to tell them apart.
+    expect(find.byIcon(Icons.check), findsNothing);
+    await tester.tap(find.text('main'));
+    await tester.pump(kDoubleTapMinTime);
+    await tester.tap(find.text('main'));
+    await tester.pumpAndSettle();
+    expect(checkedOut, 0);
+    semantics.dispose();
   });
 
   testWidgets('ref pill renders and double-tap reports the ref', (
@@ -89,7 +145,8 @@ void main() {
       _host(
         CommitRow(
           node: _node(),
-          maxLane: 0,
+          layout: const GraphLayout(graphWidth: 64),
+          now: ValueNotifier(DateTime(2026, 6, 13, 12)),
           refs: const [ref],
           isSelected: false,
           onTap: () {},
@@ -112,7 +169,8 @@ void main() {
       _host(
         CommitRow(
           node: _node(),
-          maxLane: 0,
+          layout: const GraphLayout(graphWidth: 64),
+          now: ValueNotifier(DateTime(2026, 6, 13, 12)),
           refs: const [],
           isSelected: false,
           onTap: () {},
@@ -135,7 +193,8 @@ void main() {
       _host(
         CommitRow(
           node: _node(),
-          maxLane: 0,
+          layout: const GraphLayout(graphWidth: 64),
+          now: ValueNotifier(DateTime(2026, 6, 13, 12)),
           refs: const [],
           isSelected: false,
           onTap: () {},
@@ -163,7 +222,8 @@ void main() {
       _host(
         CommitRow(
           node: _node(message: 'Fix crash\n\nCo-authored-by: Bob <bob@x.io>'),
-          maxLane: 0,
+          layout: const GraphLayout(graphWidth: 64),
+          now: ValueNotifier(DateTime(2026, 6, 13, 12)),
           refs: const [],
           isSelected: false,
           onTap: () {},
@@ -181,7 +241,8 @@ void main() {
       _host(
         CommitRow(
           node: _node(),
-          maxLane: 0,
+          layout: const GraphLayout(graphWidth: 64),
+          now: ValueNotifier(DateTime(2026, 6, 13, 12)),
           refs: const [],
           isSelected: false,
           onTap: () {},

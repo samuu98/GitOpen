@@ -1,3 +1,6 @@
+import 'package:collection/collection.dart';
+import 'package:gitopen/application/error_sentence.dart';
+import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/restore_points.dart';
@@ -104,6 +107,22 @@ class RepositoryTips {
       servers.keys.where((remote) => servers[remote] == null);
 }
 
+/// The branch finished work goes into: what the others are merged into.
+class MainBranch {
+  const MainBranch(this.name, {required this.tips, this.serverName});
+
+  final String name;
+
+  /// Its name on a server as `<remote>/<branch>`, when it is there.
+  final String? serverName;
+
+  /// Its commit here, and on the server when it was last fetched.
+  final Set<String> tips;
+}
+
+/// A branch that has all the commits of another one.
+typedef BranchHolder = ({String name, bool remote});
+
 abstract interface class BranchDeletionInspector {
   /// Names of the configured remotes.
   Future<List<String>> remotes(RepoLocation repo);
@@ -131,6 +150,27 @@ abstract interface class BranchDeletionInspector {
     Set<String> from,
     Set<String> survivors,
   );
+
+  /// The commits [countCommits] counts.
+  Future<Set<String>> listCommits(
+    RepoLocation repo,
+    Set<String> from,
+    Set<String> survivors,
+  );
+
+  /// Those of [tips] from which [sha] is reachable.
+  Future<Set<String>> tipsHolding(
+    RepoLocation repo,
+    String sha,
+    Set<String> tips,
+  );
+
+  /// The default branch of the server, else the usual names, else the current
+  /// branch. Null when there is no commit yet.
+  Future<MainBranch?> mainBranch(RepoLocation repo);
+
+  /// The local branches whose commits are all in [main], itself included.
+  Future<Set<String>> mergedBranches(RepoLocation repo, MainBranch main);
 }
 
 /// One thing to delete, as the user confirmed it.
@@ -183,6 +223,7 @@ class BranchDeleteResult {
     this.needsForce = false,
     this.changed = false,
     this.worktreeRemoved = false,
+    this.worktreeLeft = false,
   });
   final String name;
   final String? error;
@@ -194,6 +235,9 @@ class BranchDeleteResult {
   /// True when nothing was deleted because something is no longer as shown.
   final bool changed;
   final bool worktreeRemoved;
+
+  /// True when the branch was deleted, but not the worktree it was in.
+  final bool worktreeLeft;
 }
 
 /// Checks a whole batch against what the user confirmed, saves a restore
@@ -203,11 +247,15 @@ class BranchDeletionFlow {
     required this.inspector,
     required this.write,
     required this.restorePoints,
+    this.stacks,
   });
 
   final BranchDeletionInspector inspector;
   final GitWriteOperations write;
   final RestorePoints restorePoints;
+
+  /// Puts the children of a deleted branch on its parent.
+  final BranchStackOperations? stacks;
 
   /// Commits that would be left without any name if [request] is deleted
   /// together with [deleting].
@@ -218,6 +266,65 @@ class BranchDeletionFlow {
     BranchDeleteRequest? request,
   ]) async {
     final all = {...deleting, ?request};
+    final from = {
+      for (final r in request == null ? all : [request])
+        if (!r._worktreeOnly || r.worktree!.branch == null) ?r.sha,
+    };
+    if (from.isEmpty) return 0;
+    return inspector.countCommits(repo, from, _survivors(tips, all));
+  }
+
+  /// The commits of [request] that nothing but [listed] holds. With those of
+  /// each of [listed], what any choice among them loses is known.
+  Future<Set<String>> commitsOnlyIn(
+    RepoLocation repo,
+    RepositoryTips tips,
+    Iterable<BranchDeleteRequest> listed,
+    BranchDeleteRequest request,
+  ) => inspector.listCommits(
+    repo,
+    {request.sha!},
+    _survivors(tips, {...listed}),
+  );
+
+  /// Whether all the commits of [request] are in [main].
+  Future<bool> isMerged(
+    RepoLocation repo,
+    MainBranch main,
+    BranchDeleteRequest request,
+  ) async => await inspector.countCommits(repo, {request.sha!}, main.tips) == 0;
+
+  /// The other branches with all the commits of [request]: those on a server
+  /// before those here, and one with its name before the rest.
+  Future<List<BranchHolder>> holders(
+    RepoLocation repo,
+    RepositoryTips tips,
+    BranchDeleteRequest request,
+  ) async {
+    final others = <BranchHolder, String>{
+      for (final MapEntry(key: remote, value: found) in tips.servers.entries)
+        for (final MapEntry(:key, :value) in (found ?? const {}).entries)
+          (name: '$remote/$key', remote: true): value,
+      for (final MapEntry(:key, :value) in tips.branches.entries)
+        (name: key, remote: false): value,
+    }..remove((name: request.name, remote: request.remote));
+    if (others.isEmpty) return const [];
+    final holding = await inspector.tipsHolding(
+      repo,
+      request.sha!,
+      others.values.toSet(),
+    );
+    final found = [
+      for (final MapEntry(:key, :value) in others.entries)
+        if (holding.contains(value)) key,
+    ];
+    bool sameName(BranchHolder h) =>
+        h.remote && h.name.endsWith('/${request.name}');
+    return [...found.where(sameName), ...found.whereNot(sameName)];
+  }
+
+  /// What stays when [all] are deleted.
+  Set<String> _survivors(RepositoryTips tips, Set<BranchDeleteRequest> all) {
     final branches = {
       for (final r in all)
         if (!r.remote && !r._worktreeOnly) r.name,
@@ -230,12 +337,7 @@ class BranchDeletionFlow {
       for (final r in all)
         if (r.removeWorktree) r.worktree?.path,
     };
-    final from = {
-      for (final r in request == null ? all : [request])
-        if (!r._worktreeOnly || r.worktree!.branch == null) ?r.sha,
-    };
-    if (from.isEmpty) return 0;
-    return inspector.countCommits(repo, from, {
+    return {
       ...tips.tags,
       for (final MapEntry(:key, :value) in tips.branches.entries)
         if (!branches.contains(key)) value,
@@ -244,7 +346,7 @@ class BranchDeletionFlow {
       for (final MapEntry(key: remote, value: found) in tips.servers.entries)
         for (final MapEntry(:key, :value) in (found ?? const {}).entries)
           if (!servers.contains('$remote/$key')) value,
-    });
+    };
   }
 
   Future<List<BranchDeleteResult>> deleteMany(
@@ -274,6 +376,10 @@ class BranchDeletionFlow {
       }
       running.addAll(requests.where((r) => !results.containsKey(r)));
       if (running.isEmpty) return all('');
+      final children = await childrenOf(stacks, repo, {
+        for (final r in running)
+          if (!r.remote && !r._worktreeOnly) r.name,
+      });
       final saved = await restorePoints.captureConfirmed(
         repo,
         running.length == 1
@@ -283,6 +389,7 @@ class BranchDeletionFlow {
           refs: {
             for (final r in running)
               if (!r.remote && !r._worktreeOnly) 'refs/heads/${r.name}',
+            for (final child in children) 'refs/heads/$child',
           },
           worktrees: [
             for (final r in running)
@@ -302,7 +409,7 @@ class BranchDeletionFlow {
           point = value;
       }
     } on Object catch (e) {
-      return all('Nothing was deleted. $e');
+      return all('Nothing was deleted. ${errorSentence(e)}');
     }
 
     try {
@@ -414,7 +521,7 @@ class BranchDeletionFlow {
       try {
         error = await body();
       } on Object catch (e) {
-        error = e.toString();
+        error = errorSentence(e);
       }
       if (error == null) await restorePoints.log(repo, point, name, done: true);
       return error;
@@ -434,14 +541,23 @@ class BranchDeletionFlow {
     if (!request._worktreeOnly) {
       final error = await step(
         'branch $name',
-        () async => _error(
-          await write.deleteBranchAt(
-            repo,
-            name,
-            request.sha!,
-            worktree: worktree?.path,
-          ),
-        ),
+        () async {
+          final above = await stacks?.parentsWithout(repo, name) ?? const {};
+          final error = _error(
+            await write.deleteBranchAt(
+              repo,
+              name,
+              request.sha!,
+              worktree: worktree?.path,
+            ),
+          );
+          if (error == null && above.isNotEmpty) {
+            // The branch is gone all the same, and a parent that is gone
+            // counts as none.
+            await stacks?.reparent(repo, above);
+          }
+          return error;
+        },
       );
       if (error != null) return BranchDeleteResult(name, error);
     }
@@ -469,6 +585,7 @@ class BranchDeletionFlow {
           : 'The branch was deleted, but its worktree at ${worktree.path} was '
                 'not removed: $error A restore point holds both.',
       worktreeRemoved: error == null,
+      worktreeLeft: error != null && !request._worktreeOnly,
     );
   }
 

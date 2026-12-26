@@ -6,9 +6,9 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 A fast, cross-platform open-source **desktop git client** built with Flutter.
-GitOpen wraps the system `git` CLI for every operation and presents a Fork-inspired
-graph view, full history and branch tooling, conflict resolution, and GitHub
-integration in a chromeless native window. Targets **Windows** and **Linux**.
+GitOpen runs the system `git` CLI for every operation. It draws the history as a
+line map, shows a merge or a rebase before it happens, and can undo it. Targets
+**Windows** and **Linux**.
 
 Maintained at [samuu98/GitOpen](https://github.com/samuu98/GitOpen) by
 [s.porta](https://github.com/samuu98) and
@@ -40,14 +40,15 @@ A working `git` on `PATH` is required at runtime on both platforms.
 
 | Area | Capabilities |
 | --- | --- |
-| **Graph & history** | Colour-coded multi-lane commit graph, incremental loading on scroll, co-author avatars, reflog viewer, compare-refs (ahead/behind + combined diff), GPG signature badges |
-| **Diff & viewer** | Unified and side-by-side diffs, intraline word-diff, ignore-whitespace toggle, image diff (old/new preview), large-diff cap with load-full, blame / file history, flat or tree file lists |
-| **Staging & commit** | File-, hunk-, and line-level staging; line/hunk unstage and discard; amend; sign-off; `Ctrl+Enter`; per-file use-ours / use-theirs; inline working-copy staging from the graph's "Local Changes" row |
-| **Branches & remotes** | Branch CRUD, tracking-branch checkout, pinned (favourite) branches, fetch / pull / push with streaming progress, push split-button (force-with-lease, tags, branch picker) |
-| **History ops** | Full interactive rebase (reorder, pick/reword/squash/fixup/drop, multiline editor), reword & edit-at-commit, cherry-pick, revert, undo last commit |
-| **Stash & worktrees** | Stash save / apply / pop / list, preview and partial stash, worktree add / list / remove, repo init, annotated tags, Git LFS support |
-| **GitHub** | OAuth Device Flow sign-in, clone public/private, Pull Requests panel (checkout, review comments, PR mutations), Actions workflow-run panel |
-| **Experience** | Command palette (`Ctrl+P`), light / dark themes, customizable keybindings, recent-repositories welcome screen, skeleton loading placeholders, status bar (branch + ahead/behind + running ops), activity toasts, auto-refresh `.git` watcher, in-app updater, accessibility passes |
+| **Graph & history** | The history drawn as a line map with a sign for each branch, read a page at a time, commit search, commits that open under their row, co-author avatars, compare refs (ahead/behind and combined diff), GPG signature badges |
+| **Merge & rebase** | Drag a branch onto another and see the result in the graph, with the expected conflicts and the Git commands, before you confirm; full interactive rebase (reorder, reword, squash, fixup, drop), cherry-pick, revert, stacked branches |
+| **Undo & recovery** | Undo and redo of any local action, restore points kept for 30 days, one list of commits, branches and stashes that nothing leads to any more, the Git commands of every action |
+| **Changes & commit** | All the changes on one sheet, taken by file, block or single line; amend, sign-off, signing; add what you have taken to an earlier commit that is not pushed yet |
+| **Conflicts** | Resolved inside the graph with both sides next to the result, for every kind of conflict; skip or keep an empty commit when a rebase stops |
+| **Files** | Unified and side-by-side diffs, word-level changes, ignore whitespace, image diff, blame, and the history of a file on a slider that follows renames |
+| **Branches & remotes** | Create, check out, rename, delete one or many, pin, fetch / pull / push with real progress, force push that lists what it replaces, tags, stashes, worktrees, submodules, Git LFS |
+| **GitHub** | Device Flow sign-in, clone, pull requests with review comments on their lines, checks and Actions runs |
+| **Experience** | All your repositories on one page, command palette (`Ctrl+P`), everything from the keyboard, light and dark themes, custom shortcuts, refresh when files change outside the app, updates from inside the app |
 
 ## Build and run
 

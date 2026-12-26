@@ -21,7 +21,7 @@ class DetachedHeadBanner extends ConsumerWidget {
     final sha = status.headSha?.short() ?? 'unknown';
     return Container(
       width: double.infinity,
-      color: palette.accentWarn.withValues(alpha: 0.15),
+      color: palette.warnBg,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       child: Row(
         children: [
@@ -35,7 +35,7 @@ class DetachedHeadBanner extends ConsumerWidget {
             child: Text(
               'Detached HEAD at $sha — new commits will not belong to any '
               'branch. Check out or create a branch to keep them.',
-              style: TextStyle(color: palette.fg1, fontSize: 12),
+              style: TextStyle(color: palette.fg2, fontSize: 12),
             ),
           ),
         ],

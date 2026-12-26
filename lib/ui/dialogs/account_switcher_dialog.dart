@@ -3,8 +3,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/ui/common/app_interactive_surface.dart';
+import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/auth_dialog.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// Shown when a git op fails because the currently-used credential does
@@ -15,9 +18,10 @@ import 'package:gitopen/ui/theme/app_palette.dart';
 /// (binding it to the current repo), or sign in with a fresh account that
 /// gets added on the spot.
 class AccountSwitcherDialog extends ConsumerStatefulWidget {
-
   const AccountSwitcherDialog({
-    required this.host, required this.contextMessage, super.key,
+    required this.host,
+    required this.contextMessage,
+    super.key,
     this.currentProfileId,
   });
   final String host;
@@ -48,8 +52,7 @@ class AccountSwitcherDialog extends ConsumerStatefulWidget {
       _AccountSwitcherDialogState();
 }
 
-class _AccountSwitcherDialogState
-    extends ConsumerState<AccountSwitcherDialog> {
+class _AccountSwitcherDialogState extends ConsumerState<AccountSwitcherDialog> {
   late Future<List<AuthProfile>> _profiles;
 
   @override
@@ -67,6 +70,8 @@ class _AccountSwitcherDialogState
   @override
   Widget build(BuildContext context) {
     final p = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     return AppDialog(
       title: 'Choose account for ${widget.host}',
       subtitle: widget.contextMessage,
@@ -74,51 +79,73 @@ class _AccountSwitcherDialogState
       content: FutureBuilder<List<AuthProfile>>(
         future: _profiles,
         builder: (_, snap) {
+          if (snap.hasError) {
+            return AppErrorState(
+              message: 'Could not read the saved accounts',
+              detail: '${snap.error}',
+              onRetry: _refresh,
+            );
+          }
           if (!snap.hasData) {
-            return const Padding(
-              padding: EdgeInsets.all(24),
-              child: Center(child: CircularProgressIndicator()),
+            return Padding(
+              padding: EdgeInsets.all(spacing.xl),
+              child: const AppLoadingState.detail(),
             );
           }
           final profiles = snap.data!;
           if (profiles.isEmpty) {
             return Padding(
-              padding: const EdgeInsets.all(16),
+              padding: EdgeInsets.all(spacing.lg),
               child: Text(
                 'No saved accounts for this host yet.',
-                style: TextStyle(color: p.fg2, fontSize: 12),
+                style: typography.body.copyWith(color: p.fg2),
               ),
             );
           }
-          return ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 280),
-            child: ListView.builder(
-              shrinkWrap: true,
-              padding: EdgeInsets.zero,
-              itemCount: profiles.length,
-              itemBuilder: (_, i) {
-                final profile = profiles[i];
-                final current = profile.id == widget.currentProfileId;
-                return ListTile(
-                  dense: true,
-                  leading: Icon(
-                    current
-                        ? Icons.radio_button_checked
-                        : Icons.account_circle_outlined,
-                    size: 18,
-                    color: current ? p.accentCurrent : p.fg2,
+          return Padding(
+            padding: EdgeInsets.all(spacing.sm),
+            child: Column(
+              children: [
+                for (final profile in profiles)
+                  AppInteractiveSurface(
+                    onTap: () => Navigator.pop(context, profile),
+                    selected: profile.id == widget.currentProfileId,
+                    semanticLabel:
+                        '${profile.username}, ${_kindLabel(profile)}',
+                    padding: spacing.compactRow,
+                    child: (context, visual) => Row(
+                      children: [
+                        Icon(
+                          Icons.account_circle_outlined,
+                          size: spacing.detailIndicatorSize,
+                          color: visual.foreground,
+                        ),
+                        SizedBox(width: spacing.sm),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                profile.username,
+                                style: typography.body.copyWith(color: p.fg0),
+                              ),
+                              Text(
+                                _kindLabel(profile),
+                                style: typography.meta.copyWith(color: p.fg2),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (profile.id == widget.currentProfileId)
+                          Icon(
+                            Icons.check,
+                            size: spacing.regularIconSize,
+                            color: p.accentCurrent,
+                          ),
+                      ],
+                    ),
                   ),
-                  title: Text(
-                    profile.username,
-                    style: TextStyle(color: p.fg0, fontSize: 13),
-                  ),
-                  subtitle: Text(
-                    _kindLabel(profile),
-                    style: TextStyle(color: p.fg2, fontSize: 11),
-                  ),
-                  onTap: () => Navigator.pop(context, profile),
-                );
-              },
+              ],
             ),
           );
         },

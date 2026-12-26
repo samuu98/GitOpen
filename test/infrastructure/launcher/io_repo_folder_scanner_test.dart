@@ -71,6 +71,18 @@ void main() {
     expect(repos, [p.join(root.path, 'repo')]);
   });
 
+  test('stops when told to, with what it has', () async {
+    for (final name in ['a', 'b', 'c']) {
+      Directory(p.join(root.path, name, '.git')).createSync(recursive: true);
+    }
+    var asked = 0;
+    final repos = await const IoRepoFolderScanner().findRepositories(
+      root.path,
+      isStopped: () => ++asked > 1,
+    );
+    expect(repos, hasLength(1));
+  });
+
   test('skips hidden directories and node_modules', () async {
     Directory(p.join(root.path, '.hidden', 'r', '.git'))
         .createSync(recursive: true);

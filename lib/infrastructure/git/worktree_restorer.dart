@@ -138,7 +138,9 @@ final class WorktreeRestorer {
     ).contents(target, behind.keys, store: _store);
     return [
       for (final MapEntry(:key, value: name) in behind.entries)
-        if (now[key] != SavedFile.absent && now[key] != files[name]) name,
+        if (now[key] != SavedFile.absent &&
+            !SavedFile.isStill(files[name], now[key]))
+          name,
     ];
   }
 
@@ -164,12 +166,12 @@ final class WorktreeRestorer {
     }
     final temporary = await _store.temporary();
     try {
-      final contents = <(String, bool), List<String>>{};
+      final contents = <(String, bool), Map<String, String?>>{};
       for (final MapEntry(key: path, value: state) in files.entries) {
         final [kind, ...rest] = state.split(' ');
         if (kind == SavedFile.file || kind == SavedFile.executable) {
-          final key = (rest.single, kind == SavedFile.executable);
-          contents.putIfAbsent(key, () => []).add(path);
+          final key = (rest.first, kind == SavedFile.executable);
+          contents.putIfAbsent(key, () => {})[path] = rest.elementAtOrNull(1);
         }
       }
       final extracted = await _store.extract(
@@ -180,11 +182,22 @@ final class WorktreeRestorer {
       bool attributes(String path) =>
           p.posix.basename(path) == '.gitattributes';
       for (final first in [true, false]) {
+        final byMode = <String?, List<(String from, String path)>>{};
         for (final MapEntry(:key, value: paths) in contents.entries) {
-          for (final path in paths.where((p) => attributes(p) == first)) {
-            await _makeRoom(dir, path);
-            await File(extracted[key]!).copy(p.join(dir, path));
+          for (final MapEntry(key: path, value: mode) in paths.entries) {
+            if (attributes(path) != first) continue;
+            byMode.putIfAbsent(mode, () => []).add((extracted[key]!, path));
           }
+        }
+        for (final MapEntry(key: mode, value: copies) in byMode.entries) {
+          // A copy starts with the permissions of what it is copied from, so
+          // nobody can read it before it has its own.
+          await _permit(mode, {for (final (from, _) in copies) from});
+          for (final (from, path) in copies) {
+            await _makeRoom(dir, path);
+            await File(from).copy(p.join(dir, path));
+          }
+          await _permit(mode, {for (final (_, to) in copies) p.join(dir, to)});
         }
         final clean = {
           for (final MapEntry(key: path, value: state) in files.entries)
@@ -216,6 +229,17 @@ final class WorktreeRestorer {
       }
     } finally {
       await temporary.delete(recursive: true);
+    }
+  }
+
+  /// Gives [files] the permissions [mode], in octal, where files have them.
+  Future<void> _permit(String? mode, Set<String> files) async {
+    if (mode == null || Platform.isWindows) return;
+    for (final batch in files.slices(200)) {
+      final result = await Process.run('chmod', [mode, '--', ...batch]);
+      if (result.exitCode != 0) {
+        throw FileSystemException('Could not set permissions', batch.first);
+      }
     }
   }
 

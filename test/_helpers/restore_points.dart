@@ -10,6 +10,17 @@ class FakeRestorePoints implements RestorePoints {
   final List<String> actions = [];
   int completed = 0;
 
+  /// The point of the operation in progress, until [settle].
+  RestorePoint? open;
+  int settled = 0;
+
+  @override
+  Future<RestorePoint?> waiting(RepoLocation repo) async => open;
+
+  @override
+  Future<void> settle(RepoLocation repo, {bool stepped = false}) async =>
+      settled++;
+
   /// What [list], [restore] and [recover] answer.
   Future<GitResult<List<RestorePoint>>> Function() onList = () async =>
       const GitSuccess([]);
@@ -94,4 +105,31 @@ mixin NoServers implements BranchDeletionInspector {
     Set<String> from,
     Set<String> survivors,
   ) async => lost;
+
+  @override
+  Future<Set<String>> listCommits(
+    RepoLocation repo,
+    Set<String> from,
+    Set<String> survivors,
+  ) async => {
+    for (var i = await countCommits(repo, from, survivors); i > 0; i--)
+      '${from.single}~$i',
+  };
+
+  @override
+  Future<Set<String>> tipsHolding(
+    RepoLocation repo,
+    String sha,
+    Set<String> tips,
+  ) async => tips;
+
+  @override
+  Future<MainBranch?> mainBranch(RepoLocation repo) async =>
+      const MainBranch('main', tips: {'main'});
+
+  @override
+  Future<Set<String>> mergedBranches(
+    RepoLocation repo,
+    MainBranch main,
+  ) async => const {};
 }

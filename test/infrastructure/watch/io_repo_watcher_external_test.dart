@@ -59,28 +59,36 @@ void main() {
   // on Windows both ways can be tested.
   for (final recursive in [if (!Platform.isLinux) true, false]) {
     group(recursive ? 'recursive' : 'folder by folder', () {
-      test('branches and tags made in a terminal, nested too', () async {
-        final path = fixture.path;
-        final after = await watch(path, recursive: recursive);
-        for (final args in [
-          ['branch', 'plain'],
-          ['branch', 'team/a/b/one'],
-          ['branch', 'team/a/b/two'],
-          ['tag', 'v1'],
-          ['tag', 'rel/2026/v2'],
-          ['branch', 'index'],
-          ['branch', '-D', 'team/a/b/one'],
-          ['branch', '-D', 'team/a/b/two'],
-          ['branch', 'team/a/b/three'],
-          ['pack-refs', '--all'],
-        ]) {
-          expect(
-            await after(() => git(path, args)),
-            contains(RepoChange.refs),
-            reason: args.join(' '),
-          );
-        }
-      });
+      test(
+        'branches and tags made in a terminal, nested too',
+        () async {
+          final path = fixture.path;
+          final after = await watch(path, recursive: recursive);
+          for (final args in [
+            ['branch', 'plain'],
+            ['branch', 'team/a/b/one'],
+            ['branch', 'team/a/b/two'],
+            ['tag', 'v1'],
+            ['tag', 'rel/2026/v2'],
+            ['branch', 'index'],
+            ['branch', '-D', 'team/a/b/one'],
+            ['branch', '-D', 'team/a/b/two'],
+            ['branch', 'team/a/b/three'],
+            ['pack-refs', '--all'],
+          ]) {
+            expect(
+              await after(() => git(path, args)),
+              contains(RepoChange.refs),
+              reason: args.join(' '),
+            );
+          }
+          // Git removes a folder left empty. Windows gives that to the watch of
+          // the folder itself as "Access is denied", which can come before the
+          // change in it: then the watcher only knows that something changed.
+          // The app watches the whole tree there.
+        },
+        skip: !recursive && Platform.isWindows,
+      );
 
       test('a git add made in a terminal', () async {
         final path = fixture.path;

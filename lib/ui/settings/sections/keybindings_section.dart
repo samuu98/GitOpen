@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/ui/common/shortcut_label.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/settings/key_combination_capture.dart';
 import 'package:gitopen/ui/settings/settings_widgets.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 class KeybindingsSection extends ConsumerWidget {
@@ -12,28 +15,43 @@ class KeybindingsSection extends ConsumerWidget {
   static const _actions = [
     ('commit', 'Commit'),
     ('commitAndPush', 'Commit & Push'),
+    ('undo', 'Undo Last Action'),
+    ('redo', 'Redo'),
     ('fetch', 'Fetch'),
     ('refresh', 'Refresh'),
     ('openRepoSelector', 'Open Repo Selector'),
     ('openSettings', 'Open Settings'),
     ('commandPalette', 'Command Palette'),
+    ('searchCommits', 'Search Commits'),
+    ('viewHistory', 'Show History'),
+    ('viewChanges', 'Show Changes'),
+    ('viewPullRequests', 'Show Pull Requests'),
+    ('viewActivity', 'Show Activity'),
+    ('viewLfs', 'Show Git LFS'),
+    ('viewRepositories', 'Show All Repositories'),
+    ('toggleBranches', 'Open or Close Branches'),
+    ('showStashes', 'Show Stashes'),
   ];
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final spacing = AppSpacing.of(context);
     final s = ref.watch(appSettingsProvider);
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(28, 24, 28, 32),
+      padding: EdgeInsets.fromLTRB(
+        spacing.xl,
+        spacing.xl,
+        spacing.xl,
+        spacing.xxl,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const SettingsPageHeader(
             title: 'Keybindings',
-            description:
-                'Custom shortcuts. Click Edit to capture a new combination.',
+            description: 'Edit a shortcut, then press the keys it should have.',
           ),
           SettingsCard(
-            padding: const EdgeInsets.symmetric(horizontal: 14),
             child: Column(
               children: [
                 for (var i = 0; i < _actions.length; i++)
@@ -64,16 +82,39 @@ class _KeybindingRow extends ConsumerWidget {
   final LogicalKeySet? keySet;
   final bool isLast;
 
+  static const double _labelWidth = 220;
+
+  /// Gives the action [keys], and asks first when another one has them.
+  Future<void> _assign(
+    BuildContext context,
+    WidgetRef ref,
+    LogicalKeySet keys,
+  ) async {
+    final settings = ref.read(appSettingsProvider.notifier);
+    final other = settings.otherActionWith(keys, actionId);
+    if (other != null) {
+      final name = KeybindingsSection._actions
+          .firstWhere((action) => action.$1 == other, orElse: () => ('', other))
+          .$2;
+      final take = await ConfirmDialog.show(
+        context,
+        title: '${shortcutLabel(keys)} is in use',
+        body: "It is the shortcut of '$name', which would be left without one.",
+        confirmLabel: 'Use it here',
+      );
+      if (!take) return;
+    }
+    await settings.setKeybinding(actionId, keys);
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = AppPalette.of(context);
-    final keysLabel = keySet == null
-        ? '(unbound)'
-        : keySet!.keys
-            .map((k) => k.keyLabel.isNotEmpty ? k.keyLabel : k.debugName ?? '?')
-            .join(' + ');
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
+    final keysLabel = keySet == null ? 'None' : shortcutLabel(keySet!);
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 10),
+      padding: EdgeInsets.symmetric(vertical: spacing.sm),
       decoration: isLast
           ? null
           : BoxDecoration(
@@ -82,32 +123,24 @@ class _KeybindingRow extends ConsumerWidget {
       child: Row(
         children: [
           SizedBox(
-            width: 220,
-            child: Text(label,
-                style: TextStyle(color: palette.fg0, fontSize: 12.5)),
+            width: _labelWidth,
+            child: Text(
+              label,
+              style: typography.body.copyWith(color: palette.fg0),
+            ),
           ),
           Expanded(
-            child: Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: palette.bg1,
-                border: Border.all(color: palette.border),
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Text(
-                keysLabel,
-                style: TextStyle(
-                  color: keySet == null ? palette.fg3 : palette.fg0,
-                  fontFamily: 'monospace',
-                  fontSize: 12,
-                ),
+            child: Text(
+              keysLabel,
+              style: typography.body.copyWith(
+                color: keySet == null ? palette.fg2 : palette.fg0,
               ),
             ),
           ),
-          const SizedBox(width: 8),
+          SizedBox(width: spacing.sm),
           AppButton.secondary(
             label: 'Edit',
+            compact: true,
             onPressed: () async {
               final captured = await showDialog<LogicalKeySet>(
                 context: context,
@@ -117,19 +150,22 @@ class _KeybindingRow extends ConsumerWidget {
                   onCancel: () => Navigator.pop(context),
                 ),
               );
-              if (captured != null) {
-                await ref
-                    .read(appSettingsProvider.notifier)
-                    .setKeybinding(actionId, captured);
+              if (captured != null && context.mounted) {
+                await _assign(context, ref, captured);
               }
             },
           ),
-          const SizedBox(width: 6),
+          SizedBox(width: spacing.xs),
           AppButton.secondary(
             label: 'Reset',
-            onPressed: () => ref
-                .read(appSettingsProvider.notifier)
-                .resetKeybinding(actionId),
+            compact: true,
+            onPressed: () => _assign(
+              context,
+              ref,
+              ref
+                  .read(appSettingsProvider.notifier)
+                  .defaultKeybinding(actionId)!,
+            ),
           ),
         ],
       ),

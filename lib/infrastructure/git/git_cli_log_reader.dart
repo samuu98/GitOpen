@@ -14,12 +14,13 @@ import 'package:gitopen/infrastructure/logging/app_logger.dart';
 
 /// The base NUL-separated `git log` fields shared by [GitCliLogReader]'s
 /// commit readers, in order: sha, parents, author name/email/date, committer
-/// name/email/date, subject. The body (%b) is intentionally omitted — for big
-/// repos it dominates the log output and is fetched on demand instead (see
-/// [GitCliLogReader.getCommitFullMessage]).
+/// name/email/date, subject, co-author trailers. The rest of the body (%b) is
+/// intentionally omitted — for big repos it dominates the log output and is
+/// fetched on demand instead (see [GitCliLogReader.getCommitFullMessage]).
 const String _baseCommitFormat =
-    '%H%x00%P%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%s';
-const int _baseCommitFieldCount = 9;
+    '%H%x00%P%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%s'
+    '%x00%(trailers:key=Co-authored-by,unfold)';
+const int _baseCommitFieldCount = 10;
 
 /// Builds the `git log --format` string for one commit record.
 ///
@@ -42,7 +43,33 @@ final class GitCliLogReader {
   GitCliLogReader(this._runner);
   final GitProcessRunner _runner;
 
-  Stream<CommitInfo> getCommits(RepoLocation repo, CommitQuery query) async* {
+  /// The commits as git finds them. A generator notices a cancel only at its
+  /// next commit, which a search can take long to find: git is ended at once.
+  Stream<CommitInfo> getCommits(RepoLocation repo, CommitQuery query) {
+    final stop = Completer<void>();
+    late final StreamSubscription<CommitInfo> read;
+    late final StreamController<CommitInfo> commits;
+    commits = StreamController(
+      onListen: () => read = _read(repo, query, stop).listen(
+        commits.add,
+        onError: commits.addError,
+        onDone: commits.close,
+      ),
+      onPause: () => read.pause(),
+      onResume: () => read.resume(),
+      onCancel: () {
+        stop.complete();
+        return read.cancel();
+      },
+    );
+    return commits.stream;
+  }
+
+  Stream<CommitInfo> _read(
+    RepoLocation repo,
+    CommitQuery query,
+    Completer<void> stop,
+  ) async* {
     // NOTE: format intentionally omits the commit body (%b).  For very large
     // repos the body dominates `git log` output (multi-paragraph merges,
     // generated changelogs, etc.) and was causing the graph load to blow up
@@ -117,6 +144,7 @@ final class GitCliLogReader {
     appLog.d('git[$tag] start (streaming)');
 
     final proc = await _runner.start(repo.path, args);
+    unawaited(stop.future.then((_) => _runner.end(proc)));
     final stderr = proc.stderr.transform(gitOutputDecoder).join();
     final input = refs == null || refs.isEmpty
         ? Future<IOException?>.value()
@@ -151,6 +179,8 @@ final class GitCliLogReader {
           }
         }
       }
+
+      if (stop.isCompleted) return;
 
       // Flush the trailing partial field (only non-empty if git didn't
       // terminate its last record with a NUL — defensive, shouldn't happen
@@ -195,7 +225,7 @@ final class GitCliLogReader {
       if (!completedNormally) {
         // Caller bailed out (timeout, cancel, error) — terminate the
         // subprocess so we don't leak a wedged git.exe.
-        proc.kill();
+        unawaited(_runner.end(proc));
         unawaited(stderr.catchError((_) => ''));
         unawaited(input.then<void>((_) {}, onError: (Object _) {}));
       }
@@ -204,6 +234,7 @@ final class GitCliLogReader {
 
   CommitInfo _parseCommitFields(List<String> f) {
     final summary = f[8];
+    final coAuthors = f[9].trimRight();
     return CommitInfo(
       sha: CommitSha(f[0]),
       parentShas: f[1].isEmpty
@@ -212,11 +243,12 @@ final class GitCliLogReader {
       author: CommitSignature(f[2], f[3], DateTime.parse(f[4])),
       committer: CommitSignature(f[5], f[6], DateTime.parse(f[7])),
       summary: summary,
-      message: summary, // body fetched on demand via getCommitFullMessage
+      // The rest of the body is fetched on demand via getCommitFullMessage.
+      message: coAuthors.isEmpty ? summary : '$summary\n\n$coAuthors',
       // The %G? field is present only when signature verification was
       // requested (see [commitLogFormat]); absent → treat as unsigned.
       signatureStatus: f.length > _baseCommitFieldCount
-          ? GpgSignatureStatus.fromGitCode(f[9])
+          ? GpgSignatureStatus.fromGitCode(f[_baseCommitFieldCount])
           : GpgSignatureStatus.unsigned,
     );
   }
@@ -250,57 +282,6 @@ final class GitCliLogReader {
     ]);
     final parts = out.trim().split(RegExp(r'\s+'));
     return (left: int.parse(parts[0]), right: int.parse(parts[1]));
-  }
-
-  Future<List<CommitInfo>> getFileHistory(
-    RepoLocation repo,
-    String path, {
-    int? take,
-  }) async {
-    // --follow tracks the file across renames; -z + the shared base format
-    // means each commit produces exactly [_baseCommitFieldCount] NUL-separated
-    // fields, parsed identically to [getCommits].  `--` keeps git from
-    // treating the path as a revision. The file-history list does not show
-    // signature status, so verification (%G?) is omitted.
-    final args = <String>[
-      '--literal-pathspecs',
-      'log',
-      '--follow',
-      '-z',
-      '--encoding=UTF-8',
-      '--format=${commitLogFormat(verifySignature: false)}',
-    ];
-    if (take != null) args.add('--max-count=$take');
-    args
-      ..add('--')
-      ..add(path);
-
-    final stdout = await _runner.run(repo.path, args);
-    return _parseCommitRecords(
-      stdout,
-      commitLogFieldCount(verifySignature: false),
-    );
-  }
-
-  /// Splits the buffered NUL-separated output of a `log --format` invocation
-  /// into [CommitInfo]s.  Shared by [getFileHistory]; mirrors the
-  /// field-chunking the streaming [getCommits] does, so a record is exactly
-  /// [fieldCount] fields.  A trailing empty token (from the final NUL
-  /// terminator) is dropped before chunking.
-  List<CommitInfo> _parseCommitRecords(String stdout, int fieldCount) {
-    if (stdout.isEmpty) return const [];
-    final tokens = stdout.split('\x00');
-    if (tokens.isNotEmpty && tokens.last.isEmpty) tokens.removeLast();
-
-    final commits = <CommitInfo>[];
-    var i = 0;
-    while (i + fieldCount <= tokens.length) {
-      commits.add(
-        _parseCommitFields(tokens.sublist(i, i + fieldCount)),
-      );
-      i += fieldCount;
-    }
-    return commits;
   }
 }
 

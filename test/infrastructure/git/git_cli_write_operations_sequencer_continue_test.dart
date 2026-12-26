@@ -2,7 +2,6 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/git/git_result.dart';
-import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
@@ -69,10 +68,10 @@ void main() {
     return f;
   }
 
-  void expectSuccess(GitResult<CommitSha> res) => expect(
+  void expectSuccess(GitResult<Object?> res) => expect(
         res,
-        isA<GitSuccess<CommitSha>>(),
-        reason: res is GitFailure<CommitSha> ? res.message : null,
+        isA<GitSuccess<Object?>>(),
+        reason: res is GitFailure<Object?> ? res.message : null,
       );
 
   group('sequencer --continue', () {

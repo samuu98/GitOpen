@@ -4,6 +4,7 @@ import 'package:gitopen/application/git/git_progress.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
+import '../../_helpers/git_sandbox.dart' show git, sha;
 import '../../_helpers/repo_fixture.dart';
 
 void main() {
@@ -11,12 +12,7 @@ void main() {
     final origin = await RepoFixture.withLinearHistory(3);
     final local = await RepoFixture.empty();
     try {
-      await Process.run('git', [
-        'remote',
-        'add',
-        'origin',
-        origin.path,
-      ], workingDirectory: local.path);
+      await git(local.path, ['remote', 'add', 'origin', origin.path]);
       final sut = GitCliWriteOperations();
       final loc = RepoLocation(RepoId.newId(), local.path, 't');
       final events = <GitProgress>[];
@@ -37,31 +33,29 @@ void main() {
   test('fetch prunes a remote branch deleted on the remote', () async {
     final seed = await RepoFixture.withLinearHistory(1);
     final bareDir = Directory.systemTemp.createTempSync('gitopen-test-bare-');
-    await Process.run(
-        'git', ['clone', '--bare', '--local', seed.path, bareDir.path]);
     try {
-      await Process.run('git', ['remote', 'add', 'origin', bareDir.path],
-          workingDirectory: seed.path);
-      await Process.run('git', ['branch', 'feature'],
-          workingDirectory: seed.path);
-      await Process.run('git', ['push', 'origin', 'feature'],
-          workingDirectory: seed.path);
-      await Process.run('git', ['fetch', 'origin'],
-          workingDirectory: seed.path);
+      await git(bareDir.path, [
+        'clone',
+        '--bare',
+        '--local',
+        seed.path,
+        bareDir.path,
+      ]);
+      await git(seed.path, ['remote', 'add', 'origin', bareDir.path]);
+      await git(seed.path, ['branch', 'feature']);
+      await git(seed.path, ['push', 'origin', 'feature']);
+      await git(seed.path, ['fetch', 'origin']);
+      const tracking = 'refs/remotes/origin/feature';
+      expect(await sha(seed.path, tracking), seed.headSha);
       // Delete it on the remote, then fetch (with prune) from the work repo.
-      await Process.run('git', ['-C', bareDir.path, 'branch', '-D', 'feature']);
+      await git(bareDir.path, ['branch', '-D', 'feature']);
 
       final sut = GitCliWriteOperations();
       await sut
           .fetch(RepoLocation(RepoId.newId(), seed.path, 'w'), remote: 'origin')
           .drain<void>();
 
-      final refs = await Process.run(
-        'git',
-        ['for-each-ref', '--format=%(refname)', 'refs/remotes/origin/feature'],
-        workingDirectory: seed.path,
-      );
-      expect((refs.stdout as String).trim(), isEmpty); // pruned
+      expect(await git(seed.path, ['for-each-ref', tracking]), isEmpty);
     } finally {
       await seed.dispose();
       bareDir.deleteSync(recursive: true);
@@ -73,17 +67,13 @@ void main() {
     final origin = await RepoFixture.withLinearHistory(2);
     final local = await RepoFixture.empty();
     try {
-      await Process.run(
-        'git',
-        ['update-ref', 'refs/pull/3/head', origin.headSha],
-        workingDirectory: origin.path,
-      );
+      await git(origin.path, [
+        'update-ref',
+        'refs/pull/3/head',
+        origin.headSha,
+      ]);
       final originUrl = origin.path.replaceAll(r'\', '/');
-      await Process.run(
-        'git',
-        ['remote', 'add', 'origin', originUrl],
-        workingDirectory: local.path,
-      );
+      await git(local.path, ['remote', 'add', 'origin', originUrl]);
 
       final sut = GitCliWriteOperations();
       final repo = RepoLocation(RepoId.newId(), local.path, 'fx');

@@ -105,6 +105,19 @@ void main() {
     expect(await store.list(), [saved]);
   });
 
+  test(
+    'an account whose copy in the first format is gone is deleted',
+    () async {
+      await AuthIndexFiles(
+        directory: () async => temp,
+      ).write('gitopen:auth:__index__', '["github.com"]');
+      final saved = await save();
+      await store.delete(saved.id);
+      expect(keyring.items, isEmpty);
+      expect(await store.list(), isEmpty);
+    },
+  );
+
   test('concurrent saves keep both accounts', () async {
     await Future.wait([save('a'), save('b')]);
     expect((await store.list()).map((a) => a.username), {'a', 'b'});

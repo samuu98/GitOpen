@@ -1,11 +1,18 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/ref_name.dart';
+import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/dialogs/ref_name_field.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// Creates a linked worktree: a destination folder plus either a new branch
@@ -45,6 +52,16 @@ class _State extends ConsumerState<AddWorktreeDialog> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
+    final taken = {
+      for (final branch
+          in ref.watch(localBranchesProvider(widget.repo)).value ??
+              const <Branch>[])
+        branch.name,
+    };
+    final ready =
+        !_busy && refNameProblem(_branchCtl.text.trim(), taken: taken) == null;
     return PopScope(
       canPop: !_busy,
       child: AppDialog(
@@ -61,14 +78,14 @@ class _State extends ConsumerState<AddWorktreeDialog> {
                   child: TextField(
                     controller: _pathCtl,
                     autofocus: true,
-                    style: TextStyle(color: palette.fg0, fontSize: 13),
+                    style: typography.body.copyWith(color: palette.fg0),
                     decoration: appInputDecoration(
                       context,
                       label: 'Destination folder',
                     ),
                   ),
                 ),
-                const SizedBox(width: 6),
+                SizedBox(width: spacing.xs),
                 AppIconButton(
                   icon: Icons.folder_open,
                   tooltip: 'Browse…',
@@ -76,31 +93,26 @@ class _State extends ConsumerState<AddWorktreeDialog> {
                 ),
               ],
             ),
-            const SizedBox(height: 12),
-            TextField(
+            SizedBox(height: spacing.md),
+            RefNameField(
               controller: _branchCtl,
-              style: TextStyle(color: palette.fg0, fontSize: 13),
-              decoration: appInputDecoration(
-                context,
-                label: 'New branch (created in the worktree)',
-              ),
+              label: 'New branch (created in the worktree)',
+              taken: taken,
+              autofocus: false,
+              onChanged: () => setState(() => _error = null),
+              onSubmitted: () {
+                if (ready) unawaited(_create());
+              },
             ),
-            const SizedBox(height: 12),
             TextField(
               controller: _refCtl,
-              style: TextStyle(color: palette.fg0, fontSize: 13),
+              style: typography.body.copyWith(color: palette.fg0),
               decoration: appInputDecoration(
                 context,
                 label: 'Or existing ref to check out (used when no new branch)',
               ),
             ),
-            if (_error != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                _error!,
-                style: TextStyle(color: palette.accentErr, fontSize: 11.5),
-              ),
-            ],
+            if (_error case final error?) AppDialogError(error),
           ],
         ),
         actions: [
@@ -110,7 +122,7 @@ class _State extends ConsumerState<AddWorktreeDialog> {
           ),
           AppButton.primary(
             label: _error == null ? 'Create' : 'Retry',
-            onPressed: _busy ? null : _create,
+            onPressed: ready ? _create : null,
           ),
         ],
       ),
@@ -128,6 +140,7 @@ class _State extends ConsumerState<AddWorktreeDialog> {
     if (_busy) return;
     final path = _pathCtl.text.trim();
     if (path.isEmpty) return;
+    if (!closeUnlessOnScreen(context, widget.repo)) return;
     setState(() {
       _busy = true;
       _error = null;

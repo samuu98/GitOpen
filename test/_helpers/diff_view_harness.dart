@@ -20,11 +20,16 @@ final class FakeDiffReadOps implements GitReadOperations {
   int getDiffCalls = 0;
   int getDiffForFileCalls = 0;
 
+  /// What reading a whole file fails with, or gives in place of [result].
+  Exception? fileError;
+  DiffResult? fileResult;
+
   @override
   Future<DiffResult> getDiff(
     RepoLocation repo,
     DiffSpec spec, {
     bool ignoreWhitespace = false,
+    Future<void>? cancel,
   }) async {
     getDiffCalls++;
     return result;
@@ -38,6 +43,8 @@ final class FakeDiffReadOps implements GitReadOperations {
     bool ignoreWhitespace = false,
   }) async {
     getDiffForFileCalls++;
+    if (fileError case final error?) throw error;
+    if (fileResult case final result?) return result;
     return DiffResult(
       files: result.files.where((file) => file.path == path).toList(),
     );

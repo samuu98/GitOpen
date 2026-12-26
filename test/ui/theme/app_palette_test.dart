@@ -11,6 +11,6 @@ void main() {
     final dark = AppPalette.dark();
     final modified = dark.copyWith(fg0: const Color(0xFFEEEEEE));
     expect(modified.fg0, const Color(0xFFEEEEEE));
-    expect(modified.bg0, dark.bg0);
+    expect(modified.bg2, dark.bg2);
   });
 }

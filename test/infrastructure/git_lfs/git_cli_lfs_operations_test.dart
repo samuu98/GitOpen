@@ -1,11 +1,13 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git_lfs/git_cli_lfs_operations.dart';
+
+import '../../_helpers/git_sandbox.dart';
 
 void main() {
   test('LFS progress decodes split and malformed UTF-8 bytes', () async {
@@ -23,26 +25,71 @@ void main() {
     expect(await lines, ['café', '\uFFFD']);
   });
 
-  test('cancelling LFS progress kills the process', () async {
+  test('Cancel ends an LFS transfer that says nothing', () async {
     final process = _FakeProcess();
     addTearDown(process.dispose);
-    final started = Completer<void>();
-    final received = Completer<void>();
-    final sut = GitCliLfsOperations(
-      startProcess: (executable, args, cwd, environment) async {
-        started.complete();
-        return process;
-      },
-    );
+    final runner = _FakeRunner(process);
+    final sut = GitCliLfsOperations(runner: runner);
     final repo = RepoLocation(RepoId.newId(), 'unused', 'repo');
-    final subscription = sut.fetch(repo).listen((_) => received.complete());
+    final subscription = sut.fetch(repo).listen((_) {});
 
-    await started.future.timeout(const Duration(seconds: 5));
-    process.output.add(utf8.encode('Downloading\n'));
-    await received.future.timeout(const Duration(seconds: 5));
+    await runner.started.future.timeout(const Duration(seconds: 5));
     await subscription.cancel().timeout(const Duration(seconds: 5));
 
-    expect(process.killed, isTrue);
+    expect(runner.stopped, [process]);
+  });
+
+  test('Cancel ends git-lfs too while the server is silent', () async {
+    final version = await Process.run('git', ['lfs', 'version']);
+    if (version.exitCode != 0) {
+      markTestSkipped('git lfs is not installed');
+      return;
+    }
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(server.close);
+    final asked = Completer<void>();
+    final hungUp = Completer<void>();
+    server.listen((socket) {
+      void end([Object? _]) {
+        if (!hungUp.isCompleted) hungUp.complete();
+      }
+
+      socket.listen(
+        (_) {
+          if (!asked.isCompleted) asked.complete();
+        },
+        onError: end,
+        onDone: end,
+      );
+    });
+
+    final fixture = await Directory.systemTemp.createTemp('gitopen-lfs-test-');
+    addTearDown(() => fixture.delete(recursive: true));
+    await git(fixture.path, ['init', '-q']);
+    await identify(fixture.path);
+    await git(fixture.path, [
+      'config',
+      'lfs.url',
+      'http://127.0.0.1:${server.port}/',
+    ]);
+    write(fixture.path, '.gitattributes', '*.bin filter=lfs\n');
+    write(
+      fixture.path,
+      'large.bin',
+      'version https://git-lfs.github.com/spec/v1\n'
+          'oid sha256:${'a' * 64}\n'
+          'size 1000\n',
+    );
+    await git(fixture.path, ['add', '.']);
+    await git(fixture.path, ['commit', '-qm', 'Large file']);
+
+    final repo = RepoLocation(RepoId.newId(), fixture.path, 'repo');
+    final subscription = GitCliLfsOperations().fetch(repo).listen((_) {});
+    await asked.future.timeout(const Duration(seconds: 60));
+    expect(hungUp.isCompleted, isFalse);
+
+    await subscription.cancel().timeout(const Duration(seconds: 30));
+    await hungUp.future.timeout(const Duration(seconds: 5));
   });
 
   test('track and untrack pattern when git lfs is available', () async {
@@ -71,11 +118,35 @@ void main() {
   });
 }
 
+final class _FakeRunner extends GitProcessRunner {
+  _FakeRunner(this.process);
+
+  final _FakeProcess process;
+  final started = Completer<void>();
+  final stopped = <Process>[];
+
+  @override
+  Future<Process> start(
+    String workingDir,
+    List<String> args, {
+    Map<String, String> environment = const {},
+    GitProcessStarter? startProcess,
+  }) async {
+    started.complete();
+    return process;
+  }
+
+  @override
+  Future<void> stop(Process process, {required String repoDir}) async {
+    stopped.add(process);
+    unawaited(this.process.dispose());
+  }
+}
+
 final class _FakeProcess implements Process {
   final output = StreamController<List<int>>();
   final errors = StreamController<List<int>>();
   final exit = Completer<int>();
-  bool killed = false;
 
   @override
   Stream<List<int>> get stdout => output.stream;
@@ -88,7 +159,6 @@ final class _FakeProcess implements Process {
 
   @override
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
-    killed = true;
     if (!exit.isCompleted) exit.complete(-1);
     return true;
   }

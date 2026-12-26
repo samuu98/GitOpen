@@ -1,21 +1,26 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git/branch_deletion.dart';
 import 'package:gitopen/application/git/branch_deletion_flow.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
-import 'package:gitopen/ui/common/app_interactive_surface.dart';
+import 'package:gitopen/ui/common/app_check_row.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
 import 'package:gitopen/ui/git/restore_point_prompt.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
-/// Keeps confirmation, progress and per-branch failures in the same modal.
+/// Keeps confirmation, progress and per-branch failures in the same modal. When
+/// all went well it closes, and the notice of the action says it.
 class DeleteBranchesDialog extends ConsumerStatefulWidget {
   const DeleteBranchesDialog({
     required this.repo,
@@ -52,13 +57,16 @@ class _DeleteEntry {
     this.name, {
     required this.remote,
     required this.current,
-    bool selected = true,
-  }) : selected = selected && !current;
+    this.picked = false,
+  });
 
   final String name;
   final bool remote;
   final bool current;
-  bool selected;
+
+  /// The user asked for this one, not for its other side.
+  final bool picked;
+  bool selected = false;
   bool removeWorktree = false;
 
   /// Set when the last run left it alone and it can be tried again: it would
@@ -68,7 +76,16 @@ class _DeleteEntry {
   ServerBranchStatus? server;
   String? inspectError;
 
-  /// Commits only it holds, given what else is selected; null until counted.
+  /// All its commits are in the main branch.
+  bool merged = false;
+
+  /// The other branches with all its commits.
+  List<BranchHolder> holders = const [];
+
+  /// The commits only the listed branches hold; null until read.
+  Set<String>? only;
+
+  /// How many of them go with it, given what else is selected.
   int? lost;
 
   String? get sha => remote ? server?.sha : status?.sha;
@@ -82,10 +99,12 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
   bool _forceBranch = false;
   int _done = 0;
   int _total = 0;
-  List<BranchDeleteResult>? _results;
+
+  /// How each branch of the runs so far ended, by its name.
+  Map<String, BranchDeleteResult>? _results;
   String? _error;
   RepositoryTips _tips = const RepositoryTips();
-  int _counting = 0;
+  MainBranch? _main;
 
   List<_DeleteEntry> _makeEntries(List<String> remotes) {
     final entries = <String, _DeleteEntry>{};
@@ -103,7 +122,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
             remote: false,
             current: targets.localIsCurrent,
             // Picking only the server side must not take the local one along.
-            selected: widget.branches.any(
+            picked: widget.branches.any(
               (b) => !b.isRemote && b.name == name,
             ),
           ),
@@ -113,12 +132,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
         entries.putIfAbsent(
           'remote:$name',
           // A server-side delete reaches everyone, so it is always opt-in.
-          () => _DeleteEntry(
-            name,
-            remote: true,
-            current: false,
-            selected: false,
-          ),
+          () => _DeleteEntry(name, remote: true, current: false),
         );
       }
     }
@@ -133,18 +147,20 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
 
   Future<void> _load() async {
     final flow = ref.read(branchDeletionFlowProvider);
+    // After a run the rows keep what happened to them.
+    final first = _results == null;
     try {
-      // After a run the rows keep what happened to them.
-      if (_results == null) {
+      if (first) {
         final remotes = await flow.inspector.remotes(widget.repo);
         if (!mounted) return;
         setState(() => _entries = _makeEntries(remotes));
       }
       _tips = await flow.inspector.readTips(widget.repo);
+      _main = await flow.inspector.mainBranch(widget.repo);
     } on Object catch (e) {
       if (mounted) {
         setState(() {
-          _error = e.toString();
+          _error = errorSentence(e);
           for (final entry in _entries) {
             entry
               ..inspectError = 'Not checked'
@@ -169,15 +185,66 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
           entry.status = await flow.inspector.inspect(widget.repo, entry.name);
         }
       } on Object catch (e) {
-        entry.inspectError = e.toString();
+        entry.inspectError = errorSentence(e);
       }
-      if (_blocked(entry)) entry.selected = false;
       if (mounted) setState(() {});
     }
+    final listed = [
+      for (final e in _entries)
+        if (e.sha != null) _request(e),
+    ];
+    for (final entry in _entries.where((e) => e.sha != null)) {
+      if (!mounted) return;
+      await _readCommits(flow, listed, entry);
+    }
     if (!mounted) return;
-    await _count();
-    if (mounted) setState(() => _loading = false);
+    setState(() {
+      for (final entry in _entries) {
+        if (first) {
+          // One in a worktree can only go with it, which is asked for apart.
+          entry.selected =
+              entry.picked &&
+              (widget.branches.length == 1 ||
+                  entry.merged && entry.worktree == null);
+        }
+        if (_blocked(entry)) entry.selected = false;
+      }
+      _count();
+      // Merged as far as was fetched, but its server did not confirm it.
+      if (first && widget.branches.length > 1) {
+        for (final entry in _entries.where(_losesCommits)) {
+          entry.selected = false;
+        }
+        _count();
+      }
+      _loading = false;
+    });
   }
+
+  /// Reads where the commits of [entry] are, once for any choice of rows.
+  Future<void> _readCommits(
+    BranchDeletionFlow flow,
+    List<BranchDeleteRequest> listed,
+    _DeleteEntry entry,
+  ) async {
+    final (repo, main, own) = (widget.repo, _main, _request(entry));
+    try {
+      entry
+        ..only = await flow.commitsOnlyIn(repo, _tips, listed, own)
+        ..merged =
+            main != null &&
+            !_isMain(entry) &&
+            await flow.isMerged(repo, main, own);
+      if (!entry.merged) {
+        entry.holders = await flow.holders(repo, _tips, own);
+      }
+    } on Object catch (e) {
+      entry.inspectError = errorSentence(e);
+    }
+  }
+
+  bool _isMain(_DeleteEntry e) =>
+      e.name == (e.remote ? _main?.serverName : _main?.name);
 
   BranchDeleteRequest _request(_DeleteEntry e, {bool forceWorktree = false}) =>
       BranchDeleteRequest(
@@ -192,37 +259,23 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
       );
 
   /// Counts what each row would lose together with the selected ones.
-  Future<void> _count() async {
-    final turn = ++_counting;
-    final flow = ref.read(branchDeletionFlowProvider);
-    final selected = [
-      for (final e in _entries)
-        if (e.selected) e,
-    ];
+  void _count() {
+    final kept = _entries.where((e) => !e.selected).toList();
     for (final entry in _entries) {
-      entry.lost = null;
+      entry.lost = entry.only
+          ?.where(
+            (commit) => !kept.any(
+              (e) => e != entry && (e.only?.contains(commit) ?? false),
+            ),
+          )
+          .length;
     }
-    for (final entry in _entries.where((e) => e.sha != null)) {
-      try {
-        final own = _request(entry);
-        final lost = await flow.lostCommits(widget.repo, _tips, [
-          for (final e in selected) e == entry ? own : _request(e),
-        ], own);
-        if (turn != _counting) return;
-        entry.lost = lost;
-      } on Object catch (e) {
-        entry
-          ..inspectError = e.toString()
-          ..selected = false;
-      }
-    }
-    if (mounted) setState(() {});
   }
 
-  void _toggle(void Function() change) {
-    setState(change);
-    unawaited(_count());
-  }
+  void _toggle(void Function() change) => setState(() {
+    change();
+    _count();
+  });
 
   /// True once a run left a branch that can be tried again: the dialog stays
   /// interactive for exactly that instead of ending on a dead result list.
@@ -275,151 +328,157 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
     return [
       if (e.remote) 'Remote branch on the server',
       if (e.server?.verified == false) 'The server did not answer',
-      if (lost > 0)
-        '${commitCount(lost)} only here — force delete required'
-      else
-        'No commits are lost',
+      _whereItsCommitsAre(e, lost),
       if (worktree != null) 'Checked out in ${worktree.path}',
       if (worktree?.missing == true) 'Its folder is missing',
       if (worktree?.dirty == true)
         'Uncommitted or untracked changes will be lost if removed',
       if (worktree != null && worktree.ignored.isNotEmpty)
         'Ignored files deleted with it: ${shortList(worktree.ignored)}',
-    ].join(' · ');
+    ].join('. ');
+  }
+
+  String _whereItsCommitsAre(_DeleteEntry e, int lost) {
+    if (lost > 0) {
+      return 'Only here: $lost ${lost == 1 ? 'commit' : 'commits'} would go';
+    }
+    if (e.merged) return 'Merged into ${_main!.name}';
+    final holder = e.holders
+        .where(
+          (h) => !_entries.any(
+            (o) => o.selected && o.name == h.name && o.remote == h.remote,
+          ),
+        )
+        .firstOrNull;
+    final where = switch (holder) {
+      null => 'other branches or tags have its commits',
+      (:final name, remote: true) => 'the server has its commits ($name)',
+      (:final name, remote: false) => '$name has its commits',
+    };
+    return '${_isMain(e) ? 'Default branch' : 'Not merged'}; $where';
+  }
+
+  /// `branch`, or how many of the rows are ticked.
+  String get _what {
+    if (widget.branches.length == 1) return 'branch';
+    // Nothing is ticked before it is known what is merged.
+    if (_loading && _results == null) return 'branches';
+    final ticked = _entries.where((e) => e.selected).length;
+    final all = _entries.length;
+    return ticked == all ? '$all branches' : '$ticked of $all branches';
+  }
+
+  String get _title {
+    if (_busy) return _total == 1 ? 'Deleting branch' : 'Deleting branches';
+    final results = _results;
+    if (results == null) return 'Delete $_what?';
+    final deleted = results.values.where((r) => r.error == null).length;
+    if (results.length == 1) return 'Branch not deleted';
+    return deleted == 0
+        ? 'No branch was deleted'
+        : 'Deleted $deleted of ${results.length} branches';
+  }
+
+  String? get _subtitle => _busy
+      ? 'Deleting $_done of $_total…'
+      : _results == null || _canRetry
+      ? 'Review each branch before deleting'
+      : null;
+
+  /// What a run that left something did, one paragraph for each reason.
+  List<Widget> _told(
+    Iterable<BranchDeleteResult> results,
+    AppTypography typography,
+    AppPalette palette,
+  ) {
+    final deleted = [
+      for (final result in results)
+        if (result.error == null) result.name,
+    ];
+    final left = <String, List<String>>{};
+    for (final BranchDeleteResult(:name, :error, :worktreeRemoved) in results) {
+      if (error == null) continue;
+      left
+          .putIfAbsent(
+            '${worktreeRemoved ? 'Worktree removed. ' : ''}$error',
+            () => [],
+          )
+          .add(name);
+    }
+    return [
+      if (deleted.isNotEmpty)
+        Text(
+          'Deleted: ${shortList(deleted)}',
+          style: typography.body.copyWith(color: palette.fg0),
+        ),
+      for (final MapEntry(key: reason, value: names) in left.entries)
+        AppDialogError('Not deleted: ${shortList(names)}. $reason'),
+    ];
   }
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final count = widget.branches.length;
-    return AppDialog(
-      title: count == 1 ? 'Delete branch?' : 'Delete $count branches?',
-      subtitle: 'Review each branch before deleting',
-      width: 570,
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
+    final results = _results;
+    final dialog = AppDialog(
+      title: _title,
+      subtitle: _subtitle,
+      width: AppDialog.wide,
       busy: _busy || _loading,
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          for (final entry in _entries) ...[
-            AppInteractiveSurface(
-              onTap: _frozen(entry) || _blocked(entry)
-                  ? null
-                  : () => _toggle(() => entry.selected = !entry.selected),
-              selected: entry.selected,
+          if (results != null) ...[
+            ..._told(results.values, typography, palette),
+            if (_canRetry) SizedBox(height: spacing.md),
+          ],
+          // Then only those that can be tried again.
+          for (final entry in _entries.where(
+            (e) => results == null || e.retry,
+          )) ...[
+            AppCheckRow(
+              label: entry.name,
+              detail: _status(entry),
+              value: entry.selected,
               semanticLabel: 'Delete ${entry.name}',
-              padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 8),
-              child: (context, visual) => Row(
-                children: [
-                  Icon(
-                    entry.selected
-                        ? Icons.check_box
-                        : Icons.check_box_outline_blank,
-                    color: visual.foreground,
-                    size: 18,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(entry.name, style: TextStyle(color: palette.fg0)),
-                        Text(
-                          _status(entry),
-                          style: TextStyle(color: palette.fg2, fontSize: 11),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
+              onChanged: _frozen(entry) || _blocked(entry)
+                  ? null
+                  : (v) => _toggle(() => entry.selected = v),
             ),
             if (entry.selected && entry.worktree != null && !_blocked(entry))
-              AppInteractiveSurface(
-                onTap: _frozen(entry)
-                    ? null
-                    : () => _toggle(
-                        () => entry.removeWorktree = !entry.removeWorktree,
-                      ),
-                selected: entry.removeWorktree,
+              AppCheckRow(
+                label: 'Also remove the worktree',
+                value: entry.removeWorktree,
                 semanticLabel: 'Also remove the worktree for ${entry.name}',
-                padding: const EdgeInsets.only(left: 34, top: 3, bottom: 6),
-                child: (context, visual) => Row(
-                  children: [
-                    Icon(
-                      entry.removeWorktree
-                          ? Icons.check_box
-                          : Icons.check_box_outline_blank,
-                      color: visual.foreground,
-                      size: 17,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      'Also remove the worktree',
-                      style: TextStyle(color: visual.foreground, fontSize: 12),
-                    ),
-                  ],
-                ),
+                indented: true,
+                onChanged: _frozen(entry)
+                    ? null
+                    : (v) => _toggle(() => entry.removeWorktree = v),
               ),
           ],
           for (final remote in _tips.silentServers)
             Text(
               '$remote did not answer, so its branches do not count as copies.',
-              style: TextStyle(color: palette.accentErr, fontSize: 11.5),
+              style: typography.meta.copyWith(color: palette.accentErr),
             ),
           if (_entries.any(_losesCommits))
-            AppInteractiveSurface(
-              onTap: _locked
+            AppCheckRow(
+              label: 'Delete commits that exist only here',
+              value: _forceBranch,
+              onChanged: _locked
                   ? null
-                  : () => setState(
-                      () => _forceBranch = !_forceBranch,
-                    ),
-              selected: _forceBranch,
-              semanticLabel: 'Delete commits that exist only here',
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: (context, visual) => Row(
-                children: [
-                  Icon(
-                    _forceBranch
-                        ? Icons.check_box
-                        : Icons.check_box_outline_blank,
-                    color: visual.foreground,
-                    size: 17,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Delete commits that exist only here',
-                    style: TextStyle(color: visual.foreground, fontSize: 12),
-                  ),
-                ],
-              ),
+                  : (v) => setState(() => _forceBranch = v),
             ),
-          if (_busy)
-            Text(
-              'Deleting $_done of $_total…',
-              style: TextStyle(color: palette.fg1),
-            ),
-          if (_error != null)
-            Text(_error!, style: TextStyle(color: palette.accentErr)),
-          if (_results case final results?) ...[
-            const SizedBox(height: 8),
-            Text(
-              'Deleted ${results.where((r) => r.error == null).length} '
-              'of ${results.length} branches',
-              style: TextStyle(color: palette.fg0),
-            ),
-            for (final result in results.where((r) => r.error != null))
-              Text(
-                '${result.name}: '
-                '${result.worktreeRemoved ? 'Worktree removed. ' : ''}'
-                '${result.error}',
-                style: TextStyle(color: palette.accentErr, fontSize: 11.5),
-              ),
-          ],
+          if (_error case final error?) AppDialogError(error),
         ],
       ),
       actions: [
         AppButton.secondary(
+          // The run took the focus away: this one starts with it again.
+          key: ValueKey(_busy),
           label: _results == null ? 'Cancel' : 'Close',
           onPressed: _busy ? null : () => Navigator.pop(context),
           autofocus: true,
@@ -428,7 +487,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
         // is only an offer if the user can act on it.
         if (_results == null || _canRetry)
           AppButton.danger(
-            label: count == 1 ? 'Delete' : 'Delete $count branches',
+            label: widget.branches.length == 1 ? 'Delete' : 'Delete $_what',
             onPressed:
                 _busy ||
                     _loading ||
@@ -437,6 +496,14 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
                 : _run,
           ),
       ],
+    );
+    return CallbackShortcuts(
+      bindings: {
+        if (!_busy)
+          const SingleActivator(LogicalKeyboardKey.escape): () =>
+              Navigator.pop(context),
+      },
+      child: dialog,
     );
   }
 
@@ -449,7 +516,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
             .read(branchDeletionFlowProvider)
             .lostCommits(widget.repo, _tips, selected.map(_request));
       } on Object catch (e) {
-        if (mounted) setState(() => _error = e.toString());
+        if (mounted) setState(() => _error = errorSentence(e));
         return;
       }
       if (!mounted) return;
@@ -461,7 +528,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
             : 'Force delete branches?',
         body: '${commitCount(lost)} only on $names. $restorePointNote',
         confirmLabel: 'Force delete',
-        dangerous: true,
+        hold: true,
       );
       if (!confirmed || !mounted) return;
     }
@@ -486,11 +553,11 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
         return;
       }
     }
+    if (!closeUnlessOnScreen(context, widget.repo)) return;
     setState(() {
       _busy = true;
       _done = 0;
       _total = selected.length;
-      _results = null;
       _error = null;
     });
     final requests = [
@@ -516,6 +583,11 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
       return;
     }
     final results = run.value ?? const <BranchDeleteResult>[];
+    final all = {...?_results, for (final r in results) r.name: r};
+    // What the runs did is in their notices, with the Undo.
+    if (all.isNotEmpty && all.values.every((r) => r.error == null)) {
+      return Navigator.pop(context);
+    }
     for (final entry in _entries) {
       final result = results.where((r) => r.name == entry.name).firstOrNull;
       if (result == null) continue;
@@ -527,7 +599,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
     }
     setState(() {
       _busy = false;
-      _results = run.value;
+      if (all.isNotEmpty) _results = all;
       // A refresh failure is the runner's toast, not a second message here.
       if (run.status == ActionRunStatus.skipped) {
         _error = 'A deletion is already running.';

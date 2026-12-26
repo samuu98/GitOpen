@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:gitopen/application/auth/git_url.dart';
+import 'package:gitopen/application/operations/action_record.dart';
 import 'package:gitopen/infrastructure/logging/app_logger.dart';
 import 'package:path/path.dart' as p;
 
@@ -124,6 +125,15 @@ class GitProcessRunner {
 
   /// Locks left by the processes [stop] ended, by path.
   final Map<String, _LeftLock> _leftLocks = {};
+
+  /// The processes that did not end yet.
+  final Set<Process> _running = {};
+
+  /// Ends [process] and everything it started, for a read: it holds no lock.
+  /// Nothing is ended twice, or once its number can be of another program.
+  Future<void> end(Process process) async {
+    if (_running.remove(process)) await _killTree(process);
+  }
 
   /// Ends [process] and everything it started, and waits for it. When the
   /// command ran with `core.lockfilePid`, remembers an index lock it held in
@@ -262,17 +272,26 @@ class GitProcessRunner {
       throw GitProcessException(args, -1, 'Git arguments contain a NUL byte.');
     }
     final env = buildGitEnvironment(environment);
+    final ended = ActionRecord.current?.started(args, workingDir);
+    // With it git writes what it thinks of a signature before the commit, also
+    // in a format of the app. No command on record or in an error has this.
+    final all = ['-c', 'log.showSignature=false', ...args];
     try {
-      if (startProcess != null) {
-        return await startProcess(executable, args, workingDir, env);
-      }
-      return await Process.start(
-        executable,
-        args,
-        workingDirectory: workingDir,
-        environment: env,
-        includeParentEnvironment: false,
+      final process = startProcess != null
+          ? await startProcess(executable, all, workingDir, env)
+          : await Process.start(
+              executable,
+              all,
+              workingDirectory: workingDir,
+              environment: env,
+              includeParentEnvironment: false,
+            );
+      _running.add(process);
+      unawaited(
+        process.exitCode.whenComplete(() => _running.remove(process)),
       );
+      if (ended != null) unawaited(process.exitCode.then(ended));
+      return process;
     } on ProcessException catch (error) {
       throw GitProcessException(
         args,
@@ -284,15 +303,16 @@ class GitProcessRunner {
 
   /// Runs `git args` in [workingDir] and returns stdout, throwing a
   /// [GitProcessException] on a non-zero exit. When [timeout] is given and the
-  /// child outlives it, the process is killed and a timeout
+  /// child outlives it, its process tree is ended and a timeout
   /// [GitProcessException] (exit `-1`) is thrown, so a hung git can never wedge
   /// the caller. Uses `Process.start` (not `Process.run`) so the child can be
   /// killed; stdout/stderr are drained concurrently to avoid a pipe deadlock on
-  /// large output.
+  /// large output. The tree is also ended when [cancel] completes.
   Future<String> run(
     String workingDir,
     List<String> args, {
     Duration? timeout,
+    Future<void>? cancel,
   }) async {
     final tag = args.take(3).join(' ');
     final sw = Stopwatch()..start();
@@ -301,6 +321,7 @@ class GitProcessRunner {
       workingDir,
       args,
       timeout: timeout,
+      cancel: cancel,
       input: null,
     );
     final out = result.stdout as String;
@@ -320,9 +341,12 @@ class GitProcessRunner {
     List<String> args, {
     Map<String, String> environment = const {},
     Duration? timeout,
+    Future<void>? cancel,
     List<int>? input = const [],
   }) async {
     final proc = await start(workingDir, args, environment: environment);
+    if (input?.isNotEmpty ?? false) ActionRecord.current?.gaveInput(args);
+    unawaited(cancel?.then((_) => end(proc)));
     final pipes = (
       proc.stdout.transform(gitOutputDecoder).join(),
       proc.stderr.transform(gitOutputDecoder).join(),
@@ -342,7 +366,7 @@ class GitProcessRunner {
       }
       return ProcessResult(proc.pid, exit, out, err);
     } on TimeoutException {
-      proc.kill();
+      unawaited(end(proc));
       throw GitProcessException(
         args,
         -1,
@@ -354,13 +378,22 @@ class GitProcessRunner {
 
   /// Like [run] but returns raw stdout bytes (no UTF-8 decode) — blob
   /// content such as images would be corrupted by text decoding.
-  Future<Uint8List> runBytes(String workingDir, List<String> args) async {
+  Future<Uint8List> runBytes(String workingDir, List<String> args) =>
+      runWithInputBytes(workingDir, args, null);
+
+  /// [runBytes] for a command that reads [input].
+  Future<Uint8List> runWithInputBytes(
+    String workingDir,
+    List<String> args,
+    List<int>? input,
+  ) async {
     final proc = await start(workingDir, args);
     final builder = BytesBuilder(copy: false);
-    final (_, err, exitCode) = await (
+    final (_, err, exitCode, _) = await (
       proc.stdout.forEach(builder.add),
       proc.stderr.transform(gitOutputDecoder).join(),
       proc.exitCode,
+      input == null ? Future<IOException?>.value() : writeGitInput(proc, input),
     ).wait;
     if (exitCode != 0) throw GitProcessException(args, exitCode, err);
     return builder.takeBytes();

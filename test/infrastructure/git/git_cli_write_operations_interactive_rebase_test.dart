@@ -9,7 +9,7 @@ import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
 
-import '../../_helpers/history.dart';
+import '../../_helpers/history_state.dart';
 import '../../_helpers/repo_fixture.dart';
 
 void main() {

@@ -2,37 +2,24 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
+import 'package:gitopen/ui/common/skeleton.dart';
+import 'package:gitopen/ui/common/skeleton_handoff.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
+import 'package:gitopen/ui/github/comment_body.dart';
 import 'package:gitopen/ui/github/github_api_state.dart';
 import 'package:gitopen/ui/github/github_mutation.dart';
 import 'package:gitopen/ui/github/github_providers.dart';
+import 'package:gitopen/ui/github/github_state.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
-import 'package:url_launcher/url_launcher.dart';
-
-/// Icon + colour for a workflow run / job / step given its raw status and
-/// conclusion (shared by the runs list and this detail view).
-(IconData, Color) workflowStatusVisual(
-  String status,
-  String? conclusion,
-  AppPalette palette,
-) {
-  if (status != 'completed') return (Icons.timelapse, palette.accentWarn);
-  return switch (conclusion) {
-    'success' => (Icons.check_circle_outline, palette.accentCurrent),
-    'failure' => (Icons.cancel_outlined, palette.accentErr),
-    'cancelled' => (Icons.do_not_disturb_on_outlined, palette.fg3),
-    'skipped' => (Icons.skip_next_outlined, palette.fg3),
-    _ => (Icons.remove_circle_outline, palette.fg3),
-  };
-}
-
-String _fmtDuration(Duration d) => '${d.inMinutes}m ${d.inSeconds % 60}s';
 
 /// A workflow run's jobs and steps, with rerun / cancel actions and per-job
 /// logs. Auto-refreshes while any job is still running.
@@ -111,7 +98,7 @@ class _WorkflowRunDetailViewState extends ConsumerState<WorkflowRunDetailView> {
         action: op,
       );
     } on Object catch (e) {
-      ref.read(actionFeedbackProvider).showActionFailure('$e');
+      ref.read(actionFeedbackProvider).showActionFailure(errorSentence(e));
     }
   }
 
@@ -129,19 +116,31 @@ class _WorkflowRunDetailViewState extends ConsumerState<WorkflowRunDetailView> {
       children: [
         _header(context),
         Expanded(
-          child: async.when(
-            skipLoadingOnReload: true,
-            loading: () => const AppLoadingState.detail(),
-            error: (e, _) => GitHubApiErrorView(
-              error: e,
-              onRetry: () => ref.invalidate(githubWorkflowJobsProvider(_key)),
-            ),
-            data: (jobs) => ListView(
-              padding: const EdgeInsets.all(8),
-              children: [
-                for (final job in jobs)
-                  _JobTile(slug: widget.slug, token: widget.token, job: job),
-              ],
+          child: SkeletonHandoff(
+            skeleton: const SkeletonList(),
+            child: async.when(
+              skipLoadingOnReload: true,
+              loading: () => null,
+              error: (e, _) => GitHubApiErrorView(
+                repo: widget.repo,
+                error: e,
+                onRetry: () => ref.invalidate(githubWorkflowJobsProvider(_key)),
+              ),
+              data: (jobs) => jobs.isEmpty
+                  ? const AppEmptyState(
+                      icon: Icons.play_circle_outline,
+                      title: 'No jobs in this run',
+                    )
+                  : ListView(
+                      children: [
+                        for (final job in jobs)
+                          _JobSection(
+                            slug: widget.slug,
+                            token: widget.token,
+                            job: job,
+                          ),
+                      ],
+                    ),
             ),
           ),
         ),
@@ -152,19 +151,19 @@ class _WorkflowRunDetailViewState extends ConsumerState<WorkflowRunDetailView> {
   Widget _header(BuildContext context) {
     final palette = AppPalette.of(context);
     final run = widget.run;
-    final (icon, color) = workflowStatusVisual(
-      run.status,
-      run.conclusion,
-      palette,
-    );
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     final failed = run.conclusion == 'failure';
     final pending = githubMutationPending(ref, widget.repo, 'run/${run.id}');
     return Container(
       decoration: BoxDecoration(
-        color: palette.bg2,
+        color: palette.bg1,
         border: Border(bottom: BorderSide(color: palette.border)),
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      padding: EdgeInsets.symmetric(
+        horizontal: spacing.xs,
+        vertical: spacing.sm,
+      ),
       child: Row(
         children: [
           AppIconButton(
@@ -172,29 +171,42 @@ class _WorkflowRunDetailViewState extends ConsumerState<WorkflowRunDetailView> {
             tooltip: 'Back to runs',
             onPressed: widget.onBack,
           ),
-          const SizedBox(width: 4),
-          Icon(icon, size: 15, color: color),
-          if (pending) ...[
-            const SizedBox(width: 6),
-            const SizedBox(
-              width: 14,
-              height: 14,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            ),
-          ],
-          const SizedBox(width: 8),
+          SizedBox(width: spacing.xs),
           Expanded(
-            child: Text(
-              run.name,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: palette.fg0, fontSize: 13),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  run.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: typography.title.copyWith(color: palette.fg0),
+                ),
+                SizedBox(height: spacing.xxs),
+                Wrap(
+                  spacing: spacing.md,
+                  runSpacing: spacing.xxs,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    GitHubStateLabel(
+                      workflowState(run.status, run.conclusion, palette),
+                    ),
+                    Text(
+                      run.headBranch,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: typography.meta.copyWith(color: palette.fg2),
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
-          Text(
-            run.headBranch,
-            style: TextStyle(color: palette.accentRemote, fontSize: 11),
-          ),
-          const SizedBox(width: 4),
+          SizedBox(width: spacing.sm),
+          if (pending) ...[
+            const PendingMark(),
+            SizedBox(width: spacing.sm),
+          ],
           if (!run.isCompleted)
             AppIconButton(
               icon: Icons.cancel_outlined,
@@ -249,10 +261,7 @@ class _WorkflowRunDetailViewState extends ConsumerState<WorkflowRunDetailView> {
           AppIconButton(
             icon: Icons.open_in_new,
             tooltip: 'Open on GitHub',
-            onPressed: () => launchUrl(
-              Uri.parse(run.htmlUrl),
-              mode: LaunchMode.externalApplication,
-            ),
+            onPressed: () => unawaited(openOnTheWeb(Uri.parse(run.htmlUrl))),
           ),
         ],
       ),
@@ -260,68 +269,84 @@ class _WorkflowRunDetailViewState extends ConsumerState<WorkflowRunDetailView> {
   }
 }
 
-class _JobTile extends ConsumerWidget {
-  const _JobTile({required this.slug, required this.token, required this.job});
+class _JobSection extends StatelessWidget {
+  const _JobSection({
+    required this.slug,
+    required this.token,
+    required this.job,
+  });
 
   final RepoSlug slug;
   final String token;
   final WorkflowJob job;
 
+  static const double _readable = 760;
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final (icon, color) = workflowStatusVisual(
-      job.status,
-      job.conclusion,
-      palette,
-    );
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     final duration = job.duration;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 6),
-      decoration: BoxDecoration(
-        color: palette.bg1,
-        border: Border.all(color: palette.border),
-        borderRadius: BorderRadius.circular(5),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: Row(
+    return HairlineRow(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          spacing.md,
+          spacing.sm,
+          spacing.sm,
+          spacing.sm,
+        ),
+        child: Align(
+          alignment: Alignment.topLeft,
+          heightFactor: 1,
+          child: ConstrainedBox(
+            // How a step went stays near its name in a wide window.
+            constraints: const BoxConstraints(maxWidth: _readable),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Icon(icon, size: 15, color: color),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    job.name,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: palette.fg0, fontSize: 12.5),
-                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        job.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: typography.bodyStrong.copyWith(
+                          color: palette.fg0,
+                        ),
+                      ),
+                    ),
+                    SizedBox(width: spacing.sm),
+                    GitHubStateLabel(
+                      workflowState(job.status, job.conclusion, palette),
+                    ),
+                    if (duration != null) ...[
+                      SizedBox(width: spacing.sm),
+                      Text(
+                        runDuration(duration),
+                        style: typography.meta.copyWith(color: palette.fg2),
+                      ),
+                    ],
+                    SizedBox(width: spacing.xs),
+                    AppIconButton(
+                      icon: Icons.article_outlined,
+                      tooltip: 'View job log',
+                      onPressed: () => WorkflowLogDialog.show(
+                        context,
+                        slug: slug,
+                        token: token,
+                        jobId: job.id,
+                        jobName: job.name,
+                      ),
+                    ),
+                  ],
                 ),
-                if (duration != null)
-                  Text(
-                    _fmtDuration(duration),
-                    style: TextStyle(color: palette.fg3, fontSize: 11),
-                  ),
-                const SizedBox(width: 4),
-                AppIconButton(
-                  icon: Icons.article_outlined,
-                  tooltip: 'View job log',
-                  onPressed: () => WorkflowLogDialog.show(
-                    context,
-                    slug: slug,
-                    token: token,
-                    jobId: job.id,
-                    jobName: job.name,
-                  ),
-                ),
+                for (final step in job.steps) _StepRow(step: step),
               ],
             ),
           ),
-          for (final step in job.steps) _StepRow(step: step),
-          const SizedBox(height: 4),
-        ],
+        ),
       ),
     );
   }
@@ -335,23 +360,24 @@ class _StepRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final (icon, color) = workflowStatusVisual(
-      step.status,
-      step.conclusion,
-      palette,
-    );
+    final spacing = AppSpacing.of(context);
     return Padding(
-      padding: const EdgeInsets.only(left: 22, right: 12, top: 1, bottom: 1),
+      padding: EdgeInsets.only(top: spacing.xxs, right: spacing.xs),
       child: Row(
         children: [
-          Icon(icon, size: 13, color: color),
-          const SizedBox(width: 8),
           Expanded(
             child: Text(
               step.name,
+              maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: palette.fg1, fontSize: 11.5),
+              style: AppTypography.of(
+                context,
+              ).body.copyWith(color: palette.fg2),
             ),
+          ),
+          SizedBox(width: spacing.sm),
+          GitHubStateLabel(
+            workflowState(step.status, step.conclusion, palette),
           ),
         ],
       ),
@@ -395,6 +421,9 @@ class WorkflowLogDialog extends ConsumerStatefulWidget {
 }
 
 class _WorkflowLogDialogState extends ConsumerState<WorkflowLogDialog> {
+  static const double _width = 760;
+  static const double _height = 520;
+
   final _closed = Completer<void>();
   late final Future<String> _log = ref
       .read(gitHubApiProvider)
@@ -414,26 +443,29 @@ class _WorkflowLogDialogState extends ConsumerState<WorkflowLogDialog> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     return Dialog(
       child: SizedBox(
-        width: 760,
-        height: 520,
+        width: _width,
+        height: _height,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+              padding: EdgeInsets.fromLTRB(
+                spacing.lg,
+                spacing.md,
+                spacing.sm,
+                spacing.sm,
+              ),
               child: Row(
                 children: [
                   Expanded(
                     child: Text(
                       'Log — ${widget.jobName}',
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: palette.fg0,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                      ),
+                      style: typography.bodyStrong.copyWith(color: palette.fg0),
                     ),
                   ),
                   AppIconButton(
@@ -450,31 +482,27 @@ class _WorkflowLogDialogState extends ConsumerState<WorkflowLogDialog> {
                 future: _log,
                 builder: (context, snapshot) {
                   if (snapshot.connectionState != ConnectionState.done) {
-                    return const Center(child: CircularProgressIndicator());
+                    return const SkeletonHandoff(
+                      skeleton: SkeletonList(),
+                      child: null,
+                    );
                   }
                   if (snapshot.hasError) {
-                    return Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Text(
-                          'Could not load the log:\n${snapshot.error}',
-                          style: TextStyle(color: palette.accentErr),
-                        ),
-                      ),
+                    return AppErrorState(
+                      message: 'Could not load the log',
+                      detail: '${snapshot.error}',
                     );
                   }
                   final text = snapshot.data ?? '';
                   return SingleChildScrollView(
-                    padding: const EdgeInsets.all(12),
+                    padding: EdgeInsets.all(spacing.md),
                     child: SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       child: SelectableText(
                         text.isEmpty ? '(empty log)' : text,
-                        style: TextStyle(
-                          color: palette.fg1,
-                          fontSize: 11.5,
-                          fontFamily: 'monospace',
-                        ),
+                        style: AppTypography.of(
+                          context,
+                        ).monoSmall.copyWith(color: palette.fg2),
                       ),
                     ),
                   );

@@ -17,6 +17,7 @@ final class OldGitRunner extends GitProcessRunner {
     List<String> args, {
     Map<String, String> environment = const {},
     Duration? timeout,
+    Future<void>? cancel,
     List<int>? input = const [],
   }) async {
     for (final command in _later) {
@@ -40,6 +41,7 @@ final class OldGitRunner extends GitProcessRunner {
       ],
       environment: environment,
       timeout: timeout,
+      cancel: cancel,
       input: input,
     );
     return echoed

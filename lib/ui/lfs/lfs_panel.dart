@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git_lfs/git_lfs_models.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -8,6 +9,7 @@ import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/lfs/lfs_actions_controller.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// Git LFS daily-driver view: install state, tracked patterns, stored
@@ -99,6 +101,8 @@ class _LfsReady extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     final controller = ref.read(lfsActionsControllerProvider);
     final busy = ref.watch(lfsSyncBusyProvider(repo));
     return Column(
@@ -106,18 +110,21 @@ class _LfsReady extends ConsumerWidget {
       children: [
         Container(
           color: palette.bg2,
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          padding: EdgeInsets.symmetric(
+            horizontal: spacing.sm,
+            vertical: spacing.xs,
+          ),
           child: Row(
             children: [
-              Icon(Icons.storage_outlined, size: 14, color: palette.fg2),
-              const SizedBox(width: 6),
+              Icon(
+                Icons.storage_outlined,
+                size: spacing.regularIconSize,
+                color: palette.fg2,
+              ),
+              SizedBox(width: spacing.xs),
               Text(
                 'Git LFS ${status.version ?? ''}',
-                style: TextStyle(
-                  color: palette.fg1,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                ),
+                style: typography.bodyStrong.copyWith(color: palette.fg2),
               ),
               const Spacer(),
               _ActionButton(
@@ -125,13 +132,13 @@ class _LfsReady extends ConsumerWidget {
                 icon: Icons.cloud_download_outlined,
                 onPressed: busy ? null : () => controller.fetch(context, repo),
               ),
-              const SizedBox(width: 4),
+              SizedBox(width: spacing.xxs),
               _ActionButton(
                 label: 'Pull',
                 icon: Icons.south,
                 onPressed: busy ? null : () => controller.pull(context, repo),
               ),
-              const SizedBox(width: 4),
+              SizedBox(width: spacing.xxs),
               _ActionButton(
                 label: 'Push',
                 icon: Icons.north,
@@ -145,7 +152,7 @@ class _LfsReady extends ConsumerWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(child: _TrackedPatternsSection(repo: repo)),
-              VerticalDivider(width: 1, color: palette.bg3),
+              VerticalDivider(width: 1, color: palette.border),
               Expanded(flex: 2, child: _LfsFilesSection(repo: repo)),
             ],
           ),
@@ -183,22 +190,25 @@ class _TrackedPatternsSection extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     final patternsAsync = ref.watch(gitLfsTrackedPatternsProvider(repo));
     final busy = ref.watch(lfsSyncBusyProvider(repo));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(10, 8, 6, 4),
+          padding: EdgeInsets.fromLTRB(
+            spacing.sm,
+            spacing.sm,
+            spacing.xs,
+            spacing.xxs,
+          ),
           child: Row(
             children: [
               Text(
                 'Tracked patterns',
-                style: TextStyle(
-                  color: palette.fg2,
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                ),
+                style: typography.bodyStrong.copyWith(color: palette.fg2),
               ),
               const Spacer(),
               AppIconButton(
@@ -213,7 +223,7 @@ class _TrackedPatternsSection extends ConsumerWidget {
           child: patternsAsync.when(
             loading: () => const AppLoadingState.list(rows: 5),
             error: (e, _) => _LfsError(
-              message: '$e',
+              message: errorSentence(e),
               onRetry: () =>
                   ref.invalidate(gitLfsTrackedPatternsProvider(repo)),
             ),
@@ -268,7 +278,14 @@ class _AddPatternDialogState extends State<_AddPatternDialog> {
         key: const Key('lfs-pattern-input'),
         controller: _controller,
         autofocus: true,
-        decoration: const InputDecoration(hintText: '*.psd'),
+        style: AppTypography.of(context).mono.copyWith(
+          color: AppPalette.of(context).fg0,
+        ),
+        decoration: appInputDecoration(
+          context,
+          label: 'Pattern',
+          hint: '*.psd',
+        ),
         onSubmitted: (v) => Navigator.of(context).pop(v.trim()),
       ),
       actions: [
@@ -293,9 +310,13 @@ class _PatternRow extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
     final busy = ref.watch(lfsSyncBusyProvider(repo));
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+      padding: EdgeInsets.symmetric(
+        horizontal: spacing.sm,
+        vertical: spacing.xxs,
+      ),
       child: Row(
         children: [
           Expanded(
@@ -304,11 +325,9 @@ class _PatternRow extends ConsumerWidget {
               child: Text(
                 pattern.pattern,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: palette.fg1,
-                  fontSize: 12,
-                  fontFamily: 'monospace',
-                ),
+                style: AppTypography.of(
+                  context,
+                ).mono.copyWith(color: palette.fg0),
               ),
             ),
           ),
@@ -334,18 +353,26 @@ class _LfsFilesSection extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     final filesAsync = ref.watch(gitLfsFilesProvider(repo));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
-          child: Text(
-            'LFS files',
-            style: TextStyle(
-              color: palette.fg2,
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
+          padding: EdgeInsets.fromLTRB(
+            spacing.sm,
+            spacing.sm,
+            spacing.sm,
+            spacing.xxs,
+          ),
+          child: Container(
+            // As tall as the heading beside it, which has a button.
+            height: spacing.compactControlHeight,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              'LFS files',
+              style: typography.bodyStrong.copyWith(color: palette.fg2),
             ),
           ),
         ),
@@ -353,7 +380,7 @@ class _LfsFilesSection extends ConsumerWidget {
           child: filesAsync.when(
             loading: () => const AppLoadingState.list(rows: 5),
             error: (e, _) => _LfsError(
-              message: '$e',
+              message: errorSentence(e),
               onRetry: () => ref.invalidate(gitLfsFilesProvider(repo)),
             ),
             data: (files) => files.isEmpty
@@ -381,26 +408,35 @@ class _FileRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+      padding: EdgeInsets.symmetric(
+        horizontal: spacing.sm,
+        vertical: spacing.xxs,
+      ),
       child: Row(
         children: [
-          Icon(Icons.insert_drive_file_outlined, size: 13, color: palette.fg3),
-          const SizedBox(width: 6),
+          Icon(
+            Icons.insert_drive_file_outlined,
+            size: spacing.compactIconSize,
+            color: palette.fg3,
+          ),
+          SizedBox(width: spacing.xs),
           Expanded(
             child: Tooltip(
               message: file.oid,
               child: Text(
                 file.path,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: palette.fg1, fontSize: 12),
+                style: typography.body.copyWith(color: palette.fg0),
               ),
             ),
           ),
-          const SizedBox(width: 8),
+          SizedBox(width: spacing.sm),
           Text(
             file.sizeLabel,
-            style: TextStyle(color: palette.fg3, fontSize: 11.5),
+            style: typography.meta.copyWith(color: palette.fg2),
           ),
         ],
       ),

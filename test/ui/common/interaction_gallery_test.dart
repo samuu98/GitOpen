@@ -18,7 +18,7 @@ const _states = [
   'disabled',
   'selected',
 ];
-const _controls = ['Icon', 'Button', 'Row', 'Context item', 'Menu button'];
+const _controls = ['Icon', 'Button', 'Row', 'Menu entry'];
 const _densities = ['compact', 'regular'];
 const _cellWidth = 246.0;
 const _rowHeight = 56.0;
@@ -62,20 +62,12 @@ Widget _control(int kind, bool compact, String state) {
       visualStates: visualStates,
       child: const Text('Repository row'),
     ),
-    3 => AppContextMenuRow(
+    _ => AppContextMenuRow(
       label: 'Open in terminal',
       icon: Icons.terminal,
       danger: false,
       enabled: action != null,
       selected: selected,
-      visualStates: visualStates,
-    ),
-    _ => AppMenuButton(
-      label: 'Open in terminal',
-      icon: Icons.terminal,
-      onPressed: action,
-      selected: selected,
-      compact: compact,
       visualStates: visualStates,
     ),
   };
@@ -87,8 +79,8 @@ Widget _gallery(AppPalette palette, Key key) {
       _headerHeight + _rowHeight * _controls.length * _densities.length;
   return screenshotApp(
     theme: ThemeData(
-      fontFamily: 'Roboto',
-      brightness: palette.bg0.computeLuminance() < 0.5
+      fontFamily: AppTypography.family,
+      brightness: palette.bg1.computeLuminance() < 0.5
           ? Brightness.dark
           : Brightness.light,
       extensions: [
@@ -100,11 +92,11 @@ Widget _gallery(AppPalette palette, Key key) {
       ],
     ),
     home: Scaffold(
-      backgroundColor: palette.bg0,
+      backgroundColor: palette.bg1,
       body: RepaintBoundary(
         key: key,
         child: ColoredBox(
-          color: palette.bg0,
+          color: palette.bg1,
           child: SizedBox(
             width: width,
             height: height,
@@ -186,7 +178,6 @@ void main() {
       expect(find.byType(AppIconButton), findsNWidgets(12));
       expect(find.byType(AppButton), findsNWidgets(12));
       expect(find.byType(AppAnimatedRow), findsNWidgets(12));
-      expect(find.byType(AppMenuButton), findsNWidgets(12));
       expect(find.byType(AppContextMenuRow), findsNWidgets(12));
       expect(find.byType(AppInteractiveSurface), findsNWidgets(36));
 

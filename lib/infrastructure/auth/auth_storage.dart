@@ -6,9 +6,23 @@ import 'package:gitopen/infrastructure/auth/secret_tool_storage.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+/// A stored value that is there and cannot be read now. It is not absent: what
+/// is written in its place is lost.
+final class UnreadableEntry implements Exception {
+  const UnreadableEntry(this.path);
+  final String path;
+
+  @override
+  String toString() =>
+      'Windows could not read "$path". Close the programs that may be using it '
+      'and try again. If that does not help, move the file away and add the '
+      'accounts again.';
+}
+
 /// Key-value storage behind the saved accounts.
 abstract interface class AuthStorage {
-  /// The value of [key], or null when absent.
+  /// The value of [key], or null when absent. Throws when it is there and
+  /// cannot be read.
   Future<String?> read(String key);
   Future<void> write(String key, String value);
 
@@ -44,10 +58,7 @@ final class AuthIndexFiles implements AuthStorage {
       replaceFile(await _file(key), utf8.encode(value));
 
   @override
-  Future<void> delete(String key) async {
-    final file = await _file(key);
-    if (file.existsSync()) file.deleteSync();
-  }
+  Future<void> delete(String key) async => deleteFile(await _file(key));
 }
 
 /// `<appSupport>/credentials`, created on first use.
@@ -66,7 +77,16 @@ File credentialFile(Directory directory, String key, String extension) {
 /// Writes [bytes] beside [file] and renames them over it, so an interrupted
 /// write leaves the previous content in place.
 void replaceFile(File file, List<int> bytes) {
-  File('${file.path}.tmp')
+  _written(file)
     ..writeAsBytesSync(bytes, flush: true)
     ..renameSync(file.path);
 }
+
+/// Deletes [file], and what an interrupted write of it left behind.
+void deleteFile(File file) {
+  for (final copy in [_written(file), file]) {
+    if (copy.existsSync()) copy.deleteSync();
+  }
+}
+
+File _written(File file) => File('${file.path}.tmp');

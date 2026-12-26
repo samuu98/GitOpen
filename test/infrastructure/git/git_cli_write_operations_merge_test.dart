@@ -44,6 +44,47 @@ void main() {
     }
   });
 
+  test('a merge names the branch as a person writes it, and merges it also '
+      'when a tag has its name', () async {
+    final f = await RepoFixture.withLinearHistory(1);
+    try {
+      Future<String> git(List<String> args) async {
+        final result = await Process.run('git', args, workingDirectory: f.path);
+        expect(result.exitCode, 0, reason: '$args ${result.stderr}');
+        return (result.stdout as String).trim();
+      }
+
+      await git(['tag', 'team/two']);
+      for (final name in ['team/one', 'team/two']) {
+        await git(['checkout', '-qb', name, 'refs/heads/master']);
+        await git(['commit', '-qm', name, '--allow-empty']);
+      }
+      await git(['checkout', '-q', 'master']);
+      final repo = RepoLocation(RepoId.newId(), f.path, 't');
+      for (final (name, shown) in [
+        ('team/one', 'team/one'),
+        ('team/two', 'heads/team/two'),
+      ]) {
+        final merged = await GitCliWriteOperations().merge(
+          repo,
+          'refs/heads/$name',
+          strategy: MergeStrategy.noFF,
+        );
+        expect(merged, isA<GitSuccess<MergeOutcome>>());
+        expect(
+          await git(['log', '-1', '--format=%s']),
+          startsWith("Merge branch '$shown'"),
+        );
+        expect(
+          await git(['rev-parse', 'HEAD^2']),
+          await git(['rev-parse', 'refs/heads/$name']),
+        );
+      }
+    } finally {
+      await f.dispose();
+    }
+  });
+
   test('clean divergent merge completes without opening an editor', () async {
     final f = await RepoFixture.withLinearHistory(1);
     try {

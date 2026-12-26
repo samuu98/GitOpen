@@ -31,7 +31,7 @@ void main() {
       final containers = tester.widgetList<SelectionContainer>(
         find.ancestor(of: of, matching: find.byType(SelectionContainer)),
       );
-      return containers.any((c) => c.registrar == null);
+      return containers.any((c) => c.delegate == null);
     }
 
     expect(

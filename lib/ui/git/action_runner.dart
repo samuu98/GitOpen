@@ -2,14 +2,19 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/git/branch_deletion_flow.dart';
+import 'package:gitopen/application/git/git_actions_service.dart';
+import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/application/github/github_models.dart';
+import 'package:gitopen/application/operations/action_record.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/watch/repo_change.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
+import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/github/github_providers.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
@@ -102,8 +107,11 @@ enum ActionRunStatus {
 
 /// Outcome of one [ActionRunner.runAndRefresh] call.
 final class ActionRun<T> {
-  const ActionRun(this.status, {this.value});
+  const ActionRun(this.status, {this.value, this.operationId});
   final ActionRunStatus status;
+
+  /// The entry the action has in Activity, when it did not start one itself.
+  final String? operationId;
 
   /// The action's own return value; null when the action never ran.
   final T? value;
@@ -155,6 +163,9 @@ class ActionRunner {
   /// becomes successful only once the refresh completed — or failed, with the
   /// refresh message and a retry.
   ///
+  /// What the action did is listed in Activity under the name its restore point
+  /// gives it, or else [title] or [label].
+  ///
   /// [gitHubTarget] addresses the GitHub scopes; it reads the action's value so
   /// a just-created pull request can name itself.
   Future<ActionRun<T>> runAndRefresh<T>({
@@ -163,6 +174,7 @@ class ActionRunner {
     required Set<RefreshScope> scopes,
     required Future<T> Function() action,
     String? label,
+    String? title,
     bool Function(T value)? failed,
     String? Function(T value)? operationId,
     String? successMessage,
@@ -184,6 +196,7 @@ class ActionRunner {
           scopes: scopes,
           action: action,
           generation: generation,
+          title: title ?? label?.replaceAll('…', '') ?? 'Git action',
           failed: failed,
           operationId: operationId,
           successMessage: successMessage,
@@ -200,12 +213,23 @@ class ActionRunner {
     required Set<RefreshScope> scopes,
     required Future<T> Function() action,
     required RepoId? generation,
+    required String title,
     bool Function(T value)? failed,
     String? Function(T value)? operationId,
     String? successMessage,
     GitHubRefreshTarget? Function(T value)? gitHubTarget,
   }) async {
-    final value = await action();
+    final record = ActionRecord();
+    final startedAt = DateTime.now();
+    final value = await record.record(action);
+    String? list() => _list(
+      record,
+      value,
+      repo: repo,
+      startedAt: startedAt,
+      title: title,
+      operationId: operationId?.call(value),
+    );
     final gitHub = gitHubTarget?.call(value);
     if (failed?.call(value) ?? false) {
       // A failed command can still have moved the repository (a stash that
@@ -218,33 +242,110 @@ class ActionRunner {
           // The action already failed; one message is enough.
         }
       }
-      return ActionRun<T>(ActionRunStatus.failed, value: value);
+      return ActionRun<T>(
+        ActionRunStatus.failed,
+        value: value,
+        operationId: list(),
+      );
     }
     final opId = operationId?.call(value);
     if (_isStale(generation)) {
       // The command finished; record it, but never touch another repository's
       // views with it.
+      if (_disposed) return ActionRun<T>(ActionRunStatus.stale, value: value);
       if (opId != null) _operations.finishSuccess(opId);
-      return ActionRun<T>(ActionRunStatus.stale, value: value);
+      return ActionRun<T>(
+        ActionRunStatus.stale,
+        value: value,
+        operationId: list(),
+      );
     }
     try {
       await _refresh(repo, scopes, gitHub);
     } on Object {
+      // Who left sees it when the repository comes back: it is read then.
+      if (_isStale(generation)) {
+        if (!_disposed && opId != null) _operations.finishSuccess(opId);
+        return ActionRun<T>(
+          ActionRunStatus.stale,
+          value: value,
+          operationId: list(),
+        );
+      }
+      final listed = list();
       void retry() => unawaited(refreshOnly(repo, scopes, gitHub: gitHub));
       if (opId != null) {
         _operations.finishFailure(opId, refreshFailureMessage, onRetry: retry);
       } else {
         _ref
             .read(actionFeedbackProvider)
-            .showActionFailure(refreshFailureMessage, retry: retry);
+            .showActionFailure(
+              refreshFailureMessage,
+              repo: repo,
+              retry: retry,
+            );
       }
-      return ActionRun<T>(ActionRunStatus.refreshFailed, value: value);
+      return ActionRun<T>(
+        ActionRunStatus.refreshFailed,
+        value: value,
+        operationId: listed,
+      );
     }
+    final listed = list();
     if (opId != null) _operations.finishSuccess(opId);
     if (successMessage != null) {
-      _ref.read(actionFeedbackProvider).showActionSuccess(successMessage);
+      _ref
+          .read(actionFeedbackProvider)
+          .showActionSuccess(
+            record.action ?? successMessage,
+            operation: listed,
+          );
     }
-    return ActionRun<T>(ActionRunStatus.succeeded, value: value);
+    return ActionRun<T>(
+      ActionRunStatus.succeeded,
+      value: value,
+      operationId: listed,
+    );
+  }
+
+  /// Puts what [record] holds in Activity: on the entry the action started, or
+  /// on a new one, whose id it returns. One that can be undone shows a toast.
+  String? _list(
+    ActionRecord record,
+    Object? value, {
+    required RepoLocation repo,
+    required DateTime startedAt,
+    required String title,
+    required String? operationId,
+  }) {
+    if (_disposed || (record.commands.isEmpty && record.point == null)) {
+      return null;
+    }
+    final (failed, error) = switch (value) {
+      ActionResult(outcome: != ActionOutcome.success, :final message) => (
+        true,
+        message,
+      ),
+      GitFailure<Object?>(:final message) => (true, message),
+      BranchDeleteResult(:final error?) => (true, error),
+      final List<BranchDeleteResult> results
+          when results.any((result) => result.error != null) =>
+        (true, notDeleted(results)),
+      _ => (false, null),
+    };
+    final started = failed && error == null ? record.operationId : operationId;
+    if (started != null) {
+      _operations.attach(started, record);
+      return null;
+    }
+    return _operations.add(
+      record.action ?? title,
+      record,
+      repo: repo,
+      startedAt: startedAt,
+      quiet: failed || record.point == null,
+      error: failed ? error ?? 'It was not finished.' : null,
+    );
   }
 
   /// Reloads [scopes] on their own — the Retry behind a refresh failure.
@@ -261,6 +362,7 @@ class ActionRunner {
           .read(actionFeedbackProvider)
           .showActionFailure(
             refreshFailureMessage,
+            repo: repo,
             retry: () => unawaited(refreshOnly(repo, scopes, gitHub: gitHub)),
           );
     }
@@ -434,6 +536,21 @@ class ActionRunner {
       RepoRefreshScope.refs,
     if (scopes.contains(RefreshScope.repoState)) RepoRefreshScope.state,
   };
+}
+
+/// What a deletion of several branches left, one line for each reason.
+String notDeleted(List<BranchDeleteResult> results) {
+  final left = <String, List<String>>{};
+  final worktrees = <String>[];
+  for (final BranchDeleteResult(:name, :error, :worktreeLeft) in results) {
+    if (error == null) continue;
+    worktreeLeft ? worktrees.add(error) : (left[error] ??= []).add(name);
+  }
+  return [
+    for (final MapEntry(key: reason, value: names) in left.entries)
+      '${names.length} not deleted: ${shortList(names)}. $reason',
+    ...worktrees,
+  ].join('\n');
 }
 
 /// Whether a scope is served by the git read cache. `repoState` has its own

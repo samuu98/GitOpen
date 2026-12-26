@@ -11,6 +11,7 @@ import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/infrastructure/git/git_cli_file_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_ref_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_restore_points.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
@@ -19,7 +20,7 @@ import 'package:gitopen/infrastructure/git/worktree_snapshot.dart';
 import 'package:path/path.dart' as p;
 
 import '../../_helpers/git_sandbox.dart';
-import '../../_helpers/history.dart';
+import '../../_helpers/history_state.dart';
 import '../../_helpers/old_git.dart';
 import '../../_helpers/repo_fixture.dart';
 
@@ -76,6 +77,36 @@ void main() {
   test('another failure of the worktree list is not hidden', () async {
     await expectLater(
       GitCliRefReader(old).getWorktrees(at(parent.path)),
+      throwsA(isA<GitProcessException>()),
+    );
+  });
+
+  test('the preview of a stash has its new files', () async {
+    Future<List<String>> shown(GitProcessRunner runner) async => [
+      for (final file in (await GitCliFileReader(
+        runner,
+      ).getStashDiff(repo, (await stashAt(dir)).sha)).files)
+        '${file.path} +${file.linesAdded} -${file.linesDeleted}',
+    ];
+    // Neither setting is about what a stash has.
+    await git(dir, ['config', 'log.showRoot', 'false']);
+    await git(dir, ['config', 'log.diffMerges', 'off']);
+    write(dir, 'new à.txt', 'only\nhere\n');
+    await git(dir, ['stash', 'push', '-q', '-u']);
+    for (final runner in [GitProcessRunner(), old]) {
+      expect(await shown(runner), ['new à.txt +2 -0']);
+    }
+    write(dir, 'new.txt', 'new\n');
+    write(dir, 'c0.txt', 'changed\n');
+    await git(dir, ['stash', 'push', '-q', '-u']);
+    for (final runner in [GitProcessRunner(), old]) {
+      expect(await shown(runner), [startsWith('c0.txt'), 'new.txt +1 -0']);
+    }
+    write(dir, 'c0.txt', 'changed again\n');
+    await git(dir, ['stash', 'push', '-q']);
+    expect(await shown(old), [startsWith('c0.txt')]);
+    await expectLater(
+      GitCliFileReader(old).getStashDiff(repo, CommitSha('0' * 40)),
       throwsA(isA<GitProcessException>()),
     );
   });

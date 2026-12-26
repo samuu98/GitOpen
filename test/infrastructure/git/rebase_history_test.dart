@@ -15,7 +15,7 @@ import 'package:gitopen/infrastructure/git/scripted_rebase.dart';
 import 'package:path/path.dart' as p;
 
 import '../../_helpers/git_sandbox.dart';
-import '../../_helpers/history.dart';
+import '../../_helpers/history_state.dart';
 
 const _pick = RebaseTodoAction.pick;
 const _reword = RebaseTodoAction.reword;
@@ -686,6 +686,80 @@ void main() {
       );
       expect(undone, isA<GitSuccess<String>>());
       expect(await stateOf(dir), before);
+    });
+
+    for (final stops in [false, true]) {
+      test('with rebase.updateRefs${stops ? ', that stops,' : ''} is undone '
+          'with every branch it moved', () async {
+        await git(dir, ['config', 'rebase.updateRefs', 'true']);
+        final base = await sha(dir, 'HEAD');
+        await git(dir, ['switch', '-q', '-c', 'lower']);
+        final lower = stops
+            ? await commit(dir, {'shared.txt': '1\n'}, 'lower')
+            : (await chain(['lower'])).single;
+        await git(dir, ['config', 'branch.lower.description', 'Below']);
+        await git(dir, ['switch', '-q', '-c', 'upper']);
+        final upper = (await chain(['upper'])).single;
+        await git(dir, ['branch', 'old', base]);
+        await git(dir, ['switch', '-q', 'main']);
+        final onto = await commit(dir, {'shared.txt': 'main\n'}, 'main');
+        await git(dir, ['switch', '-q', 'upper']);
+
+        final started = await _app().rebase(
+          repo,
+          'main',
+          await historyOf(repo),
+        );
+        if (stops) {
+          expect(started.outcome, ActionOutcome.conflict);
+          // Someone else moves a branch meanwhile.
+          await git(dir, ['update-ref', 'refs/heads/old', onto]);
+          await resolve();
+          expect((await _app().rebaseContinue(repo)).message, isNull);
+        } else {
+          expect(started.outcome, ActionOutcome.success);
+        }
+        final moved = await stateOf(dir);
+        expect(await sha(dir, 'lower'), await sha(dir, 'upper~1'));
+        expect(await sha(dir, 'lower'), isNot(lower));
+
+        final id = (await points()).first.id;
+        expect((await _app().restorePoint(repo, id)).message, isNull);
+        expect(await sha(dir, 'lower'), lower);
+        expect(await sha(dir, 'upper'), upper);
+        expect(await sha(dir, 'old'), stops ? onto : base);
+        expect(
+          await git(dir, ['config', 'branch.lower.description']),
+          'Below\n',
+        );
+        final redo = (await points()).first.id;
+        expect((await _app().restorePoint(repo, redo)).message, isNull);
+        expect(await stateOf(dir), moved);
+
+        // Not under the feet of another worktree.
+        final linked = p.join(root.path, 'linked');
+        await git(dir, ['worktree', 'add', '-q', linked, 'lower']);
+        final again = (await points()).first.id;
+        final refused = await _app().restorePoint(repo, again);
+        expect(refused.message, contains('"lower"'));
+        expect(await stateOf(dir), moved);
+      });
+    }
+
+    test('without rebase.updateRefs leaves the other branches alone', () async {
+      final [lower, _] = await chain(['lower', 'upper']);
+      await git(dir, ['branch', 'lower', lower]);
+      await git(dir, ['switch', '-q', '-c', 'onto', 'HEAD~2']);
+      await chain(['onto']);
+      await git(dir, ['switch', '-q', 'main']);
+      final result = await _app().rebase(repo, 'onto', await historyOf(repo));
+      expect(result.outcome, ActionOutcome.success);
+      expect(await sha(dir, 'lower'), lower);
+      // It is not part of what the undo writes, or compares.
+      await git(dir, ['branch', '-q', '-f', 'lower', 'onto']);
+      final id = (await points()).first.id;
+      expect((await _app().restorePoint(repo, id)).message, isNull);
+      expect(await sha(dir, 'lower'), await sha(dir, 'onto'));
     });
 
     test('of a plain rebase keeps its restore point until the end', () async {

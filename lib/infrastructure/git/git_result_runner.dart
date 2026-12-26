@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/git/auth_failure_classifier.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -62,6 +64,20 @@ final class GitResultRunner {
   /// Resolves the current HEAD sha of [r].
   Future<String> head(RepoLocation r) async =>
       (await runner.run(r.path, ['rev-parse', 'HEAD'])).trim();
+
+  /// [ref] as a person writes it, `main` for `refs/heads/main`, or a longer
+  /// name when that one could be a tag. Git repeats it in its messages.
+  Future<String> nameOf(RepoLocation r, String ref) async {
+    if (!ref.startsWith('refs/')) return ref;
+    final result = await capture(r.path, shortNameOf(ref));
+    return result.exitCode == 0 ? (result.stdout as String).trim() : ref;
+  }
+
+  static List<String> shortNameOf(String ref) => [
+    'rev-parse',
+    '--abbrev-ref=strict',
+    ref,
+  ];
 
   /// Runs [args], capturing both stdout and stderr. The
   /// sequencing commands (merge/rebase/cherry-pick/revert) need stdout for
@@ -128,8 +144,45 @@ final class GitResultRunner {
         .toList();
   }
 
+  /// What a reader gives for [error]: the words of git without the command, or
+  /// [error] itself when it is of another kind.
+  Object readError(Object error) => switch (error) {
+    // Reads that ran together: each error stands at the place of its read.
+    ParallelWaitError(:final errors) => readError(
+      switch (errors) {
+        (final AsyncError? a, final AsyncError? b) => [a, b],
+        (final AsyncError? a, final AsyncError? b, final AsyncError? c) => [
+          a,
+          b,
+          c,
+        ],
+        (
+          final AsyncError? a,
+          final AsyncError? b,
+          final AsyncError? c,
+          final AsyncError? d,
+        ) =>
+          [a, b, c, d],
+        _ => errors as List<AsyncError?>,
+      }.nonNulls.first.error,
+    ),
+    GitProcessException() => GitReadException(
+      classify(error),
+      error.stderr.trim(),
+    ),
+    FileSystemException(:final message) => GitReadException(
+      GitErrorKind.other,
+      message,
+    ),
+    _ => error,
+  };
+
   GitErrorKind classify(GitProcessException e) {
     final s = e.stderr.toLowerCase();
+    // First: what follows is a list of files, whose names can have any word.
+    if (s.contains('would be overwritten')) {
+      return GitErrorKind.dirtyWorkingTree;
+    }
     // Auth detection reuses the shared classifier's specific phrases, so the
     // old `contains('auth')` no longer matches the word "author" in commit
     // errors. Bare `401` is kept as an extra signal.
@@ -146,9 +199,6 @@ final class GitResultRunner {
       return GitErrorKind.nonFastForward;
     }
     if (s.contains('conflict')) return GitErrorKind.conflict;
-    if (s.contains('would be overwritten')) {
-      return GitErrorKind.dirtyWorkingTree;
-    }
     if (s.contains('unknown revision') ||
         s.contains('not a valid ref') ||
         s.contains('not a tree object') ||

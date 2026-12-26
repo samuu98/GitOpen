@@ -37,12 +37,18 @@ void main() {
         branches: <Branch>[],
       );
       await tester.pumpWidget(
-        _host(RemoteGroup(remote: remote, repo: repo, onChanged: () {})),
+        _host(
+          CustomScrollView(
+            slivers: [
+              RemoteGroup(remote: remote, repo: repo, onChanged: () {}),
+            ],
+          ),
+        ),
       );
       await tester.pump();
 
       // The "origin" row's left padding is the row glyph column — one step
-      // inside the REMOTES header, NOT level with it and not further left
+      // inside the Remotes header, NOT level with it and not further left
       // (it had regressed to 6px, left of the section header at 14px).
       expect(
         tester.getTopLeft(find.byIcon(Icons.expand_more).first).dx,

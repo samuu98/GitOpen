@@ -9,7 +9,6 @@ import 'package:gitopen/application/auth/auth_spec.dart';
 /// same machine).  Each profile carries a stable [id] that workspaces can
 /// reference to bind a repository to a specific identity.
 final class AuthProfile extends Equatable {
-
   const AuthProfile({
     required this.id,
     required this.host,
@@ -27,6 +26,9 @@ final class AuthProfile extends Equatable {
   /// right account. Empty for accounts whose emails were never populated
   /// (e.g. SSH, or before the first sign-in/refresh).
   final Set<String> emails;
+
+  /// Whether [username] is one, not a stand-in such as "(unknown)".
+  bool get isNamed => !username.startsWith('(');
 
   /// Short human label e.g. `github.com / s-porta`.
   String get label => '$host / $username';

@@ -28,8 +28,8 @@ void main() {
     expect(radii.control, 4);
     expect(radii.row, 4);
     expect(radii.panel, 6);
-    expect(radii.dialog, 8);
-    expect(radii.pill, 999);
+    expect(radii.dialog, 6);
+    expect(radii.sign, 3);
     expect(radii.rowRadius, BorderRadius.circular(4));
   });
 
@@ -37,22 +37,67 @@ void main() {
     const typography = AppTypography.desktop();
     expect(typography.caption.fontSize, 11.5);
     expect(typography.captionStrong.fontWeight, FontWeight.w600);
-    expect(typography.body.fontSize, 12.5);
+    expect(typography.meta.fontSize, 12);
+    expect(typography.body.fontSize, 13);
     expect(typography.bodyStrong.fontWeight, FontWeight.w600);
-    expect(typography.title.fontSize, 14);
+    expect(typography.message.fontSize, 14);
+    expect(typography.sign.fontSize, 12.5);
+    expect(typography.sign.fontWeight, FontWeight.w700);
+    expect(typography.title.fontSize, 16);
     expect(typography.title.fontWeight, FontWeight.w700);
-    expect(typography.mono.fontSize, 12);
-    expect(typography.mono.fontFamily, 'monospace');
-    expect(typography.monoSmall.fontSize, 11);
-    expect(typography.monoSmall.fontFamily, 'monospace');
+    expect(typography.pageTitle.fontSize, 22);
+    expect(typography.mono.fontSize, 12.5);
+    expect(typography.monoSmall.fontSize, 12);
+    expect(typography.mono.fontFamily, 'Overpass Mono');
+    expect(typography.monoSmall.fontFamily, 'Overpass Mono');
   });
 
-  test('motion tokens stay within the S4 120-200 ms range', () {
+  test('heavy roles move the weight axis of the variable font', () {
+    const typography = AppTypography.desktop();
+    for (final style in [
+      typography.captionStrong,
+      typography.bodyStrong,
+      typography.sign,
+      typography.title,
+      typography.pageTitle,
+    ]) {
+      expect(style.fontVariations, [
+        FontVariation('wght', style.fontWeight!.value.toDouble()),
+      ]);
+    }
+  });
+
+  test('motion tokens match the spec', () {
     const motion = AppMotion.standard();
     expect(motion.fast, const Duration(milliseconds: 120));
-    expect(motion.normal, const Duration(milliseconds: 160));
-    expect(motion.slow, const Duration(milliseconds: 200));
+    expect(motion.normal, const Duration(milliseconds: 200));
+    expect(motion.rearrange, const Duration(milliseconds: 460));
+    expect(motion.cycle, const Duration(milliseconds: 900));
     expect(motion.curve.transform(1), 1);
+  });
+
+  testWidgets('reduced motion turns every movement off in one place', (
+    tester,
+  ) async {
+    late AppMotion motion;
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(disableAnimations: true),
+        child: Theme(
+          data: ThemeData(extensions: const [AppMotion.standard()]),
+          child: Builder(
+            builder: (context) {
+              motion = AppMotion.of(context);
+              return const SizedBox.shrink();
+            },
+          ),
+        ),
+      ),
+    );
+    expect(
+      [motion.fast, motion.normal, motion.rearrange, motion.cycle],
+      everyElement(Duration.zero),
+    );
   });
 
   test('extensions are available from ThemeData', () {
@@ -66,8 +111,8 @@ void main() {
     );
     expect(theme.extension<AppSpacing>()!.md, 12);
     expect(theme.extension<AppRadii>()!.row, 4);
-    expect(theme.extension<AppTypography>()!.body.fontSize, 12.5);
-    expect(theme.extension<AppMotion>()!.normal.inMilliseconds, 160);
+    expect(theme.extension<AppTypography>()!.body.fontSize, 13);
+    expect(theme.extension<AppMotion>()!.normal.inMilliseconds, 200);
   });
 
   test('numeric extensions lerp predictably', () {
@@ -96,7 +141,8 @@ void main() {
     const spacing = AppSpacing.desktop();
     expect(spacing.compactControlHeight, 28);
     expect(spacing.regularControlHeight, 38);
-    expect(spacing.graphRowHeight, 26);
+    expect(spacing.graph.rowHeight, 42);
+    expect(GraphMetrics.compact.rowHeight, 28);
     expect(spacing.listRowHeight, 30);
     expect(spacing.menuRowHeight, 30);
     expect(spacing.statusIconSize, 11);

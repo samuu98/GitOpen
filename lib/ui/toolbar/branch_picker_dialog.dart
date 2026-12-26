@@ -39,10 +39,19 @@ class _BranchPickerDialogState extends State<BranchPickerDialog> {
               style: TextStyle(color: palette.fg0, fontSize: 13),
               decoration: appInputDecoration(context, label: 'Filter…')
                   .copyWith(
-                prefixIcon:
-                    Icon(Icons.search, size: 16, color: palette.fg2),
-              ),
+                    prefixIcon: Icon(
+                      Icons.search,
+                      size: 16,
+                      color: palette.fg2,
+                    ),
+                  ),
               onChanged: (v) => setState(() => _filter = v),
+              onSubmitted: (_) {
+                final chosen = filtered.contains(_selected)
+                    ? _selected
+                    : filtered.firstOrNull;
+                if (chosen != null) Navigator.pop(context, chosen);
+              },
             ),
             const SizedBox(height: 8),
             Expanded(
@@ -54,15 +63,16 @@ class _BranchPickerDialogState extends State<BranchPickerDialog> {
                   return InkWell(
                     onTap: () => setState(() => _selected = b),
                     child: Container(
-                      color:
-                          selected ? palette.bgAccent : Colors.transparent,
+                      color: selected ? palette.bgAccent : Colors.transparent,
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 6),
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
                       child: Text(
                         b,
                         style: TextStyle(
                           fontSize: 13,
-                          color: selected ? palette.fg0 : palette.fg1,
+                          color: selected ? palette.fg0 : palette.fg2,
                           fontWeight: selected
                               ? FontWeight.w600
                               : FontWeight.normal,

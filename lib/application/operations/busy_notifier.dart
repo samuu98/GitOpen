@@ -50,21 +50,9 @@ class BusyState extends Equatable {
   bool isRunning(String key) =>
       actions.any((a) => a.key == key && a.running);
 
-  bool isVisibleFor(String key) =>
-      actions.any((a) => a.key == key && a.visible);
-
   /// Label of the most recently started running action.
-  String? get label => _lastWhere((a) => a.running)?.label;
-
-  /// Label of the indicator currently on screen.
-  String? get visibleLabel => _lastWhere((a) => a.visible)?.label;
-
-  PendingAction? _lastWhere(bool Function(PendingAction) test) {
-    for (final action in actions.reversed) {
-      if (test(action)) return action;
-    }
-    return null;
-  }
+  String? get label =>
+      actions.where((action) => action.running).lastOrNull?.label;
 
   @override
   List<Object?> get props => [actions];

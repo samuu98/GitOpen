@@ -102,6 +102,7 @@ final class RebaseStage {
     required bool ownCleanup,
     required List<PlannedMessage> messages,
     required String? point,
+    String? added,
   }) {
     _write('head-name', '${branch ?? 'detached HEAD'}\n');
     _write('commits', commits.map((sha) => '$sha\n').join());
@@ -119,6 +120,7 @@ final class RebaseStage {
     ];
     _write('keep/config', settings.join('\n'));
     if (point != null) _write('keep/point', point);
+    if (added != null) _write('keep/added', added);
     for (final PlannedMessage(:commit, :text, :folds) in messages) {
       _write('keep/message-${commit.value}', '$text\n');
       for (final sha in folds) {
@@ -172,6 +174,9 @@ final class RebaseNotes {
   final Directory _folder;
 
   String? get point => _read('point');
+
+  /// The commit whose changes this rebase adds to another one.
+  String? get added => _read('added');
 
   /// Options and environment of a later step, whose applied messages are
   /// noted in [marks].
@@ -242,17 +247,32 @@ bool nextFoldsIntoCurrent(Directory folder) {
       folds.contains(verbs('git-rebase-todo').firstOrNull);
 }
 
+/// The commits the rebase in [folder] has still to make, oldest first.
+List<String> waitingCommits(Directory folder) {
+  final file = File(p.join(folder.path, 'git-rebase-todo'));
+  if (!file.existsSync()) return const [];
+  return [
+    for (final line in latin1.decode(file.readAsBytesSync()).split('\n'))
+      ?_waiting.firstMatch(line)?[1],
+  ];
+}
+
+final _waiting = RegExp(
+  r'^\s*(?:p|pick|r|reword|e|edit|s|squash|f|fixup)\s+(?:-[cC]\s+)?'
+  '([0-9a-f]{40}(?:[0-9a-f]{24})?)(?![0-9a-f])',
+);
+
 List<String> _options(List<String> settings) => [
   for (final setting in settings) ...['-c', setting],
 ];
 
 String _editor(String folder, String marks) =>
-    '${_sh(p.join(folder, 'editor.sh'))} ${_quoted(marks)}';
+    '${_sh(p.join(folder, 'editor.sh'))} ${shellWord(marks)}';
 
-String _sh(String script) => 'sh ${_quoted(script)}';
+String _sh(String script) => 'sh ${shellWord(script)}';
 
 /// [path] as one word for `sh`; forward slashes suit the one of Windows too.
-String _quoted(String path) {
+String shellWord(String path) {
   final posix = Platform.isWindows ? path.replaceAll(r'\', '/') : path;
   return "'${posix.replaceAll("'", r"'\''")}'";
 }

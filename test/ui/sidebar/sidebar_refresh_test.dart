@@ -50,7 +50,10 @@ class _ReloadFake implements GitReadOperations {
   @override
   Future<List<Tag>> getTags(RepoLocation repo) async => const [];
   @override
-  Future<List<Remote>> getRemotes(RepoLocation repo) async => const [];
+  Future<List<Remote>> getRemotes(
+    RepoLocation repo, {
+    Future<List<Branch>>? branches,
+  }) async => const [];
   @override
   Future<List<Stash>> getStashes(RepoLocation repo) async => const [];
   @override
@@ -99,12 +102,16 @@ void main() {
     addTearDown(container.dispose);
     await container.read(workspaceManagerProvider.notifier).open('/r');
 
+    final filterFocus = FocusNode();
+    addTearDown(filterFocus.dispose);
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
         child: MaterialApp(
           theme: ThemeData(extensions: [AppPalette.dark()]),
-          home: const Scaffold(body: Sidebar()),
+          home: Scaffold(
+            body: Sidebar(repo: repo, filterFocus: filterFocus),
+          ),
         ),
       ),
     );

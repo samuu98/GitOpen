@@ -4,6 +4,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/auth/auth_spec.dart';
+import 'package:gitopen/application/git/git_progress.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
@@ -26,12 +28,33 @@ import 'package:gitopen/ui/theme/app_palette.dart';
 class _Read implements GitReadOperations {
   final reload = Completer<List<Remote>>();
   int remoteCalls = 0;
+
+  /// How often the remotes are read before the reload.
+  int remoteAnswers = 1;
+  List<Branch> branches = [];
   int submoduleCalls = 0;
   final submoduleReload = Completer<List<Submodule>>();
   static const remote = Remote(
     name: 'origin',
     url: 'https://example.org/r',
-    branches: [],
+    branches: [
+      Branch(
+        name: 'origin/main',
+        fullName: 'refs/remotes/origin/main',
+        isRemote: true,
+        isCurrent: false,
+        ahead: 0,
+        behind: 0,
+      ),
+      Branch(
+        name: 'origin/topic',
+        fullName: 'refs/remotes/origin/topic',
+        isRemote: true,
+        isCurrent: false,
+        ahead: 0,
+        behind: 0,
+      ),
+    ],
   );
   static final submodule = Submodule(
     path: 'vendor/lib',
@@ -40,15 +63,20 @@ class _Read implements GitReadOperations {
   );
 
   @override
-  Future<List<Branch>> getLocalBranches(RepoLocation repo) async => [];
+  Future<List<Branch>> getLocalBranches(RepoLocation repo) async => branches;
   @override
   Future<List<Branch>> getRemoteBranches(RepoLocation repo) async => [];
   @override
   Future<List<Tag>> getTags(RepoLocation repo) async => [];
   @override
-  Future<List<Remote>> getRemotes(RepoLocation repo) {
+  Future<List<Remote>> getRemotes(
+    RepoLocation repo, {
+    Future<List<Branch>>? branches,
+  }) {
     remoteCalls++;
-    return remoteCalls == 1 ? Future.value([remote]) : reload.future;
+    return remoteCalls <= remoteAnswers
+        ? Future.value([remote])
+        : reload.future;
   }
 
   @override
@@ -71,6 +99,8 @@ class _Read implements GitReadOperations {
 class _Write implements GitWriteOperations {
   int removes = 0;
   int updates = 0;
+  SubmoduleWork? work;
+  SubmoduleWork? kept;
   @override
   Future<GitResult<void>> removeRemote(RepoLocation repo, String name) async {
     removes++;
@@ -78,14 +108,30 @@ class _Write implements GitWriteOperations {
   }
 
   @override
-  Future<GitResult<void>> updateSubmodule(
-    RepoLocation repo,
+  Future<GitResult<SubmoduleStart>> readSubmodule(
+    RepoLocation r,
+    String path,
+  ) async => GitSuccess((urls: const [], missing: true, work: work));
+
+  @override
+  Future<GitResult<void>> keepSubmoduleWork(
+    RepoLocation r,
+    String path,
+    SubmoduleWork work,
+  ) async {
+    kept = work;
+    return const GitSuccess(null);
+  }
+
+  @override
+  Stream<GitProgress> updateSubmodule(
+    RepoLocation r,
     String path, {
-    bool init = false,
-    bool recursive = false,
-  }) async {
+    required bool init,
+    AuthSpec? auth,
+  }) {
     updates++;
-    return const GitSuccess<void>(null);
+    return const Stream.empty();
   }
 
   @override
@@ -98,14 +144,36 @@ void main() {
     'remote remove stays pending through sidebar reload and rejects repeat',
     (tester) async {
       final repo = RepoLocation(RepoId.newId(), 'unused', 'repo');
-      final read = _Read();
+      final read = _Read()
+        ..remoteAnswers = 2
+        ..branches = [
+          for (final (name, upstream) in [
+            ('main', 'refs/remotes/origin/main'),
+            ('gone', 'refs/remotes/origin/deleted'),
+            ('fork', 'refs/remotes/fork/main'),
+            ('local', null),
+          ])
+            Branch(
+              name: name,
+              fullName: 'refs/heads/$name',
+              isRemote: false,
+              isCurrent: false,
+              upstreamFullName: upstream,
+              ahead: 0,
+              behind: 0,
+            ),
+        ];
       final write = _Write();
       await tester.pumpWidget(
         _host(
           repo,
           read,
           write,
-          RemoteGroup(remote: _Read.remote, repo: repo, onChanged: () {}),
+          CustomScrollView(
+            slivers: [
+              RemoteGroup(remote: _Read.remote, repo: repo, onChanged: () {}),
+            ],
+          ),
         ),
       );
       await tester.pumpAndSettle();
@@ -113,6 +181,9 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Remove').last);
       await tester.pumpAndSettle();
+      expect(find.textContaining('its 2 server branches'), findsOneWidget);
+      expect(find.textContaining('lose that: main, gone.'), findsOneWidget);
+      expect(find.textContaining('This cannot be undone.'), findsOneWidget);
       await tester.tap(find.text('Remove').last);
       await tester.pump();
       expect(write.removes, 1);
@@ -139,7 +210,8 @@ void main() {
   ) async {
     final repo = RepoLocation(RepoId.newId(), 'unused', 'repo');
     final read = _Read();
-    final write = _Write();
+    final write = _Write()
+      ..work = (count: 2, head: '1234abcd', branch: 'kept-1234abcd');
     await tester.pumpWidget(
       _host(
         repo,
@@ -152,8 +224,24 @@ void main() {
     await tester.tap(find.text('vendor/lib'), buttons: kSecondaryButton);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Init & update'));
+    // The row is busy behind the question, so nothing settles.
     await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    // What the update would leave behind is said first.
+    expect(write.updates, 0);
+    expect(
+      find.textContaining('stands on 2 commits that none'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('"kept-1234abcd"'), findsOneWidget);
+    await tester.tap(find.text('Keep them and update'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(write.kept, write.work);
     expect(write.updates, 1);
+    // The end of the stream comes from outside the fake time of the test.
+    await tester.runAsync(() async {});
+    await tester.pump();
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
     expect(
       tester
@@ -199,7 +287,7 @@ Widget _host(RepoLocation repo, _Read read, _Write write, Widget child) =>
                     return const SizedBox.shrink();
                   },
                 ),
-                child,
+                Expanded(child: child),
               ],
             ),
           ),

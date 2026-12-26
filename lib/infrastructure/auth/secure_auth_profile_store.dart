@@ -6,6 +6,7 @@ import 'package:gitopen/application/auth/auth_profile_store.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/infrastructure/auth/auth_storage.dart';
+import 'package:gitopen/infrastructure/auth/secret_tool_storage.dart';
 import 'package:gitopen/infrastructure/logging/app_logger.dart';
 
 /// [AuthProfileStore] over the platform's [AuthStorage].
@@ -21,13 +22,17 @@ import 'package:gitopen/infrastructure/logging/app_logger.dart';
 /// Migration: on first access, any entries from the previous host-keyed
 /// scheme (`gitopen:auth:<host>` + `gitopen:auth:__index__`) are wrapped
 /// into profiles.  Old keys are left in place to avoid data loss in case
-/// of a roll-back.
+/// of a roll-back, until an account of their host is deleted.
 class SecureAuthProfileStore implements AuthProfileStore {
-
-  /// Without a separate [index], everything lives in [storage].
-  SecureAuthProfileStore({required AuthStorage storage, AuthStorage? index})
-      : _storage = storage,
-        _index = index ?? storage;
+  /// Without a separate [index], everything lives in [storage]. [onChange] is
+  /// called after an account is saved or deleted.
+  SecureAuthProfileStore({
+    required AuthStorage storage,
+    AuthStorage? index,
+    void Function()? onChange,
+  }) : _storage = storage,
+       _index = index ?? storage,
+       _onChange = onChange;
   static const _profilePrefix = 'gitopen:auth:profile:';
   static const _profileIndexKey = 'gitopen:auth:profile_index';
   static const _migrationMarker = 'gitopen:auth:migrated_v1';
@@ -38,6 +43,7 @@ class SecureAuthProfileStore implements AuthProfileStore {
 
   final AuthStorage _storage;
   final AuthStorage _index;
+  final void Function()? _onChange;
   Future<void> _lastIndexUpdate = Future.value();
   bool _migrated = false;
 
@@ -71,8 +77,10 @@ class SecureAuthProfileStore implements AuthProfileStore {
     final filtered = all
         .where((p) => sameHost(p.host, host))
         .toList(growable: false);
-    appLog.d('authStore.forHost("$host") done in ${sw.elapsedMilliseconds}ms '
-        '(total=${all.length}, matching=${filtered.length})');
+    appLog.d(
+      'authStore.forHost("$host") done in ${sw.elapsedMilliseconds}ms '
+      '(total=${all.length}, matching=${filtered.length})',
+    );
     return filtered;
   }
 
@@ -85,10 +93,13 @@ class SecureAuthProfileStore implements AuthProfileStore {
     Set<String> emails = const {},
   }) async {
     await _ensureMigrated();
+    // A list that cannot be read could not name the account after this, and
+    // its secret would stay where nothing shows it.
+    await _readIndex();
     final effectiveId = id ?? _generateId();
     final profile = AuthProfile(
       id: effectiveId,
-      host: host,
+      host: accountHost(host) ?? host,
       username: username,
       spec: spec,
       emails: emails,
@@ -97,14 +108,45 @@ class SecureAuthProfileStore implements AuthProfileStore {
     await _updateIndex((ids) {
       if (!ids.contains(effectiveId)) ids.add(effectiveId);
     });
+    _onChange?.call();
     return profile;
   }
 
   @override
   Future<void> delete(String id) async {
     await _ensureMigrated();
-    await _storage.delete(_profileKey(id));
-    await _updateIndex((ids) => ids.remove(id));
+    try {
+      // First, so that an account whose old copy stays is still in the list.
+      if (await _readProfile(id) case final profile?) {
+        await _deleteLegacy(profile.host);
+      }
+      await _storage.delete(_profileKey(id));
+      await _updateIndex((ids) => ids.remove(id));
+    } finally {
+      _onChange?.call();
+    }
+  }
+
+  /// Removes what the first format kept for [host]. It had one credential for a
+  /// host and nothing reads it after the migration, so it need not be compared:
+  /// it can be an older token of the same account.
+  Future<void> _deleteLegacy(String host) async {
+    for (final legacy in await _legacyHosts()) {
+      if (legacy != host && !sameHost(legacy, host)) continue;
+      try {
+        await _storage.delete('$_legacyPrefix$legacy');
+      } on SecretToolException catch (error) {
+        // It went with another account of the host.
+        if (error.failure != SecretToolFailure.absent) rethrow;
+      }
+    }
+  }
+
+  Future<List<String>> _legacyHosts() async {
+    final raw = await _index.read(_legacyIndexKey);
+    return raw == null
+        ? const []
+        : (jsonDecode(raw) as List<dynamic>).cast<String>();
   }
 
   // ---------------------------------------------------------------------------
@@ -113,12 +155,23 @@ class SecureAuthProfileStore implements AuthProfileStore {
 
   String _profileKey(String id) => '$_profilePrefix$id';
 
+  /// Null for an account that is not there or is damaged: it must not take the
+  /// others with it.
   Future<AuthProfile?> _readProfile(String id) async {
-    final raw = await _storage.read(_profileKey(id));
+    final raw = await _readSecret(_profileKey(id));
     if (raw == null) return null;
     try {
       return _decode(id, raw);
     } on Object catch (_) {
+      return null;
+    }
+  }
+
+  Future<String?> _readSecret(String key) async {
+    try {
+      return await _storage.read(key);
+    } on UnreadableEntry catch (error) {
+      appLog.w('authStore: an account is left out: $error');
       return null;
     }
   }
@@ -160,27 +213,29 @@ class SecureAuthProfileStore implements AuthProfileStore {
     final sw = Stopwatch()..start();
     appLog.d('authStore.ensureMigrated start');
     final marker = await _index.read(_migrationMarker);
-    appLog.d('authStore.ensureMigrated marker="$marker" '
-        '(${sw.elapsedMilliseconds}ms)');
+    appLog.d(
+      'authStore.ensureMigrated marker="$marker" '
+      '(${sw.elapsedMilliseconds}ms)',
+    );
     if (marker == 'ok') {
       _migrated = true;
       return;
     }
+    final hosts = await _legacyHosts();
     // Flip the flag BEFORE migration so reentry from upsert short-circuits.
     _migrated = true;
-    await _migrateLegacy();
+    await _migrateLegacy(hosts);
     appLog.d('authStore.migrateLegacy done (${sw.elapsedMilliseconds}ms)');
     await _index.write(_migrationMarker, 'ok');
-    appLog.d('authStore.ensureMigrated done '
-        '(${sw.elapsedMilliseconds}ms)');
+    appLog.d(
+      'authStore.ensureMigrated done '
+      '(${sw.elapsedMilliseconds}ms)',
+    );
   }
 
-  Future<void> _migrateLegacy() async {
-    final legacyIndexRaw = await _index.read(_legacyIndexKey);
-    if (legacyIndexRaw == null) return;
-    final hosts = (jsonDecode(legacyIndexRaw) as List<dynamic>).cast<String>();
+  Future<void> _migrateLegacy(List<String> hosts) async {
     for (final host in hosts) {
-      final blob = await _storage.read('$_legacyPrefix$host');
+      final blob = await _readSecret('$_legacyPrefix$host');
       if (blob == null) continue;
       try {
         final spec = _decodeLegacySpec(blob);
@@ -224,20 +279,20 @@ class SecureAuthProfileStore implements AuthProfileStore {
   Map<String, dynamic> _encodeSpec(AuthSpec spec) {
     return switch (spec) {
       AuthHttpsPat() => {
-          'kind': 'pat',
-          'username': spec.username,
-          'token': spec.token,
-        },
+        'kind': 'pat',
+        'username': spec.username,
+        'token': spec.token,
+      },
       AuthHttpsBasic() => {
-          'kind': 'basic',
-          'username': spec.username,
-          'password': spec.password,
-        },
+        'kind': 'basic',
+        'username': spec.username,
+        'password': spec.password,
+      },
       AuthSsh() => {
-          'kind': 'ssh',
-          'keyPath': spec.privateKeyPath,
-          'passphrase': spec.passphrase,
-        },
+        'kind': 'ssh',
+        'keyPath': spec.privateKeyPath,
+        'passphrase': spec.passphrase,
+      },
       AuthGitHubOauth() => {'kind': 'github', 'token': spec.accessToken},
       AuthSystemDefault() => {'kind': 'system'},
     };
@@ -303,8 +358,6 @@ class SecureAuthProfileStore implements AuthProfileStore {
   /// Collision risk for the few-profile scenarios we care about is negligible.
   String _generateId() {
     final bytes = List<int>.generate(8, (_) => _rng.nextInt(256));
-    return bytes
-        .map((b) => b.toRadixString(16).padLeft(2, '0'))
-        .join();
+    return bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
   }
 }

@@ -68,15 +68,6 @@ final class DriftRepositoryRegistry implements RepositoryRegistry {
   }
 
   @override
-  Future<RepoLocation?> getByPath(String path) async {
-    final r = await (_db.select(
-      _db.repositories,
-    )..where((row) => row.path.equals(path))).getSingleOrNull();
-    if (r == null) return null;
-    return RepoLocation(RepoId(r.id), r.path, r.displayName);
-  }
-
-  @override
   Future<void> remove(RepoId id) async {
     await (_db.delete(
       _db.repositories,

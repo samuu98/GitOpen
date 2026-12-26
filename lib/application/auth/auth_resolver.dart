@@ -1,5 +1,7 @@
+import 'package:gitopen/application/auth/account_emails.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_profile_store.dart';
+import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/auth/remote_auth.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
@@ -23,18 +25,54 @@ abstract interface class RepoIdentityReader {
   Future<String?> effectiveEmail(RepoLocation repo);
 }
 
+/// What the choice of an account of the kind of [spec] is saved under for a
+/// repository: a key for SSH and a token are chosen apart. Older versions saved
+/// the one choice they had under the bare [repoId]; it counts for its own kind
+/// until another is made.
+String accountBindingKey(String repoId, AuthSpec spec) =>
+    (_Use.ssh.serves(spec) ? _Use.ssh : _Use.https).bindingKey(repoId);
+
+/// What an account is needed for.
+enum _Use {
+  ssh('ssh'),
+  https('token'),
+  gitHub('token');
+
+  const _Use(this._kind);
+  final String _kind;
+
+  String bindingKey(String repoId) => '$repoId|$_kind';
+
+  bool serves(AuthSpec spec) => switch (this) {
+    ssh => spec is AuthSsh,
+    https => spec is! AuthSsh,
+    gitHub => githubApiToken(spec) != null,
+  };
+}
+
+/// The accounts of [saved] that git can use for [url]: keys over SSH, the
+/// others over HTTPS. Where there is no key, the others still serve the Git LFS
+/// of an SSH remote.
+List<AuthProfile> accountsForUrl(String url, List<AuthProfile> saved) {
+  List<AuthProfile> serving(_Use use) =>
+      saved.where((account) => use.serves(account.spec)).toList();
+  final keys = isSsh(url) ? serving(_Use.ssh) : const <AuthProfile>[];
+  return keys.isNotEmpty ? keys : serving(_Use.https);
+}
+
 /// Resolves which credential a git operation should use for a given host.
 ///
-/// Priority:
-///   1. Explicit per-repo binding (`repoId → profileId`) — what the user
-///      picked in the account-switcher — when it belongs to that host.
+/// An SSH address takes a saved key, an HTTPS one and the GitHub pages a token.
+/// Priority among the accounts of that kind:
+///   1. Explicit per-repo binding ([accountBindingKey] → profileId) — what the
+///      user picked in the account-switcher — when it belongs to that host.
 ///   2. Single saved profile for the remote host — implicit default.
 ///   3. None (caller falls back to system credential helper or prompts).
 class AuthResolver {
   AuthResolver(
     this._store, {
     required RemoteUrlReader remoteUrl,
-    String? Function(String repoId)? bindingLookup,
+    String? Function(String key)? bindingLookup,
     RepoIdentityReader? identity,
     LoggerPort? log,
   }) : _remoteUrl = remoteUrl,
@@ -43,7 +81,7 @@ class AuthResolver {
        _log = log;
   final AuthProfileStore _store;
   final RemoteUrlReader _remoteUrl;
-  final String? Function(String repoId) _bindingLookup;
+  final String? Function(String key) _bindingLookup;
   final RepoIdentityReader? _identity;
   final LoggerPort? _log;
 
@@ -54,55 +92,77 @@ class AuthResolver {
   /// The saved account for every URL git contacts to serve [request].
   Future<RemoteAuth> resolve(RemoteRequest request) async => RemoteAuth({
     for (final url in await _remoteUrl.destinations(request))
-      url: await _accountFor(request.repo, remoteHost(url), request.accounts),
+      url: await _accountFor(request.repo, url, request.accounts),
   });
 
-  /// Returns the resolved profile (with its `AuthSpec`) for a repo, or null
-  /// if no candidate can be picked unambiguously.
+  /// The account git uses for [remote] of a repo, or null if no candidate can
+  /// be picked unambiguously.
   Future<AuthProfile?> resolveForRepo(
     RepoLocation repo, {
     String remote = 'origin',
-  }) async => _accountFor(repo, await hostFromRepo(repo, remote));
+  }) async => _accountFor(repo, await _cachedRemoteUrl(repo, remote));
+
+  /// The account the GitHub pages of [repo] use: one with a token, whatever
+  /// git itself signs in with.
+  Future<AuthProfile?> resolveForGitHub(RepoLocation repo) =>
+      _orNone(() => _savedAccount(repo, 'github.com', _Use.gitHub));
+
+  Future<AuthProfile?> _accountFor(
+    RepoLocation repo,
+    String? url, [
+    Set<String> first = const {},
+  ]) async {
+    if (url == null) return null;
+    final host = remoteHost(url);
+    if (host == null) return null;
+    return _orNone(() async {
+      final key = isSsh(url)
+          ? await _savedAccount(repo, host, _Use.ssh, first)
+          : null;
+      return key ?? await _savedAccount(repo, host, _Use.https, first);
+    });
+  }
 
   /// A store that cannot be read counts as having no account, so the command
   /// still runs with the system authentication.
-  Future<AuthProfile?> _accountFor(
-    RepoLocation repo,
-    String? host, [
-    Set<String> first = const {},
-  ]) async {
-    if (host == null) return null;
+  Future<AuthProfile?> _orNone(Future<AuthProfile?> Function() find) async {
     try {
-      for (final id in first) {
-        final account = await _store.get(id);
-        if (account != null && sameHost(account.host, host)) return account;
-      }
-      return await _savedAccount(repo, host);
+      return await find();
     } on Object catch (error) {
       _log?.w('authResolver: saved accounts unavailable: $error');
       return null;
     }
   }
 
-  Future<AuthProfile?> _savedAccount(RepoLocation repo, String host) async {
+  /// The account of [host] for [use], with those with an id in [first] before
+  /// any other.
+  Future<AuthProfile?> _savedAccount(
+    RepoLocation repo,
+    String host,
+    _Use use, [
+    Set<String> first = const {},
+  ]) async {
     final sw = Stopwatch()..start();
     // 1. The per-repo binding wins on its own host.
-    final boundId = _bindingLookup(repo.id.value);
-    _log?.d(
-      'authResolver: bindingLookup=$boundId '
-      '(${sw.elapsedMilliseconds}ms)',
-    );
-    if (boundId != null) {
-      final bound = await _store.get(boundId);
-      _log?.d(
-        'authResolver: store.get done in ${sw.elapsedMilliseconds}ms '
-        '(found=${bound != null})',
-      );
-      if (bound != null && sameHost(bound.host, host)) return bound;
+    final repoId = repo.id.value;
+    for (final id in [
+      ...first,
+      ?_bindingLookup(use.bindingKey(repoId)),
+      ?_bindingLookup(repoId),
+    ]) {
+      final chosen = await _store.get(id);
+      if (chosen != null &&
+          use.serves(chosen.spec) &&
+          sameHost(chosen.host, host)) {
+        return chosen;
+      }
     }
 
     // 2. Everything below is scoped to the host.
-    final candidates = await _store.forHost(host);
+    final candidates = [
+      for (final account in await _store.forHost(host))
+        if (use.serves(account.spec)) account,
+    ];
     _log?.d(
       'authResolver: store.forHost done in '
       '${sw.elapsedMilliseconds}ms (candidates=${candidates.length})',

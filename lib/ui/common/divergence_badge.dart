@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// Small `↑ahead ↓behind` badge for a branch's divergence from its upstream.
@@ -12,19 +13,17 @@ class DivergenceBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     if (ahead == 0 && behind == 0) return const SizedBox.shrink();
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     final parts = <String>[
       if (ahead > 0) '↑$ahead',
       if (behind > 0) '↓$behind',
     ];
     return Padding(
-      padding: const EdgeInsets.only(left: 6),
+      padding: EdgeInsets.only(left: spacing.xs),
       child: Text(
         parts.join(' '),
-        style: TextStyle(
-          color: palette.fg2,
-          fontSize: 11,
-          fontWeight: FontWeight.w600,
-        ),
+        style: typography.bodyStrong.copyWith(color: palette.fg2),
       ),
     );
   }

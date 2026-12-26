@@ -3,9 +3,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/auth/account_emails.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
+import 'package:gitopen/application/auth/git_url.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/ui/common/segmented_choice.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/github_oauth_tab.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// Dialog that lets the user sign in with one of three methods:
@@ -17,22 +21,31 @@ import 'package:gitopen/ui/theme/app_palette.dart';
 /// [authProfileStoreProvider] and returned to the caller, so the caller
 /// can bind the current repository to that profile if desired.
 class AuthDialog extends ConsumerStatefulWidget {
-
-  const AuthDialog({required this.host, super.key, this.editing});
+  const AuthDialog({
+    required this.host,
+    super.key,
+    this.editing,
+    this.again = false,
+  });
   final String host;
 
   /// When non-null, the dialog edits the existing profile (same id, host)
   /// instead of creating a new one.
   final AuthProfile? editing;
 
+  /// Signs in again as [editing]. Someone else, or somebody the host does not
+  /// name, gets a new profile: other repositories use that one.
+  final bool again;
+
   static Future<AuthProfile?> show(
     BuildContext context,
     String host, {
     AuthProfile? editing,
+    bool again = false,
   }) {
     return showDialog<AuthProfile>(
       context: context,
-      builder: (_) => AuthDialog(host: host, editing: editing),
+      builder: (_) => AuthDialog(host: host, editing: editing, again: again),
     );
   }
 
@@ -42,6 +55,12 @@ class AuthDialog extends ConsumerStatefulWidget {
 
 class _AuthDialogState extends ConsumerState<AuthDialog>
     with SingleTickerProviderStateMixin {
+  /// The tallest of the tabs, so the dialog does not change size with them:
+  /// the sign-in of GitHub, or two fields.
+  static const double _signInHeight = 240;
+  static const double _fieldsHeight = 160;
+
+  late final bool _isGitHub = sameHost(widget.host, 'github.com');
   late final TabController _tabs;
   final _userCtl = TextEditingController();
   final _tokenCtl = TextEditingController();
@@ -54,9 +73,9 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
   void initState() {
     super.initState();
     _tabs = TabController(
-      length: widget.host == 'github.com' ? 3 : 2,
+      length: _isGitHub ? 3 : 2,
       vsync: this,
-    );
+    )..addListener(() => setState(() {}));
     final existing = widget.editing;
     if (existing != null) {
       _userCtl.text = existing.username;
@@ -76,35 +95,42 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
 
   @override
   Widget build(BuildContext context) {
-    final isGitHub = widget.host == 'github.com';
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
     return AppDialog(
       title: widget.editing != null
           ? 'Edit credential for ${widget.host}'
           : 'Add credential for ${widget.host}',
-      width: 480,
       contentPadding: EdgeInsets.zero,
       busy: _busy,
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          TabBar(
-            controller: _tabs,
-            labelStyle: const TextStyle(fontSize: 12.5),
-            tabs: [
-              const Tab(text: 'HTTPS Token'),
-              const Tab(text: 'SSH Key'),
-              if (isGitHub) const Tab(text: 'GitHub Login'),
-            ],
-          ),
           SizedBox(
-            height: 240,
+            width: double.infinity,
+            child: ListenableBuilder(
+              listenable: _tabs,
+              builder: (context, _) => SegmentedChoice<int>.tabs(
+                label: 'Kind of credential',
+                options: {
+                  0: 'HTTPS Token',
+                  1: 'SSH Key',
+                  if (_isGitHub) 2: 'GitHub Login',
+                },
+                value: _tabs.index,
+                onChanged: _tabs.animateTo,
+              ),
+            ),
+          ),
+          Divider(height: 1, thickness: 1, color: palette.border),
+          SizedBox(
+            height: _isGitHub ? _signInHeight : _fieldsHeight,
             child: TabBarView(
               controller: _tabs,
               children: [
                 _httpsTab(context),
                 _sshTab(context),
-                if (isGitHub)
+                if (_isGitHub)
                   GitHubOAuthTab(
                     clientId:
                         ref.read(appSettingsProvider).githubClientId ?? '',
@@ -115,11 +141,8 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
           ),
           if (_error != null)
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-              child: Text(
-                _error!,
-                style: TextStyle(color: palette.accentErr, fontSize: 11),
-              ),
+              padding: EdgeInsets.all(spacing.lg),
+              child: AppDialogError(_error!),
             ),
         ],
       ),
@@ -128,32 +151,38 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
           label: 'Cancel',
           onPressed: _busy ? null : () => Navigator.pop(context),
         ),
-        AppButton.primary(
-          label: 'Save',
-          onPressed: _busy ? null : _onSubmit,
-        ),
+        // The sign-in of GitHub saves by itself.
+        if (_tabs.index != 2)
+          AppButton.primary(
+            label: 'Save',
+            onPressed: _busy ? null : _onSubmit,
+          ),
       ],
     );
   }
 
   Widget _httpsTab(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     return Padding(
-      padding: const EdgeInsets.all(20),
+      padding: EdgeInsets.all(spacing.lg),
       child: Column(
         children: [
           TextField(
             controller: _userCtl,
-            style: TextStyle(color: palette.fg0, fontSize: 13),
+            style: typography.body.copyWith(color: palette.fg0),
             decoration: appInputDecoration(context, label: 'Username'),
           ),
-          const SizedBox(height: 12),
+          SizedBox(height: spacing.md),
           TextField(
             controller: _tokenCtl,
             obscureText: true,
-            style: TextStyle(color: palette.fg0, fontSize: 13),
-            decoration: appInputDecoration(context,
-                label: 'Personal Access Token'),
+            style: typography.body.copyWith(color: palette.fg0),
+            decoration: appInputDecoration(
+              context,
+              label: 'Personal Access Token',
+            ),
           ),
         ],
       ),
@@ -162,20 +191,24 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
 
   Widget _sshTab(BuildContext context) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     return Padding(
-      padding: const EdgeInsets.all(20),
+      padding: EdgeInsets.all(spacing.lg),
       child: Column(
         children: [
           TextField(
             controller: _sshLabelCtl,
-            style: TextStyle(color: palette.fg0, fontSize: 13),
-            decoration: appInputDecoration(context,
-                label: 'Account label (e.g. github username)'),
+            style: typography.body.copyWith(color: palette.fg0),
+            decoration: appInputDecoration(
+              context,
+              label: 'Account label (e.g. github username)',
+            ),
           ),
-          const SizedBox(height: 12),
+          SizedBox(height: spacing.md),
           TextField(
             controller: _sshPathCtl,
-            style: TextStyle(color: palette.fg0, fontSize: 13),
+            style: typography.body.copyWith(color: palette.fg0),
             decoration: appInputDecoration(
               context,
               label: 'Path to private key',
@@ -196,22 +229,27 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
       // Resolve the actual GitHub username so the profile shows up labeled
       // correctly in the account switcher.  Without this two GitHub
       // accounts would both surface as the generic "(unknown)".
-      final username = await _fetchGitHubUsername(token);
-      final spec = AuthGitHubOauth(token);
-      final profile = await _saveProfile(username: username, spec: spec);
+      // The sentinel is for a failure, which must not block the sign-in.
+      final login = await ref.read(gitHubUserServiceProvider).fetchLogin(token);
+      final profile = await _saveProfile(
+        username: login ?? '(github user)',
+        spec: AuthGitHubOauth(token),
+        login: login,
+      );
       if (mounted) Navigator.pop(context, profile);
     } on Object catch (e) {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = 'Sign-in succeeded but could not save profile: $e';
+          _error =
+              'Sign-in succeeded but could not save profile: '
+              '${errorSentence(e)}';
         });
       }
     }
   }
 
   Future<void> _onSubmit() async {
-    if (_tabs.index == 2) return; // GitHub tab has its own submit path
     setState(() {
       _busy = true;
       _error = null;
@@ -238,45 +276,63 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
             : _sshLabelCtl.text.trim();
         spec = AuthSsh(privateKeyPath: _sshPathCtl.text.trim());
       }
-      final profile = await _saveProfile(username: username, spec: spec);
+      final token = widget.again ? githubApiToken(spec) : null;
+      final profile = await _saveProfile(
+        username: username,
+        spec: spec,
+        login: token == null
+            ? null
+            : await ref.read(gitHubUserServiceProvider).fetchLogin(token),
+      );
       if (mounted) Navigator.pop(context, profile);
     } on Object catch (e) {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = e is FormatException ? e.message : 'Save failed: $e';
+          _error = e is FormatException
+              ? e.message
+              : 'Save failed: ${errorSentence(e)}';
         });
       }
     }
   }
 
+  /// The [login] is who the host says the credential is of, when it does.
   Future<AuthProfile> _saveProfile({
     required String username,
     required AuthSpec spec,
+    String? login,
   }) async {
     final store = ref.read(authProfileStoreProvider);
     final emails = await populatedEmails(
       host: widget.host,
       spec: spec,
-      current: widget.editing?.emails ?? const {},
       fetch: (token) async =>
           (await ref.read(gitHubUserServiceProvider).fetchAccount(token))
               .emails,
     );
+    final editing = widget.editing;
+    final other =
+        widget.again &&
+        editing != null &&
+        !_isOf(editing, login: login, emails: emails);
     return store.upsert(
-      id: widget.editing?.id,
+      id: other ? null : editing?.id,
       host: widget.host,
-      username: username,
+      username: other ? login ?? username : username,
       spec: spec,
-      emails: emails,
+      emails: {if (!other) ...?editing?.emails, ...emails},
     );
   }
 
-  /// Calls `GET https://api.github.com/user` with the OAuth token and
-  /// returns the authenticated user's `login`.  Falls back to a sentinel
-  /// label on failure rather than blocking the sign-in flow.
-  Future<String> _fetchGitHubUsername(String token) async {
-    final login = await ref.read(gitHubUserServiceProvider).fetchLogin(token);
-    return login ?? '(github user)';
-  }
+  /// Whether [profile] is known to be the account of [login]. One saved without
+  /// its name is told by the emails.
+  static bool _isOf(
+    AuthProfile profile, {
+    required String? login,
+    required Set<String> emails,
+  }) => profile.isNamed
+      ? profile.username.toLowerCase() == login?.toLowerCase()
+      : login != null &&
+            emails.any((email) => profile.emails.contains(email.toLowerCase()));
 }

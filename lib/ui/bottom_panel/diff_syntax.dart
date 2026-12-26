@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:highlight/highlight.dart' show Node, highlight;
 
 /// Syntax-highlighting helpers for the diff views.
@@ -106,56 +107,53 @@ const Map<String, String> _extensionToLanguage = {
   'tex': 'tex',
 };
 
-/// Dark-theme token colours keyed by `highlight` className.
-///
-/// Loosely follows the VS Code dark palette (the same family the app's
-/// `AppPalette.dark` uses) so token colours sit comfortably on the diff's
-/// tinted add/delete backgrounds. Unknown classNames inherit the base colour.
-const Map<String, Color> _darkTokenColors = {
-  'keyword': Color(0xFF569CD6),
-  'built_in': Color(0xFF4EC9B0),
-  'type': Color(0xFF4EC9B0),
-  'class': Color(0xFF4EC9B0),
-  'title': Color(0xFFDCDCAA),
-  'title.function': Color(0xFFDCDCAA),
-  'function': Color(0xFFDCDCAA),
-  'literal': Color(0xFF569CD6),
-  'number': Color(0xFFB5CEA8),
-  'string': Color(0xFFCE9178),
-  'subst': Color(0xFFD4D4D4),
-  'symbol': Color(0xFFD4D4D4),
-  'regexp': Color(0xFFD16969),
-  'comment': Color(0xFF6A9955),
-  'doctag': Color(0xFF6A9955),
-  'meta': Color(0xFF9CDCFE),
-  'meta-keyword': Color(0xFF569CD6),
-  'meta-string': Color(0xFFCE9178),
-  'attr': Color(0xFF9CDCFE),
-  'attribute': Color(0xFF9CDCFE),
-  'name': Color(0xFF569CD6),
-  'tag': Color(0xFF808080),
-  'builtin-name': Color(0xFF4EC9B0),
-  'selector-tag': Color(0xFFD7BA7D),
-  'selector-id': Color(0xFFD7BA7D),
-  'selector-class': Color(0xFFD7BA7D),
-  'selector-attr': Color(0xFFD7BA7D),
-  'selector-pseudo': Color(0xFFD7BA7D),
-  'variable': Color(0xFF9CDCFE),
-  'variable.language': Color(0xFF569CD6),
-  'template-variable': Color(0xFF9CDCFE),
-  'params': Color(0xFF9CDCFE),
-  'property': Color(0xFF9CDCFE),
-  'section': Color(0xFFDCDCAA),
-  'bullet': Color(0xFFD7BA7D),
-  'quote': Color(0xFF6A9955),
-  'link': Color(0xFF569CD6),
-  'emphasis': Color(0xFFCE9178),
-  'strong': Color(0xFFCE9178),
-  'addition': Color(0xFFB5CEA8),
-  'deletion': Color(0xFFD16969),
-};
+/// The colour of a `highlight` className in the current theme, or null when the
+/// token keeps the colour around it.
+Color? _tokenColor(AppSyntaxColors colors, String? className) =>
+    switch (className) {
+      'keyword' ||
+      'literal' ||
+      'meta-keyword' ||
+      'name' ||
+      'variable.language' ||
+      'link' => colors.keyword,
+      'type' || 'class' || 'built_in' || 'builtin-name' => colors.type,
+      'title' ||
+      'title.function' ||
+      'function' ||
+      'section' ||
+      'selector-tag' ||
+      'selector-id' ||
+      'selector-class' ||
+      'selector-attr' ||
+      'selector-pseudo' ||
+      'bullet' => colors.function,
+      'string' ||
+      'meta-string' ||
+      'emphasis' ||
+      'strong' ||
+      'regexp' ||
+      'deletion' => colors.string,
+      'number' || 'addition' || 'symbol' => colors.number,
+      'meta' ||
+      'attr' ||
+      'attribute' ||
+      'variable' ||
+      'template-variable' ||
+      'params' ||
+      'property' => colors.property,
+      'comment' || 'doctag' || 'quote' || 'tag' => colors.comment,
+      _ => null,
+    };
 
-/// Builds the [TextSpan]s for a single diff line of source [code].
+typedef _SpansKey = (String code, String language, Color, AppSyntaxColors);
+
+/// Spans of the lines shown last, most recent at the end.
+final Map<_SpansKey, List<TextSpan>> _spans = {};
+const int _spansKept = 5000;
+
+/// Builds the [TextSpan]s for a single diff line of source [code], once for
+/// each line, language and theme while the line is in use.
 ///
 /// When [language] is `null`, unrecognised, or the highlighter throws, a
 /// single plain [TextSpan] using [baseColor] is returned so rendering is
@@ -165,48 +163,91 @@ List<TextSpan> buildHighlightedSpans(
   String code,
   String? language, {
   required Color baseColor,
+  required AppSyntaxColors colors,
 }) {
   if (language == null || code.isEmpty) {
-    return [TextSpan(text: code, style: TextStyle(color: baseColor))];
+    return [
+      TextSpan(
+        text: code,
+        style: TextStyle(color: baseColor),
+      ),
+    ];
   }
+  final key = (code, language, baseColor, colors);
+  final spans = _spans.remove(key) ??
+      _highlight(code, language, baseColor: baseColor, colors: colors);
+  if (_spans.length >= _spansKept) _spans.remove(_spans.keys.first);
+  return _spans[key] = spans;
+}
 
+List<TextSpan> _highlight(
+  String code,
+  String language, {
+  required Color baseColor,
+  required AppSyntaxColors colors,
+}) {
   try {
     final result = highlight.parse(code, language: language);
     final nodes = result.nodes;
     if (nodes == null || nodes.isEmpty) {
-      return [TextSpan(text: code, style: TextStyle(color: baseColor))];
+      return [
+        TextSpan(
+          text: code,
+          style: TextStyle(color: baseColor),
+        ),
+      ];
     }
 
     final spans = <TextSpan>[];
     for (final node in nodes) {
-      _appendNode(node, baseColor, spans);
+      _appendNode(node, baseColor, colors, spans);
     }
     if (spans.isEmpty) {
-      return [TextSpan(text: code, style: TextStyle(color: baseColor))];
+      return [
+        TextSpan(
+          text: code,
+          style: TextStyle(color: baseColor),
+        ),
+      ];
     }
     return spans;
   } on Object catch (_) {
     // Highlighter failed (unknown language id, parser edge case, …) — keep
     // the existing plain rendering rather than dropping the line.
-    return [TextSpan(text: code, style: TextStyle(color: baseColor))];
+    return [
+      TextSpan(
+        text: code,
+        style: TextStyle(color: baseColor),
+      ),
+    ];
   }
 }
 
 /// Recursively flattens a highlight [node] into flat [TextSpan]s, resolving
 /// each leaf's colour from its (or its ancestors') className.
-void _appendNode(Node node, Color baseColor, List<TextSpan> out) {
-  final color = _darkTokenColors[node.className] ?? baseColor;
+void _appendNode(
+  Node node,
+  Color baseColor,
+  AppSyntaxColors colors,
+  List<TextSpan> out,
+) {
+  final color = _tokenColor(colors, node.className) ?? baseColor;
 
   final value = node.value;
   if (value != null && value.isNotEmpty) {
-    out.add(TextSpan(text: value, style: TextStyle(color: color)));
+    out.add(
+      TextSpan(
+        text: value,
+        style: TextStyle(color: color),
+      ),
+    );
   }
 
   final children = node.children;
   if (children != null) {
     for (final child in children) {
       // A child without its own className inherits this node's colour.
-      _appendNode(child, color, out);
+      _appendNode(child, color, colors, out);
     }
   }
 }

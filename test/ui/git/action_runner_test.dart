@@ -152,7 +152,8 @@ void main() {
       final run = container
           .read(actionRunnerProvider)
           .runAndRefresh<void>(
-            key: 'fetch',
+            // Fetch itself shows in the bar.
+            key: 'lfs:fetch',
             repo: repo,
             label: 'Fetching origin',
             scopes: const {RefreshScope.status, RefreshScope.graph},

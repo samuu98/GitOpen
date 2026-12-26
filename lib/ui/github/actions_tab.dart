@@ -2,22 +2,26 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_animated_row.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
-import 'package:gitopen/ui/common/app_panel_state.dart';
+import 'package:gitopen/ui/common/page_list.dart';
+import 'package:gitopen/ui/common/skeleton.dart';
+import 'package:gitopen/ui/common/skeleton_handoff.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
+import 'package:gitopen/ui/github/comment_body.dart';
 import 'package:gitopen/ui/github/github_api_state.dart';
 import 'package:gitopen/ui/github/github_mutation.dart';
 import 'package:gitopen/ui/github/github_providers.dart';
+import 'package:gitopen/ui/github/github_state.dart';
 import 'package:gitopen/ui/github/workflow_run_detail_view.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 typedef _RunsKey = ({RepoSlug slug, String token, String? branch});
 
@@ -66,10 +70,11 @@ class _GitHubActionsTabState extends ConsumerState<GitHubActionsTab> {
         ?.currentBranch;
     final key = (slug: widget.slug, token: widget.token, branch: branch);
     final async = ref.watch(githubWorkflowRunsProvider(key));
-    return async.when(
+    final child = async.when<Widget?>(
       skipLoadingOnReload: true,
-      loading: () => const AppLoadingState.list(),
+      loading: () => null,
       error: (e, _) => GitHubApiErrorView(
+        repo: widget.repo,
         error: e,
         onRetry: () => ref.invalidate(githubWorkflowRunsProvider(key)),
       ),
@@ -108,19 +113,78 @@ class _GitHubActionsTabState extends ConsumerState<GitHubActionsTab> {
             onAction: () => ref.invalidate(githubWorkflowRunsProvider(key)),
           );
         }
-        return ListView.builder(
-          padding: const EdgeInsets.all(8),
-          itemCount: runs.length,
-          itemBuilder: (_, i) => _RunRow(
-            repo: widget.repo,
-            branch: branch,
-            slug: widget.slug,
-            token: widget.token,
-            run: runs[i],
-            onOpen: () => setState(() => _selectedRunId = runs[i].id),
-          ),
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _RunsToolbar(
+              count: runs.length,
+              onReload: () => ref.invalidate(githubWorkflowRunsProvider(key)),
+            ),
+            Expanded(
+              child: PageList(
+                child: ListView.builder(
+                  itemCount: runs.length,
+                  itemBuilder: (_, i) => _RunRow(
+                    repo: widget.repo,
+                    branch: branch,
+                    slug: widget.slug,
+                    token: widget.token,
+                    run: runs[i],
+                    onOpen: () => setState(() => _selectedRunId = runs[i].id),
+                  ),
+                ),
+              ),
+            ),
+          ],
         );
       },
+    );
+    return SkeletonHandoff(
+      skeleton: const SkeletonList(rowHeight: 14, gap: 44),
+      child: child,
+    );
+  }
+}
+
+class _RunsToolbar extends StatelessWidget {
+  const _RunsToolbar({required this.count, required this.onReload});
+
+  final int count;
+  final VoidCallback onReload;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    return Container(
+      decoration: BoxDecoration(
+        color: palette.bg1,
+        border: Border(bottom: BorderSide(color: palette.border)),
+      ),
+      padding: EdgeInsets.fromLTRB(
+        spacing.md,
+        spacing.xs,
+        spacing.sm,
+        spacing.xs,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              count == 1 ? '1 recent run' : '$count recent runs',
+              overflow: TextOverflow.ellipsis,
+              style: AppTypography.of(
+                context,
+              ).bodyStrong.copyWith(color: palette.fg0),
+            ),
+          ),
+          AppIconButton(
+            icon: Icons.refresh,
+            tooltip: 'Read the runs again',
+            onPressed: onReload,
+          ),
+        ],
+      ),
     );
   }
 }
@@ -146,19 +210,10 @@ class _RunRow extends ConsumerWidget {
     WidgetRef ref,
     Future<void> Function() op,
     String successMessage, {
-    bool cancel = false,
+    Future<bool> Function()? confirm,
   }) async {
     if (githubMutationPending(ref, repo, 'run/${run.id}')) return;
-    if (cancel) {
-      final confirmed = await ConfirmDialog.show(
-        context,
-        title: 'Cancel workflow run?',
-        body: 'The workflow run "${run.name}" will be cancelled.',
-        confirmLabel: 'Cancel run',
-        dangerous: true,
-      );
-      if (!confirmed || !context.mounted) return;
-    }
+    if (confirm != null && (!await confirm() || !context.mounted)) return;
     try {
       await runGitHubMutation<void>(
         ref,
@@ -172,59 +227,70 @@ class _RunRow extends ConsumerWidget {
         action: op,
       );
     } on Object catch (e) {
-      ref.read(actionFeedbackProvider).showActionFailure('$e');
+      ref.read(actionFeedbackProvider).showActionFailure(errorSentence(e));
     }
   }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = AppPalette.of(context);
-    final (icon, color) = workflowStatusVisual(
-      run.status,
-      run.conclusion,
-      palette,
-    );
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     final api = ref.read(gitHubApiProvider);
     final pending = githubMutationPending(ref, repo, 'run/${run.id}');
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
+    return HairlineRow(
       child: AppAnimatedRow(
         selected: false,
-        height: AppSpacing.of(context).regularControlHeight,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
+        borderRadius: BorderRadius.zero,
+        padding: EdgeInsets.fromLTRB(
+          spacing.md,
+          spacing.sm,
+          spacing.sm,
+          spacing.sm,
+        ),
         onTap: onOpen,
         child: Row(
           children: [
-            Icon(icon, size: 15, color: color),
-            if (pending) ...[
-              const SizedBox(width: 6),
-              const SizedBox(
-                width: 14,
-                height: 14,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-            ],
-            const SizedBox(width: 10),
             Expanded(
-              child: Text(
-                run.name,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: palette.fg0, fontSize: 12.5),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    run.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: typography.bodyStrong.copyWith(color: palette.fg0),
+                  ),
+                  SizedBox(height: spacing.xxs),
+                  Wrap(
+                    spacing: spacing.sm,
+                    runSpacing: spacing.xxs,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      GitHubStateLabel(
+                        workflowState(run.status, run.conclusion, palette),
+                      ),
+                      Text(
+                        run.headBranch,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: typography.meta.copyWith(color: palette.fg2),
+                      ),
+                      if (run.isCompleted)
+                        Text(
+                          runDuration(run.duration),
+                          style: typography.meta.copyWith(color: palette.fg2),
+                        ),
+                    ],
+                  ),
+                ],
               ),
             ),
-            const SizedBox(width: 8),
-            Text(
-              run.headBranch,
-              style: TextStyle(color: palette.accentRemote, fontSize: 11),
-            ),
-            if (run.isCompleted) ...[
-              const SizedBox(width: 10),
-              Text(
-                '${run.duration.inMinutes}m ${run.duration.inSeconds % 60}s',
-                style: TextStyle(color: palette.fg3, fontSize: 11),
-              ),
+            SizedBox(width: spacing.sm),
+            if (pending) ...[
+              const PendingMark(),
+              SizedBox(width: spacing.sm),
             ],
-            const SizedBox(width: 6),
             if (!run.isCompleted)
               AppIconButton(
                 icon: Icons.cancel_outlined,
@@ -236,7 +302,15 @@ class _RunRow extends ConsumerWidget {
                         ref,
                         () => api.cancelWorkflowRun(slug, run.id, token: token),
                         'Workflow run cancelled.',
-                        cancel: true,
+                        confirm: () => ConfirmDialog.show(
+                          context,
+                          title: 'Cancel workflow run?',
+                          body:
+                              'The workflow run "${run.name}" will be '
+                              'cancelled.',
+                          confirmLabel: 'Cancel run',
+                          dangerous: true,
+                        ),
                       ),
               ),
             if (run.conclusion == 'failure')
@@ -253,7 +327,7 @@ class _RunRow extends ConsumerWidget {
                       ),
               ),
             AppIconButton(
-              icon: Icons.refresh,
+              icon: Icons.playlist_play,
               tooltip: 'Re-run all jobs',
               onPressed: pending
                   ? null
@@ -262,15 +336,20 @@ class _RunRow extends ConsumerWidget {
                       ref,
                       () => api.rerunWorkflowRun(slug, run.id, token: token),
                       'Workflow run started again.',
+                      confirm: () => ConfirmDialog.show(
+                        context,
+                        title: 'Re-run all jobs?',
+                        body:
+                            'Every job of the workflow run "${run.name}" on '
+                            '${run.headBranch} starts again.',
+                        confirmLabel: 'Re-run all jobs',
+                      ),
                     ),
             ),
             AppIconButton(
               icon: Icons.open_in_new,
               tooltip: 'Open on GitHub',
-              onPressed: () => launchUrl(
-                Uri.parse(run.htmlUrl),
-                mode: LaunchMode.externalApplication,
-              ),
+              onPressed: () => unawaited(openOnTheWeb(Uri.parse(run.htmlUrl))),
             ),
           ],
         ),

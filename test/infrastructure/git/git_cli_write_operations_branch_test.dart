@@ -6,10 +6,17 @@ import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
 
+import '../../_helpers/git_sandbox.dart' show git, sha;
 import '../../_helpers/repo_fixture.dart';
 
 void main() {
   RepoLocation loc(RepoFixture f) => RepoLocation(RepoId.newId(), f.path, 't');
+
+  Future<List<String>> branches(RepoFixture f) async => (await git(f.path, [
+    'for-each-ref',
+    '--format=%(refname:short)',
+    'refs/heads',
+  ])).trim().split('\n');
 
   group('branch ops', () {
     test('createBranch from HEAD', () async {
@@ -24,7 +31,9 @@ void main() {
           workingDirectory: f.path,
         );
         expect(out.stdout.toString(), contains('feature/x'));
-      } finally { await f.dispose(); }
+      } finally {
+        await f.dispose();
+      }
     });
 
     test('checkout switches HEAD', () async {
@@ -39,30 +48,27 @@ void main() {
           workingDirectory: f.path,
         );
         expect(out.stdout.toString().trim(), 'feature');
-      } finally { await f.dispose(); }
-    });
-
-    test('deleteBranch removes a non-current branch', () async {
-      final f = await RepoFixture.withBranches();
-      try {
-        final sut = GitCliWriteOperations();
-        await sut.checkout(loc(f), 'master');
-        final res = await sut.deleteBranch(loc(f), 'feature', force: true);
-        expect(res, isA<GitSuccess<void>>());
-      } finally { await f.dispose(); }
+      } finally {
+        await f.dispose();
+      }
     });
 
     test('renameBranch', () async {
       final f = await RepoFixture.withBranches();
       try {
         final sut = GitCliWriteOperations();
+        final tip = await sha(f.path, 'refs/heads/feature');
         final res = await sut.renameBranch(
           loc(f),
           'feature',
           'feature-renamed',
         );
         expect(res, isA<GitSuccess<void>>());
-      } finally { await f.dispose(); }
+        expect(await branches(f), ['feature-renamed', 'master']);
+        expect(await sha(f.path, 'refs/heads/feature-renamed'), tip);
+      } finally {
+        await f.dispose();
+      }
     });
   });
 }

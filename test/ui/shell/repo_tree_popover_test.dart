@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
@@ -12,11 +13,13 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/workspaces/repo_tree_node.dart';
 import 'package:gitopen/application/workspaces/repo_tree_store.dart';
 import 'package:gitopen/application/workspaces/repository_registry.dart';
+import 'package:gitopen/application/workspaces/repository_validator.dart';
 import 'package:gitopen/application/workspaces/workspace_manager.dart';
 import 'package:gitopen/domain/repositories/folder.dart';
 import 'package:gitopen/domain/repositories/folder_id.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/shell/repo_tree_popover.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import '../../_helpers/repository_validator.dart';
@@ -30,6 +33,7 @@ class _FakeTreeStore implements RepoTreeStore {
   _FakeTreeStore(this.folders, this.repos);
   final List<Folder> folders;
   final List<PlacedRepo> repos;
+  final moves = <(String, int, String?)>[];
 
   @override
   Future<List<Folder>> loadFolders() async => List.of(folders);
@@ -54,13 +58,13 @@ class _FakeTreeStore implements RepoTreeStore {
     RepoId id, {
     required int atIndex,
     FolderId? toParent,
-  }) => throw UnimplementedError();
+  }) async => moves.add((id.value, atIndex, toParent?.value));
   @override
   Future<void> moveFolder(
     FolderId id, {
     required int atIndex,
     FolderId? toParent,
-  }) => throw UnimplementedError();
+  }) async => moves.add((id.value, atIndex, toParent?.value));
 }
 
 /// Folder picker whose result the test completes manually, so the popover can
@@ -85,11 +89,17 @@ class _RecordingRegistry implements RepositoryRegistry {
   @override
   Future<List<RepoLocation>> list() async => const [];
   @override
-  Future<RepoLocation?> getByPath(String path) async => null;
-  @override
   Future<void> remove(RepoId id) async {}
   @override
   Future<void> touchLastOpened(RepoId id) async => touched.add(id);
+}
+
+/// Answers for a folder when the test completes it.
+class _SlowValidator implements RepositoryValidator {
+  final Map<String, Completer<String>> folders = {};
+  @override
+  Future<String> validate(String path) =>
+      (folders[path] = Completer<String>()).future;
 }
 
 class _FakeLogStore implements ActivityLogStore {
@@ -343,5 +353,189 @@ void main() {
 
       expect(registry.added, contains(r'C:\repos\demo'));
     });
+  });
+
+  testWidgets('a folder that answers late does not take over the window', (
+    tester,
+  ) async {
+    final validator = _SlowValidator();
+    final container = ProviderContainer(
+      overrides: [
+        repoTreeStoreProvider.overrideWithValue(
+          _FakeTreeStore([], [
+            for (final (index, name) in ['slow', 'quick'].indexed)
+              PlacedRepo(
+                location: RepoLocation(RepoId(name), '/p/$name', name),
+                parentId: null,
+                sortOrder: index,
+              ),
+          ]),
+        ),
+        workspaceManagerProvider.overrideWith(
+          (ref) => WorkspaceManager(_RecordingRegistry(), validator),
+        ),
+        operationsProvider.overrideWith(
+          (ref) => OperationsNotifier(_FakeLogStore()),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(repoOrganizerProvider.notifier).refresh();
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: ThemeData(extensions: [AppPalette.dark()]),
+          home: Scaffold(body: RepoTreePopover(onDismiss: () {})),
+        ),
+      ),
+    );
+    Future<void> answer(String name) async {
+      validator.folders['/p/$name']!.complete('/p/$name');
+      await tester.pumpAndSettle();
+    }
+
+    RepoId? shown() => container.read(activeWorkspaceIdProvider);
+
+    // Whichever answers first, the one asked for last is shown.
+    await tester.tap(find.text('slow'));
+    await tester.tap(find.text('quick'));
+    await answer('slow');
+    expect(shown(), isNull);
+    await answer('quick');
+    expect(shown(), const RepoId('id-/p/quick'));
+
+    await tester.tap(find.text('slow'));
+    container.read(activeWorkspaceIdProvider.notifier).state = const RepoId(
+      'elsewhere',
+    );
+    await answer('slow');
+    expect(shown(), const RepoId('elsewhere'));
+  });
+
+  testWidgets('the row that has the keys is marked, in view and read out', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final names = [for (var i = 10; i < 50; i++) 'repo-$i'];
+    final container = ProviderContainer(
+      overrides: [
+        repoTreeStoreProvider.overrideWithValue(
+          _FakeTreeStore([], [
+            for (final (index, name) in names.indexed)
+              PlacedRepo(
+                location: RepoLocation(RepoId(name), '/p/$name', name),
+                parentId: null,
+                sortOrder: index,
+              ),
+          ]),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(repoOrganizerProvider.notifier).refresh();
+    container.read(activeWorkspaceIdProvider.notifier).state = const RepoId(
+      'repo-40',
+    );
+    final palette = AppPalette.dark();
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: ThemeData(extensions: [palette]),
+          home: Scaffold(body: RepoTreePopover(onDismiss: () {})),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    void expectKeysOn(String name, {String words = ''}) {
+      final row = find.ancestor(
+        of: find.text(name),
+        matching: find.byType(AppInteractiveSurface),
+      );
+      final box = tester.widget<AnimatedContainer>(
+        find
+            .descendant(of: row, matching: find.byType(AnimatedContainer))
+            .first,
+      );
+      final border = (box.decoration! as BoxDecoration).border! as Border;
+      expect(border.top.color, palette.interactionFocusRing, reason: name);
+      final list = tester.getRect(find.byType(SingleChildScrollView));
+      expect(list.contains(tester.getRect(row).topLeft), isTrue, reason: name);
+      expect(
+        tester.getRect(row).bottom,
+        lessThanOrEqualTo(list.bottom),
+        reason: name,
+      );
+      expect(
+        tester.getSemantics(row),
+        isSemantics(
+          label: '$name$words, /p/$name',
+          isButton: true,
+          isFocusable: true,
+          isFocused: true,
+        ),
+      );
+    }
+
+    expectKeysOn('repo-40', words: ', current repository');
+    for (final next in [
+      'repo-41',
+      'repo-42',
+      'repo-43',
+      'repo-44',
+      'repo-45',
+    ]) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expectKeysOn(next);
+    }
+    semantics.dispose();
+  });
+
+  testWidgets('Alt and the arrows do what dragging does', (tester) async {
+    const top = FolderId('top');
+    PlacedRepo placed(String id, {FolderId? parent, int at = 0}) => PlacedRepo(
+      location: RepoLocation(RepoId(id), '/p/$id', id),
+      parentId: parent,
+      sortOrder: at,
+    );
+    final store = _FakeTreeStore(
+      [
+        const Folder(
+          id: top,
+          name: 'Work',
+          parentId: null,
+          sortOrder: 0,
+          collapsed: false,
+        ),
+      ],
+      [placed('inside', parent: top), placed('a', at: 1), placed('b', at: 2)],
+    );
+    await _pumpPopover(tester, store);
+    await tester.pumpAndSettle();
+
+    Future<void> move(String row, LogicalKeyboardKey key) async {
+      Focus.of(tester.element(find.text(row))).requestFocus();
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await tester.sendKeyEvent(key);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      await tester.pumpAndSettle();
+    }
+
+    await move('b', LogicalKeyboardKey.arrowUp);
+    await move('a', LogicalKeyboardKey.arrowDown);
+    await move('a', LogicalKeyboardKey.arrowRight);
+    await move('inside', LogicalKeyboardKey.arrowLeft);
+    // The first of the folder has nowhere further up to go.
+    await move('inside', LogicalKeyboardKey.arrowUp);
+    expect(store.moves, [
+      ('b', 1, null),
+      ('a', 2, null),
+      ('a', 1 << 20, 'top'),
+      ('inside', 1, null),
+    ]);
   });
 }

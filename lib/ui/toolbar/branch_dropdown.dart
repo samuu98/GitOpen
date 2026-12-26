@@ -1,136 +1,114 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/error_sentence.dart';
+import 'package:gitopen/application/git/branch_deletion_flow.dart';
+import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/checkout/safe_checkout.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
+import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/dialogs/branch_create_dialog.dart';
 import 'package:gitopen/ui/dialogs/delete_branch_dialog.dart';
 import 'package:gitopen/ui/dialogs/reflog_dialog.dart';
-import 'package:gitopen/ui/dialogs/restore_points_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/toolbar/branch_picker_dialog.dart';
-import 'package:gitopen/ui/toolbar/toolbar_buttons.dart';
+import 'package:gitopen/ui/toolbar/repo_action.dart';
 import 'package:gitopen/ui/toolbar/toolbar_prompt.dart';
 
-/// Toolbar dropdown with the branch actions: create, switch, rename, delete.
-class BranchDropdown extends ConsumerStatefulWidget {
-  const BranchDropdown({
-    required this.enabled,
-    required this.repo,
-    super.key,
-    this.compact = false,
-  });
-  final bool enabled;
-  final RepoLocation? repo;
-  final bool compact;
+/// The branch actions that are not about one row of the drawer.
+List<RepoActionEntry> branchActions(
+  RepoLocation repo, {
+  bool deleting = false,
+}) => [
+  AppMenuItem(
+    icon: Icons.add,
+    label: 'New branch from HEAD…',
+    value: (context, ref) => BranchCreateDialog.show(context, repo),
+  ),
+  AppMenuItem(
+    icon: Icons.swap_horiz,
+    label: 'Switch branch…',
+    value: (context, ref) => BranchActions(context, ref)._switchBranch(repo),
+  ),
+  AppMenuItem(
+    icon: Icons.drive_file_rename_outline,
+    label: 'Rename current branch…',
+    value: (context, ref) => BranchActions(context, ref)._renameBranch(repo),
+  ),
+  const AppMenuDivider(),
+  AppMenuItem(
+    icon: Icons.history,
+    label: 'View reflog',
+    value: (context, ref) => ReflogDialog.show(context, repo),
+  ),
+  AppMenuItem(
+    icon: Icons.settings_backup_restore,
+    label: 'Recover lost work',
+    value: (context, ref) async => showView(ref, MainView.recover),
+  ),
+  const AppMenuDivider(),
+  AppMenuItem(
+    icon: Icons.delete_outline,
+    label: 'Delete branch…',
+    danger: true,
+    enabled: !deleting,
+    value: (context, ref) => BranchActions(context, ref)._deleteBranch(repo),
+  ),
+  AppMenuItem(
+    icon: Icons.delete_sweep_outlined,
+    label: 'Delete merged branches…',
+    danger: true,
+    enabled: !deleting,
+    value: (context, ref) => BranchActions(context, ref)._deleteMerged(repo),
+  ),
+];
+
+/// "…" in the header of the local branches.
+class BranchDropdown extends ConsumerWidget {
+  const BranchDropdown({required this.repo, super.key});
+  final RepoLocation repo;
 
   @override
-  ConsumerState<BranchDropdown> createState() => _BranchDropdownState();
+  Widget build(BuildContext context, WidgetRef ref) => AppIconButton(
+    icon: Icons.more_horiz,
+    tooltip: 'Branch actions',
+    onPressed: () => unawaited(
+      showActionMenu(
+        context,
+        ref,
+        branchActions(
+          repo,
+          deleting: ref
+              .read(busyProvider)
+              .isRunning('${repo.id.value}/branch-delete-batch'),
+        ),
+      ),
+    ),
+  );
 }
 
-class _BranchDropdownState extends ConsumerState<BranchDropdown> {
-  final _menuController = MenuController();
-
-  @override
-  Widget build(BuildContext context) {
-    return MenuAnchor(
-      controller: _menuController,
-      style: appMenuStyle(context),
-      menuChildren: widget.enabled && widget.repo != null
-          ? _buildBranchMenuItems(widget.repo!)
-          : const [],
-      child: ToolbarDropdownButton(
-        icon: Icons.account_tree_outlined,
-        label: 'Branch',
-        enabled: widget.enabled,
-        compact: widget.compact,
-        onTap: () => _menuController.isOpen
-            ? _menuController.close()
-            : _menuController.open(),
-      ),
-    );
-  }
-
-  List<Widget> _buildBranchMenuItems(RepoLocation repo) {
-    return [
-      AppMenuButton(
-        icon: Icons.add,
-        label: 'New branch from HEAD…',
-        onPressed: () async {
-          _menuController.close();
-          if (!mounted) return;
-          await BranchCreateDialog.show(context, repo);
-        },
-      ),
-      AppMenuButton(
-        icon: Icons.swap_horiz,
-        label: 'Switch branch…',
-        onPressed: () async {
-          _menuController.close();
-          if (!mounted) return;
-          await _switchBranch(repo);
-        },
-      ),
-      AppMenuButton(
-        icon: Icons.drive_file_rename_outline,
-        label: 'Rename current branch…',
-        onPressed: () async {
-          _menuController.close();
-          if (!mounted) return;
-          await _renameBranch(repo);
-        },
-      ),
-      const AppMenuAnchorDivider(),
-      AppMenuButton(
-        icon: Icons.history,
-        label: 'View reflog',
-        onPressed: () async {
-          _menuController.close();
-          if (!mounted) return;
-          await ReflogDialog.show(context, repo);
-        },
-      ),
-      AppMenuButton(
-        icon: Icons.settings_backup_restore,
-        label: 'Restore points…',
-        onPressed: () async {
-          _menuController.close();
-          if (!mounted) return;
-          await RestorePointsDialog.show(context, repo);
-        },
-      ),
-      const AppMenuAnchorDivider(),
-      AppMenuButton(
-        icon: Icons.delete_outline,
-        label: 'Delete branch…',
-        danger: true,
-        onPressed:
-            ref
-                .watch(busyProvider)
-                .isRunning('${repo.id.value}/branch-delete-batch')
-            ? null
-            : () async {
-                _menuController.close();
-                if (!mounted) return;
-                await _deleteBranch(repo);
-              },
-      ),
-    ];
-  }
+class BranchActions {
+  const BranchActions(this.context, this.ref);
+  final BuildContext context;
+  final WidgetRef ref;
 
   Future<void> _switchBranch(RepoLocation repo) async {
     final branches = await ref
         .read(gitReadOperationsProvider)
         .getBranches(repo);
     final locals = branches.where((b) => !b.isRemote).toList();
-    if (!mounted) return;
+    if (!context.mounted) return;
     final selected = await _showBranchPickerDialog(
       context,
       title: 'Switch branch',
       branches: locals.map((b) => b.name).toList(),
     );
-    if (selected == null || !mounted) return;
+    if (selected == null || !context.mounted) return;
     await safeCheckout(
       context: context,
       ref: ref,
@@ -144,14 +122,14 @@ class _BranchDropdownState extends ConsumerState<BranchDropdown> {
         .read(gitReadOperationsProvider)
         .getBranches(repo);
     final current = branches.where((b) => b.isCurrent).firstOrNull;
-    if (current == null || !mounted) return;
+    if (current == null || !context.mounted) return;
     final newName = await appPromptText(
       context,
       'Rename current branch',
       label: 'New name',
       initial: current.name,
     );
-    if (newName == null || newName.trim().isEmpty || !mounted) return;
+    if (newName == null || newName.trim().isEmpty || !context.mounted) return;
     await ref
         .read(gitActionsControllerProvider)
         .renameBranch(repo, current.name, newName.trim());
@@ -162,13 +140,13 @@ class _BranchDropdownState extends ConsumerState<BranchDropdown> {
         .read(gitReadOperationsProvider)
         .getBranches(repo);
     final locals = branches.where((b) => !b.isRemote).toList();
-    if (!mounted) return;
+    if (!context.mounted) return;
     final selected = await _showBranchPickerDialog(
       context,
       title: 'Delete branch',
       branches: locals.map((b) => b.name).toList(),
     );
-    if (selected == null || !mounted) return;
+    if (selected == null || !context.mounted) return;
     final branch = branches
         .where((b) => b.name == selected && !b.isRemote)
         .firstOrNull;
@@ -177,6 +155,51 @@ class _BranchDropdownState extends ConsumerState<BranchDropdown> {
       context,
       repo: repo,
       branches: [branch],
+      allBranches: branches,
+    );
+  }
+
+  /// Offers the merged branches that nobody would miss.
+  Future<void> _deleteMerged(RepoLocation repo) async {
+    final inspector = ref.read(branchDeletionFlowProvider).inspector;
+    final feedback = ref.read(actionFeedbackProvider);
+    final pinned =
+        ref.read(appSettingsProvider).pinnedBranches[repo.id.value] ?? const [];
+    final List<Branch> branches;
+    final MainBranch? main;
+    final Set<String> merged;
+    try {
+      branches = await ref.read(gitReadOperationsProvider).getBranches(repo);
+      main = await inspector.mainBranch(repo);
+      merged = main == null
+          ? const {}
+          : await inspector.mergedBranches(repo, main);
+    } on Object catch (e) {
+      feedback.showActionFailure(errorSentence(e));
+      return;
+    }
+    final offered = [
+      for (final branch in branches)
+        if (!branch.isRemote &&
+            !branch.isCurrent &&
+            branch.name != main?.name &&
+            merged.contains(branch.name) &&
+            !pinned.contains(branch.fullName))
+          branch,
+    ];
+    if (offered.isEmpty) {
+      feedback.showActionFailure(
+        'No merged branch to delete. The current, the default and the pinned '
+        'ones are left out.',
+        label: 'Delete merged branches',
+      );
+      return;
+    }
+    if (!context.mounted) return;
+    await DeleteBranchesDialog.show(
+      context,
+      repo: repo,
+      branches: offered,
       allBranches: branches,
     );
   }

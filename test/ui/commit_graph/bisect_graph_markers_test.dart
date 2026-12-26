@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/commit_graph/commit_node.dart';
 import 'package:gitopen/application/git/bisect_state.dart';
+import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
@@ -85,6 +86,9 @@ void main() {
           },
         ),
         bisectStateProvider(repo).overrideWith((ref) async => state),
+        branchParentsProvider(repo).overrideWith(
+          (ref) async => const BranchParents.none(),
+        ),
       ],
     );
     addTearDown(container.dispose);

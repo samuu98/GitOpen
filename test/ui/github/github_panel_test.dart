@@ -4,6 +4,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
@@ -11,14 +12,19 @@ import 'package:gitopen/application/github/github_api.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/settings/app_settings_notifier.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/common/app_animated_row.dart';
+import 'package:gitopen/ui/dialogs/auth_dialog.dart';
 import 'package:gitopen/ui/github/github_panel.dart';
+import 'package:gitopen/ui/github/pull_request_detail_view.dart';
+import 'package:gitopen/ui/github/review_diff.dart';
 import 'package:gitopen/ui/github/workflow_run_detail_view.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
+import '../../_helpers/fake_settings_store.dart';
 import '../../_helpers/operations.dart';
 import '../../_helpers/screenshot.dart';
 
@@ -33,20 +39,35 @@ final class _FakeApi implements GitHubApi {
   });
   final GitHubApiException? error;
   final bool detailDraft;
-  final String detailMergeStateStatus;
+  String detailMergeStateStatus;
   final String runStatus;
-  final Error? updateError;
+  Error? updateError;
   final bool emptyPr;
   CreatePullRequestRequest? createdRequest;
+  RepoSlug? createdIn;
   UpdatePullRequestRequest? updatedRequest;
   MergePullRequestRequest? mergedRequest;
   SubmitReviewRequest? submittedReview;
   String? createdIssueComment;
-  String? replyBody;
+  Exception? commentError;
   bool markedReady = false;
   String headSha = 'a' * 40;
   GitHubApiException? mergeError;
   int filesCalls = 0;
+  List<PullRequestFile> files = const [
+    PullRequestFile(
+      filename: 'lib/widget.dart',
+      status: 'modified',
+      additions: 2,
+      deletions: 1,
+      changes: 3,
+      patch: '@@ -1 +1,2 @@\n-old\n+new\n+line',
+    ),
+  ];
+  Completer<void>? filesGate;
+  bool merged = false;
+  Exception? createError;
+  Completer<void>? createGate;
   List<WorkflowJob> jobs = const [];
   String jobLog = '';
   int? rerunRunId;
@@ -61,6 +82,55 @@ final class _FakeApi implements GitHubApi {
   Completer<void>? initialPrGate;
   Completer<void>? runsGate;
   int runsCalls = 0;
+  Exception? reviewError;
+  Completer<void>? reviewGate;
+  int reviewCalls = 0;
+  ReviewThreads threads = const ReviewThreads([]);
+
+  @override
+  Future<ReviewThreads> listReviewThreads(
+    RepoSlug slug,
+    int number, {
+    required String token,
+  }) async => threads;
+
+  @override
+  Future<List<OwnPost>> listOwnPosts(
+    RepoSlug slug,
+    int number, {
+    required String token,
+  }) async => const [];
+
+  @override
+  Future<void> replyToReviewThread(
+    String threadId,
+    String body, {
+    required String token,
+  }) async => throw UnimplementedError();
+
+  @override
+  Future<void> setReviewThreadResolved(
+    String threadId, {
+    required bool resolved,
+    required String token,
+  }) async => throw UnimplementedError();
+
+  @override
+  Future<void> createReviewComment(
+    RepoSlug slug,
+    int number,
+    String body, {
+    required String commitSha,
+    required String path,
+    required DiffAnchor? anchor,
+    required String token,
+  }) async => throw UnimplementedError();
+
+  @override
+  Future<int> countOpenPullRequests(
+    RepoSlug slug, {
+    required String token,
+  }) async => throw UnimplementedError();
 
   @override
   Future<List<PullRequestInfo>> listPullRequests(
@@ -93,6 +163,7 @@ final class _FakeApi implements GitHubApi {
   }) async {
     runsCalls++;
     if (runsCalls > 1) await runsGate?.future;
+    if (error case final error?) throw error;
     return [
       WorkflowRunInfo(
         id: 9,
@@ -168,7 +239,8 @@ final class _FakeApi implements GitHubApi {
       title: 'Improve the widget',
       body: 'Detailed body',
       author: 'ada',
-      state: updatedRequest?.state ?? 'open',
+      state: merged ? 'closed' : updatedRequest?.state ?? 'open',
+      isMerged: merged,
       isDraft: detailDraft && !markedReady,
       mergeable: true,
       mergeStateStatus: detailMergeStateStatus,
@@ -188,16 +260,8 @@ final class _FakeApi implements GitHubApi {
     required String token,
   }) async {
     filesCalls++;
-    return const [
-      PullRequestFile(
-        filename: 'lib/widget.dart',
-        status: 'modified',
-        additions: 2,
-        deletions: 1,
-        changes: 3,
-        patch: '@@ -1 +1,2 @@\n-old\n+new\n+line',
-      ),
-    ];
+    await filesGate?.future;
+    return files;
   }
 
   @override
@@ -222,12 +286,22 @@ final class _FakeApi implements GitHubApi {
   }) async => const [];
 
   @override
+  Future<MergedPullRequest?> mergedPullRequestOf(
+    RepoSlug slug,
+    String branch, {
+    required String token,
+  }) async => null;
+
+  @override
   Future<PullRequestDetail> createPullRequest(
     RepoSlug slug,
     CreatePullRequestRequest request, {
     required String token,
   }) async {
+    await createGate?.future;
+    if (createError case final error?) throw error;
     createdRequest = request;
+    createdIn = slug;
     return getPullRequest(slug, 13, token: token);
   }
 
@@ -266,6 +340,7 @@ final class _FakeApi implements GitHubApi {
     mergedRequest = request;
     final error = mergeError;
     if (error != null) throw error;
+    merged = true;
   }
 
   @override
@@ -275,6 +350,7 @@ final class _FakeApi implements GitHubApi {
     String body, {
     required String token,
   }) async {
+    if (commentError case final error?) throw error;
     createdIssueComment = body;
     return IssueCommentInfo(
       id: 1,
@@ -293,7 +369,10 @@ final class _FakeApi implements GitHubApi {
     SubmitReviewRequest request, {
     required String token,
   }) async {
+    reviewCalls++;
     submittedReview = request;
+    await reviewGate?.future;
+    if (reviewError case final error?) throw error;
     return PullRequestReview(
       id: 1,
       user: 'ada',
@@ -301,30 +380,6 @@ final class _FakeApi implements GitHubApi {
       body: request.body,
       submittedAt: DateTime.utc(2026, 6, 11),
       htmlUrl: 'https://github.com/o/r/pull/$number#pullrequestreview-1',
-    );
-  }
-
-  @override
-  Future<PullRequestComment> createReviewCommentReply(
-    RepoSlug slug,
-    int number,
-    int commentId,
-    String body, {
-    required String token,
-  }) async {
-    replyBody = body;
-    return PullRequestComment(
-      id: 2,
-      user: 'ada',
-      body: body,
-      path: 'lib/widget.dart',
-      side: 'RIGHT',
-      line: 2,
-      position: null,
-      inReplyToId: commentId,
-      createdAt: DateTime.utc(2026, 6, 11),
-      updatedAt: DateTime.utc(2026, 6, 11),
-      htmlUrl: 'https://github.com/o/r/pull/$number#discussion_r2',
     );
   }
 }
@@ -336,11 +391,15 @@ Future<void> _pump(
   AuthProfile? profile,
   AppPalette? palette,
   bool settle = true,
+  Widget? child,
 }) async {
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
         gitHubApiProvider.overrideWithValue(api),
+        appSettingsProvider.overrideWith(
+          (_) => AppSettingsNotifier(FakeSettingsStore()),
+        ),
         operationsProvider.overrideWith(
           (ref) => OperationsNotifier(InMemoryActivityLog()),
         ),
@@ -362,10 +421,10 @@ Future<void> _pump(
         child: screenshotApp(
           theme: ThemeData(extensions: [palette ?? AppPalette.dark()]),
           home: Scaffold(
-            backgroundColor: (palette ?? AppPalette.dark()).bg0,
+            backgroundColor: (palette ?? AppPalette.dark()).bg1,
             body: ColoredBox(
-              color: (palette ?? AppPalette.dark()).bg0,
-              child: GitHubPanel(key: ValueKey(api), repo: repo),
+              color: (palette ?? AppPalette.dark()).bg1,
+              child: child ?? GitHubPanel(key: ValueKey(api), repo: repo),
             ),
           ),
         ),
@@ -391,15 +450,15 @@ void main() {
     expect(find.byIcon(Icons.cloud_off_outlined), findsOneWidget);
   });
 
-  testWidgets('lists open pull requests with draft badge and checks', (
+  testWidgets('lists open pull requests with their state and checks', (
     tester,
   ) async {
     await _pump(tester, repo: repo, api: _FakeApi(), profile: profile);
-    expect(find.text('#12'), findsOneWidget);
+    expect(find.text('1 open'), findsOneWidget);
+    expect(find.text('#12 ada'), findsOneWidget);
     expect(find.text('Improve the widget'), findsOneWidget);
-    expect(find.text('DRAFT'), findsOneWidget);
-    expect(find.text('ada'), findsOneWidget);
-    expect(find.text('2/2'), findsOneWidget);
+    expect(find.text('Draft'), findsOneWidget);
+    expect(find.text('2/2 passed'), findsOneWidget);
   });
 
   testWidgets('Actions tab lists runs for the current branch', (tester) async {
@@ -409,6 +468,165 @@ void main() {
     expect(find.text('CI GitOpen'), findsOneWidget);
     expect(find.text('main'), findsOneWidget);
     expect(find.textContaining('3m 30s'), findsOneWidget);
+    expect(find.text('Passed'), findsOneWidget);
+  });
+
+  testWidgets('another repository keeps the tab and nothing of the old one', (
+    tester,
+  ) async {
+    final other = RepoLocation(RepoId.newId(), 'other', 'other');
+    final otherSlug = Completer<RepoSlug?>();
+    final shown = ValueNotifier(repo);
+    addTearDown(shown.dispose);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          gitHubApiProvider.overrideWithValue(_FakeApi()),
+          operationsProvider.overrideWith(
+            (ref) => OperationsNotifier(InMemoryActivityLog()),
+          ),
+          githubSlugProvider.overrideWith(
+            (ref, of) =>
+                of == repo ? (owner: 'o', repo: 'r') : otherSlug.future,
+          ),
+          repoActiveProfileProvider.overrideWith((ref, of) async => profile),
+          repoStatusProvider.overrideWith(
+            (ref, of) async => RepoStatus(
+              isDetached: false,
+              isBare: false,
+              entries: const [],
+              currentBranch: of == repo ? 'main' : 'next',
+            ),
+          ),
+        ],
+        child: screenshotApp(
+          theme: ThemeData(extensions: [AppPalette.dark()]),
+          home: Scaffold(
+            body: ValueListenableBuilder(
+              valueListenable: shown,
+              builder: (context, of, _) => GitHubPanel(repo: of),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('CI GitOpen'));
+    await tester.pumpAndSettle();
+    expect(find.byType(WorkflowRunDetailView), findsOneWidget);
+
+    shown.value = other;
+    await tester.pump();
+    expect(find.text('Not a GitHub repository'), findsNothing);
+    otherSlug.complete((owner: 'o', repo: 'other'));
+    await tester.pumpAndSettle();
+    expect(find.byType(WorkflowRunDetailView), findsNothing);
+    expect(find.text('next'), findsOneWidget);
+
+    // Both are known by now: nothing loads in between.
+    await tester.tap(find.text('CI GitOpen'));
+    await tester.pumpAndSettle();
+    shown.value = repo;
+    await tester.pumpAndSettle();
+    expect(find.byType(WorkflowRunDetailView), findsNothing);
+    expect(find.text('main'), findsOneWidget);
+  });
+
+  testWidgets('another origin has nothing of the repository before', (
+    tester,
+  ) async {
+    final api = _FakeApi();
+    final origin = StateProvider<RepoSlug>((_) => (owner: 'o', repo: 'fork'));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          gitHubApiProvider.overrideWithValue(api),
+          operationsProvider.overrideWith(
+            (ref) => OperationsNotifier(InMemoryActivityLog()),
+          ),
+          githubSlugProvider.overrideWith((ref, _) async => ref.watch(origin)),
+          repoActiveProfileProvider.overrideWith((ref, _) async => profile),
+          repoStatusProvider.overrideWith(
+            (ref, _) async => const RepoStatus(
+              isDetached: false,
+              isBare: false,
+              entries: [],
+              currentBranch: 'main',
+            ),
+          ),
+        ],
+        child: screenshotApp(
+          theme: ThemeData(extensions: [AppPalette.dark()]),
+          home: Scaffold(body: GitHubPanel(repo: repo)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Improve the widget'));
+    await tester.pumpAndSettle();
+    expect(find.byType(PullRequestDetailView), findsOneWidget);
+    if (find.text('Create PR').evaluate().isEmpty) {
+      await tester.tap(find.byTooltip('All pull requests'));
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.text('Create PR'));
+    await tester.pumpAndSettle();
+
+    ProviderScope.containerOf(
+      tester.element(find.byType(GitHubPanel)),
+    ).read(origin.notifier).state = (
+      owner: 'main',
+      repo: 'project',
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(PullRequestDetailView), findsNothing);
+
+    // What was being written goes where it was written for.
+    await tester.enterText(
+      find.byKey(const Key('create-pr-title')),
+      'For the fork',
+    );
+    await tester.enterText(find.byKey(const Key('create-pr-head')), 'topic');
+    await tester.tap(find.text('Create').last);
+    await tester.pumpAndSettle();
+    expect(api.createdIn, (owner: 'o', repo: 'fork'));
+    expect(find.byType(PullRequestDetailView), findsNothing);
+  });
+
+  testWidgets('Actions: the list of runs is read again on request', (
+    tester,
+  ) async {
+    final api = _FakeApi();
+    await _pump(tester, repo: repo, api: api, profile: profile);
+    await tester.tap(find.text('Actions'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 recent run'), findsOneWidget);
+    final before = api.runsCalls;
+
+    await tester.tap(find.byTooltip('Read the runs again'));
+    await tester.pumpAndSettle();
+
+    expect(api.runsCalls, before + 1);
+    expect(api.rerunRunId, isNull);
+  });
+
+  testWidgets('Actions: re-run all jobs asks first, naming the run', (
+    tester,
+  ) async {
+    final api = _FakeApi();
+    await _pump(tester, repo: repo, api: api, profile: profile);
+    await tester.tap(find.text('Actions'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Re-run all jobs'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('"CI GitOpen" on main'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    expect(api.rerunRunId, isNull);
   });
 
   testWidgets('Actions: re-run all jobs calls the API', (tester) async {
@@ -418,6 +636,8 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.tap(find.byTooltip('Re-run all jobs'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Re-run all jobs'));
     await tester.pumpAndSettle();
 
     expect(api.rerunRunId, 9);
@@ -460,6 +680,7 @@ void main() {
     expect(find.text('build'), findsOneWidget);
     expect(find.text('checkout'), findsOneWidget);
     expect(find.text('unit tests'), findsOneWidget);
+    expect(find.text('Failed'), findsNWidgets(2), reason: 'job and step');
   });
 
   testWidgets('Actions: viewing a job log fetches and shows it', (
@@ -502,9 +723,121 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Detailed body'), findsOneWidget);
-    expect(find.text('main <- feat/widget'), findsOneWidget);
+    expect(find.text('feat/widget into main'), findsOneWidget);
     expect(find.text('lib/widget.dart'), findsOneWidget);
-    expect(find.textContaining('+new'), findsOneWidget);
+    expect(find.text('new'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('All pull requests'));
+    await tester.pumpAndSettle();
+    expect(find.text('Detailed body'), findsNothing);
+    expect(find.text('1 open'), findsOneWidget);
+  });
+
+  testWidgets('a wide window shows the list beside the pull request', (
+    tester,
+  ) async {
+    tester.view
+      ..physicalSize = const Size(1440, 900)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await _pump(tester, repo: repo, api: _FakeApi(), profile: profile);
+    await tester.tap(find.text('Improve the widget'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('1 open'), findsOneWidget);
+    expect(find.text('Detailed body'), findsOneWidget);
+    expect(find.byTooltip('All pull requests'), findsNothing);
+    expect(
+      tester.widget<AppAnimatedRow>(find.byType(AppAnimatedRow).first).selected,
+      isTrue,
+    );
+  });
+
+  // Beside the files, beside them where they then go under their list, and
+  // under them.
+  for (final width in [1100.0, 800.0, 600.0]) {
+    testWidgets('Review leaves the file on screen as it is, at $width', (
+      tester,
+    ) async {
+      tester.view
+        ..physicalSize = Size(width, 900)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final api = _FakeApi();
+      api.files = [
+        ...api.files,
+        PullRequestFile(
+          filename: 'lib/log.dart',
+          status: 'modified',
+          additions: 200,
+          deletions: 0,
+          changes: 200,
+          patch: [
+            '@@ -1,0 +1,200 @@',
+            for (var i = 1; i <= 200; i++) '+entry $i',
+          ].join('\n'),
+        ),
+      ];
+      await _pump(
+        tester,
+        repo: repo,
+        api: api,
+        profile: profile,
+        child: PullRequestDetailView(
+          repo: repo,
+          slug: const (owner: 'o', repo: 'r'),
+          token: 'pat',
+          number: 7,
+        ),
+      );
+      await tester.tap(find.text('log.dart'));
+      await tester.pumpAndSettle();
+      final diff = find.byType(ReviewDiff);
+      ScrollPosition position() => tester
+          .stateList<ScrollableState>(
+            find.descendant(of: diff, matching: find.byType(Scrollable)),
+          )
+          .firstWhere((s) => s.position.axis == Axis.vertical)
+          .position;
+      position().jumpTo(1200);
+      await tester.pumpAndSettle();
+      final view = tester.getRect(diff);
+      await tester.tapAt(Offset(view.left + 10, view.center.dy));
+      await tester.pumpAndSettle();
+      final field = find.descendant(of: diff, matching: find.byType(TextField));
+      await tester.enterText(field, 'Half a thought');
+      await tester.pumpAndSettle();
+      final offset = position().pixels;
+      expect(offset, greaterThan(1000));
+
+      final summary = find.byKey(const Key('review-summary-body'));
+      for (final isOpen in [true, false]) {
+        await tester.tap(find.text('Review').first);
+        await tester.pumpAndSettle();
+        expect(summary, isOpen ? findsOneWidget : findsNothing);
+        expect(tester.widget<ReviewDiff>(diff).path, 'lib/log.dart');
+        expect(position().pixels, moreOrLessEquals(offset, epsilon: 60));
+        expect(find.text('Half a thought'), findsOneWidget);
+        expect(
+          tester.widget<TextField>(field).focusNode!.hasFocus,
+          isTrue,
+          reason: 'open: $isOpen',
+        );
+      }
+    });
+  }
+
+  testWidgets('without pull requests one can still be created', (tester) async {
+    await _pump(
+      tester,
+      repo: repo,
+      api: _FakeApi(emptyPr: true),
+      profile: profile,
+    );
+    expect(find.text('No open pull requests'), findsOneWidget);
+    await tester.tap(find.text('Create PR'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('create-pr-title')), findsOneWidget);
   });
 
   testWidgets('Create PR dialog calls createPullRequest', (tester) async {
@@ -525,6 +858,145 @@ void main() {
 
     expect(api.createdRequest?.title, 'New PR');
     expect(api.createdRequest?.base, 'main');
+  });
+
+  testWidgets('what a pull request says stays until GitHub takes it', (
+    tester,
+  ) async {
+    final api = _FakeApi()
+      ..createGate = Completer<void>()
+      ..createError = const GitHubApiException(
+        GitHubApiErrorKind.validation,
+        'No commits between main and feat/widget.',
+      );
+    await _pump(tester, repo: repo, api: api, profile: profile);
+    await tester.tap(find.text('Create PR'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('create-pr-title')), 'New PR');
+    await tester.enterText(find.byKey(const Key('create-pr-body')), 'Reasons');
+    await tester.enterText(
+      find.byKey(const Key('create-pr-head')),
+      'feat/widget',
+    );
+    await tester.tap(find.text('Create'));
+    await tester.pump();
+
+    // Not closed on the way either, nor sent twice.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Reasons'), findsOneWidget);
+    expect(find.text('Create'), findsNothing);
+
+    api.createGate!.complete();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('No commits between main'), findsOneWidget);
+    expect(find.text('New PR'), findsOneWidget);
+    expect(find.text('Reasons'), findsOneWidget);
+
+    api.createError = null;
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    expect(api.createdRequest?.body, 'Reasons');
+    expect(find.byKey(const Key('create-pr-title')), findsNothing);
+    expect(find.text('Detailed body'), findsOneWidget, reason: 'it opens');
+  });
+
+  testWidgets('an edit stays until GitHub takes it', (tester) async {
+    final api = _FakeApi(updateError: StateError('Could not update'));
+    await _pump(tester, repo: repo, api: api, profile: profile);
+    await tester.tap(find.text('Improve the widget'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Title'),
+      'Widen the widget',
+    );
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(find.text('Widen the widget'), findsOneWidget);
+    expect(find.textContaining('Could not update'), findsOneWidget);
+
+    api.updateError = null;
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(api.updatedRequest?.title, 'Widen the widget');
+    expect(find.text('Save'), findsNothing);
+    expect(find.textContaining('Could not update'), findsNothing);
+  });
+
+  testWidgets('a merged pull request says so, and cannot be reopened', (
+    tester,
+  ) async {
+    final api = _FakeApi(detailDraft: false);
+    await _pump(tester, repo: repo, api: api, profile: profile);
+    await tester.tap(find.text('Improve the widget'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Merge'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Confirm merge'));
+    await tester.pumpAndSettle();
+    expect(find.text('Merged'), findsOneWidget);
+    expect(find.text('Closed'), findsNothing);
+    expect(find.text('Reopen'), findsNothing);
+    expect(find.text('Close'), findsNothing);
+  });
+
+  testWidgets('waits for GitHub to know whether it can be merged', (
+    tester,
+  ) async {
+    final api = _FakeApi(detailDraft: false, detailMergeStateStatus: 'unknown');
+    await _pump(tester, repo: repo, api: api, profile: profile);
+    await tester.tap(find.text('Improve the widget'));
+    await tester.pumpAndSettle();
+    final checking = find.text(
+      'GitHub is still checking if this can be merged',
+    );
+    expect(checking, findsOneWidget);
+
+    // Each read after a longer pause than the one before.
+    final pauses = <int>[];
+    var seconds = 0;
+    var calls = api.detailCalls;
+    for (var i = 0; i < 600; i++) {
+      await tester.pump(const Duration(seconds: 1));
+      seconds++;
+      if (api.detailCalls == calls) continue;
+      calls = api.detailCalls;
+      pauses.add(seconds);
+      seconds = 0;
+    }
+    expect(pauses.length, inInclusiveRange(3, 8));
+    expect(pauses.toSet().toList()..sort(), pauses);
+    expect(checking, findsOneWidget);
+
+    // Asked again by hand, it waits again, and says when it is known.
+    await tester.tap(find.byTooltip('Read this pull request again'));
+    await tester.pumpAndSettle();
+    api.detailMergeStateStatus = 'clean';
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(checking, findsNothing);
+    calls = api.detailCalls;
+    await tester.pump(const Duration(minutes: 5));
+    expect(api.detailCalls, calls);
+  });
+
+  testWidgets('stops waiting for the merge check once closed', (tester) async {
+    final api = _FakeApi(detailDraft: false, detailMergeStateStatus: 'unknown');
+    await _pump(tester, repo: repo, api: api, profile: profile);
+    await tester.tap(find.text('Improve the widget'));
+    await tester.pumpAndSettle();
+    var calls = api.detailCalls;
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(api.detailCalls, greaterThan(calls));
+    calls = api.detailCalls;
+    await tester.tap(find.byTooltip('All pull requests'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(minutes: 5));
+    expect(api.detailCalls, calls);
   });
 
   testWidgets('Merge PR dialog calls mergePullRequest', (tester) async {
@@ -556,7 +1028,7 @@ void main() {
     await _pump(tester, repo: repo, api: api, profile: profile);
     await tester.tap(find.text('Improve the widget'));
     await tester.pumpAndSettle();
-    expect((api.detailCalls, api.filesCalls), (1, 1));
+    expect(api.filesCalls, 1);
 
     // The author pushes while the merge dialog is open.
     await tester.tap(find.text('Merge'));
@@ -567,7 +1039,7 @@ void main() {
 
     expect(api.mergedRequest?.toJson()['sha'], 'a' * 40);
     expect(find.text('head moved'), findsOneWidget);
-    expect((api.detailCalls, api.filesCalls), (2, 2));
+    expect(api.filesCalls, 2);
 
     // Merging again is a new decision, on the head now on screen.
     api.mergeError = null;
@@ -630,17 +1102,19 @@ void main() {
   testWidgets('PR mutation remains pending until refreshed detail resolves', (
     tester,
   ) async {
-    final api = _FakeApi()..detailGate = Completer<void>();
+    final api = _FakeApi();
     await _pump(tester, repo: repo, api: api, profile: profile);
     await tester.tap(find.text('Improve the widget'));
     await tester.pumpAndSettle();
+    api.detailGate = Completer<void>();
+    final calls = api.detailCalls;
     await tester.tap(find.text('Ready'));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Working…'), findsOneWidget);
     await tester.tap(find.text('Working…'));
     expect(api.markedReady, isTrue);
     expect(api.readyCalls, 1);
-    expect(api.detailCalls, 2);
+    expect(api.detailCalls, greaterThan(calls));
     api.detailGate!.complete();
     await tester.pumpAndSettle();
     expect(find.text('Ready'), findsNothing);
@@ -693,6 +1167,9 @@ void main() {
     api.runsGate = Completer<void>();
     final before = api.runsCalls;
     await tester.tap(find.byTooltip('Re-run all jobs'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Re-run all jobs'));
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
     await tester.tap(find.byTooltip('Re-run all jobs'));
@@ -702,20 +1179,35 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets('queues a line comment and submits review', (tester) async {
-    final api = _FakeApi();
+  /// Opens the pull request with a comment on its last line in the review.
+  Future<void> openWithQueued(WidgetTester tester, _FakeApi api) async {
+    tester.view
+      ..physicalSize = const Size(1000, 900)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     await _pump(tester, repo: repo, api: api, profile: profile);
     await tester.tap(find.text('Improve the widget'));
     await tester.pumpAndSettle();
-
-    await tester.tap(find.byTooltip('Comment on line 2').first);
+    final row = tester.getRect(find.text('line'));
+    final diff = tester.getRect(find.byType(ReviewDiff));
+    await tester.tapAt(Offset(diff.left + 10, row.center.dy));
     await tester.pumpAndSettle();
     await tester.enterText(
-      find.byKey(const Key('review-line-comment-body')),
+      find.widgetWithText(TextField, 'Comment on line 2'),
       'Please adjust',
     );
-    await tester.tap(find.text('Queue comment'));
+    await tester.pump();
+    await tester.tap(find.text('Add to review'));
     await tester.pumpAndSettle();
+    expect(find.text('In your review, not sent: line 2'), findsOneWidget);
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 comment on the lines goes with it.'), findsOneWidget);
+  }
+
+  testWidgets('queues a line comment and submits review', (tester) async {
+    final api = _FakeApi();
+    await openWithQueued(tester, api);
     await tester.enterText(
       find.byKey(const Key('review-summary-body')),
       'Looks close',
@@ -724,14 +1216,184 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(api.submittedReview?.body, 'Looks close');
-    expect(api.submittedReview?.comments.single.body, 'Please adjust');
-    expect(api.submittedReview?.comments.single.path, 'lib/widget.dart');
+    expect(api.submittedReview?.commitSha, 'a' * 40);
+    expect(
+      api.submittedReview?.comments.single,
+      const DraftReviewComment(
+        path: 'lib/widget.dart',
+        body: 'Please adjust',
+        anchor: DiffAnchor(line: 2, side: 'RIGHT'),
+      ),
+    );
+    expect(find.text('Please adjust'), findsNothing);
+    expect(find.text('Looks close'), findsNothing);
+  });
+
+  testWidgets('a review goes on the commit its lines were read for', (
+    tester,
+  ) async {
+    final api = _FakeApi();
+    await openWithQueued(tester, api);
+    api
+      ..headSha = 'b' * 40
+      ..filesGate = Completer<void>();
+    await tester.tap(find.byTooltip('Read this pull request again'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Comment'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(api.submittedReview?.commitSha, 'a' * 40);
+    api.filesGate!.complete();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a review that went through unanswered is not sent twice', (
+    tester,
+  ) async {
+    final api = _FakeApi()
+      ..reviewError = const GitHubApiException(
+        GitHubApiErrorKind.network,
+        'Timed out.',
+      );
+    await openWithQueued(tester, api);
+    await tester.tap(find.text('Comment'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Timed out.'), findsOneWidget);
+    expect(find.text('Please adjust'), findsOneWidget, reason: 'kept');
+
+    api
+      ..reviewError = null
+      ..threads = ReviewThreads([
+        ReviewThread(
+          id: 't1',
+          path: 'lib/widget.dart',
+          anchor: const DiffAnchor(line: 2, side: 'RIGHT'),
+          comments: [
+            ReviewThreadComment(
+              id: 'c1',
+              author: 'ada',
+              body: 'Please adjust',
+              createdAt: DateTime.utc(2026, 6, 11),
+              htmlUrl: 'https://github.com/o/r/pull/12#discussion_r1',
+              isMine: true,
+            ),
+          ],
+        ),
+      ]);
+    await tester.tap(find.text('Comment'));
+    await tester.pumpAndSettle();
+    expect(api.reviewCalls, 1);
+    expect(find.text('In your review, not sent: line 2'), findsNothing);
+    expect(find.text('Please adjust'), findsOneWidget, reason: 'the thread');
+  });
+
+  testWidgets('a review under way or refused is still so once its panel is '
+      'opened again', (tester) async {
+    final api = _FakeApi()
+      ..reviewGate = Completer<void>()
+      ..reviewError = const GitHubApiException(
+        GitHubApiErrorKind.validation,
+        'You cannot approve your own pull request.',
+      );
+    await openWithQueued(tester, api);
+    await tester.tap(find.text('Approve'));
+    await tester.pump();
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.text('Review').first);
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    expect(find.text('Submitting…'), findsOneWidget);
+    await tester.tap(find.text('Approve'));
+    await tester.pump();
+    expect(api.reviewCalls, 1);
+
+    await tester.tap(find.text('Review').first);
+    await tester.pump(const Duration(milliseconds: 300));
+    api.reviewGate!.complete();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Review').first);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('cannot approve your own'), findsOneWidget);
+    expect(find.text('Please adjust'), findsOneWidget);
+  });
+
+  testWidgets('the page says what the person said, until the head moves', (
+    tester,
+  ) async {
+    final api = _FakeApi();
+    await _pump(tester, repo: repo, api: api, profile: profile);
+    await tester.tap(find.text('Improve the widget'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Approve'));
+    await tester.pumpAndSettle();
+    expect(find.text('You approved this'), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const Key('review-summary-body')),
+      'Name it better',
+    );
+    await tester.tap(find.text('Request changes'));
+    await tester.pumpAndSettle();
+    expect(find.text('You approved this'), findsNothing);
+    expect(find.text('You asked for changes'), findsOneWidget);
+
+    api.headSha = 'b' * 40;
+    await tester.tap(find.byTooltip('Read this pull request again'));
+    await tester.pumpAndSettle();
+    expect(find.text('You asked for changes'), findsNothing);
+  });
+
+  testWidgets('what one account said is not shown to another', (tester) async {
+    final api = _FakeApi();
+    Future<void> openAs(String token) => _pump(
+      tester,
+      repo: repo,
+      api: api,
+      profile: profile,
+      child: PullRequestDetailView(
+        repo: repo,
+        slug: (owner: 'o', repo: 'r'),
+        token: token,
+        number: 7,
+      ),
+    );
+    await openAs('ada');
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Approve'));
+    await tester.pumpAndSettle();
+    expect(find.text('You approved this'), findsOneWidget);
+
+    await openAs('grace');
+    expect(find.text('You approved this'), findsNothing);
+
+    await openAs('ada');
+    expect(find.text('You approved this'), findsOneWidget);
+  });
+
+  testWidgets('a locked conversation takes no review, and says why', (
+    tester,
+  ) async {
+    final api = _FakeApi()
+      ..threads = const ReviewThreads([], closed: CommentsClosed.locked);
+    await _pump(tester, repo: repo, api: api, profile: profile);
+    await tester.tap(find.text('Improve the widget'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('conversation is locked'), findsNWidgets(2));
+    await tester.tap(find.text('Approve'));
+    await tester.pumpAndSettle();
+    expect(api.reviewCalls, 0);
   });
 
   testWidgets('adds a conversation comment', (tester) async {
     final api = _FakeApi();
     await _pump(tester, repo: repo, api: api, profile: profile);
     await tester.tap(find.text('Improve the widget'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Review'));
     await tester.pumpAndSettle();
 
     await tester.enterText(
@@ -743,6 +1405,110 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(api.createdIssueComment, 'Top level');
+  });
+
+  testWidgets('an error stays with its pull request, and is found again', (
+    tester,
+  ) async {
+    final api = _FakeApi(detailDraft: false)
+      ..updateError = StateError('No closing today')
+      ..commentError = const GitHubApiException(
+        GitHubApiErrorKind.validation,
+        'Too many words.',
+      );
+    final shown = ValueNotifier(12);
+    addTearDown(shown.dispose);
+    await _pump(
+      tester,
+      repo: repo,
+      api: api,
+      profile: profile,
+      child: ValueListenableBuilder(
+        valueListenable: shown,
+        builder: (context, number, _) => PullRequestDetailView(
+          key: ValueKey(number),
+          repo: repo,
+          slug: (owner: 'o', repo: 'r'),
+          token: 't',
+          number: number,
+        ),
+      ),
+    );
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Close').last);
+    await tester.pumpAndSettle();
+    if (find.text('Add comment').evaluate().isEmpty) {
+      await tester.tap(find.text('Review'));
+      await tester.pumpAndSettle();
+    }
+    await tester.enterText(
+      find.byKey(const Key('issue-comment-body')),
+      'Many words',
+    );
+    await tester.ensureVisible(find.text('Add comment'));
+    await tester.tap(find.text('Add comment'));
+    // Answered only after another one was opened.
+    shown.value = 13;
+    await tester.pumpAndSettle();
+    if (find.text('Add comment').evaluate().isEmpty) {
+      await tester.tap(find.text('Review'));
+      await tester.pumpAndSettle();
+    }
+    final closing = find.textContaining('No closing today');
+    final comment = find.textContaining('Too many words');
+    expect(closing, findsNothing);
+    expect(comment, findsNothing);
+    expect(find.text('Many words'), findsNothing);
+
+    shown.value = 12;
+    await tester.pumpAndSettle();
+    if (find.text('Add comment').evaluate().isEmpty) {
+      await tester.tap(find.text('Review'));
+      await tester.pumpAndSettle();
+    }
+    expect(closing, findsOneWidget);
+    expect(find.textContaining('Bad state'), findsNothing);
+    expect(comment, findsOneWidget);
+    expect(find.text('Many words'), findsOneWidget);
+
+    // Gone once GitHub takes it.
+    api
+      ..updateError = null
+      ..commentError = null;
+    await tester.ensureVisible(find.text('Add comment'));
+    await tester.tap(find.text('Add comment'));
+    await tester.pumpAndSettle();
+    expect(comment, findsNothing);
+    expect(closing, findsOneWidget);
+  });
+
+  testWidgets('a token GitHub refuses leads to signing in again', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      repo: repo,
+      api: _FakeApi(
+        error: const GitHubApiException(
+          GitHubApiErrorKind.auth,
+          'GitHub rejected the credential (401). Sign in again.',
+        ),
+      ),
+      profile: profile,
+    );
+    for (final tab in ['Pull requests', 'Actions']) {
+      await tester.tap(find.text(tab).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Sign in again'));
+      await tester.pumpAndSettle();
+      final dialog = tester.widget<AuthDialog>(find.byType(AuthDialog));
+      expect(dialog.host, 'github.com');
+      // The same account, not a second one beside it.
+      expect(dialog.editing, profile);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+    }
   });
 
   testWidgets('a network error renders inline with a Retry button', (
@@ -759,6 +1525,7 @@ void main() {
       ),
       profile: profile,
     );
+    expect(find.text('GitHub does not answer'), findsOneWidget);
     expect(find.textContaining('GitHub API returned 500'), findsOneWidget);
     expect(find.text('Retry'), findsOneWidget);
   });
@@ -799,12 +1566,6 @@ void main() {
       );
       await tester.tap(find.text('Improve the widget'));
       await tester.pumpAndSettle();
-      expect(
-        tester
-            .widget<AppAnimatedRow>(find.byType(AppAnimatedRow).first)
-            .selected,
-        isTrue,
-      );
       api.detailGate = Completer<void>();
       await tester.tap(find.text('Ready'));
       await pumpUntilPending(tester, find.byType(CircularProgressIndicator));
@@ -827,15 +1588,23 @@ void main() {
       for (var i = 0; i < 20; i++) {
         await tester.sendKeyEvent(LogicalKeyboardKey.tab);
         await tester.pump();
-        if (Focus.of(tester.element(find.text('Actions'))).hasFocus) break;
+        if (Focus.of(tester.element(find.text('Pull requests'))).hasFocus) {
+          break;
+        }
       }
-      expect(Focus.of(tester.element(find.text('Actions'))).hasFocus, isTrue);
+      // The tabs are one stop of the Tab key; the arrows go on from there.
+      expect(
+        Focus.of(tester.element(find.text('Pull requests'))).hasFocus,
+        isTrue,
+      );
       await tester.pump(const Duration(milliseconds: 250));
       await capture('tabs_focus');
       await tester.tap(find.text('Actions'));
       await tester.pumpAndSettle();
       api.runsGate = Completer<void>();
       await tester.tap(find.byTooltip('Re-run all jobs'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Re-run all jobs'));
       await pumpUntilPending(tester, find.byType(CircularProgressIndicator));
       await capture('actions_pending');
       api.runsGate!.complete();

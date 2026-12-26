@@ -170,10 +170,6 @@ class GitHubReleaseUpdater implements AppUpdater {
     return _isNewer(release.version, currentVersion) ? release : null;
   }
 
-  /// Backwards-compatible shim: the newer version string, or null.
-  Future<String?> checkForUpdates(String currentVersion) async =>
-      (await checkForUpdate(currentVersion))?.version;
-
   /// The installer asset for the current OS, or null (→ fall back to the
   /// release page).
   @override

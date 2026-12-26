@@ -85,6 +85,16 @@ void main() {
     expect(controller.state.installer, isNotNull);
   });
 
+  test('a quiet check leaves why the last update failed', () async {
+    final controller = controllerFor(_FakeUpdater());
+    final check = controller.check(quiet: true);
+    controller.reportFailedInstall('GitOpen was not updated.');
+    await check;
+    expect(controller.state.phase, UpdatePhase.failed);
+    expect(controller.state.message, 'GitOpen was not updated.');
+    expect(controller.state.installer, isNotNull);
+  });
+
   test('without a published digest it offers the release page', () async {
     final updater = _FakeUpdater(digest: null);
     final controller = controllerFor(updater);

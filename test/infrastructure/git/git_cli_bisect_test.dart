@@ -6,8 +6,10 @@ import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/infrastructure/git/git_cli_bisect.dart';
 import 'package:gitopen/infrastructure/git/git_cli_read_operations.dart';
 import 'package:gitopen/infrastructure/git/git_cli_write_operations.dart';
+import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/io_git_dir_probe.dart';
 import 'package:path/path.dart' as p;
 
@@ -19,6 +21,32 @@ Future<String> git(String cwd, List<String> args) async {
     throw StateError('git ${args.join(' ')}: ${result.stderr}');
   }
   return result.stdout.toString().trim();
+}
+
+/// The app ends before git runs [last].
+class _Cut extends GitProcessRunner {
+  _Cut(this.last);
+
+  final String last;
+  bool _over = false;
+
+  @override
+  Future<Process> start(
+    String workingDir,
+    List<String> args, {
+    Map<String, String> environment = const {},
+    GitProcessStarter? startProcess,
+  }) {
+    if (_over = _over || args.contains(last)) {
+      throw GitProcessException(args, -1, 'the app is gone');
+    }
+    return super.start(
+      workingDir,
+      args,
+      environment: environment,
+      startProcess: startProcess,
+    );
+  }
 }
 
 void main() {
@@ -149,5 +177,110 @@ void main() {
     } finally {
       await fixture.dispose();
     }
+  });
+
+  for (final (answer, wanted) in [('Good', 'commit 2'), ('Bad', 'commit 1')]) {
+    test('names the first bad commit after a last $answer', () async {
+      final fixture = await RepoFixture.withLinearHistory(3);
+      addTearDown(fixture.dispose);
+      final repo = RepoLocation(RepoId.newId(), fixture.path, 'last');
+      final bisect = GitCliBisect(GitProcessRunner());
+      final base = await git(fixture.path, ['rev-parse', 'HEAD~2']);
+      await bisect.start(repo, 'HEAD', base);
+      expect((await bisect.state(repo))!.subject, 'commit 1');
+      await (answer == 'Good' ? bisect.good(repo) : bisect.bad(repo));
+
+      final found = (await bisect.state(repo))!;
+      expect(found.subject, wanted);
+      expect(
+        await git(fixture.path, [
+          'log',
+          '-1',
+          '--format=%s',
+          '${found.firstBad}',
+        ]),
+        wanted,
+      );
+    });
+  }
+
+  group('a commit to test that is not checked out', () {
+    late RepoLocation repo;
+    late GitCliBisect bisect;
+    late String tip;
+    late String base;
+
+    setUp(() async {
+      final fixture = await RepoFixture.withLinearHistory(9);
+      addTearDown(fixture.dispose);
+      repo = RepoLocation(RepoId.newId(), fixture.path, 'cut');
+      bisect = GitCliBisect(GitProcessRunner());
+      tip = fixture.headSha;
+      base = await git(fixture.path, ['rev-parse', 'HEAD~8']);
+    });
+
+    Future<String> sha(String name) => git(repo.path, ['rev-parse', name]);
+    Future<List<String>> good() async => [
+      for (final commit in (await bisect.state(repo))!.good) commit.value,
+    ];
+
+    for (final cut in ['bisect', 'checkout']) {
+      test('after a step cut before its $cut is of the app', () async {
+        await bisect.start(repo, tip, base);
+        final shown = await sha('HEAD');
+        await GitCliBisect(_Cut(cut)).good(repo);
+        expect(const IoGitDirProbe().fileExists(repo, 'BISECT_HEAD'), isTrue);
+        expect((await bisect.state(repo))!.candidate.value, shown);
+
+        expect(await bisect.good(repo), isA<GitSuccess<void>>());
+        expect(await good(), unorderedEquals([base, shown]));
+        final next = (await bisect.state(repo))!.candidate.value;
+        expect(next, isNot(shown));
+        expect(await sha('HEAD'), next);
+      });
+    }
+
+    test('after a cut step does not keep Reset from the branch', () async {
+      await bisect.start(repo, tip, base);
+      await GitCliBisect(_Cut('checkout')).good(repo);
+      expect(await bisect.reset(repo), isA<GitSuccess<void>>());
+      expect(await bisect.state(repo), isNull);
+      expect(
+        await git(repo.path, ['symbolic-ref', '--short', 'HEAD']),
+        'master',
+      );
+    });
+
+    test('after a cut start is of the app', () async {
+      await GitCliBisect(_Cut('checkout')).start(repo, tip, base);
+      expect((await bisect.state(repo))!.candidate.value, tip);
+      expect(await bisect.bad(repo), isA<GitSuccess<void>>());
+      final state = (await bisect.state(repo))!;
+      expect(state.bad.value, tip);
+      expect(state.candidate.value, isNot(tip));
+      expect(await sha('HEAD'), state.candidate.value);
+    });
+
+    test('after a cut step in one started in a terminal is too', () async {
+      await git(repo.path, ['bisect', 'start', tip, base]);
+      final shown = await sha('HEAD');
+      await GitCliBisect(_Cut('checkout')).good(repo);
+      await bisect.good(repo);
+      expect(await good(), unorderedEquals([base, shown]));
+    });
+
+    test('is what the banner shows and marks with --no-checkout', () async {
+      await git(repo.path, ['bisect', 'start', '--no-checkout', tip, base]);
+      final shown = await sha('BISECT_HEAD');
+      expect((await bisect.state(repo))!.candidate.value, shown);
+      expect(await bisect.good(repo), isA<GitSuccess<void>>());
+      expect(await good(), unorderedEquals([base, shown]));
+      expect(await sha('HEAD'), tip);
+      expect(await bisect.reset(repo), isA<GitSuccess<void>>());
+      expect(
+        await git(repo.path, ['symbolic-ref', '--short', 'HEAD']),
+        'master',
+      );
+    });
   });
 }

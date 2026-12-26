@@ -19,6 +19,25 @@ Widget _host(Widget child) => MaterialApp(
 );
 
 void main() {
+  testWidgets('the ring stands out from the red of a danger button', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _host(
+        AppButton.danger(label: 'Delete', autofocus: true, onPressed: () {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final box =
+        tester
+                .widget<AnimatedContainer>(find.byType(AnimatedContainer))
+                .decoration!
+            as BoxDecoration;
+    final palette = AppPalette.dark();
+    expect(box.color, palette.accentErr);
+    expect((box.border! as Border).top.color, palette.fg0);
+  });
+
   testWidgets('exposes button semantics and activates from the keyboard', (
     tester,
   ) async {

@@ -1,19 +1,26 @@
 import 'dart:async';
 
+import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/git/git_result.dart';
+import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/workspaces/repo_tree_node.dart';
 import 'package:gitopen/domain/repositories/folder_id.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/dialogs/clone_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
-import 'package:gitopen/ui/operations/action_feedback.dart';
+import 'package:gitopen/ui/repositories/no_history_dialog.dart';
+import 'package:gitopen/ui/repositories/repos_folder.dart';
 import 'package:gitopen/ui/shell/repo_tree_drag.dart';
 import 'package:gitopen/ui/shell/repo_tree_row.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// One rendered line of the (possibly collapsed) tree: a node, its [depth],
@@ -67,10 +74,31 @@ class RepoTreePopover extends ConsumerStatefulWidget {
 
 class _RepoTreePopoverState extends ConsumerState<RepoTreePopover> {
   final TextEditingController _newFolder = TextEditingController();
+  final FocusScopeNode _scope = FocusScopeNode(debugLabel: 'repositories');
+  final FocusNode? _before = FocusManager.instance.primaryFocus;
+  final GlobalKey _active = GlobalKey();
   bool _addingFolder = false;
 
   @override
+  void initState() {
+    super.initState();
+    // The row that starts with the keys may be far down a long list.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_active.currentContext case final row?) {
+        unawaited(Scrollable.ensureVisible(row, alignment: 0.5));
+      }
+    });
+  }
+
+  @override
+  void deactivate() {
+    if (_scope.hasFocus && _before?.context != null) _before!.requestFocus();
+    super.deactivate();
+  }
+
+  @override
   void dispose() {
+    _scope.dispose();
     _newFolder.dispose();
     super.dispose();
   }
@@ -82,41 +110,73 @@ class _RepoTreePopoverState extends ConsumerState<RepoTreePopover> {
     final activeId = ref.watch(activeWorkspaceIdProvider);
     final rows = flattenVisible(tree);
 
-    return Material(
-      color: Colors.transparent,
-      child: Container(
-        width: 340,
-        constraints: const BoxConstraints(maxHeight: 480),
-        decoration: BoxDecoration(
-          color: palette.bg2,
-          border: Border.all(color: palette.border),
-          borderRadius: BorderRadius.circular(6),
-          boxShadow: const [
-            BoxShadow(color: Color(0x33000000), blurRadius: 8, spreadRadius: 1),
-          ],
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: rows.isEmpty
-                  ? _empty(palette)
-                  : ListView.builder(
-                      shrinkWrap: true,
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      itemCount: rows.length,
-                      itemBuilder: (context, i) =>
-                          _draggableRow(rows[i], activeId),
-                    ),
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): widget.onDismiss,
+      },
+      child: FocusScope(
+        node: _scope,
+        autofocus: true,
+        child: Material(
+          color: Colors.transparent,
+          child: Container(
+            width: 340,
+            constraints: const BoxConstraints(maxHeight: 480),
+            decoration: BoxDecoration(
+              color: palette.bg2,
+              border: Border.all(color: palette.border),
+              borderRadius: AppRadii.of(context).panelRadius,
+              boxShadow: [
+                BoxShadow(
+                  color: palette.shadow,
+                  blurRadius: 8,
+                  spreadRadius: 1,
+                ),
+              ],
             ),
-            Divider(height: 1, color: palette.border),
-            if (_addingFolder) _newFolderField(palette),
-            _footer(palette),
-          ],
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _action(
+                  palette,
+                  Icons.table_rows_outlined,
+                  'All repositories',
+                  () {
+                    showView(ref, MainView.repositories);
+                    widget.onDismiss();
+                  },
+                ),
+                Divider(height: 1, color: palette.border),
+                Flexible(
+                  child: rows.isEmpty
+                      ? _empty(palette)
+                      // All built, so that the open one can take the focus
+                      // wherever it is.
+                      : SingleChildScrollView(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Column(
+                            children: [
+                              for (final row in rows)
+                                _draggableRow(row, activeId),
+                            ],
+                          ),
+                        ),
+                ),
+                Divider(height: 1, color: palette.border),
+                if (_addingFolder) _newFolderField(palette),
+                _footer(palette),
+              ],
+            ),
+          ),
         ),
       ),
     );
   }
+
+  Key _keyOf(VisibleRow row) => switch (row.node) {
+    FolderNode(:final folder) => ValueKey('folder ${folder.id.value}'),
+    RepoNode(:final location) => ValueKey('repo ${location.id.value}'),
+  };
 
   Widget _rowFor(VisibleRow row, RepoId? activeId) {
     final node = row.node;
@@ -128,30 +188,29 @@ class _RepoTreePopoverState extends ConsumerState<RepoTreePopover> {
       );
     }
     node as RepoNode;
+    final isActive = node.location.id == activeId;
     return RepoRow(
+      key: isActive ? _active : null,
       location: node.location,
       depth: row.depth,
-      isActive: node.location.id == activeId,
+      isActive: isActive,
       onSelect: () => _selectRepo(node.location),
       onRemove: () => _removeRepo(node.location.id, node.location.displayName),
     );
   }
 
   void _selectRepo(RepoLocation location) {
-    final manager = ref.read(workspaceManagerProvider.notifier);
-    final activeNotifier = ref.read(activeWorkspaceIdProvider.notifier);
-    final ops = ref.read(operationsProvider.notifier);
+    unawaited(
+      openKnownRepository(
+        ref,
+        location,
+        // The page of all the repositories is not a view of the one chosen.
+        show: ref.read(mainViewProvider) == MainView.repositories
+            ? MainView.graph
+            : null,
+      ),
+    );
     widget.onDismiss();
-    final opId = ops.start(OpKind.other, 'Open repository');
-    unawaited(() async {
-      try {
-        final workspace = await manager.open(location.path);
-        activeNotifier.state = workspace.location.id;
-        ops.finishSuccess(opId);
-      } on Object catch (error) {
-        ops.finishFailure(opId, '$error');
-      }
-    }());
   }
 
   Widget _draggableRow(VisibleRow row, RepoId? activeId) {
@@ -166,14 +225,60 @@ class _RepoTreePopoverState extends ConsumerState<RepoTreePopover> {
       data = RepoDragRef(node.location.id);
       label = node.location.displayName;
     }
-    return DragTreeRow(
-      dragData: data,
-      label: label,
-      isFolder: node is FolderNode,
-      canAccept: (dragged) => !_sameNode(dragged, row),
-      onDrop: (dragged, zone) => _handleDrop(dragged, row, zone),
-      child: _rowFor(row, activeId),
+    return CallbackShortcuts(
+      key: _keyOf(row),
+      bindings: {
+        for (final key in const [
+          LogicalKeyboardKey.arrowUp,
+          LogicalKeyboardKey.arrowDown,
+          LogicalKeyboardKey.arrowLeft,
+          LogicalKeyboardKey.arrowRight,
+        ])
+          SingleActivator(key, alt: true): () => _moveByKey(data, row, key),
+      },
+      child: DragTreeRow(
+        dragData: data,
+        label: label,
+        isFolder: node is FolderNode,
+        canAccept: (dragged) => !_sameNode(dragged, row),
+        onDrop: (dragged, zone) => _handleDrop(dragged, row, zone),
+        child: _rowFor(row, activeId),
+      ),
     );
+  }
+
+  /// What dragging does, with Alt and the arrows: up and down among the
+  /// siblings, right into the folder just above, left out of its folder.
+  void _moveByKey(DragRef moved, VisibleRow row, LogicalKeyboardKey key) {
+    final rows = flattenVisible(ref.read(repoOrganizerProvider));
+    final at = row.indexInParent;
+    switch (key) {
+      case LogicalKeyboardKey.arrowUp:
+        if (at > 0) _move(moved, atIndex: at - 1, toParent: row.parentId);
+      case LogicalKeyboardKey.arrowDown:
+        _move(moved, atIndex: at + 1, toParent: row.parentId);
+      case LogicalKeyboardKey.arrowRight:
+        final above = rows.firstWhereOrNull(
+          (r) => r.parentId == row.parentId && r.indexInParent == at - 1,
+        );
+        if (above?.node case FolderNode(:final folder)) {
+          _move(moved, atIndex: 1 << 20, toParent: folder.id);
+        }
+      case LogicalKeyboardKey.arrowLeft:
+        final parent = rows.firstWhereOrNull(
+          (r) => switch (r.node) {
+            FolderNode(:final folder) => folder.id == row.parentId,
+            RepoNode() => false,
+          },
+        );
+        if (parent != null) {
+          _move(
+            moved,
+            atIndex: parent.indexInParent + 1,
+            toParent: parent.parentId,
+          );
+        }
+    }
   }
 
   void _handleDrop(DragRef dragged, VisibleRow target, DropZone zone) {
@@ -195,15 +300,17 @@ class _RepoTreePopoverState extends ConsumerState<RepoTreePopover> {
           ? adjustForSameParent(rawIndex: raw, movedIndex: moved.indexInParent)
           : raw;
     }
+    _move(dragged, atIndex: atIndex, toParent: destParent);
+  }
+
+  void _move(DragRef moved, {required int atIndex, FolderId? toParent}) {
     final organizer = ref.read(repoOrganizerProvider.notifier);
-    switch (dragged) {
+    switch (moved) {
       case RepoDragRef(:final id):
-        unawaited(
-          organizer.moveRepo(id, atIndex: atIndex, toParent: destParent),
-        );
+        unawaited(organizer.moveRepo(id, atIndex: atIndex, toParent: toParent));
       case FolderDragRef(:final id):
         unawaited(
-          organizer.moveFolder(id, atIndex: atIndex, toParent: destParent),
+          organizer.moveFolder(id, atIndex: atIndex, toParent: toParent),
         );
     }
   }
@@ -229,11 +336,7 @@ class _RepoTreePopoverState extends ConsumerState<RepoTreePopover> {
     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
     child: Text(
       'No repositories yet',
-      style: TextStyle(
-        color: palette.fg2,
-        fontSize: 12,
-        fontStyle: FontStyle.italic,
-      ),
+      style: AppTypography.of(context).body.copyWith(color: palette.fg2),
     ),
   );
 
@@ -242,11 +345,13 @@ class _RepoTreePopoverState extends ConsumerState<RepoTreePopover> {
     child: TextField(
       controller: _newFolder,
       autofocus: true,
-      style: TextStyle(color: palette.fg0, fontSize: 12.5),
+      style: AppTypography.of(context).body.copyWith(color: palette.fg0),
       decoration: InputDecoration(
         isDense: true,
         hintText: 'Folder name',
-        hintStyle: TextStyle(color: palette.fg3, fontSize: 12.5),
+        hintStyle: AppTypography.of(
+          context,
+        ).body.copyWith(color: palette.fg2),
         border: const OutlineInputBorder(),
       ),
       onSubmitted: (_) => _confirmNewFolder(),
@@ -259,14 +364,21 @@ class _RepoTreePopoverState extends ConsumerState<RepoTreePopover> {
       _action(palette, Icons.create_new_folder, 'New folder', () {
         setState(() => _addingFolder = !_addingFolder);
       }),
-      _action(palette, Icons.folder_open, 'Open repository…', _openRepo),
-      _action(
-        palette,
-        Icons.folder_copy,
-        'Open folder of repos…',
-        _openReposFolder,
-      ),
-      _action(palette, Icons.download, 'Clone repository…', _clone),
+      _action(palette, Icons.folder_open, 'Open repository…', () {
+        unawaited(openRepository(ref));
+        widget.onDismiss();
+      }),
+      _action(palette, Icons.folder_copy, 'Open folder of repos…', () {
+        unawaited(openReposFolder(ref));
+        widget.onDismiss();
+      }),
+      _action(palette, Icons.download, 'Clone repository…', () async {
+        // Dismissed only after the dialog closes, so that its context (this
+        // popover) is still valid when it opens.
+        final dismiss = widget.onDismiss;
+        await cloneRepository(context, ref);
+        dismiss();
+      }),
     ],
   );
 
@@ -276,23 +388,25 @@ class _RepoTreePopoverState extends ConsumerState<RepoTreePopover> {
     String label,
     VoidCallback onTap,
   ) {
-    return InkWell(
+    return AppInteractiveSurface(
       onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
-        child: Row(
-          children: [
-            Icon(icon, size: 16, color: palette.fg1),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                label,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: palette.fg0, fontSize: 12.5),
+      borderRadius: BorderRadius.zero,
+      alignment: null,
+      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
+      child: (context, _) => Row(
+        children: [
+          Icon(icon, size: 16, color: palette.fg2),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              label,
+              overflow: TextOverflow.ellipsis,
+              style: AppTypography.of(context).body.copyWith(
+                color: palette.fg0,
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -343,72 +457,6 @@ class _RepoTreePopoverState extends ConsumerState<RepoTreePopover> {
     );
     if (!ok || !mounted) return;
     await ref.read(repoOrganizerProvider.notifier).removeFolder(id);
-  }
-
-  // NOTE: these flows call `widget.onDismiss()`, which hides the OverlayPortal
-  // and DISPOSES this popover. So every provider/notifier must be read BEFORE
-  // the dismiss; using `ref` (or `context`) after the async gap would hit a
-  // disposed widget and throw — and with no try/catch that error is swallowed,
-  // silently doing nothing (the repo never gets added).
-
-  Future<void> _openRepo() async {
-    final picker = ref.read(folderPickerProvider);
-    final manager = ref.read(workspaceManagerProvider.notifier);
-    final organizer = ref.read(repoOrganizerProvider.notifier);
-    final activeNotifier = ref.read(activeWorkspaceIdProvider.notifier);
-    final ops = ref.read(operationsProvider.notifier);
-    widget.onDismiss();
-    final path = await picker.pickFolder('Open repository');
-    if (path == null) return;
-    final opId = ops.start(OpKind.other, 'Open repository');
-    try {
-      final ws = await manager.open(path);
-      await organizer.refresh();
-      activeNotifier.state = ws.location.id;
-      ops.finishSuccess(opId);
-    } on Object catch (error) {
-      ops.finishFailure(opId, '$error');
-    }
-  }
-
-  Future<void> _openReposFolder() async {
-    final picker = ref.read(folderPickerProvider);
-    final scanner = ref.read(repoFolderScannerProvider);
-    final manager = ref.read(workspaceManagerProvider.notifier);
-    final organizer = ref.read(repoOrganizerProvider.notifier);
-    final activeNotifier = ref.read(activeWorkspaceIdProvider.notifier);
-    // The messenger is an ancestor State that outlives this popover, so it is
-    // safe to use after the dismiss below.
-    final feedback = ref.read(actionFeedbackProvider);
-    widget.onDismiss();
-    final parent = await picker.pickFolder('Open folder of repositories');
-    if (parent == null) return;
-    final paths = await scanner.findRepositories(parent);
-    if (paths.isEmpty) {
-      feedback.showActionFailure('No git repositories found in $parent');
-      return;
-    }
-    RepoId? firstId;
-    for (final path in paths) {
-      try {
-        final ws = await manager.open(path);
-        firstId ??= ws.location.id;
-      } on Object catch (_) {
-        // Skip a repo that fails to open; keep opening the rest.
-      }
-    }
-    await organizer.refresh();
-    if (firstId != null) activeNotifier.state = firstId;
-  }
-
-  Future<void> _clone() async {
-    // Read before showing the dialog; dismiss only after it closes so the
-    // dialog's context (this popover) is still valid when it opens.
-    final organizer = ref.read(repoOrganizerProvider.notifier);
-    final dismiss = widget.onDismiss;
-    await CloneDialog.show(context);
-    dismiss();
-    await organizer.refresh();
   }
 }
 
@@ -500,7 +548,7 @@ class _DragTreeRowState extends State<DragTreeRow> {
         decoration: BoxDecoration(
           color: palette.bg4,
           border: Border.all(color: palette.borderStrong),
-          borderRadius: BorderRadius.circular(5),
+          borderRadius: AppRadii.of(context).rowRadius,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -508,16 +556,110 @@ class _DragTreeRowState extends State<DragTreeRow> {
             Icon(
               widget.isFolder ? Icons.folder : Icons.folder_outlined,
               size: 14,
-              color: palette.fg1,
+              color: palette.fg2,
             ),
             const SizedBox(width: 6),
             Text(
               widget.label,
-              style: TextStyle(color: palette.fg0, fontSize: 12),
+              style: AppTypography.of(
+                context,
+              ).body.copyWith(color: palette.fg0),
             ),
           ],
         ),
       ),
     );
   }
+}
+
+// NOTE: the popover calls these and then goes away, which disposes its `ref`.
+// So every provider/notifier must be read BEFORE the first await; using `ref`
+// after the async gap would throw — and with no try/catch that error is
+// swallowed, silently doing nothing (the repo never gets added).
+
+/// Opens a repository of the list, on the view [show] or on the current one.
+Future<void> openKnownRepository(
+  WidgetRef ref,
+  RepoLocation location, {
+  MainView? show,
+}) async {
+  final manager = ref.read(workspaceManagerProvider.notifier);
+  final activeNotifier = ref.read(activeWorkspaceIdProvider.notifier);
+  final viewNotifier = ref.read(mainViewProvider.notifier);
+  final awaited = askForRepository(ProviderScope.containerOf(ref.context));
+  final ops = ref.read(operationsProvider.notifier);
+  final opId = ops.start(OpKind.other, 'Open repository');
+  try {
+    final workspace = await manager.open(location.path);
+    if (awaited()) {
+      activeNotifier.state = workspace.location.id;
+      if (show != null) viewNotifier.state = show;
+    }
+    ops.finishSuccess(opId);
+  } on Object catch (error) {
+    ops.finishFailure(opId, '$error');
+  }
+}
+
+Future<void> openRepository(WidgetRef ref) async {
+  final picker = ref.read(folderPickerProvider);
+  final manager = ref.read(workspaceManagerProvider.notifier);
+  final organizer = ref.read(repoOrganizerProvider.notifier);
+  final activeNotifier = ref.read(activeWorkspaceIdProvider.notifier);
+  final ops = ref.read(operationsProvider.notifier);
+  final write = ref.read(gitWriteOperationsProvider);
+  final container = ProviderScope.containerOf(ref.context);
+  final window = Navigator.of(ref.context, rootNavigator: true).context;
+  var path = await picker.pickFolder('Open repository');
+  if (path == null) return;
+  var start = false;
+  var awaited = askForRepository(container);
+  while (path != null) {
+    final opId = ops.start(
+      OpKind.other,
+      start ? 'Initialize repository' : 'Open repository',
+    );
+    try {
+      if (start) {
+        final result = await write.initRepo(path);
+        if (result case GitFailure(:final message)) throw StateError(message);
+      }
+      final ws = await manager.open(path);
+      await organizer.refresh();
+      if (awaited()) activeNotifier.state = ws.location.id;
+      ops.finishSuccess(opId);
+      return;
+    } on Object catch (error) {
+      final ask = lacksHistory(error);
+      ops.finishFailure(opId, '$error', quiet: ask);
+      if (!ask || !window.mounted) return;
+      final choice = await askFolderWithoutHistory(
+        window,
+        path: path,
+        error: error,
+      );
+      start = choice is StartHere;
+      switch (choice) {
+        case null:
+          return;
+        case OpenFound(:final paths):
+          return container.read(reposFolderProvider).open(paths);
+        case AnotherFolder():
+          path = await picker.pickFolder('Open repository');
+        case OpenOuter(path: final outer):
+          path = outer;
+        case StartHere():
+      }
+      awaited = askForRepository(container);
+    }
+  }
+}
+
+Future<void> openReposFolder(WidgetRef ref) =>
+    ref.read(reposFolderProvider).pick();
+
+Future<void> cloneRepository(BuildContext context, WidgetRef ref) async {
+  final organizer = ref.read(repoOrganizerProvider.notifier);
+  await CloneDialog.show(context);
+  await organizer.refresh();
 }

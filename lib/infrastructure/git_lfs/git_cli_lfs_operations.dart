@@ -97,87 +97,91 @@ final class GitCliLfsOperations implements GitLfsOperations {
 
   @override
   Stream<GitProgress> fetch(RepoLocation repo, {AuthSpec? auth}) =>
-      _runLfsProgress(repo, ['lfs', 'fetch'], auth: auth);
+      _runLfsProgress(repo, () => ['lfs', 'fetch'], auth: auth);
 
   @override
   Stream<GitProgress> pull(RepoLocation repo, {AuthSpec? auth}) =>
-      _runLfsProgress(repo, ['lfs', 'pull'], auth: auth);
+      _runLfsProgress(repo, () => ['lfs', 'pull'], auth: auth);
 
   @override
-  Stream<GitProgress> push(RepoLocation repo, {AuthSpec? auth}) async* {
-    final remote = await GitRemoteUrlReader(
-      runner: _runner,
-    ).defaultPushRemote(repo);
-    final head = await _runner.run(repo.path, [
-      'rev-parse',
-      '--symbolic-full-name',
-      'HEAD',
-    ]);
-    yield* _runLfsProgress(
-      repo,
-      ['lfs', 'push', remote, head.trim()],
-      auth: auth,
-    );
-  }
+  Stream<GitProgress> push(RepoLocation repo, {AuthSpec? auth}) =>
+      _runLfsProgress(repo, () async {
+        final remote = await GitRemoteUrlReader(
+          runner: _runner,
+        ).defaultPushRemote(repo);
+        final head = await _runner.run(repo.path, [
+          'rev-parse',
+          '--symbolic-full-name',
+          'HEAD',
+        ]);
+        return ['lfs', 'push', remote, head.trim()];
+      }, auth: auth);
 
   /// Streams every output line of a `git lfs` sync command as a progress
   /// event. LFS reports transfer progress on stdout (unlike git itself,
   /// which uses stderr), so both pipes are surfaced.
+  ///
+  /// Cancelling the subscription ends the command with everything it started,
+  /// also while it says nothing, and completes once they have ended.
   Stream<GitProgress> _runLfsProgress(
     RepoLocation repo,
-    List<String> args, {
+    FutureOr<List<String>> Function() buildArgs, {
     AuthSpec? auth,
-  }) async* {
-    final helper = CredentialHelper.setup(auth);
-    final effectiveArgs = [...helper.extraArgs, ...args];
-    final stderrBuf = StringBuffer();
-    Process? proc;
-    try {
-      proc = await _runner.start(
+  }) {
+    final out = StreamController<GitProgress>();
+    Process? running;
+    Future<void>? finished;
+    var cancelled = false;
+
+    Future<void> run() async {
+      final args = await buildArgs();
+      if (cancelled) return;
+      final helper = CredentialHelper.setup(auth);
+      final effectiveArgs = [...helper.extraArgs, ...args];
+      final proc = await _runner.start(
         repo.path,
         effectiveArgs,
         environment: helper.env,
         startProcess: _startProcess,
       );
-      // Merge stdout and stderr into one line stream so neither pipe can
-      // fill up and block the child while the other is being read.
-      final lines = StreamController<String>();
-      var openPipes = 2;
-      void onPipeDone() {
-        openPipes--;
-        if (openPipes == 0) unawaited(lines.close());
-      }
-
-      proc.stdout
+      running = proc;
+      if (cancelled) await _runner.stop(proc, repoDir: repo.path);
+      final stderrBuf = StringBuffer();
+      Future<void> surface(Stream<List<int>> pipe, {StringBuffer? keep}) => pipe
           .transform(gitOutputDecoder)
           .transform(const LineSplitter())
-          .listen(lines.add, onDone: onPipeDone, onError: lines.addError);
-      proc.stderr
-          .transform(gitOutputDecoder)
-          .transform(const LineSplitter())
-          .listen(
-            (line) {
-              stderrBuf.writeln(line);
-              lines.add(line);
-            },
-            onDone: onPipeDone,
-            onError: lines.addError,
-          );
-      await for (final line in lines.stream) {
-        if (line.trim().isEmpty) continue;
-        yield GitProgress(phase: line, rawLine: line);
-      }
+          .forEach((line) {
+            keep?.writeln(line);
+            if (cancelled || line.trim().isEmpty) return;
+            out.add(GitProgress(phase: line, rawLine: line));
+          });
+      await (surface(proc.stdout), surface(proc.stderr, keep: stderrBuf)).wait;
       final exit = await proc.exitCode;
-      if (exit != 0) {
-        throw GitProcessException(
-          effectiveArgs,
-          exit,
-          stderrBuf.toString().trim(),
-        );
-      }
-    } finally {
-      proc?.kill();
-      await proc?.exitCode;
+      running = null;
+      if (cancelled || exit == 0) return;
+      throw GitProcessException(
+        effectiveArgs,
+        exit,
+        stderrBuf.toString().trim(),
+      );
     }
+
+    out
+      ..onListen = () {
+        finished = run()
+            .catchError((Object error, StackTrace stack) {
+              if (!cancelled) out.addError(error, stack);
+            })
+            .whenComplete(() => unawaited(out.close()));
+      }
+      ..onCancel = () async {
+        if (out.isClosed) return;
+        cancelled = true;
+        final proc = running;
+        if (proc != null) await _runner.stop(proc, repoDir: repo.path);
+        // A process that detached itself can keep the pipes open for good.
+        await finished?.timeout(const Duration(seconds: 10), onTimeout: () {});
+      };
+    return out.stream;
   }
 }

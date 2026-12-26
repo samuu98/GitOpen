@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:gitopen/application/error_sentence.dart';
+
 /// User-facing handle for one started device-flow authorisation: the code to
 /// type on the provider's page plus a way to await the resulting token.
 abstract interface class DeviceFlowSession {
@@ -87,19 +89,21 @@ final class DeviceFlowController {
     try {
       session = await _port.requestDeviceCode();
     } on Object catch (e) {
-      _emit(DeviceFlowFailed('$e'));
+      _emit(DeviceFlowFailed(errorSentence(e)));
       return;
     }
     if (_cancelled) return;
-    _emit(DeviceFlowAwaitingAuthorization(
-      session.userCode,
-      session.verificationUri,
-    ));
+    _emit(
+      DeviceFlowAwaitingAuthorization(
+        session.userCode,
+        session.verificationUri,
+      ),
+    );
     try {
       final token = await session.pollForToken();
       _emit(DeviceFlowSucceeded(token));
     } on Object catch (e) {
-      _emit(DeviceFlowFailed('$e'));
+      _emit(DeviceFlowFailed(errorSentence(e)));
     }
   }
 

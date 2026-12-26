@@ -1,11 +1,16 @@
+import 'dart:collection';
+import 'dart:typed_data';
+
 import 'package:gitopen/application/git/bisect_state.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
+import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/domain/blame/blame_line.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/diff/diff_result.dart';
 import 'package:gitopen/domain/diff/diff_spec.dart';
+import 'package:gitopen/domain/diff/file_diff.dart';
 import 'package:gitopen/domain/files/file_content.dart';
 import 'package:gitopen/domain/files/file_revision.dart';
 import 'package:gitopen/domain/files/file_tree_entry.dart';
@@ -76,6 +81,11 @@ class CommitQuery {
   final String? touchingContent;
 }
 
+/// Server branches read up to the time limit: there can be more.
+final class CutBranches extends UnmodifiableListView<Branch> {
+  CutBranches(super.source);
+}
+
 abstract interface class GitReadOperations {
   Future<BisectState?> getBisectState(RepoLocation repo);
 
@@ -121,14 +131,25 @@ abstract interface class GitReadOperations {
 
   /// Remote tracking branches (`refs/remotes`).  May time out on repos
   /// with very large unpruned remote ref sets — implementations are
-  /// expected to return whatever partial list they got rather than hang.
+  /// expected to return whatever partial list they got, as [CutBranches],
+  /// rather than hang.
   Future<List<Branch>> getRemoteBranches(RepoLocation repo);
+
+  /// The name of the branch [remote] starts from, as it was when it was
+  /// cloned. Null when that is not known here.
+  Future<String?> getDefaultBranch(RepoLocation repo, String remote);
 
   /// Convenience: locals + remotes concatenated.  Kept for callers that
   /// want the full list and are happy waiting for both.
   Future<List<Branch>> getBranches(RepoLocation repo);
   Future<List<Tag>> getTags(RepoLocation repo);
-  Future<List<Remote>> getRemotes(RepoLocation repo);
+
+  /// The remotes with their branches, taken from [branches] when what
+  /// [getRemoteBranches] gives was asked for already.
+  Future<List<Remote>> getRemotes(
+    RepoLocation repo, {
+    Future<List<Branch>>? branches,
+  });
   Future<List<Stash>> getStashes(RepoLocation repo);
 
   /// Patch stored in the commit [stash], parsed through the normal diff model.
@@ -148,10 +169,21 @@ abstract interface class GitReadOperations {
 
   /// Reads a diff for [spec]. [ignoreWhitespace] maps to git's `-w` and must
   /// stay false for working-copy staging flows whose patches need exact lines.
+  /// Git is stopped when [cancel] completes, and the read then fails.
   Future<DiffResult> getDiff(
     RepoLocation repo,
     DiffSpec spec, {
     bool ignoreWhitespace = false,
+    Future<void>? cancel,
+  });
+
+  /// The files a commit changed against its first parent, with their line
+  /// counts and without reading the patch: the hunks are empty.
+  /// Git is stopped when [cancel] completes, and the read then fails.
+  Future<List<FileDiff>> getCommitFiles(
+    RepoLocation repo,
+    CommitSha sha, {
+    Future<void>? cancel,
   });
 
   /// Like [getDiff] but restricted to a single [path] and NEVER capped —
@@ -182,17 +214,6 @@ abstract interface class GitReadOperations {
     CommitSha b,
   );
 
-  /// Commits that touched [path], newest first, following renames
-  /// (`git log --follow`).  [take] caps the number of commits returned
-  /// (`--max-count`); null returns the full history.  The returned
-  /// [CommitInfo]s carry the same fields as bulk [getCommits] (body omitted —
-  /// fetch on demand via [getCommitFullMessage]).
-  Future<List<CommitInfo>> getFileHistory(
-    RepoLocation repo,
-    String path, {
-    int? take,
-  });
-
   /// Per-line authorship for [path] (`git blame --porcelain`).  When [at] is
   /// given, blames the file as of that revision instead of the working tree.
   Future<List<BlameLine>> getBlame(
@@ -213,10 +234,35 @@ abstract interface class GitReadOperations {
     int maxBytes = kFilePreviewMaxBytes,
   });
 
-  /// Reads the raw working-tree contents of [relativePath] (relative to
-  /// `repo.path`).  Unlike [getFileTree]/[getDiff] this returns the bytes
-  /// currently on disk — for a conflicted file that is the text WITH git's
-  /// conflict markers, which the in-app merge editor parses.  Decoded as UTF-8
-  /// with malformed bytes replaced so a binary/odd-encoding file never throws.
-  Future<String> readWorkingFile(RepoLocation repo, String relativePath);
+  /// The bytes on disk at [relativePath] (relative to `repo.path`), conflict
+  /// markers included, or null when there is no regular file there.
+  Future<Uint8List?> readWorkingFile(RepoLocation repo, String relativePath);
+
+  /// Details of [op], which is in progress.
+  Future<StoppedOperation> getStoppedOperation(
+    RepoLocation repo,
+    InProgressOp op,
+  );
+
+  /// What our or their side has at the conflicted [path], as committed, or
+  /// null when it cannot be read.
+  Future<Uint8List?> readConflictSide(
+    RepoLocation repo,
+    String path, {
+    required bool ours,
+  });
+
+  /// Characters git puts in the conflict markers of [path].
+  Future<int> conflictMarkerSize(RepoLocation repo, String path);
+
+  /// How many lines of each of the conflicted [paths] are conflict markers;
+  /// null for a path that is not on disk.
+  Future<Map<String, int?>> conflictMarkersLeft(
+    RepoLocation repo,
+    List<String> paths,
+  );
+
+  /// Whether the file at the conflicted [path] holds something git did not
+  /// write there. True as well when that cannot be told.
+  Future<bool> isConflictEdited(RepoLocation repo, String path);
 }

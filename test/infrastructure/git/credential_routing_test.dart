@@ -112,13 +112,15 @@ void main() {
           prompt: prompt,
           progress: progress,
         ),
-        'push tag': (remote, prompt) => service().pushTag(
-          repo,
-          'v1',
-          remote: remote,
-          prompt: prompt,
-          progress: progress,
-        ),
+        'push tag': (remote, prompt) async {
+          await run(['config', 'remote.pushDefault', remote]);
+          return service().pushTag(
+            repo,
+            'v1',
+            prompt: prompt,
+            progress: progress,
+          );
+        },
         'delete remote branch': (remote, prompt) async =>
             service().deleteRemoteBranch(
               repo,
@@ -509,6 +511,40 @@ void main() {
     expect(result.outcome, ActionOutcome.success, reason: progress.error);
     expect(prompt.host, hostA.host);
     expectSecretNotInArguments();
+  });
+
+  test('two token accounts for one host are asked about, a key is not one of '
+      'them', () async {
+    profiles
+      ..add(_profile('b', hostA.host, user: 'bob', secret: 'token-b'))
+      ..add(
+        AuthProfile(
+          id: 'key',
+          host: hostA.host,
+          username: 'key',
+          spec: const AuthSsh(privateKeyPath: '/keys/id'),
+        ),
+      );
+    final prompt = _Prompt(_profile('a', hostA.host));
+    final result = await operations['fetch']!('origin', prompt);
+    expect(result.outcome, ActionOutcome.success, reason: progress.error);
+    expect(prompt.host, hostA.host);
+
+    profiles
+      ..clear()
+      ..add(_profile('a', hostA.host))
+      ..add(
+        AuthProfile(
+          id: 'key',
+          host: hostA.host,
+          username: 'key',
+          spec: const AuthSsh(privateKeyPath: '/keys/id'),
+        ),
+      );
+    final silent = _Prompt();
+    final again = await operations['fetch']!('origin', silent);
+    expect(again.outcome, ActionOutcome.success, reason: progress.error);
+    expect(silent.host, isNull);
   });
 
   test('unreadable saved accounts leave git to its own sign-in', () async {

@@ -6,7 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/auth/device_flow_controller.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -66,8 +68,9 @@ class _GitHubOAuthTabState extends ConsumerState<GitHubOAuthTab> {
 
   @override
   Widget build(BuildContext context) {
+    final spacing = AppSpacing.of(context);
     return Padding(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(spacing.lg),
       child: switch (_controller.state) {
         DeviceFlowIdle() => _buildIdle(),
         DeviceFlowAwaitingAuthorization(:final userCode) => _buildWaiting(
@@ -93,28 +96,29 @@ class _GitHubOAuthTabState extends ConsumerState<GitHubOAuthTab> {
 
   Widget _buildWaiting(String userCode) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         Text(
           'Enter this code on GitHub:',
-          style: TextStyle(color: palette.fg1, fontSize: 12),
+          style: typography.meta.copyWith(color: palette.fg2),
         ),
-        const SizedBox(height: 10),
+        SizedBox(height: spacing.sm),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             SelectableText(
               userCode,
-              style: TextStyle(
+              style: AppTypography.of(context).mono.copyWith(
                 color: palette.fg0,
-                fontSize: 22,
+                fontSize: typography.pageTitle.fontSize,
                 fontWeight: FontWeight.w700,
-                letterSpacing: 4,
-                fontFamily: 'monospace',
+                letterSpacing: spacing.xxs,
               ),
             ),
-            const SizedBox(width: 8),
+            SizedBox(width: spacing.sm),
             AppIconButton(
               icon: Icons.copy,
               tooltip: 'Copy code',
@@ -122,7 +126,7 @@ class _GitHubOAuthTabState extends ConsumerState<GitHubOAuthTab> {
             ),
           ],
         ),
-        const SizedBox(height: 10),
+        SizedBox(height: spacing.sm),
         AppButton.secondary(
           icon: Icons.open_in_browser,
           label: 'Open GitHub',
@@ -134,16 +138,12 @@ class _GitHubOAuthTabState extends ConsumerState<GitHubOAuthTab> {
             }
           },
         ),
-        const SizedBox(height: 8),
-        const SizedBox(
-          width: 16,
-          height: 16,
-          child: CircularProgressIndicator(strokeWidth: 2),
-        ),
-        const SizedBox(height: 6),
+        SizedBox(height: spacing.sm),
+        const AppLoadingState.detail(),
+        SizedBox(height: spacing.xs),
         Text(
           'Waiting for authorisation…',
-          style: TextStyle(color: palette.fg2, fontSize: 11),
+          style: typography.meta.copyWith(color: palette.fg2),
         ),
       ],
     );
@@ -151,41 +151,29 @@ class _GitHubOAuthTabState extends ConsumerState<GitHubOAuthTab> {
 
   Widget _buildPolling() {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     return Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const CircularProgressIndicator(),
-          const SizedBox(height: 12),
+          const AppLoadingState.detail(),
+          SizedBox(height: spacing.md),
           Text(
             'Waiting for GitHub authorisation…',
-            style: TextStyle(color: palette.fg1, fontSize: 12),
+            style: typography.meta.copyWith(color: palette.fg2),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildError(String message) {
-    final palette = AppPalette.of(context);
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        Icon(Icons.error_outline, color: palette.accentErr, size: 32),
-        const SizedBox(height: 8),
-        Text(
-          message,
-          textAlign: TextAlign.center,
-          style: TextStyle(color: palette.accentErr, fontSize: 12),
-        ),
-        const SizedBox(height: 12),
-        AppButton.secondary(
-          onPressed: _controller.reset,
-          label: 'Try again',
-        ),
-      ],
-    );
-  }
+  Widget _buildError(String message) => AppErrorState(
+    message: 'Could not sign in',
+    detail: message,
+    retryLabel: 'Try again',
+    onRetry: _controller.reset,
+  );
 
   Future<void> _openBrowser(String uri) async {
     final url = Uri.parse(uri);

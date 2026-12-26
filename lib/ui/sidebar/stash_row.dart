@@ -8,13 +8,21 @@ import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/ui/toolbar/stash_dropdown.dart';
 
-/// One stash in the STASHES section, with apply / pop / drop context menu.
+/// One stash in the Stashes section, with apply / pop / drop context menu.
 class StashRow extends ConsumerWidget {
-  const StashRow({required this.stash, required this.repo, super.key});
+  const StashRow({
+    required this.stash,
+    required this.repo,
+    super.key,
+    this.focusNode,
+  });
   final Stash stash;
   final RepoLocation repo;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -23,11 +31,14 @@ class StashRow extends ConsumerWidget {
         busy.isRunning('${repo.id.value}/stash-restore:${stash.index}') ||
         busy.isRunning('${repo.id.value}/stash-drop:${stash.index}');
     return SidebarRowSurface(
+      focusNode: focusNode,
       semanticLabel: 'Stash ${stash.index}: ${stash.message}',
       onSecondaryTapDown: pending
           ? null
           : (details) => _showContextMenu(context, ref, details.globalPosition),
-      onTap: pending ? null : () => revealCommit(ref, stash.sha),
+      onTap: pending
+          ? null
+          : () => StashActions(context, ref).viewStashes(repo, selected: stash),
       child: Padding(
         padding: const EdgeInsets.only(left: kSidebarRowIndent - 1, right: 26),
         child: Row(
@@ -36,10 +47,9 @@ class StashRow extends ConsumerWidget {
               child: Text(
                 'stash@{${stash.index}} — ${stash.message}',
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: AppPalette.of(context).fg1,
-                  fontSize: 12.5,
-                ),
+                style: AppTypography.of(
+                  context,
+                ).body.copyWith(color: AppPalette.of(context).fg2),
               ),
             ),
             if (pending)
@@ -98,7 +108,7 @@ class StashRow extends ConsumerWidget {
               '"stash@{${stash.index}}: ${stash.message}" will be dropped. '
               '$restorePointNote',
           confirmLabel: 'Drop',
-          dangerous: true,
+          hold: true,
         );
         if (!confirmed || !context.mounted) return;
         await actions.stashDrop(repo, stash);

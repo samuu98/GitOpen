@@ -18,6 +18,7 @@ import 'package:gitopen/domain/refs/worktree.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/commit_graph/bisect_banner.dart';
+import 'package:gitopen/ui/common/line_icon.dart';
 import 'package:gitopen/ui/sidebar/branch_tree.dart';
 import 'package:gitopen/ui/sidebar/branch_tree_view.dart';
 import 'package:gitopen/ui/sidebar/remotes_section.dart';
@@ -108,74 +109,74 @@ void main() {
                       children: [
                         Row(
                           children: [
-                            ToolbarButton(
-                              icon: Icons.cloud_download_outlined,
-                              label: 'Fetch',
-                              tooltip: 'Fetch (F5)',
-                              enabled: true,
-                              onTap: () {},
-                            ),
-                            ToolbarDropdownButton(
-                              icon: Icons.account_tree_outlined,
-                              label: 'Branch',
-                              enabled: true,
-                              onTap: () {},
-                            ),
-                            ToolbarButton(
-                              icon: Icons.north,
-                              label: 'Push',
-                              enabled: false,
-                              onTap: () {},
-                            ),
+                            for (final (icon, label, count, enabled) in [
+                              (LineIcons.pull, 'Pull', 0, true),
+                              (LineIcons.push, 'Push', 3, true),
+                              (LineIcons.push, 'Off', 0, false),
+                            ]) ...[
+                              ToolbarSplitButton(
+                                icon: icon,
+                                label: label,
+                                count: count,
+                                semanticLabel: label,
+                                tooltip: '$label now',
+                                onTap: enabled ? () {} : null,
+                                menuTooltip: '$label menu',
+                                onMenu: (_) {},
+                                filled: count > 0,
+                              ),
+                              const SizedBox(width: 8),
+                            ],
                           ],
                         ),
                         const SizedBox(height: 24),
                         SizedBox(
                           width: 360,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              const Text('LOCAL BRANCHES'),
+                          height: 560,
+                          child: CustomScrollView(
+                            slivers: [
                               BranchTreeView(
                                 nodes: BranchTree.build(const [_branch]),
                                 repo: _repo,
                               ),
-                              const Text('REMOTES'),
                               RemoteGroup(
                                 remote: _remote,
                                 repo: _repo,
                                 onChanged: () {},
                               ),
-                              const Text('TAGS'),
-                              TagRow(
-                                tag: Tag(
-                                  name: 'v1.0',
-                                  fullName: 'refs/tags/v1.0',
-                                  targetSha: CommitSha('bbbb'),
-                                  isAnnotated: false,
-                                ),
-                                repo: _repo,
+                              SliverList.list(
+                                children: [
+                                  TagRow(
+                                    tag: Tag(
+                                      name: 'v1.0',
+                                      fullName: 'refs/tags/v1.0',
+                                      targetSha: CommitSha('bbbb'),
+                                      isAnnotated: false,
+                                    ),
+                                    repo: _repo,
+                                  ),
+                                  StashRow(
+                                    stash: Stash(
+                                      index: 0,
+                                      sha: CommitSha('cccc'),
+                                      message: 'Draft changes',
+                                      createdAt: DateTime.utc(2026),
+                                    ),
+                                    repo: _repo,
+                                  ),
+                                  const WorktreeRow(
+                                    worktree: Worktree(
+                                      path: 'C:/feature',
+                                      branch: 'feature',
+                                    ),
+                                    repo: _repo,
+                                  ),
+                                  SubmoduleRow(
+                                    submodule: _submodule,
+                                    repo: _repo,
+                                  ),
+                                ],
                               ),
-                              const Text('STASHES'),
-                              StashRow(
-                                stash: Stash(
-                                  index: 0,
-                                  sha: CommitSha('cccc'),
-                                  message: 'Draft changes',
-                                  createdAt: DateTime.utc(2026),
-                                ),
-                                repo: _repo,
-                              ),
-                              const Text('WORKTREES'),
-                              const WorktreeRow(
-                                worktree: Worktree(
-                                  path: 'C:/feature',
-                                  branch: 'feature',
-                                ),
-                                repo: _repo,
-                              ),
-                              const Text('SUBMODULES'),
-                              SubmoduleRow(submodule: _submodule, repo: _repo),
                             ],
                           ),
                         ),
@@ -201,11 +202,11 @@ void main() {
       await capture('toolbar_default');
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await mouse.addPointer();
-      await mouse.moveTo(tester.getCenter(find.text('Fetch')));
+      await mouse.moveTo(tester.getCenter(find.text('Pull')));
       await tester.pumpAndSettle();
       await capture('toolbar_hover');
       await mouse.moveTo(const Offset(880, 650));
-      Focus.of(tester.element(find.text('Fetch'))).requestFocus();
+      Focus.of(tester.element(find.text('Pull'))).requestFocus();
       await tester.pumpAndSettle();
       await capture('toolbar_focus_disabled');
 

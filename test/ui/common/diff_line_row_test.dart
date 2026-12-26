@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/domain/diff/diff_line.dart';
 import 'package:gitopen/ui/common/diff_line_row.dart';
+import 'package:gitopen/ui/common/diff_rows.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 void main() {
@@ -15,7 +16,9 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: ThemeData(extensions: [AppPalette.dark()]),
-        home: const Scaffold(body: DiffLineRow(line: line)),
+        home: const Scaffold(
+          body: DiffLineRow(piece: DiffPiece(line, start: 0, end: 12)),
+        ),
       ),
     );
 

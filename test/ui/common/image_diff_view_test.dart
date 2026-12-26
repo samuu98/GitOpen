@@ -113,4 +113,33 @@ void main() {
     expect(find.textContaining('Too large to preview'), findsNWidgets(2));
     expect(find.byType(Image), findsNothing);
   });
+
+  testWidgets('the size of an image is read once', (tester) async {
+    late StateSetter redraw;
+    await _pump(
+      tester,
+      StatefulBuilder(
+        builder: (context, setState) {
+          redraw = setState;
+          return ImageDiffView(
+            repo: repo,
+            oldPath: 'img.png',
+            newPath: 'img.png',
+            oldRevision: FileRevisionParentOfCommit(sha),
+            newRevision: FileRevisionAtCommit(sha),
+          );
+        },
+      ),
+    );
+    Object? read() => tester
+        .widgetList<FutureBuilder<Object?>>(
+          find.bySubtype<FutureBuilder<Object?>>(),
+        )
+        .single
+        .future;
+    final first = read();
+    redraw(() {});
+    await tester.pump();
+    expect(read(), same(first));
+  });
 }

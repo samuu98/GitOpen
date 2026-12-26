@@ -22,9 +22,6 @@ class _FakeRegistry implements RepositoryRegistry {
   Future<List<RepoLocation>> list() async => _byPath.values.toList();
 
   @override
-  Future<RepoLocation?> getByPath(String path) async => _byPath[path];
-
-  @override
   Future<void> remove(RepoId id) async {
     _byPath.removeWhere((_, v) => v.id == id);
   }

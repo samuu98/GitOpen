@@ -14,6 +14,9 @@ class AppEmptyState extends StatelessWidget {
     this.onAction,
   });
 
+  /// How wide a line of the explanation gets.
+  static const double textWidth = 360;
+
   final IconData icon;
   final String title;
   final String? message;
@@ -38,16 +41,16 @@ class AppEmptyState extends StatelessWidget {
             Text(
               title,
               textAlign: TextAlign.center,
-              style: typography.bodyStrong.copyWith(color: palette.fg1),
+              style: typography.bodyStrong.copyWith(color: palette.fg2),
             ),
             if (message != null) ...[
               SizedBox(height: spacing.xxs),
               ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 360),
+                constraints: const BoxConstraints(maxWidth: textWidth),
                 child: Text(
                   message!,
                   textAlign: TextAlign.center,
-                  style: typography.body.copyWith(color: palette.fg3),
+                  style: typography.body.copyWith(color: palette.fg2),
                 ),
               ),
             ],

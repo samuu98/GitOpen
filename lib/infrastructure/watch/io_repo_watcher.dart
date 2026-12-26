@@ -96,6 +96,9 @@ class _GitDirWatch {
   final _stamps = <String, String>{};
   final _changed = <String, RepoChange>{};
   final _failures = <String, int>{};
+
+  /// How long a watch must last for its failures to be forgotten.
+  static const _steady = Duration(minutes: 1);
   Timer? _batch;
   Future<void> _reported = Future.value();
   bool _stopped = false;
@@ -145,6 +148,9 @@ class _GitDirWatch {
   void _watch(String dir, String gitDir, {bool recursive = false}) {
     if (_stopped || _subs.containsKey(dir)) return;
     if (!Directory(dir).existsSync()) return;
+    final steady = _failures.containsKey(dir)
+        ? Timer(_steady, () => _failures.remove(dir))
+        : null;
     _subs[dir] = Directory(dir)
         .watch(recursive: recursive)
         .listen(
@@ -156,15 +162,17 @@ class _GitDirWatch {
           },
           onDone: () {
             _subs.remove(dir);
+            steady?.cancel();
             if (_stopped) return;
             if (Directory(dir).existsSync()) {
               // Longer each time: a folder that can never be watched must not
               // keep the views refreshing.
               final failures = _failures[dir] = (_failures[dir] ?? 0) + 1;
-              Timer(
-                Duration(seconds: 1 << min(failures, 8)),
-                () => _watch(dir, gitDir, recursive: recursive),
-              );
+              Timer(Duration(seconds: 1 << min(failures, 8)), () {
+                _watch(dir, gitDir, recursive: recursive);
+                // Nothing told what happened while nobody watched.
+                if (_subs.containsKey(dir)) _emit(RepoChange.head);
+              });
             } else if (_subs.isEmpty) {
               unawaited(_out.close());
             }

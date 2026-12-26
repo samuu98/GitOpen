@@ -18,6 +18,8 @@ import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/welcome/welcome_screen.dart';
 
+import '../../_helpers/repo_list.dart';
+
 void main() {
   testWidgets('recent open remains pending until graph loads and can retry', (
     tester,
@@ -28,6 +30,7 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         repositoryRegistryProvider.overrideWithValue(_Registry()),
+        repoTreeStoreProvider.overrideWithValue(FakeRepoList({})),
         repositoryValidatorProvider.overrideWithValue(const _Validator()),
         operationsProvider.overrideWith(
           (ref) => OperationsNotifier(_LogStore()),
@@ -80,6 +83,7 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         repositoryRegistryProvider.overrideWithValue(_Registry()),
+        repoTreeStoreProvider.overrideWithValue(FakeRepoList({})),
         repositoryValidatorProvider.overrideWithValue(const _Validator()),
         operationsProvider.overrideWith((ref) => ops),
         repoStatusProvider.overrideWith(

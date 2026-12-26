@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/diff/image_preview.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
+import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -11,8 +12,10 @@ import 'package:gitopen/domain/files/file_revision.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/bottom_panel/diff_syntax.dart';
+import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/common/image_diff_view.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/working_copy/diff_preview_pane.dart'
     show DiffHeader, HunkBlock;
@@ -28,20 +31,23 @@ final _divergenceProvider = FutureProvider.family
     );
 
 /// Commits reachable only from `from` (left list). Capped at 100.
-final _onlyFromProvider =
-    FutureProvider.family.autoDispose<List<CommitInfo>, _Key>(
-  (ref, key) => ref
-      .watch(gitReadOperationsProvider)
-      .getCommits(
-        key.repo,
-        CommitQuery(refSpec: '${key.to.value}..${key.from.value}', take: 100),
-      )
-      .toList(),
-);
+final _onlyFromProvider = FutureProvider.family
+    .autoDispose<List<CommitInfo>, _Key>(
+      (ref, key) => ref
+          .watch(gitReadOperationsProvider)
+          .getCommits(
+            key.repo,
+            CommitQuery(
+              refSpec: '${key.to.value}..${key.from.value}',
+              take: 100,
+            ),
+          )
+          .toList(),
+    );
 
 /// Commits reachable only from `to` (right list). Capped at 100.
-final _onlyToProvider =
-    FutureProvider.family.autoDispose<List<CommitInfo>, _Key>(
+final _onlyToProvider = FutureProvider.family
+    .autoDispose<List<CommitInfo>, _Key>(
       (ref, key) => ref
           .watch(gitReadOperationsProvider)
           .getCommits(
@@ -54,25 +60,33 @@ final _onlyToProvider =
           .toList(),
     );
 
-final _compareDiffProvider =
-    FutureProvider.family.autoDispose<DiffResult, _Key>(
+final _compareDiffProvider = FutureProvider.family
+    .autoDispose<DiffResult, _Key>(
       (ref, key) => ref
           .watch(gitReadOperationsProvider)
           .getDiff(key.repo, DiffSpecCommitVsCommit(key.from, key.to)),
     );
 
-/// Two-ref comparison: divergence counts, the two unique-commit lists and
-/// the combined `from..to` diff.
+/// One side of a comparison: a branch or a commit.
+typedef CompareEnd = ({String name, CommitSha sha});
+
+/// Comparison of two branches or commits: divergence counts, the two
+/// unique-commit lists and the combined `from..to` diff.
 class CompareRefsDialog extends ConsumerWidget {
   const CompareRefsDialog({
     required this.repo,
     required this.from,
     required this.to,
+    this.subtitle,
     super.key,
   });
   final RepoLocation repo;
-  final Branch from;
-  final Branch to;
+  final CompareEnd from;
+  final CompareEnd to;
+  final String? subtitle;
+
+  static const double _height = 560;
+  static const double _commitsHeight = 200;
 
   /// Both branches must have a [Branch.tipSha]; callers guard.
   static Future<void> show(
@@ -83,25 +97,53 @@ class CompareRefsDialog extends ConsumerWidget {
   }) {
     return showDialog<void>(
       context: context,
-      builder: (_) => CompareRefsDialog(repo: repo, from: from, to: to),
+      builder: (_) => CompareRefsDialog(
+        repo: repo,
+        from: (name: from.name, sha: from.tipSha!),
+        to: (name: to.name, sha: to.tipSha!),
+      ),
+    );
+  }
+
+  /// Compares the project at [commit] with what it is now, at [head].
+  static Future<void> showWithNow(
+    BuildContext context, {
+    required RepoLocation repo,
+    required CommitInfo commit,
+    required HistoryState head,
+  }) {
+    final now = head.branch?.replaceFirst('refs/heads/', '') ?? 'HEAD';
+    return showDialog<void>(
+      context: context,
+      builder: (_) => CompareRefsDialog(
+        repo: repo,
+        from: (name: commit.sha.short(), sha: commit.sha),
+        to: (name: now, sha: head.head),
+        subtitle:
+            'The whole project from “${commit.summary}” to the last commit of '
+            '$now',
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = AppPalette.of(context);
-    final key = (repo: repo, from: from.tipSha!, to: to.tipSha!);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
+    final key = (repo: repo, from: from.sha, to: to.sha);
     final divergence = ref.watch(_divergenceProvider(key));
     return AppDialog(
-      title: 'Compare ${from.name} ⟷ ${to.name}',
-      width: 920,
+      title: 'Compare ${from.name} with ${to.name}',
+      subtitle: subtitle,
+      width: AppDialog.widest,
       content: SizedBox(
-        height: 560,
+        height: _height,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             SizedBox(
-              height: 200,
+              height: _commitsHeight,
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -113,7 +155,7 @@ class CompareRefsDialog extends ConsumerWidget {
                       provider: _onlyFromProvider(key),
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  SizedBox(width: spacing.md),
                   Expanded(
                     child: _CommitListColumn(
                       title:
@@ -125,17 +167,12 @@ class CompareRefsDialog extends ConsumerWidget {
                 ],
               ),
             ),
-            const SizedBox(height: 10),
+            SizedBox(height: spacing.sm),
             Text(
-              'CHANGES (${from.name} → ${to.name})',
-              style: TextStyle(
-                color: palette.fg3,
-                fontSize: 10.5,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.5,
-              ),
+              'Changes from ${from.name} to ${to.name}',
+              style: typography.bodyStrong.copyWith(color: palette.fg0),
             ),
-            const SizedBox(height: 6),
+            SizedBox(height: spacing.xs),
             Expanded(child: _CompareDiff(diffKey: key)),
           ],
         ),
@@ -160,49 +197,45 @@ class _CommitListColumn extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     final async = ref.watch(provider);
     return Container(
       decoration: BoxDecoration(
         color: palette.bg1,
         border: Border.all(color: palette.border),
-        borderRadius: BorderRadius.circular(5),
+        borderRadius: AppRadii.of(context).controlRadius,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            padding: EdgeInsets.symmetric(
+              horizontal: spacing.sm,
+              vertical: spacing.xs,
+            ),
             decoration: BoxDecoration(
               color: palette.bg3,
               border: Border(bottom: BorderSide(color: palette.border)),
             ),
             child: Text(
               title,
-              style: TextStyle(
-                color: palette.fg1,
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-              ),
+              style: typography.bodyStrong.copyWith(color: palette.fg2),
             ),
           ),
           Expanded(
             child: async.when(
-              loading: () => const Center(child: CircularProgressIndicator()),
-              error: (e, _) => Center(
-                child: Text(
-                  'Error: $e',
-                  style: TextStyle(color: palette.accentErr, fontSize: 11.5),
-                ),
+              loading: () => const AppLoadingState.detail(),
+              error: (e, _) => AppErrorState(
+                message: 'Could not read the commits',
+                detail: '$e',
+                onRetry: () => ref.invalidate(provider),
               ),
               data: (commits) => commits.isEmpty
                   ? Center(
                       child: Text(
-                        'No unique commits',
-                        style: TextStyle(
-                          color: palette.fg3,
-                          fontSize: 11.5,
-                          fontStyle: FontStyle.italic,
-                        ),
+                        'No commits only here',
+                        style: typography.body.copyWith(color: palette.fg2),
                       ),
                     )
                   : ListView.builder(
@@ -210,37 +243,32 @@ class _CommitListColumn extends ConsumerWidget {
                       itemBuilder: (_, i) {
                         final c = commits[i];
                         return Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
+                          padding: EdgeInsets.symmetric(
+                            horizontal: spacing.sm,
+                            vertical: spacing.xxs,
                           ),
                           child: Row(
                             children: [
                               Text(
                                 c.sha.short(),
-                                style: TextStyle(
-                                  color: palette.accentRemote,
-                                  fontFamily: 'monospace',
-                                  fontSize: 11,
-                                ),
+                                style: AppTypography.of(context).monoSmall
+                                    .copyWith(color: palette.accentRemote),
                               ),
-                              const SizedBox(width: 8),
+                              SizedBox(width: spacing.sm),
                               Expanded(
                                 child: Text(
                                   c.summary,
                                   overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
+                                  style: typography.meta.copyWith(
                                     color: palette.fg0,
-                                    fontSize: 12,
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 8),
+                              SizedBox(width: spacing.sm),
                               Text(
                                 _dateFmt.format(c.author.when.toLocal()),
-                                style: TextStyle(
-                                  color: palette.fg3,
-                                  fontSize: 10.5,
+                                style: typography.caption.copyWith(
+                                  color: palette.fg2,
                                 ),
                               ),
                             ],
@@ -263,24 +291,21 @@ class _CompareDiff extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
     final async = ref.watch(_compareDiffProvider(diffKey));
     return async.when(
-      loading: () => const Center(child: CircularProgressIndicator()),
-      error: (e, _) => Center(
-        child: Text(
-          'Error: $e',
-          style: TextStyle(color: palette.accentErr, fontSize: 11.5),
-        ),
+      loading: () => const AppLoadingState.detail(),
+      error: (e, _) => AppErrorState(
+        message: 'Could not read the changes',
+        detail: '$e',
+        onRetry: () => ref.invalidate(_compareDiffProvider(diffKey)),
       ),
       data: (d) => d.files.isEmpty
           ? Center(
               child: Text(
-                'No changes between the two refs',
-                style: TextStyle(
-                  color: palette.fg3,
-                  fontSize: 12,
-                  fontStyle: FontStyle.italic,
-                ),
+                'No changes between the two',
+                style: typography.body.copyWith(color: palette.fg2),
               ),
             )
           : ListView(
@@ -297,12 +322,11 @@ class _CompareDiff extends ConsumerWidget {
                             newRevision: FileRevisionAtCommit(diffKey.to),
                           )
                         : Padding(
-                            padding: const EdgeInsets.all(12),
+                            padding: EdgeInsets.all(spacing.md),
                             child: Text(
                               'Binary file (no preview)',
-                              style: TextStyle(
+                              style: typography.body.copyWith(
                                 color: palette.fg2,
-                                fontStyle: FontStyle.italic,
                               ),
                             ),
                           )

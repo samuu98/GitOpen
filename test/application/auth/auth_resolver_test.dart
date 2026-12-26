@@ -251,6 +251,156 @@ void main() {
     );
   });
 
+  group('AuthResolver with a key and a token for one host', () {
+    AuthProfile key(String id) => AuthProfile(
+      id: id,
+      host: 'github.com',
+      username: id,
+      spec: AuthSsh(privateKeyPath: '/keys/$id'),
+    );
+    final token = profile('token', 'github.com', 'alice');
+    final other = profile('other', 'github.com', 'bob');
+    const ssh = 'git@github.com:o/r.git';
+    const https = 'https://github.com/o/r.git';
+
+    Future<({String? git, String? shown, String? gitHub})> chosen(
+      String url,
+      List<AuthProfile> saved, {
+      Map<String, String> bindings = const {},
+      Set<String> first = const {},
+    }) async {
+      final r = resolver(
+        FakeAuthProfileStore(saved),
+        bindingLookup: (key) => bindings[key],
+        remoteUrl: _FakeRemoteUrl(url),
+      );
+      final repo = locAt('/any');
+      final auth = await r.resolve(RemoteRequest(repo, accounts: first));
+      return (
+        git: auth.accounts[url]?.id,
+        shown: (await r.resolveForRepo(repo))?.id,
+        gitHub: (await r.resolveForGitHub(repo))?.id,
+      );
+    }
+
+    String keyOf(AuthProfile account) =>
+        accountBindingKey(repoId.value, account.spec);
+
+    test('each has its own work, and nothing is left to ask', () async {
+      expect(
+        await chosen(ssh, [token, key('key')]),
+        (git: 'key', shown: 'key', gitHub: 'token'),
+      );
+      expect(
+        await chosen(https, [token, key('key')]),
+        (git: 'token', shown: 'token', gitHub: 'token'),
+      );
+    });
+
+    test('a key alone is no account for GitHub or HTTPS', () async {
+      expect(
+        await chosen(ssh, [key('key')]),
+        (git: 'key', shown: 'key', gitHub: null),
+      );
+      expect(
+        await chosen(https, [key('key')]),
+        (git: null, shown: null, gitHub: null),
+      );
+    });
+
+    test('a token alone still serves the Git LFS of an SSH remote', () async {
+      expect(
+        await chosen(ssh, [token]),
+        (git: 'token', shown: 'token', gitHub: 'token'),
+      );
+    });
+
+    test('a password is for git only', () async {
+      const password = AuthProfile(
+        id: 'password',
+        host: 'github.com',
+        username: 'p',
+        spec: AuthHttpsBasic(username: 'p', password: 'p'),
+      );
+      expect(
+        await chosen(
+          https,
+          [token, password],
+          bindings: {keyOf(password): 'password'},
+        ),
+        (git: 'password', shown: 'password', gitHub: 'token'),
+      );
+    });
+
+    test('choosing one does not take the other away', () async {
+      final saved = [token, other, key('key'), key('key2')];
+      expect(
+        await chosen(
+          ssh,
+          saved,
+          bindings: {keyOf(saved[3]): 'key2', keyOf(other): 'other'},
+        ),
+        (git: 'key2', shown: 'key2', gitHub: 'other'),
+      );
+    });
+
+    test('a choice of an older version counts for its own kind', () async {
+      final saved = [token, other, key('key'), key('key2')];
+      expect(
+        await chosen(ssh, saved, bindings: {'repo-1': 'key2'}),
+        (git: 'key2', shown: 'key2', gitHub: null),
+      );
+      expect(
+        await chosen(https, saved, bindings: {'repo-1': 'other'}),
+        (git: 'other', shown: 'other', gitHub: 'other'),
+      );
+      // A later one comes first.
+      expect(
+        await chosen(
+          https,
+          saved,
+          bindings: {'repo-1': 'other', keyOf(token): 'token'},
+        ),
+        (git: 'token', shown: 'token', gitHub: 'token'),
+      );
+    });
+
+    test('two tokens are still a doubt', () async {
+      expect(
+        await chosen(https, [token, other, key('key')]),
+        (git: null, shown: null, gitHub: null),
+      );
+    });
+
+    test('an account of the request serves only its own kind', () async {
+      final saved = [token, other, key('key'), key('key2')];
+      expect(
+        (await chosen(ssh, saved, first: {'other', 'key2'})).git,
+        'key2',
+      );
+      expect(
+        (await chosen(https, saved, first: {'key2', 'other'})).git,
+        'other',
+      );
+    });
+
+    test('an account chosen after a refusal keeps to its own kind', () {
+      final auth = RemoteAuth({ssh: key('key'), https: token});
+      expect(auth.withAccount(other).accounts, {
+        ssh: key('key'),
+        https: other,
+      });
+      expect(auth.withAccount(key('key2')).accounts, {
+        ssh: key('key2'),
+        https: token,
+      });
+      expect(
+        const RemoteAuth({ssh: null}).withAccount(other).accounts,
+        {ssh: other},
+      );
+    });
+  });
+
   group('AuthResolver host fallback (no binding)', () {
     test('single profile for the host is chosen implicitly', () async {
       final p = profile('p1', 'github.com', 'alice');

@@ -14,12 +14,36 @@ class RepoFixture {
   /// commit individually, e.g. [withRebaseHistory]. Empty otherwise.
   List<String> rebaseShas = const [];
 
+  /// Written in every repository, over what the computer and the person set:
+  /// the app and the tests run a git of their own there.
+  static const _settings = {
+    'user.email': 'test@example.com',
+    'user.name': 'Test',
+    'commit.gpgsign': 'false',
+    'tag.gpgsign': 'false',
+    'core.autocrlf': 'false',
+    'core.excludesFile': '',
+    'core.attributesFile': '',
+    'core.hooksPath': '.git/hooks',
+  };
+
   static Future<RepoFixture> empty() async {
     final dir = Directory.systemTemp.createTempSync('gitopen-test-');
-    await _git(dir.path, ['init', '-q', '-b', 'master']);
-    await _git(dir.path, ['config', 'user.email', 'test@example.com']);
-    await _git(dir.path, ['config', 'user.name', 'Test']);
-    await _git(dir.path, ['config', 'commit.gpgsign', 'false']);
+    try {
+      await _git(dir.path, [
+        'init',
+        '-q',
+        '-b',
+        'master',
+        '--object-format=sha1',
+      ]);
+      for (final MapEntry(:key, :value) in _settings.entries) {
+        await _git(dir.path, ['config', key, value]);
+      }
+    } on Object {
+      dir.deleteSync(recursive: true);
+      rethrow;
+    }
     return RepoFixture._(dir.path, '');
   }
 
@@ -118,8 +142,9 @@ class RepoFixture {
     await _git(f.path, ['mv', 'app.txt', 'main.txt']);
     await commit('rename app');
 
-    await File(p.join(f.path, 'main.txt'))
-        .writeAsString('line one\nline two CHANGED\n');
+    await File(
+      p.join(f.path, 'main.txt'),
+    ).writeAsString('line one\nline two CHANGED\n');
     await commit('edit main');
 
     f.headSha = (await _git(f.path, ['rev-parse', 'HEAD'])).trim();
@@ -295,8 +320,9 @@ class RepoFixture {
   Future<RepoFixture> copy() async {
     final dir = await Directory.systemTemp.createTemp('gitopen-test-');
     try {
-      await for (final entity in
-          Directory(path).list(recursive: true, followLinks: false)) {
+      await for (final entity in Directory(
+        path,
+      ).list(recursive: true, followLinks: false)) {
         final destination = p.join(
           dir.path,
           p.relative(entity.path, from: path),
@@ -338,7 +364,15 @@ class RepoFixture {
   }
 
   static Future<String> _git(String cwd, List<String> args) async {
-    final r = await Process.run('git', args, workingDirectory: cwd);
+    final r = await Process.run(
+      'git',
+      args,
+      workingDirectory: cwd,
+      environment: {
+        'GIT_CONFIG_GLOBAL': Platform.isWindows ? 'NUL' : '/dev/null',
+        'GIT_CONFIG_NOSYSTEM': '1',
+      },
+    );
     if (r.exitCode != 0) {
       throw StateError('git ${args.join(' ')} failed: ${r.stderr}');
     }

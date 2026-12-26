@@ -26,13 +26,13 @@ void main() {
     expect(updater.repo, 'GitOpen');
   });
 
-  group('GitHubReleaseUpdater.checkForUpdates', () {
+  group('GitHubReleaseUpdater.checkForUpdate', () {
     test('returns version string when remote is newer', () async {
       final client = MockClient(
         (_) async => _jsonResponse({'tag_name': 'v1.2.0'}),
       );
       final updater = _makeUpdater(client);
-      expect(await updater.checkForUpdates('1.1.0'), '1.2.0');
+      expect((await updater.checkForUpdate('1.1.0'))?.version, '1.2.0');
     });
 
     test('returns null when remote is same version', () async {
@@ -40,7 +40,7 @@ void main() {
         (_) async => _jsonResponse({'tag_name': 'v1.1.0'}),
       );
       final updater = _makeUpdater(client);
-      expect(await updater.checkForUpdates('1.1.0'), isNull);
+      expect(await updater.checkForUpdate('1.1.0'), isNull);
     });
 
     test('returns null when remote is older', () async {
@@ -48,14 +48,14 @@ void main() {
         (_) async => _jsonResponse({'tag_name': 'v1.0.0'}),
       );
       final updater = _makeUpdater(client);
-      expect(await updater.checkForUpdates('1.1.0'), isNull);
+      expect(await updater.checkForUpdate('1.1.0'), isNull);
     });
 
     test('throws on a non-200 response (not silently "up to date")', () {
       final client = MockClient((_) async => _jsonResponse({}, status: 403));
       final updater = _makeUpdater(client);
       expect(
-        updater.checkForUpdates('1.0.0'),
+        updater.checkForUpdate('1.0.0'),
         throwsA(isA<UpdateCheckException>()),
       );
     });
@@ -71,7 +71,7 @@ void main() {
         requestTimeout: const Duration(milliseconds: 1),
       );
       expect(
-        updater.checkForUpdates('1.0.0'),
+        updater.checkForUpdate('1.0.0'),
         throwsA(isA<UpdateTimeoutException>()),
       );
     });
@@ -88,7 +88,7 @@ void main() {
         client: client,
         token: () async => 'gho_x',
       );
-      await updater.checkForUpdates('1.0.0');
+      await updater.checkForUpdate('1.0.0');
       expect(sentAuth, 'Bearer gho_x');
     });
 
@@ -105,7 +105,7 @@ void main() {
         client: client,
         token: () async => 'gho_revoked',
       );
-      expect(await updater.checkForUpdates('1.0.0'), '1.2.0');
+      expect((await updater.checkForUpdate('1.0.0'))?.version, '1.2.0');
       expect(sent, ['Bearer gho_revoked', null]);
     });
 
@@ -114,7 +114,7 @@ void main() {
         (_) async => _jsonResponse({'name': 'no tag here'}),
       );
       final updater = _makeUpdater(client);
-      expect(await updater.checkForUpdates('1.0.0'), isNull);
+      expect(await updater.checkForUpdate('1.0.0'), isNull);
     });
 
     test('handles tag without v-prefix', () async {
@@ -122,7 +122,7 @@ void main() {
         (_) async => _jsonResponse({'tag_name': '2.0.0'}),
       );
       final updater = _makeUpdater(client);
-      expect(await updater.checkForUpdates('1.9.9'), '2.0.0');
+      expect((await updater.checkForUpdate('1.9.9'))?.version, '2.0.0');
     });
   });
 
