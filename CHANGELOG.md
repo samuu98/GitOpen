@@ -5,7 +5,7 @@ All notable changes to GitOpen are documented here. The format is based on
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each release maps to a
 `v*` Git tag — the same tags the in-app updater checks.
 
-## [1.16.0] — DATE
+## [1.16.0] — 2026-12-26
 
 GitOpen has a new look. The history is drawn as a line map: thick coloured
 lines, a stop for each commit and a sign for each branch.
@@ -71,6 +71,11 @@ lines, a stop for each commit and a sign for each branch.
   opens it.
 - **Removing a remote** says which branches go with it and which ones lose the
   branch they follow.
+- **Closing the window or updating waits for the work that is running**, by name.
+  You can still close at once.
+- **When a new version is out**, a mark on Settings says so.
+- **An SSH key and a token of the same server** can be saved together: Git takes
+  the one its address needs, the GitHub pages the token.
 - **Updating a submodule** uses your saved account. Commits that would be left
   on no branch are kept on a new one.
 - Long histories are read a page at a time, and a diff of thousands of lines
@@ -97,7 +102,14 @@ lines, a stop for each commit and a sign for each branch.
 - **The preview of a stash** also shows the new files in it.
 - **A tag is pushed where its branch is pushed**, and keeps the lines of its
   message that start with `#`.
-- **The file selected in one repository** is no longer used in another one.
+- **The file selected in one repository** is no longer used in another one, and
+  the branches hidden in one stay visible in the others.
+- **The checks of a pull request** count every service that reports them, and a
+  check that ran again counts once.
+- **The GitHub pages follow the remote** when its address changes, and
+  repositories that changed name on GitHub.
+- **Saved accounts that cannot be read** are never written over.
+- **Stopping a Git LFS transfer** ends it.
 
 ### Removed
 - The text size setting, which had no effect.

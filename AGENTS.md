@@ -68,7 +68,7 @@ See `.claude/memory/project-map.md` for the module map and
 ## Build & packaging
 
 - Windows installer: `flutter build windows --release` + Inno Setup
-  (`installer/windows/gitopen.iss`); msix config lives in `pubspec.yaml`.
+  (`installer/windows/gitopen.iss`).
 - Linux `.deb`: `bash scripts/build-deb.sh`.
 - CD (`cd-release.yml`) runs when a merge to `main` touches the app paths, or by
   manual dispatch: it tags `v<version>` and builds the release artifacts. PR CI
