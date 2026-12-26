@@ -56,17 +56,3 @@ flutter:
     - family: Overpass Mono
       fonts:
         - asset: assets/fonts/OverpassMono.ttf
-
-msix_config:
-  display_name: GitOpen
-  publisher_display_name: s.porta & zN3utr4l
-  identity_name: com.gitopen.desktop
-  msix_version: 1.0.0.0
-  logo_path: assets/icon/app_icon.png
-  start_menu_icon_path: assets/icon/app_icon.png
-  tile_icon_path: assets/icon/app_icon.png
-  install_certificate: false
-  store: false
-  capabilities: 'internetClient'
-  output_path: build/windows/x64/runner/Release
-  output_name: gitopen

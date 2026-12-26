@@ -76,16 +76,6 @@ class DpapiStorage implements AuthStorage {
     if (file.existsSync()) file.deleteSync();
   }
 
-  /// Deletes all stored credentials.
-  Future<void> deleteAll() async {
-    final dir = await _getCredDir();
-    for (final entity in dir.listSync()) {
-      if (entity is File && entity.path.endsWith('.bin')) {
-        entity.deleteSync();
-      }
-    }
-  }
-
   /// Returns `true` if a value is stored under [key].
   Future<bool> containsKey(String key) async {
     final dir = await _getCredDir();

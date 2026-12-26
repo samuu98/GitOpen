@@ -33,11 +33,6 @@ class _FakeDpapiStorage implements DpapiStorage {
   }
 
   @override
-  Future<void> deleteAll() async {
-    _data.clear();
-  }
-
-  @override
   Future<bool> containsKey(String key) async => _data.containsKey(key);
 }
 

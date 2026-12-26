@@ -457,22 +457,6 @@ mutation MarkReady($id: ID!) {
     return _parseReview(body as Map<String, dynamic>);
   }
 
-  @override
-  Future<PullRequestComment> createReviewCommentReply(
-    RepoSlug slug,
-    int number,
-    int commentId,
-    String body, {
-    required String token,
-  }) async {
-    final response = await _post(
-      '${_pullPath(slug, number)}/comments/$commentId/replies',
-      token,
-      body: {'body': body},
-    );
-    return _parseReviewComment(response as Map<String, dynamic>);
-  }
-
   /// Bounds of what one pull request reads: a thousand threads, and five
   /// hundred comments in a thread.
   static const _threadPages = 20;

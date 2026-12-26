@@ -57,7 +57,7 @@ void main() {
       final n = _notifier()..begin('fetch', 'Fetching');
       async.elapse(_delay);
       expect(n.state.isVisible, isTrue);
-      expect(n.state.visibleLabel, 'Fetching');
+      expect(n.state.label, 'Fetching');
 
       n.end('fetch');
       expect(n.state.isBusy, isFalse);
@@ -81,7 +81,7 @@ void main() {
         ..begin('fetch', 'Fetching again');
       async.elapse(_minimum + const Duration(milliseconds: 10));
       expect(n.state.isVisible, isTrue);
-      expect(n.state.visibleLabel, 'Fetching again');
+      expect(n.state.label, 'Fetching again');
       n
         ..end('fetch')
         ..dispose();

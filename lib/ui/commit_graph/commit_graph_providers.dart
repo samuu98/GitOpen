@@ -64,7 +64,7 @@ final commitGraphDataProvider =
   final pages = ref.watch(graphPagesProvider(repo));
 
   // Watch hidden refs so the provider re-runs when visibility changes.
-  final hidden = ref.watch(hiddenRefsProvider);
+  final hidden = ref.watch(hiddenRefsProvider(repo.id));
 
   // Watch the search terms so the provider re-runs when the query changes.
   // When empty, the CommitQuery below carries null search fields and the

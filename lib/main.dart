@@ -15,6 +15,7 @@ import 'package:gitopen/ui/common/app_scroll_configuration.dart';
 import 'package:gitopen/ui/common/author_avatar.dart';
 import 'package:gitopen/ui/conflicts/conflict_draft.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
+import 'package:gitopen/ui/shell/closing.dart';
 import 'package:gitopen/ui/shell/shell.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -78,7 +79,10 @@ Future<void> main() async {
     },
     // The close button, the keyboard, the taskbar and an update all come here.
     onExitRequested: () async {
-      await keepConflictWork(container);
+      if (!container.read(closingProvider.notifier).mayClose()) {
+        return AppExitResponse.cancel;
+      }
+      await (keepConflictWork(container), keepSavedState(container)).wait;
       await appLogFileOutput.destroy();
       return AppExitResponse.exit;
     },
@@ -86,7 +90,7 @@ Future<void> main() async {
 
   await _rehydrate(container);
   _subscribePersistence(container);
-  _subscribeRepoSwitch(container);
+  subscribeRepoSwitch(container);
 
   await _loadSettings(container);
   unawaited(checkForUpdatesAtStartup(container));
@@ -144,13 +148,30 @@ Future<void> keepConflictWork(ProviderContainer container) async {
   }
 }
 
+/// Waits until the commit messages just typed, and everything written before
+/// them, are in the database. Like [keepConflictWork], for a second at most.
+@visibleForTesting
+Future<void> keepSavedState(ProviderContainer container) async {
+  try {
+    await () async {
+      await container.read(commitDraftsProvider.notifier).flush();
+      // Answered after every write asked for before it.
+      await container.read(activityLogRepositoryProvider).recent(limit: 1);
+    }().timeout(const Duration(seconds: 1));
+  } on Object catch (e) {
+    _log.w('The last changes may not be kept: $e');
+  }
+}
+
 /// Clears per-repo selection state whenever the active workspace changes.
 /// Without this the commit-details pane keeps showing the previous repo's
-/// selection after switching.
-void _subscribeRepoSwitch(ProviderContainer container) {
+/// selection after switching. Saves the commit message typed in the last one.
+@visibleForTesting
+void subscribeRepoSwitch(ProviderContainer container) {
   container.listen(activeWorkspaceIdProvider, (previous, next) {
     if (previous == next) return;
     container.read(selectedCommitShaProvider.notifier).state = null;
+    unawaited(container.read(commitDraftsProvider.notifier).flush());
   });
 }
 
@@ -193,18 +214,15 @@ Future<void> _reportFailedUpdate(ProviderContainer container) async {
 }
 
 /// Looks for a newer release unless the user turned the check off. Settings
-/// that cannot be read count as off.
+/// that cannot be read count as off. The Settings button and page show it.
 @visibleForTesting
 Future<void> checkForUpdatesAtStartup(ProviderContainer container) async {
   try {
     await container.read(appSettingsProvider.notifier).loaded;
     if (!container.read(appSettingsProvider).autoUpdateCheck) return;
-    final currentVersion = await container.read(appVersionProvider.future);
-    final updater = container.read(updaterProvider);
-    final newer = await updater.checkForUpdates(currentVersion);
-    if (newer != null) {
-      _log.i('Update available: $newer');
-    }
+    await container.read(updateControllerProvider.notifier).check(quiet: true);
+    final newer = container.read(updateControllerProvider).update;
+    if (newer != null) _log.i('Update available: ${newer.version}');
   } on Object catch (e) {
     _log.d('Startup update check failed (non-critical): $e');
   }
@@ -256,6 +274,7 @@ class GitOpenApp extends ConsumerWidget {
     const typography = AppTypography.desktop();
     const motion = AppMotion.standard();
     return MaterialApp(
+      navigatorKey: ref.watch(windowNavigatorProvider),
       title: 'GitOpen',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
@@ -301,7 +320,12 @@ class GitOpenApp extends ConsumerWidget {
           child: AuthorPictures(
             fromGravatar: pictures,
             child: AppScrollConfiguration(
-              child: child ?? const SizedBox.shrink(),
+              child: Stack(
+                children: [
+                  child ?? const SizedBox.shrink(),
+                  const ClosingQuestion(),
+                ],
+              ),
             ),
           ),
         );

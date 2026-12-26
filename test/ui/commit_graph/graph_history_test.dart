@@ -6,6 +6,8 @@ import 'package:gitopen/application/branch_visibility_provider.dart';
 import 'package:gitopen/application/commit_search_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/domain/repositories/repo_id.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 
 import '../../_helpers/graph_repo.dart';
@@ -113,10 +115,29 @@ void main() {
       final history = _History(repo);
       expect(_shas(await history.read()), contains(sha));
       history.container
-          .read(hiddenRefsProvider.notifier)
+          .read(hiddenRefsProvider(repo.location.id).notifier)
           .toggle('refs/heads/side');
       expect(_shas(await history.read()), isNot(contains(sha)));
       expect(_shas(await history.read()), hasLength(5));
+    });
+
+    test('a branch hidden in one repository shows in another', () async {
+      final repo = await _repo(5, sides: 0);
+      await repo.git(['checkout', '-q', '-b', 'side']);
+      final sha = await repo.commit('on side');
+      final history = _History(repo);
+      final other = RepoLocation(RepoId.newId(), repo.location.path, 'other');
+      history.container
+        ..listen(commitCountProvider(repo.location), (_, _) {})
+        ..listen(commitCountProvider(other), (_, _) {})
+        ..read(
+          hiddenRefsProvider(other.id).notifier,
+        ).toggle('refs/heads/side');
+      Future<int> count(RepoLocation repo) =>
+          history.container.read(commitCountProvider(repo).future);
+      expect(_shas(await history.read()), contains(sha));
+      expect(await count(repo.location), 6);
+      expect(await count(other), 5);
     });
 
     test('a branch without commits yet leaves the others', () async {

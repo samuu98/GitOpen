@@ -51,34 +51,59 @@ class CommitDraft {
 }
 
 /// The drafts of all repositories, by the value of their [RepoId]. They live
-/// as long as the app and are saved at every change.
+/// as long as the app and are saved a little after the last change, or when
+/// [flush] asks for it.
 class CommitDrafts extends StateNotifier<Map<String, CommitDraft>> {
   CommitDrafts(this._store) : super(const {}) {
     unawaited(_load().then((_) {}, onError: (_) {}));
   }
 
   static const _key = 'commit_drafts';
+  static const _pause = Duration(milliseconds: 500);
 
   final SettingsStore _store;
 
   /// Changed before the saved drafts were read: the saved one is older.
   final Set<String> _touched = {};
   bool _loaded = false;
-  bool _saving = false;
-  bool _stale = false;
+
+  /// Whether the store lacks something, and whether to write it now.
+  bool _unsaved = false;
+  bool _due = false;
+  Timer? _typing;
+  Future<void>? _saving;
 
   CommitDraft of(RepoId repo) => state[repo.value] ?? const CommitDraft();
 
   void change(RepoId repo, CommitDraft Function(CommitDraft draft) change) {
     _touched.add(repo.value);
     state = {...state, repo.value: change(of(repo))};
-    unawaited(_save());
+    _unsaved = true;
+    _typing?.cancel();
+    _typing = Timer(_pause, () => unawaited(flush()));
   }
 
   void clear(RepoId repo) {
     _touched.add(repo.value);
     state = {...state}..remove(repo.value);
-    unawaited(_save());
+    _unsaved = true;
+    unawaited(flush());
+  }
+
+  /// Saves what is not saved yet, without waiting for a pause in the typing.
+  Future<void> flush() async {
+    _typing?.cancel();
+    if (_unsaved && mounted) {
+      _due = true;
+      _saving ??= _save();
+    }
+    await _saving;
+  }
+
+  @override
+  void dispose() {
+    _typing?.cancel();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -97,24 +122,22 @@ class CommitDrafts extends StateNotifier<Map<String, CommitDraft>> {
 
   /// One write at a time, the last one with the last state.
   Future<void> _save() async {
-    _stale = true;
-    if (_saving) return;
-    _saving = true;
-    try {
-      while (_stale && mounted) {
-        _stale = false;
+    while (_due && mounted) {
+      _due = false;
+      _unsaved = false;
+      try {
         // Writing before reading would drop the drafts of other repositories.
         await _load();
-        if (!mounted) return;
+        if (!mounted) break;
         await _store.put(_key, {
           for (final MapEntry(:key, :value) in state.entries)
             key: value.toJson(),
         });
+      } on Object {
+        // Still in memory: the next change or [flush] tries again.
+        _unsaved = true;
       }
-    } on Object {
-      // The drafts are still in memory; the next change saves them all.
-    } finally {
-      _saving = false;
     }
+    _saving = null;
   }
 }

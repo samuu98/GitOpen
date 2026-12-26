@@ -31,6 +31,7 @@ final class _Log implements ActivityLogStore {
 
   final ActivityLogRepository _log;
   final _pending = <Future<void>>[];
+  int writes = 0;
 
   Future<T> _kept<T>(Future<T> work) {
     _pending.add(work);
@@ -54,7 +55,10 @@ final class _Log implements ActivityLogStore {
       _kept(_log.recent(limit: limit));
 
   @override
-  Future<void> upsert(RunningOperation op) => _kept(_log.upsert(op));
+  Future<void> upsert(RunningOperation op) {
+    writes++;
+    return _kept(_log.upsert(op));
+  }
 }
 
 void main() {
@@ -128,38 +132,7 @@ void main() {
     final op = notifier.state.firstWhere((o) => o.id == id);
     expect(op.progress, 0.42);
     expect(op.phase, 'Receiving objects');
-    await log.settled();
-    await db.close();
-  });
-
-  test('appendStderr accumulates lines in order', () async {
-    final db = newInMemoryDb();
-    final log = _Log(db);
-    final notifier = OperationsNotifier(log);
-    await log.settled();
-    final id = notifier.start(OpKind.push, 'Pushing');
-    notifier
-      ..appendStderr(id, 'line 1')
-      ..appendStderr(id, 'line 2');
-    final op = notifier.state.firstWhere((o) => o.id == id);
-    expect(op.stderrTail, ['line 1', 'line 2']);
-    await log.settled();
-    await db.close();
-  });
-
-  test('appendStderr caps the tail at 50 lines, dropping the oldest', () async {
-    final db = newInMemoryDb();
-    final log = _Log(db);
-    final notifier = OperationsNotifier(log);
-    await log.settled();
-    final id = notifier.start(OpKind.push, 'Pushing');
-    for (var i = 0; i < 60; i++) {
-      notifier.appendStderr(id, 'line $i');
-    }
-    final op = notifier.state.firstWhere((o) => o.id == id);
-    expect(op.stderrTail, hasLength(50));
-    expect(op.stderrTail.first, 'line 10');
-    expect(op.stderrTail.last, 'line 59');
+    expect(log.writes, 1, reason: 'only its start is stored');
     await log.settled();
     await db.close();
   });

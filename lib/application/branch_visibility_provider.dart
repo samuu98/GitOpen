@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/legacy.dart';
+import 'package:gitopen/domain/repositories/repo_id.dart';
 
 /// Set of `Branch.fullName` values that are CURRENTLY HIDDEN.
 /// We invert (track hidden, not visible) so that fresh repos default to
@@ -11,15 +12,11 @@ class HiddenRefsNotifier extends StateNotifier<Set<String>> {
     if (!next.add(fullName)) next.remove(fullName);
     state = next;
   }
-
-  void clear() {
-    state = <String>{};
-  }
-
-  bool isHidden(String fullName) => state.contains(fullName);
 }
 
+/// The hidden refs of one repository, for as long as the app runs: names such
+/// as `refs/heads/main` are the same in many.
 final hiddenRefsProvider =
-    StateNotifierProvider<HiddenRefsNotifier, Set<String>>((ref) {
-  return HiddenRefsNotifier();
-});
+    StateNotifierProvider.family<HiddenRefsNotifier, Set<String>, RepoId>(
+      (ref, repo) => HiddenRefsNotifier(),
+    );

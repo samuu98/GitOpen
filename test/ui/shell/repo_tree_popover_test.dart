@@ -89,8 +89,6 @@ class _RecordingRegistry implements RepositoryRegistry {
   @override
   Future<List<RepoLocation>> list() async => const [];
   @override
-  Future<RepoLocation?> getByPath(String path) async => null;
-  @override
   Future<void> remove(RepoId id) async {}
   @override
   Future<void> touchLastOpened(RepoId id) async => touched.add(id);

@@ -48,7 +48,6 @@ final class _FakeApi implements GitHubApi {
   SubmitReviewRequest? submittedReview;
   String? createdIssueComment;
   Exception? commentError;
-  String? replyBody;
   bool markedReady = false;
   String headSha = 'a' * 40;
   GitHubApiException? mergeError;
@@ -378,30 +377,6 @@ final class _FakeApi implements GitHubApi {
       body: request.body,
       submittedAt: DateTime.utc(2026, 6, 11),
       htmlUrl: 'https://github.com/o/r/pull/$number#pullrequestreview-1',
-    );
-  }
-
-  @override
-  Future<PullRequestComment> createReviewCommentReply(
-    RepoSlug slug,
-    int number,
-    int commentId,
-    String body, {
-    required String token,
-  }) async {
-    replyBody = body;
-    return PullRequestComment(
-      id: 2,
-      user: 'ada',
-      body: body,
-      path: 'lib/widget.dart',
-      side: 'RIGHT',
-      line: 2,
-      position: null,
-      inReplyToId: commentId,
-      createdAt: DateTime.utc(2026, 6, 11),
-      updatedAt: DateTime.utc(2026, 6, 11),
-      htmlUrl: 'https://github.com/o/r/pull/$number#discussion_r2',
     );
   }
 }

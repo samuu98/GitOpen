@@ -12,12 +12,15 @@ import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings_notifier.dart';
 import 'package:gitopen/application/settings/settings_open_provider.dart';
+import 'package:gitopen/application/updates/app_release.dart';
+import 'package:gitopen/application/updates/update_controller.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
+import 'package:gitopen/infrastructure/updates/github_release_updater.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/line_icon.dart';
 import 'package:gitopen/ui/github/github_providers.dart';
@@ -30,6 +33,19 @@ import '../../_helpers/operations.dart';
 
 const _repo = RepoLocation(RepoId('repo'), 'unused', 'repo');
 const _slug = (owner: 'meridian', repo: 'station');
+
+class _Updates extends UpdateController {
+  _Updates()
+    : super(
+        updater: GitHubReleaseUpdater(),
+        currentVersion: () async => '1.0.0',
+        quit: () async {},
+      );
+
+  void find() => state = const UpdateState(
+    update: AppRelease(version: '9.9.9', assets: []),
+  );
+}
 
 /// Hosts the rail with what it reads stubbed, so it stays off the `git` CLI.
 /// [onPulls] tells when the list of pull requests is asked for, and [api]
@@ -44,9 +60,12 @@ Future<ProviderContainer> _pump(
   VoidCallback? onPulls,
   GitHubApi? api,
   Future<DateTime?> Function()? lastFetch,
+  UpdateController? updates,
 }) async {
   final container = ProviderContainer(
     overrides: [
+      if (updates != null)
+        updateControllerProvider.overrideWith((_) => updates),
       appSettingsProvider.overrideWith(
         (_) => AppSettingsNotifier(FakeSettingsStore()),
       ),
@@ -233,6 +252,15 @@ void main() {
     expect(find.text('99+'), findsOneWidget);
     expect(find.bySemanticsLabel('Changes, 3 files changed'), findsOneWidget);
     expect(find.bySemanticsLabel('Stashes, 120 saved'), findsOneWidget);
+  });
+
+  testWidgets('a newer version marks Settings, also in words', (tester) async {
+    final updates = _Updates();
+    await _pump(tester, updates: updates);
+    expect(find.bySemanticsLabel('Settings'), findsOneWidget);
+    updates.find();
+    await tester.pump();
+    expect(find.bySemanticsLabel('Settings, update available'), findsOne);
   });
 
   testWidgets('nothing to count, no badge', (tester) async {

@@ -52,7 +52,6 @@ import 'package:gitopen/application/workspaces/workspace.dart';
 import 'package:gitopen/application/workspaces/workspace_manager.dart';
 import 'package:gitopen/application/workspaces/workspace_persistence.dart';
 import 'package:gitopen/domain/refs/branch.dart';
-import 'package:gitopen/domain/refs/submodule.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/infrastructure/auth/auth_storage.dart';
@@ -499,15 +498,6 @@ final branchesProvider = FutureProvider.autoDispose
       return [...locals, ...remotes];
     });
 
-/// Submodules registered in the superproject (`git submodule status`).
-/// Family-keyed by [RepoLocation] like the other ref providers.
-final submodulesProvider = FutureProvider.autoDispose
-    .family<List<Submodule>, RepoLocation>(
-      (ref, repo) {
-        return ref.watch(gitReadOperationsProvider).getSubmodules(repo);
-      },
-    );
-
 final repoActiveProfileProvider = FutureProvider.autoDispose
     .family<AuthProfile?, RepoLocation>((ref, repo) async {
       ref.watch(appSettingsProvider.select((s) => s.authRepoBindings));
@@ -663,7 +653,7 @@ final repoGlanceReaderProvider = Provider<RepoGlanceReader>((ref) {
 /// when one of them moves, appears or is hidden.
 final commitCountProvider = FutureProvider.autoDispose
     .family<int, RepoLocation>((ref, repo) async {
-      final hidden = ref.watch(hiddenRefsProvider);
+      final hidden = ref.watch(hiddenRefsProvider(repo.id));
       final tips = await ref.watch(
         branchesProvider(repo).selectAsync(
           (branches) => [

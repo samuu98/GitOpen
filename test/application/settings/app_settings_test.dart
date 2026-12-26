@@ -30,8 +30,6 @@ void main() {
       expect(state.defaultPullStrategy, DefaultPullStrategy.merge);
       expect(state.commitSignoffDefault, isFalse);
       expect(state.gpgSignByDefault, isFalse);
-      expect(state.fontSize, 12);
-      expect(state.fontFamily, isNull);
       expect(state.githubClientId, isNull);
       expect(state.autoUpdateCheck, isTrue);
       expect(state.autoRefresh, isTrue);
@@ -49,18 +47,15 @@ void main() {
         defaultPullStrategy: DefaultPullStrategy.rebase,
         commitSignoffDefault: true,
         gpgSignByDefault: true,
-        fontSize: 16,
         autoUpdateCheck: false,
       );
       expect(updated.theme, AppTheme.light);
       expect(updated.defaultPullStrategy, DefaultPullStrategy.rebase);
       expect(updated.commitSignoffDefault, isTrue);
       expect(updated.gpgSignByDefault, isTrue);
-      expect(updated.fontSize, 16);
       expect(updated.autoUpdateCheck, isFalse);
       // Untouched fields retain their prior values.
       expect(updated.externalEditorPath, isNull);
-      expect(updated.fontFamily, isNull);
       expect(updated.keybindings, isEmpty);
     });
 
@@ -69,11 +64,11 @@ void main() {
       expect(state.fileListsAsTree, isFalse);
       expect(state.copyWith(fileListsAsTree: true).fileListsAsTree, isTrue);
       // Untouched by unrelated copyWith calls.
-      expect(state.copyWith(fontSize: 14).fileListsAsTree, isFalse);
+      expect(state.copyWith(autoRefresh: false).fileListsAsTree, isFalse);
     });
 
     test('copyWith with no arguments is equal by value', () {
-      const state = AppSettingsState(fontSize: 14, fontFamily: 'JetBrains');
+      const state = AppSettingsState(externalEditorPath: 'code');
       expect(state.copyWith(), equals(state));
     });
 
@@ -107,8 +102,8 @@ void main() {
     });
 
     test('value equality holds for identical states', () {
-      const a = AppSettingsState(theme: AppTheme.light, fontSize: 13);
-      const b = AppSettingsState(theme: AppTheme.light, fontSize: 13);
+      const a = AppSettingsState(theme: AppTheme.light);
+      const b = AppSettingsState(theme: AppTheme.light);
       expect(a, equals(b));
       expect(a.hashCode, b.hashCode);
     });
@@ -116,7 +111,6 @@ void main() {
     test('differs when any tracked field differs', () {
       const base = AppSettingsState();
       expect(base, isNot(const AppSettingsState(theme: AppTheme.light)));
-      expect(base, isNot(const AppSettingsState(fontSize: 99)));
       expect(
         base,
         isNot(const AppSettingsState(commitSignoffDefault: true)),
@@ -127,9 +121,9 @@ void main() {
       );
     });
 
-    test('props enumerates all twenty-one fields', () {
+    test('props enumerates all nineteen fields', () {
       const state = AppSettingsState();
-      expect(state.props, hasLength(21));
+      expect(state.props, hasLength(19));
     });
 
     test('pinnedBranches defaults empty and copyWith overrides it', () {
@@ -212,6 +206,18 @@ void main() {
     await db.close();
   });
 
+  test('what an older version stored and nothing reads is ignored', () async {
+    final db = newInMemoryDb();
+    final store = SettingsRepository(db);
+    await store.put('font_size', 14);
+    await store.put('font_family', 'Fira Code');
+    await store.put('theme', 'light');
+    final notifier = AppSettingsNotifier(store);
+    await notifier.loaded;
+    expect(notifier.state.theme, AppTheme.light);
+    await db.close();
+  });
+
   test('setTheme persists and re-loads', () async {
     final db = newInMemoryDb();
     final notifier = AppSettingsNotifier(SettingsRepository(db));
@@ -231,19 +237,15 @@ void main() {
     await notifier.loaded;
     await notifier.setExternalEditorPath(r'C:\code.exe');
     await notifier.setGithubClientId('client');
-    await notifier.setFontFamily('Fira Code');
     // Changing something else keeps them.
-    await notifier.setFontSize(14);
+    await notifier.setAutoRefresh(false);
     expect(notifier.state.externalEditorPath, r'C:\code.exe');
     expect(notifier.state.githubClientId, 'client');
-    expect(notifier.state.fontFamily, 'Fira Code');
 
     await notifier.setExternalEditorPath(null);
     await notifier.setGithubClientId(null);
-    await notifier.setFontFamily(null);
     expect(notifier.state.externalEditorPath, isNull);
     expect(notifier.state.githubClientId, isNull);
-    expect(notifier.state.fontFamily, isNull);
     await db.close();
   });
 
