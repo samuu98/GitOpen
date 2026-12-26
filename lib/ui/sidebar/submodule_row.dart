@@ -5,9 +5,11 @@ import 'package:gitopen/domain/refs/submodule.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:path/path.dart' as p;
 
 /// One submodule in the Submodules section: status badge + update context
 /// menu.
@@ -37,12 +39,7 @@ class SubmoduleRow extends ConsumerWidget {
       onSecondaryTapDown: pending
           ? null
           : (details) => _showContextMenu(context, ref, details.globalPosition),
-      // Initialized submodules point at a real commit; reveal it in the
-      // graph. Uninitialized ones still record the expected SHA, but it may
-      // not be present locally yet, so tapping is a no-op there.
-      onTap: pending || _isUninitialized
-          ? null
-          : () => revealCommit(ref, submodule.sha),
+      onTap: pending || _isUninitialized ? null : () => _open(ref),
       child: Padding(
         padding: const EdgeInsets.only(left: kSidebarRowIndent - 1, right: 26),
         child: Row(
@@ -78,6 +75,12 @@ class SubmoduleRow extends ConsumerWidget {
     );
   }
 
+  Future<void> _open(WidgetRef ref) => openSidebarWorkspace(
+    ref,
+    p.normalize(p.join(repo.path, submodule.path)),
+    label: 'Open submodule',
+  );
+
   Future<void> _showContextMenu(
     BuildContext context,
     WidgetRef ref,
@@ -87,6 +90,12 @@ class SubmoduleRow extends ConsumerWidget {
       context,
       globalPosition: globalPos,
       entries: [
+        if (!_isUninitialized)
+          const AppMenuItem(
+            value: 'open',
+            label: 'Open as workspace',
+            icon: Icons.open_in_new,
+          ),
         if (_isUninitialized)
           const AppMenuItem(
             value: 'init',
@@ -101,7 +110,10 @@ class SubmoduleRow extends ConsumerWidget {
           ),
       ],
     );
-    if (selected == null || !context.mounted) return;
+    if (selected == null || !context.mounted || !isOnScreen(context, repo)) {
+      return;
+    }
+    if (selected == 'open') return _open(ref);
     await ref
         .read(gitActionsControllerProvider)
         .updateSubmodule(

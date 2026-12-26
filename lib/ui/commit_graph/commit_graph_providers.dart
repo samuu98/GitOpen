@@ -38,6 +38,9 @@ final _graphReadProvider = Provider.autoDispose.family<void, RepoLocation>(
 class LastGraph {
   GraphData? data;
   double offset = 0;
+  double historyOffset = 0;
+  int? historyRows;
+  CommitSearch search = CommitSearch.none;
 }
 
 final lastGraphProvider = Provider.family<LastGraph, RepoLocation>(
@@ -50,6 +53,7 @@ class GraphData {
     this.refsBySha,
     this.maxLane, {
     required this.hasMore,
+    this.search = CommitSearch.none,
     this.headSha,
     this.isDetached = false,
   });
@@ -59,6 +63,7 @@ class GraphData {
 
   /// Whether the last page came back full — i.e. older commits likely remain.
   final bool hasMore;
+  final CommitSearch search;
 
   /// The tip of the current branch.
   final CommitSha? headSha;
@@ -117,7 +122,11 @@ final commitGraphDataProvider =
       git,
       repo,
       GraphQuery(tips.toList(), search),
-      pages.rowsInUse ?? limit,
+      search == last.search
+          ? pages.rowsInUse ?? limit
+          : search.isEmpty
+          ? last.historyRows ?? limit
+          : graphPageSize,
       opened: () =>
           ref.mounted ? ref.read(openedCommitProvider(repo.id)) : null,
     );
@@ -226,6 +235,7 @@ final commitGraphDataProvider =
     refsBySha,
     pages.maxLane,
     hasMore: pages.hasMore,
+    search: search,
     headSha: current?.tipSha,
     isDetached: current == null && branches.isNotEmpty,
   );

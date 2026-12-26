@@ -99,6 +99,12 @@ class SheetActions {
         if (!staging.isTaken(file, line)) line.line,
     };
     return _act(context, file, action.label, (now) async {
+      if (action == PatchAction.discard) {
+        final modules = now.entries.where((e) => e.isSubmodule).toList();
+        if (modules.isNotEmpty) {
+          return discardEntries(context, _ref, _repo, modules);
+        }
+      }
       final selected = onlyOnDisk(
         now,
         now.changes.where((line) => chosen.contains(line.line)),
@@ -153,7 +159,7 @@ class SheetActions {
   ) => _alone(PatchAction.discard.label, () async {
     if (!context.mounted) return;
     final files = _ref.read(changesProvider(_repo)).value ?? const [];
-    await confirmAndDiscardAll(
+    await discardEntries(
       context,
       _ref,
       _repo,

@@ -282,7 +282,7 @@ void main() {
     'origin': ['Fetch', 'Edit URL…', 'Rename…', 'Remove'],
     'v1': ['Checkout', 'Push tag', 'Delete tag'],
     'stash@{0} — half done': ['Apply', 'Pop', 'Drop'],
-    'vendor/lib': ['Update'],
+    'vendor/lib': ['Open as workspace', 'Update'],
     'shop-fix': ['Remove worktree'],
   };
   for (final MapEntry(key: row, value: entries) in menus.entries) {

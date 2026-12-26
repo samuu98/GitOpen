@@ -83,11 +83,17 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
 
   /// The repository was here before, and its list goes on from there.
   late final bool _returns = _last.data != null;
-  late final ScrollController _controller = ScrollController(
-    initialScrollOffset: _last.offset,
-  );
-  final GlobalKey<GraphMapState> _map = GlobalKey();
-  final GlobalKey<SignDragLayerState> _drag = GlobalKey();
+  late ScrollController _controller = _newController();
+  ScrollController _newController() =>
+      ScrollController(
+          keepScrollOffset: false,
+          initialScrollOffset: _last.offset,
+        )
+        ..addListener(_maybeLoadMore)
+        ..addListener(() => _last.offset = _controller.offset);
+  GlobalKey<GraphMapState> _map = GlobalKey();
+  GlobalKey<SignDragLayerState> _drag = GlobalKey();
+  late bool _revealOpen = _last.search.isEmpty;
 
   /// The rows are one stop of the Tab key: the list has the focus, and shows
   /// it on the current row.
@@ -159,9 +165,6 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
   @override
   void initState() {
     super.initState();
-    _controller
-      ..addListener(_maybeLoadMore)
-      ..addListener(() => _last.offset = _controller.offset);
     _rowsFocus.addListener(_onFocus);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -172,6 +175,29 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       const Duration(minutes: 1),
       (_) => _now.value = DateTime.now(),
     );
+  }
+
+  /// A fresh map leaves the previous list's animated gaps and scroll anchors
+  /// behind. Switch only when the results arrive, including an empty result.
+  void _followSearch(GraphData data) {
+    if (data.search == _last.search) return;
+    final pages = ref.read(graphPagesProvider(widget.repo));
+    if (_last.search.isEmpty) {
+      _last.historyRows = pages.rowsInUse;
+      _last.historyOffset = _controller.hasClients
+          ? _controller.offset
+          : _last.offset;
+    }
+    _last.search = data.search;
+    pages.rowsInUse = data.search.isEmpty ? _last.historyRows : graphPageSize;
+    _last.offset = data.search.isEmpty ? _last.historyOffset : 0;
+    _revealOpen = false;
+    final old = _controller;
+    _controller = _newController();
+    WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+    _map = GlobalKey();
+    _drag = GlobalKey();
+    _firstRow = 0;
   }
 
   /// Grows the loaded window by a page when the user scrolls near the bottom,
@@ -844,6 +870,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
                 child: graph.when(
                   skipLoadingOnReload: true,
                   data: (now) {
+                    _followSearch(now);
                     if (searchActive) _stop.clear();
                     final data =
                         (searchActive
@@ -893,6 +920,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
                             key: _map,
                             controller: _controller,
                             returns: _returns,
+                            revealOpen: _revealOpen,
                             nodes: data.nodes,
                             openIndex: openRow < 0 ? null : openRow,
                             openHeight: height,

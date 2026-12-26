@@ -1,8 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:gitopen/application/active_workspace_provider.dart';
-import 'package:gitopen/application/operations/running_operation.dart';
-import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/worktree.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
@@ -54,11 +51,11 @@ class WorktreeRow extends ConsumerWidget {
             SizedBox(
               width: kSidebarGlyphColumnWidth,
               child: _isThisCheckout
-                  ? Text(
-                      '✓',
-                      style: AppTypography.of(
-                        context,
-                      ).caption.copyWith(color: palette.onAdded),
+                  ? Icon(
+                      Icons.check,
+                      semanticLabel: 'Current worktree',
+                      size: AppTypography.of(context).caption.fontSize,
+                      color: palette.onAdded,
                     )
                   : null,
             ),
@@ -99,21 +96,8 @@ class WorktreeRow extends ConsumerWidget {
     );
   }
 
-  Future<void> _open(WidgetRef ref) async {
-    // Another repository can take this row away while the folder answers.
-    final manager = ref.read(workspaceManagerProvider.notifier);
-    final activeNotifier = ref.read(activeWorkspaceIdProvider.notifier);
-    final awaited = askForRepository(ProviderScope.containerOf(ref.context));
-    final ops = ref.read(operationsProvider.notifier);
-    final opId = ops.start(OpKind.other, 'Open worktree');
-    try {
-      final ws = await manager.open(worktree.path);
-      if (awaited()) activeNotifier.state = ws.location.id;
-      ops.finishSuccess(opId);
-    } on Object catch (error) {
-      ops.finishFailure(opId, '$error');
-    }
-  }
+  Future<void> _open(WidgetRef ref) =>
+      openSidebarWorkspace(ref, worktree.path, label: 'Open worktree');
 
   Future<void> _showContextMenu(
     BuildContext context,

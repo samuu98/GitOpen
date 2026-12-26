@@ -201,7 +201,7 @@ void main() {
     );
     // Both ticks on screen — the current branch's and the current worktree's
     // — must sit in the glyph column, one step left of the label they mark.
-    final ticks = find.text('✓');
+    final ticks = find.byIcon(Icons.check);
     expect(ticks, findsNWidgets(2));
     for (var i = 0; i < 2; i++) {
       expect(
@@ -232,7 +232,7 @@ void main() {
     );
     // Tick, then the name right next to it — one glyph column apart.
     expect(
-      name.left - tester.getRect(find.text('✓').last).left,
+      name.left - tester.getRect(find.byIcon(Icons.check).last).left,
       moreOrLessEquals(
         kSidebarGlyphColumnWidth + kSidebarGlyphGap,
         epsilon: 0.5,

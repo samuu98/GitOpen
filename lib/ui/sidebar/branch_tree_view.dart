@@ -599,12 +599,11 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
                           child: StackSegment(isLast: isLast, filled: current),
                         )
                       : current
-                      ? Text(
-                          '✓',
-                          semanticsLabel: 'Current branch',
-                          style: AppTypography.of(context).caption.copyWith(
-                            color: AppPalette.of(context).onAdded,
-                          ),
+                      ? Icon(
+                          Icons.check,
+                          semanticLabel: 'Current branch',
+                          size: AppTypography.of(context).caption.fontSize,
+                          color: AppPalette.of(context).onAdded,
                         )
                       : null,
                 ),

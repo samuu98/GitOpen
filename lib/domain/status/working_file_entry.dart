@@ -36,7 +36,6 @@ enum UnmergedKind {
 typedef ConflictStage = ({String mode, String id});
 
 final class WorkingFileEntry extends Equatable {
-
   const WorkingFileEntry({
     required this.path,
     required this.indexState,
@@ -44,6 +43,7 @@ final class WorkingFileEntry extends Equatable {
     this.oldPath,
     this.unmerged,
     this.isSubmodule = false,
+    this.submoduleCommitOnly = false,
     this.stages,
   });
   final String path;
@@ -54,8 +54,11 @@ final class WorkingFileEntry extends Equatable {
   /// Set when the path is in conflict.
   final UnmergedKind? unmerged;
 
-  /// Whether a side of the conflict is a submodule.
+  /// Whether the index, working tree or a side of a conflict is a submodule.
   final bool isSubmodule;
+
+  /// The submodule is at another commit with no local changes of its own.
+  final bool submoduleCommitOnly;
 
   /// What the two sides of the conflict have.
   final ({ConflictStage ours, ConflictStage theirs})? stages;
@@ -68,6 +71,7 @@ final class WorkingFileEntry extends Equatable {
     oldPath,
     unmerged,
     isSubmodule,
+    submoduleCommitOnly,
     stages,
   ];
 }
