@@ -67,6 +67,7 @@ lines, a stop for each commit and a sign for each branch.
 - **From the search to the results** with `Enter` or the down arrow.
 - **A folder inside a repository** offers to open that repository.
 - **Push tags** asks first, with the tags the server does not have yet.
+- **Push tag** on one tag asks first too, and names the remote it goes to.
 - **A conflict or a failure in another repository** says which one it is, and
   opens it.
 - **Removing a remote** says which branches go with it and which ones lose the
@@ -102,6 +103,11 @@ lines, a stop for each commit and a sign for each branch.
   now.
 - **History opens when Git is set to show signatures** (`log.showSignature`).
 - **The preview of a stash** also shows the new files in it.
+- **A stash in the Branches panel** opens what it holds, and a submodule opens
+  as a repository of its own, instead of an error.
+- **Changes inside a submodule** are no longer reported as discarded when Git
+  leaves them as they are.
+- **A search in a history scrolled far down** shows its results at once.
 - **A tag is pushed where its branch is pushed**, and keeps the lines of its
   message that start with `#`.
 - **Push tags names the remote the tags really go to.**
