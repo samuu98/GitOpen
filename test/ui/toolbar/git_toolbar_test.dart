@@ -60,6 +60,7 @@ class _Write implements GitWriteOperations {
   Future<GitResult<ForcePushTarget>> resolveForcePush(
     RepoLocation r, {
     String? branch,
+    String? to,
   }) async => target;
 
   @override
@@ -72,7 +73,11 @@ class _Actions implements GitActionsController {
   int pulls = 0;
 
   @override
-  Future<ActionResult> pull(BuildContext context, RepoLocation repo) async {
+  Future<ActionResult> pull(
+    BuildContext context,
+    RepoLocation repo, {
+    PullSource? from,
+  }) async {
     pulls++;
     return const ActionResult(ActionOutcome.success);
   }

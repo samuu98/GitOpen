@@ -281,7 +281,7 @@ void main() {
     'server': ['Checkout as local branch', 'Delete…'],
     'origin': ['Fetch', 'Edit URL…', 'Rename…', 'Remove'],
     'v1': ['Checkout', 'Push tag', 'Delete tag'],
-    'stash@{0} — half done': ['Apply', 'Pop', 'Drop'],
+    'half done — stash@{0}': ['Apply', 'Pop', 'Drop'],
     'vendor/lib': ['Open as workspace', 'Update'],
     'shop-fix': ['Remove worktree'],
   };

@@ -230,13 +230,13 @@ void main() {
     testWidgets('never lists one that is gone', (tester) async {
       read = _Stashes();
       await view(tester);
-      expect(find.text('Half done'), findsOneWidget);
+      expect(find.textContaining('Half done'), findsOneWidget);
       await tester.tap(find.text('Drop'));
       await tester.pumpAndSettle();
       await holdToConfirm(tester, 'Drop');
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      expect(find.text('Half done'), findsNothing);
+      expect(find.textContaining('Half done'), findsNothing);
       expect(find.text('the disk is gone'), findsOneWidget);
       expect(find.text('No stashes.'), findsNothing);
 

@@ -10,6 +10,7 @@ import '../../_helpers/app_window.dart';
 import '../../_helpers/changes_window.dart' show throwawayRepo;
 import '../../_helpers/git_sandbox.dart' as sandbox;
 import '../../_helpers/screenshot.dart';
+import '../../_helpers/send_screenshot.dart';
 
 void main() {
   setUpAll(loadAppFonts);
@@ -40,6 +41,9 @@ void main() {
       (w) => w is StashRow && w.stash.message.contains('older work'),
     );
     await app.waitFor(row);
+    const name = 'older work — main — stash@{1}';
+    expect(find.text(name), findsOneWidget);
+    expect(find.byTooltip(name), findsOneWidget);
     await stash('meanwhile');
     await tester.tap(row);
     await app.waitFor(find.byType(AppDialog));
@@ -49,6 +53,8 @@ void main() {
       matching: find.byType(HunkBlock),
     );
     await app.waitFor(patch);
+    await captureWindow('stashes');
+    expect(find.byTooltip('older work — main — stash@{2}'), findsOneWidget);
     expect(
       tester.widget<HunkBlock>(patch).hunk.lines.map((l) => l.content),
       contains('older work'),

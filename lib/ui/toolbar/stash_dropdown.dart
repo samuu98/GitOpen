@@ -315,6 +315,7 @@ class _StashListDialogState extends ConsumerState<_StashListDialog> {
 
   /// Why the stashes could not be read again.
   String? _error;
+  String? _restoreError;
 
   Stash? get _selectedStash {
     if (_stashes.isEmpty) return null;
@@ -347,17 +348,20 @@ class _StashListDialogState extends ConsumerState<_StashListDialog> {
   Future<void> _apply() async {
     final stash = _selectedStash;
     if (stash == null || !closeUnlessOnScreen(context, widget.repo)) return;
-    await ref
+    final result = await ref
         .read(gitActionsControllerProvider)
         .stashApply(context, widget.repo, stash);
+    if (mounted) setState(() => _restoreError = result.message);
   }
 
   Future<void> _pop() async {
     final stash = _selectedStash;
     if (stash == null || !closeUnlessOnScreen(context, widget.repo)) return;
-    await ref
+    final result = await ref
         .read(gitActionsControllerProvider)
         .stashPop(context, widget.repo, stash);
+    if (!mounted) return;
+    setState(() => _restoreError = result.message);
     await _refreshStashes();
   }
 
@@ -416,30 +420,39 @@ class _StashListDialogState extends ConsumerState<_StashListDialog> {
                 ),
               ),
             )
-          : SizedBox(
-              height: 430,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SizedBox(
-                    width: 240,
-                    child: _StashList(
-                      stashes: _stashes,
-                      selected: _selected,
-                      onSelected: (i) => setState(() => _selected = i),
-                    ),
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_restoreError case final error?) AppDialogError(error),
+                SizedBox(
+                  height: 430,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SizedBox(
+                        width: 240,
+                        child: _StashList(
+                          stashes: _stashes,
+                          selected: _selected,
+                          onSelected: (i) => setState(() {
+                            _restoreError = null;
+                            _selected = i;
+                          }),
+                        ),
+                      ),
+                      VerticalDivider(width: 17, color: palette.border),
+                      Expanded(
+                        child: stash == null
+                            ? const SizedBox.shrink()
+                            : _StashDiffPreview(
+                                repo: widget.repo,
+                                stash: stash,
+                              ),
+                      ),
+                    ],
                   ),
-                  VerticalDivider(width: 17, color: palette.border),
-                  Expanded(
-                    child: stash == null
-                        ? const SizedBox.shrink()
-                        : _StashDiffPreview(
-                            repo: widget.repo,
-                            stash: stash,
-                          ),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
       actions: [
         AppButton.secondary(
@@ -491,27 +504,16 @@ class _StashList extends StatelessWidget {
             onTap: () => onSelected(i),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'stash@{${stash.index}}',
-                    style: AppTypography.of(context).mono.copyWith(
-                      color: palette.fg0,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    stash.message,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: palette.fg2,
-                      fontSize: 11.5,
-                    ),
-                  ),
-                ],
+              child: Tooltip(
+                message: stash.displayName,
+                child: Text(
+                  stash.displayName,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.of(
+                    context,
+                  ).body.copyWith(color: palette.fg0),
+                ),
               ),
             ),
           ),

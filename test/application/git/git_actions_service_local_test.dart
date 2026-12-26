@@ -103,6 +103,10 @@ class _FakeWrite implements GitWriteOperations {
   }
 
   @override
+  Future<GitResult<void>> stashApply(RepoLocation r, Stash stash) async =>
+      voidResult;
+
+  @override
   Future<GitResult<void>> stashPop(RepoLocation r, Stash stash) async =>
       voidResult;
 
@@ -337,6 +341,24 @@ void main() {
     final r = await service(write).createBranch(repo, 'feature');
     expect(r.outcome, ActionOutcome.failed);
     expect(r.message, contains('Create branch failed'));
+  });
+
+  test('a silent stash error still points to Changes', () async {
+    final actions = service(
+      _FakeWrite()
+        ..voidResult = const GitFailure<void>(GitErrorKind.other, '  '),
+    );
+    final stash = Stash(
+      index: 0,
+      sha: CommitSha('abcd1234'),
+      message: 'work',
+      createdAt: DateTime.utc(2026),
+    );
+    for (final act in [actions.stashApply, actions.stashPop]) {
+      final result = await act(repo, stash);
+      expect(result.outcome, ActionOutcome.failed);
+      expect(result.message, contains('Changes'));
+    }
   });
 
   test('stashPop failure → labelled error message', () async {

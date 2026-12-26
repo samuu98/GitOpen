@@ -244,7 +244,7 @@ query Checks($owner: String!, $repo: String!, $sha: GitObjectID!, $after: String
               ... on CheckRun {
                 name status conclusion startedAt checkSuite { id }
               }
-              ... on StatusContext { state }
+              ... on StatusContext { context state }
             }
           }
         }
@@ -277,6 +277,8 @@ query Checks($owner: String!, $repo: String!, $sha: GitObjectID!, $after: String
     } while (after != null);
     var succeeded = 0;
     var failed = 0;
+    final failedNames = <String>[];
+    var unknown = 0;
     var pending = 0;
     for (final context in contexts.followedBy(runs.values)) {
       // A check run that has not ended has no conclusion, and a commit status
@@ -285,14 +287,29 @@ query Checks($owner: String!, $repo: String!, $sha: GitObjectID!, $after: String
           (context['status'] == 'COMPLETED' ? context['conclusion'] : null)) {
         case 'SUCCESS' || 'NEUTRAL' || 'SKIPPED':
           succeeded++;
+        case null when context['status'] == 'COMPLETED':
+          unknown++;
         case null || 'PENDING' || 'EXPECTED':
           pending++;
-        default:
+        case 'FAILURE' ||
+            'ERROR' ||
+            'CANCELLED' ||
+            'TIMED_OUT' ||
+            'ACTION_REQUIRED' ||
+            'STALE' ||
+            'STARTUP_FAILURE':
           failed++;
+          final name = context['name'] ?? context['context'];
+          if (name is String && name.trim().isNotEmpty) {
+            failedNames.add(name.trim());
+          }
+        default:
+          unknown++;
       }
     }
     return CheckSummary(
-      total: succeeded + failed + pending,
+      total: succeeded + failed + pending + unknown,
+      failedNames: failedNames,
       succeeded: succeeded,
       failed: failed,
       pending: pending,

@@ -36,6 +36,225 @@ void main() {
   Future<List<RestorePoint>> saved() async =>
       (await box.points.list(box.repo) as GitSuccess<List<RestorePoint>>).value;
 
+  test(
+    'a rewritten upstream skips an equivalent change edited later',
+    () async {
+      await commit(box.dir, {'old.txt': '1\n'}, 'old');
+      await git(box.dir, ['push', '-q', 'origin', 'master']);
+      await commit(box.dir, {'same.txt': '1\n'}, 'mine');
+      await commit(box.dir, {'own.txt': '2\n'}, 'keep');
+      final first = await box.onServer(_master, base, {'same.txt': '1\n'});
+      await box.onServer(_master, first, {'same.txt': '2\n'});
+      await git(box.dir, ['fetch', '-q', 'origin']);
+      int? incoming;
+      final result = await box.service.pull(
+        box.repo,
+        PullStrategy.merge,
+        prompt: NoPrompt(),
+        progress: box.sink,
+        chooseRewrite: (_, count) async {
+          incoming = count;
+          return PullStrategy.rebase;
+        },
+      );
+      expect(incoming, 2);
+      expect(result.outcome, ActionOutcome.success);
+      expect(read(box.dir, 'same.txt'), '2\n');
+      expect(read(box.dir, 'own.txt'), '2\n');
+      expect(exists(box.dir, 'old.txt'), isFalse);
+      expect(
+        (await git(box.dir, [
+          'log',
+          '--format=%s',
+          'origin/master..HEAD',
+        ])).trim(),
+        'keep',
+      );
+    },
+  );
+
+  test('a rewrite of what was never pulled here asks nothing', () async {
+    await box.onServer(_master, base, {'old.txt': 'old\n'});
+    await git(box.dir, ['fetch', '-q', 'origin']);
+    await box.onServer(_master, base, {'other.txt': 'new\n'});
+    final result = await box.service.pull(
+      box.repo,
+      PullStrategy.merge,
+      prompt: NoPrompt(),
+      progress: box.sink,
+      chooseRewrite: (_, _) => fail('The branch has nothing old'),
+    );
+    expect(result.outcome, ActionOutcome.success);
+    expect(exists(box.dir, 'old.txt'), isFalse);
+    expect(read(box.dir, 'other.txt'), 'new\n');
+  });
+
+  test('a rewrite can be left alone', () async {
+    await commit(box.dir, {'old.txt': 'old\n'});
+    await git(box.dir, ['push', '-q', 'origin', 'master']);
+    final mine = await sha(box.dir, 'HEAD');
+    await box.onServer(_master, base, {'other.txt': 'new\n'});
+    final result = await box.service.pull(
+      box.repo,
+      PullStrategy.merge,
+      prompt: NoPrompt(),
+      progress: box.sink,
+      chooseRewrite: (_, count) async {
+        expect(count, 1);
+        return null;
+      },
+    );
+    expect(result.outcome, ActionOutcome.failed);
+    expect(await sha(box.dir, 'HEAD'), mine);
+    expect(await saved(), isEmpty);
+  });
+
+  test('work set aside for a pull that git refuses comes back', () async {
+    write(box.dir, 'file_0.txt', 'mine\n');
+    write(box.dir, 'new file.txt', 'mine\n');
+    await box.onServer(_master, base, {
+      'file_0.txt': 'theirs\n',
+      'new file.txt': 'theirs\n',
+    });
+    final result = await box.service.pull(
+      box.repo,
+      PullStrategy.merge,
+      prompt: NoPrompt(),
+      progress: box.sink,
+      askToStash: (_) async => true,
+    );
+    expect(result.outcome, ActionOutcome.failed);
+    expect(await sha(box.dir, 'HEAD'), base);
+    expect(read(box.dir, 'file_0.txt'), 'mine\n');
+    expect(read(box.dir, 'new file.txt'), 'mine\n');
+    expect((await git(box.dir, ['stash', 'list'])).trim(), isEmpty);
+  });
+
+  test('a missing tracking ref is no evidence of a rewrite', () async {
+    await git(box.dir, ['update-ref', '-d', 'refs/remotes/origin/master']);
+    await commit(box.dir, {'mine.txt': 'local\n'});
+    await box.onServer(_master, base, {'other.txt': 'new\n'});
+    final result = await box.service.pull(
+      box.repo,
+      PullStrategy.merge,
+      prompt: NoPrompt(),
+      progress: box.sink,
+      chooseRewrite: (_, _) => fail('There is no earlier tip'),
+    );
+    expect(result.outcome, ActionOutcome.success);
+    expect(read(box.dir, 'mine.txt'), 'local\n');
+    expect(read(box.dir, 'other.txt'), 'new\n');
+  });
+
+  test('a server advance after the last fetch rejects the push', () async {
+    await box.onServer(_master, base, {'other.txt': 'remote\n'});
+    await commit(box.dir, {'mine.txt': 'local\n'});
+    final result = await box.service.push(
+      box.repo,
+      prompt: NoPrompt(),
+      progress: box.sink,
+    );
+    expect(result.pushRejected, isTrue);
+  });
+
+  test(
+    'pull after push uses the selected remote and guards the branch',
+    () async {
+      await git(box.dir, ['remote', 'add', 'backup', box.server]);
+      final other = await box.onServer(_master, base, {
+        'other.txt': 'remote\n',
+      });
+      await git(box.dir, ['fetch', '-q', 'backup']);
+      await git(box.dir, ['branch', '--unset-upstream']);
+      final target =
+          (await box.service.resolveForcePush(
+                    box.repo,
+                    branch: 'master',
+                    to: 'backup',
+                  )
+                  as GitSuccess<ForcePushTarget>)
+              .value;
+      expect(target.remote, 'backup');
+      expect(target.expected, other);
+      expect(
+        await box.ops.checkForcePush(box.repo, target),
+        isA<GitSuccess<UnknownCommits?>>(),
+      );
+      Future<ActionResult> recover() => box.service.pull(
+        box.repo,
+        PullStrategy.merge,
+        from: (branch: target.branch, remote: target.remote, ref: target.ref),
+        prompt: NoPrompt(),
+        progress: box.sink,
+      );
+      await git(box.dir, ['switch', '-q', '-c', 'another']);
+      expect((await recover()).outcome, ActionOutcome.failed);
+      expect(await sha(box.dir, 'HEAD'), base);
+      await git(box.dir, ['switch', '-q', 'master']);
+      expect((await recover()).outcome, ActionOutcome.success);
+      expect(await sha(box.dir, 'HEAD'), other);
+    },
+  );
+
+  test('a blocked pull names and preserves new files', () async {
+    write(box.dir, 'new file.txt', 'mine\n');
+    await box.onServer(_master, base, {'new file.txt': 'theirs\n'});
+    final result = await pull(PullStrategy.merge);
+    expect(result.outcome, ActionOutcome.failed);
+    expect(result.message, contains('new file.txt'));
+    expect(read(box.dir, 'new file.txt'), 'mine\n');
+    expect(await sha(box.dir, 'HEAD'), base);
+    expect((await git(box.dir, ['stash', 'list'])).trim(), isEmpty);
+  });
+
+  test('a blocked pull keeps conflicting work in Stashes', () async {
+    write(box.dir, 'file_0.txt', 'mine\n');
+    final remote = await box.onServer(_master, base, {
+      'file_0.txt': 'theirs\n',
+    });
+    final result = await box.service.pull(
+      box.repo,
+      PullStrategy.merge,
+      prompt: NoPrompt(),
+      progress: box.sink,
+      chooseRewrite: (_, _) => fail('The upstream only advanced'),
+      askToStash: (paths) async {
+        expect(paths, contains('file_0.txt'));
+        return true;
+      },
+    );
+    expect(await sha(box.dir, 'HEAD'), remote);
+    expect(result.outcome, ActionOutcome.conflict);
+    expect(result.message, contains('Stashes'));
+    expect(result.message, contains('file_0.txt'));
+    expect(await git(box.dir, ['show', 'stash:file_0.txt']), 'mine\n');
+    expect((await saved()).first.action, contains('Pull'));
+  });
+
+  test('a blocked pull restores staged work and can be undone', () async {
+    write(box.dir, 'file_0.txt', 'staged\n');
+    await git(box.dir, ['add', 'file_0.txt']);
+    await box.onServer(_master, base, {'new.txt': 'theirs\n'});
+    final result = await box.service.pull(
+      box.repo,
+      PullStrategy.rebase,
+      prompt: NoPrompt(),
+      progress: box.sink,
+      askToStash: (_) async => true,
+    );
+    expect(result.outcome, ActionOutcome.success, reason: result.message);
+    expect(await git(box.dir, ['show', ':file_0.txt']), 'staged\n');
+    expect(await git(box.dir, ['stash', 'list']), isEmpty);
+    expect(exists(box.dir, 'new.txt'), isTrue);
+    expect(
+      await box.points.restore(box.repo, (await saved()).first.id),
+      isA<GitSuccess<String>>(),
+    );
+    expect(await sha(box.dir, 'HEAD'), base);
+    expect(exists(box.dir, 'new.txt'), isFalse);
+    expect(read(box.dir, 'file_0.txt'), 'staged\n');
+  });
+
   test('a rebase leaves out the commits the server dropped', () async {
     await commit(box.dir, {'dropped.txt': '1\n'}, 'dropped');
     await git(box.dir, ['push', '-q', 'origin', 'master']);

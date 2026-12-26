@@ -27,6 +27,7 @@ import 'package:gitopen/ui/theme/app_palette.dart';
 import '../../_helpers/fake_settings_store.dart';
 import '../../_helpers/operations.dart';
 import '../../_helpers/screenshot.dart';
+import '../../_helpers/send_screenshot.dart';
 
 final class _FakeApi implements GitHubApi {
   _FakeApi({
@@ -218,12 +219,19 @@ final class _FakeApi implements GitHubApi {
     return jobLog;
   }
 
+  CheckSummary checks = const CheckSummary(
+    total: 2,
+    succeeded: 2,
+    failed: 0,
+    pending: 0,
+  );
+
   @override
   Future<CheckSummary> prChecks(
     RepoSlug slug,
     String headSha, {
     required String token,
-  }) async => const CheckSummary(total: 2, succeeded: 2, failed: 0, pending: 0);
+  }) async => checks;
 
   @override
   Future<PullRequestDetail> getPullRequest(
@@ -715,6 +723,63 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.logCancelled, isTrue, reason: 'closing stops the download');
   });
+
+  for (final (summary, text) in [
+    (
+      const CheckSummary(total: 2, succeeded: 2, failed: 0, pending: 0),
+      '2/2 passed',
+    ),
+    (
+      const CheckSummary(total: 2, succeeded: 1, failed: 0, pending: 1),
+      '1/2 running',
+    ),
+    (
+      const CheckSummary(total: 0, succeeded: 0, failed: 0, pending: 0),
+      'No checks',
+    ),
+    (
+      const CheckSummary(total: 1, succeeded: 0, failed: 0, pending: 0),
+      'Checks unknown',
+    ),
+    (
+      const CheckSummary(
+        total: 2,
+        succeeded: 1,
+        failed: 1,
+        pending: 0,
+        failedNames: ['Linux build'],
+      ),
+      '1/2 failed',
+    ),
+  ]) {
+    testWidgets('PR check details show $text and link to checks', (
+      tester,
+    ) async {
+      tester.view
+        ..physicalSize = const Size(800, 500)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await _pump(
+        tester,
+        repo: repo,
+        api: _FakeApi()..checks = summary,
+        profile: profile,
+      );
+      await tester.tap(find.text('Improve the widget'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(text), findsOneWidget);
+      expect(find.byTooltip('View checks on GitHub'), findsOneWidget);
+      if (summary.succeeded != summary.total || summary.total == 0) {
+        expect(find.textContaining('passed'), findsNothing);
+      }
+      if (summary.failed > 0) {
+        await captureWindow('checks');
+        expect(find.textContaining('Linux build'), findsOneWidget);
+      }
+    });
+  }
 
   testWidgets('selecting a PR shows detail and changed files', (tester) async {
     await _pump(tester, repo: repo, api: _FakeApi(), profile: profile);

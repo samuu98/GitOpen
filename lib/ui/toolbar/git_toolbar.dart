@@ -11,7 +11,6 @@ import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/application/settings/settings_open_provider.dart';
-import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
@@ -269,13 +268,20 @@ class SyncActions {
 
   /// Pulls the usual way, or the given [way], which is the usual one from then
   /// on.
-  Future<void> pull(RepoLocation repo, {DefaultPullStrategy? way}) async {
+  Future<void> pull(
+    RepoLocation repo, {
+    DefaultPullStrategy? way,
+    PullSource? from,
+  }) async {
     final status = ref.read(repoStatusProvider(repo)).value;
-    final source = status?.upstream ?? 'the remote branch';
+    final source = from == null
+        ? status?.upstream ?? 'the remote branch'
+        : '${from.remote}/${from.ref.replaceFirst('refs/heads/', '')}';
     if (!await _confirm(
       'Pull from $source?',
       switch (way ?? ref.read(appSettingsProvider).defaultPullStrategy) {
-        DefaultPullStrategy.merge when _fastForwards(status) =>
+        DefaultPullStrategy.merge
+            when source == status?.upstream && _fastForwards(status) =>
           'This moves the current branch forward to the latest changes from '
               '$source: it has no commits of its own to merge.',
         DefaultPullStrategy.merge =>
@@ -297,34 +303,39 @@ class SyncActions {
       await ref.read(appSettingsProvider.notifier).setDefaultPullStrategy(way);
       if (!context.mounted) return;
     }
-    await ref.read(gitActionsControllerProvider).pull(context, repo);
+    await ref
+        .read(gitActionsControllerProvider)
+        .pull(context, repo, from: from);
   }
 
   Future<void> push(RepoLocation repo) async {
-    if (ref.read(appSettingsProvider).confirmPushPull) {
-      final (remote, body) = await _whatGoes(repo);
-      // Asked twice meanwhile, the first question is there already.
-      if (!context.mounted ||
-          !(ModalRoute.of(context)?.isCurrent ?? true) ||
-          !await _confirm('Push to $remote?', body, 'Push')) {
-        return;
-      }
-      if (!context.mounted) return;
-    }
-    await ref.read(gitActionsControllerProvider).push(context, repo);
+    await ref
+        .read(gitActionsControllerProvider)
+        .push(
+          context,
+          repo,
+          onPull: (from) => pull(repo, from: from),
+          confirm: ref.read(appSettingsProvider).confirmPushPull
+              ? (target, ahead) async {
+                  final (remote, body) = await _whatGoes(repo, target, ahead);
+                  return context.mounted &&
+                      (ModalRoute.of(context)?.isCurrent ?? true) &&
+                      await _confirm('Push to $remote?', body, 'Push');
+                }
+              : null,
+        );
   }
 
   /// Where a push of the current branch goes, and what it sends there.
-  Future<(String remote, String words)> _whatGoes(RepoLocation repo) async {
+  Future<(String remote, String words)> _whatGoes(
+    RepoLocation repo,
+    ForcePushTarget? target,
+    int? ahead,
+  ) async {
     final git = ref.read(gitReadOperationsProvider);
-    final resolved = await ref
-        .read(gitActionsServiceProvider)
-        .resolveForcePush(repo);
-    if (resolved is! GitSuccess<ForcePushTarget>) {
-      // The push says why it cannot be done.
+    if (target == null) {
       return ('origin', 'This sends the current branch to origin.');
     }
-    final target = resolved.value;
     final ForcePushTarget(:branch, :destination, :remote, :expected) = target;
     // A remote that is not set up has no address but its name.
     final address = target.urls.join() == remote
@@ -332,7 +343,7 @@ class SyncActions {
         : ':\n${target.urls.map(redactSecrets).join('\n')}';
     final where = destination == branch ? remote : '"$destination" on $remote';
     const most = 100;
-    final int count;
+    final int? count;
     var cut = false;
     try {
       final others = expected == null
@@ -340,11 +351,7 @@ class SyncActions {
           : const <Branch>[];
       cut = others is CutBranches;
       count = expected != null
-          ? (await git.countDivergence(
-              repo,
-              CommitSha(expected),
-              CommitSha(target.sha),
-            )).right
+          ? ahead
           : (await git
                     .getCommits(
                       repo,
@@ -361,6 +368,9 @@ class SyncActions {
                     .toList())
                 .length;
     } on GitReadException {
+      return (remote, 'This sends "$branch" to $where$address');
+    }
+    if (count == null) {
       return (remote, 'This sends "$branch" to $where$address');
     }
     if (expected == null) {
@@ -475,7 +485,14 @@ class SyncActions {
     final run = switch (colon < 0 ? action : action.substring(0, colon)) {
       'fetch' when target.isEmpty => actions.fetch(context, repo),
       'fetch' => actions.fetchRemote(context, repo, target),
-      'pull' => actions.pull(context, repo),
+      'pull' => switch (target.split(':')) {
+        [final branch, final remote, final ref] => actions.pull(
+          context,
+          repo,
+          from: (branch: branch, remote: remote, ref: ref),
+        ),
+        _ => actions.pull(context, repo),
+      },
       'push-tag' => actions.pushTag(context, repo, target),
       // What it replaces may have changed since, so it is confirmed again.
       'push' when target == 'force' => _runFromPushMenu(repo, 'force'),
@@ -509,25 +526,9 @@ class SyncActions {
           case GitFailure(:final message):
             ref.read(actionFeedbackProvider).showActionFailure(message);
           case GitSuccess(value: final target):
-            final replaced = target.expected?.substring(0, 7);
-            final confirmed = await ConfirmDialog.show(
-              context,
-              title: 'Force push?',
-              body:
-                  'This replaces the branch "${target.destination}" on '
-                  '"${target.remote}" '
-                  '(${target.urls.map(redactSecrets).join(', ')}) with your '
-                  'branch "${target.branch}" at '
-                  '${target.sha.substring(0, 7)}.\n\n'
-                  '${replaced == null ? 'The commit it replaces is not known '
-                            'here, so nothing is pushed if the server already '
-                            'has this branch.' : 'The server branch was last '
-                            'seen at $replaced. If it has commits your branch '
-                            'does not know, you are asked again.'}',
-              confirmLabel: 'Force push',
-              hold: true,
-            );
-            if (!confirmed || !context.mounted) return;
+            if (!await confirmForcePush(context, target) || !context.mounted) {
+              return;
+            }
             await actions.forcePush(context, repo, target);
         }
       case 'tags':
@@ -542,6 +543,7 @@ class SyncActions {
           repo,
           remote: picked.remote,
           branch: picked.branch,
+          onPull: (from) => pull(repo, from: from),
         );
     }
   }

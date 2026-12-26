@@ -133,6 +133,7 @@ enum PutBack {
 final class RebaseEnd {
   const RebaseEnd({
     this.point,
+    this.rewritten,
     this.unapplied = const [],
     this.putBack,
     this.stashed = false,
@@ -140,6 +141,9 @@ final class RebaseEnd {
 
   /// Restore point taken before the rebase started.
   final String? point;
+
+  /// Original commits no longer on the branch after an interactive rebase.
+  final int? rewritten;
   final List<UnappliedMessage> unapplied;
 
   /// Null when the rebase did not run over local changes.
@@ -220,6 +224,7 @@ final class ForcePushTarget extends Equatable {
     this.tracking,
     this.expected,
     this.named = false,
+    this.explicitRemote = false,
   });
 
   /// Short name and commit of the local branch.
@@ -241,6 +246,9 @@ final class ForcePushTarget extends Equatable {
   /// Asked for by its name, whether it is checked out or not.
   final bool named;
 
+  /// Push branch uses the selected remote and a same-name ref.
+  final bool explicitRemote;
+
   String get destination => ref.replaceFirst('refs/heads/', '');
 
   @override
@@ -254,6 +262,7 @@ final class ForcePushTarget extends Equatable {
     tracking,
     expected,
     named,
+    explicitRemote,
   ];
 }
 
@@ -270,6 +279,9 @@ final class UnknownCommits extends Equatable {
   List<Object?> get props => [count, first];
 }
 
+/// A pull from the specific server branch that refused a push.
+typedef PullSource = ({String branch, String remote, String ref});
+
 /// Where a pull started, read before its fetch.
 final class PullStart {
   const PullStart({
@@ -279,6 +291,7 @@ final class PullStart {
     required this.fetched,
     this.head,
     this.forkPoint,
+    this.previousTip,
     this.submoduleUrls = const [],
   });
 
@@ -296,6 +309,9 @@ final class PullStart {
 
   /// Commit of the upstream the branch was started from, before the fetch.
   final String? forkPoint;
+
+  /// Last known server tip, which need not be on the local branch.
+  final String? previousTip;
 
   /// The servers of the submodules here, which the fetch contacts too: only
   /// when `submodule.recurse` is on.
@@ -326,7 +342,9 @@ typedef SubmoduleStart = ({
 
 /// A pull whose merge or rebase waits for Continue.
 final class PullStopped {
-  const PullStopped(this.conflicts);
+  const PullStopped(this.conflicts, {this.stashNotice});
+
+  final String? stashNotice;
 
   /// Files still in conflict: none when git had recorded every resolution.
   final List<String> conflicts;
@@ -520,7 +538,7 @@ abstract interface class GitWriteOperations {
   );
 
   /// Reads what a pull of the current branch starts from.
-  Future<GitResult<PullStart>> preparePull(RepoLocation r);
+  Future<GitResult<PullStart>> preparePull(RepoLocation r, {PullSource? from});
   Stream<GitProgress> fetchForPull(
     RepoLocation r,
     PullStart start, {
@@ -535,6 +553,9 @@ abstract interface class GitWriteOperations {
     PullStrategy strategy,
   );
 
+  /// Incoming commits, only when a previous server tip was dropped.
+  Future<GitResult<int?>> rewrittenIncoming(RepoLocation r, PullStart start);
+
   /// Merges [sha] into the branch of [start], or rebases it, signed in with
   /// [auth]. Returns null when it is done.
   Future<GitResult<PullStopped?>> integratePull(
@@ -543,6 +564,7 @@ abstract interface class GitWriteOperations {
     String sha,
     PullStrategy strategy, {
     AuthSpec? auth,
+    bool stash = false,
   });
 
   /// The merge or rebase that waits for the user, if any. The id is never the
@@ -593,6 +615,7 @@ abstract interface class GitWriteOperations {
   Future<GitResult<ForcePushTarget>> resolveForcePush(
     RepoLocation r, {
     String? branch,
+    String? to,
   });
 
   /// Refuses when [target] is not what [resolveForcePush] gives any more.

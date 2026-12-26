@@ -16,9 +16,11 @@ class CheckoutChangesDialog extends StatelessWidget {
     required this.changed,
     this.undiscardable = const [],
     this.inTheWay,
+    this.pulling = false,
     super.key,
   });
   final String targetRef;
+  final bool pulling;
 
   /// The files with uncommitted changes.
   final List<String> changed;
@@ -36,6 +38,7 @@ class CheckoutChangesDialog extends StatelessWidget {
     required List<String> changed,
     List<String> undiscardable = const [],
     List<String>? inTheWay,
+    bool pulling = false,
   }) async {
     return showDialog<CheckoutAction>(
       context: context,
@@ -44,11 +47,20 @@ class CheckoutChangesDialog extends StatelessWidget {
         changed: changed,
         undiscardable: undiscardable,
         inTheWay: inTheWay,
+        pulling: pulling,
       ),
     );
   }
 
   String get _question {
+    if (pulling) {
+      final files = changed.isEmpty
+          ? ''
+          : '\n${shortList(changed, separator: '\n')}';
+      return 'Your changes are in the way of the pull.$files\n\n'
+          'Stash puts your tracked changes aside and brings them back after '
+          'the pull. If there is a conflict, they stay in Stashes.';
+    }
     final refused = inTheWay;
     if (refused == null) {
       return 'You have uncommitted changes in '
@@ -69,10 +81,10 @@ class CheckoutChangesDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final typography = AppTypography.of(context);
-    final canKeep = inTheWay == null;
+    final canKeep = !pulling && inTheWay == null;
     void stash() => Navigator.pop(context, CheckoutAction.stash);
     return AppDialog(
-      title: 'Switch to "$targetRef"',
+      title: pulling ? 'Pull with unfinished work?' : 'Switch to "$targetRef"',
       width: AppDialog.wide,
       content: Text(
         '$_question'
@@ -83,7 +95,7 @@ class CheckoutChangesDialog extends StatelessWidget {
       ),
       actions: [
         // Away from the two that lose nothing.
-        if (undiscardable.isEmpty)
+        if (!pulling && undiscardable.isEmpty)
           HoldButton(
             quiet: true,
             label: 'Discard',
@@ -102,7 +114,7 @@ class CheckoutChangesDialog extends StatelessWidget {
           ),
         ] else
           AppButton.primary(
-            label: 'Stash',
+            label: pulling ? 'Stash, pull and bring back' : 'Stash',
             autofocus: true,
             onPressed: stash,
           ),

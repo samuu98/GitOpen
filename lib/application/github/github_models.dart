@@ -14,11 +14,13 @@ final class CheckSummary extends Equatable {
     required this.succeeded,
     required this.failed,
     required this.pending,
+    this.failedNames = const [],
   });
   final int total;
   final int succeeded;
   final int failed;
   final int pending;
+  final List<String> failedNames;
 
   CheckState get state => total == 0
       ? CheckState.none
@@ -26,10 +28,12 @@ final class CheckSummary extends Equatable {
       ? CheckState.failure
       : pending > 0
       ? CheckState.pending
-      : CheckState.success;
+      : succeeded == total
+      ? CheckState.success
+      : CheckState.none;
 
   @override
-  List<Object?> get props => [total, succeeded, failed, pending];
+  List<Object?> get props => [total, succeeded, failed, pending, failedNames];
 }
 
 /// An open pull request, as listed by the GitHub REST API.

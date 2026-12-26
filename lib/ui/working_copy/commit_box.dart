@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/settings_open_provider.dart';
@@ -16,6 +17,7 @@ import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/magnetic.dart';
+import 'package:gitopen/ui/git/published_warning.dart';
 import 'package:gitopen/ui/git/undo_actions.dart';
 import 'package:gitopen/ui/merge_preview/open_preview.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
@@ -215,15 +217,49 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
     ref.read(stagingProvider(widget.repo)),
   );
 
+  bool get _checkingPublication {
+    if (!_draft.amend) return false;
+    final status = ref.read(repoStatusProvider(widget.repo));
+    final sha = status.value?.headSha;
+    return (status.isLoading && !status.hasValue) ||
+        (sha != null &&
+            ref.read(publishedOnProvider((widget.repo, sha))).isLoading);
+  }
+
   bool get _canCommit =>
       !_isCommitting &&
+      !_checkingPublication &&
       (_draft.amend || (_message.text.trim().isNotEmpty && _hasTaken));
 
   Future<void> _commit({bool thenPush = false}) async {
+    // A shortcut can arrive before the lookup ends. Leave a newly found
+    // warning on screen for review instead of committing through it.
+    if (!_isCommitting && _checkingPublication) {
+      final repo = widget.repo;
+      final status = ref.read(repoStatusProvider(repo)).value;
+      final head = status?.headSha;
+      if (head == null) return;
+      final draft = _draft;
+      final staging = ref.read(stagingProvider(repo));
+      try {
+        final remote = await ref.read(publishedOnProvider((repo, head)).future);
+        if (remote != null) return;
+      } on GitReadException {
+        return;
+      }
+      if (!mounted ||
+          widget.repo != repo ||
+          ref.read(activeWorkspaceIdProvider) != repo.id ||
+          ref.read(repoStatusProvider(repo)).value != status ||
+          ref.read(stagingProvider(repo)) != staging ||
+          _draft != draft) {
+        return;
+      }
+    }
     // Guards the keyboard path too, not just the disabled button.
     if (!_canCommit) {
       // The button says it already.
-      if (_isCommitting) return;
+      if (_isCommitting || _checkingPublication) return;
       ref
           .read(actionFeedbackProvider)
           .showActionFailure(
@@ -272,6 +308,12 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
       ..watch(commitDraftsProvider)
       ..watch(hasTakenProvider(widget.repo));
     final committing = ref.watch(commitActionProvider).contains(widget.repo.id);
+    final head = _draft.amend
+        ? ref.watch(repoStatusProvider(widget.repo)).value?.headSha
+        : null;
+    final publication = head == null
+        ? null
+        : ref.watch(publishedOnProvider((widget.repo, head)));
     final palette = AppPalette.of(context);
     return LayoutBuilder(
       builder: (context, constraints) => Column(
@@ -283,6 +325,7 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
             ),
             child: _field(context, committing: committing),
           ),
+          if (publication != null) PublishedWarning(publication),
           CommitOptions(
             repo: widget.repo,
             draft: _draft,
@@ -412,7 +455,9 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
                 enabled &&
                 ref.watch(openAdditionProvider(widget.repo.id)) == null,
             // What is missing is said by the click too.
-            onTap: committing ? null : () => unawaited(_commit()),
+            onTap: committing || _checkingPublication
+                ? null
+                : () => unawaited(_commit()),
           ),
           Builder(
             builder: (anchor) => AppIconButton(

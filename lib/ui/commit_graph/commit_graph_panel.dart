@@ -51,6 +51,7 @@ import 'package:gitopen/ui/dialogs/interactive_rebase_dialog.dart';
 import 'package:gitopen/ui/dialogs/tag_create_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/published_warning.dart';
 import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/merge_preview/confirm_preview.dart';
 import 'package:gitopen/ui/merge_preview/open_preview.dart';
@@ -1585,6 +1586,12 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
           'Reword commit ${sha.short()}',
           label: 'Commit message',
           initial: current,
+          note: Consumer(
+            builder: (_, ref, _) => PublishedWarning(
+              ref.watch(publishedOnProvider((repo, sha))),
+              inset: 0,
+            ),
+          ),
         );
         if (message == null || message.trim().isEmpty) return;
         await actions.rewordCommit(repo, sha, message.trim(), history!);
@@ -1838,6 +1845,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     String title, {
     required String label,
     String? initial,
+    Widget? note,
   }) async {
     var text = initial ?? '';
     return showDialog<String>(
@@ -1847,14 +1855,23 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
         return AppDialog(
           title: title,
           width: 520,
-          content: TextFormField(
-            initialValue: text,
-            onChanged: (value) => text = value,
-            autofocus: true,
-            minLines: 4,
-            maxLines: 10,
-            style: AppTypography.of(context).body.copyWith(color: palette.fg0),
-            decoration: appInputDecoration(ctx, label: label),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextFormField(
+                initialValue: text,
+                onChanged: (value) => text = value,
+                autofocus: true,
+                minLines: 4,
+                maxLines: 10,
+                style: AppTypography.of(
+                  context,
+                ).body.copyWith(color: palette.fg0),
+                decoration: appInputDecoration(ctx, label: label),
+              ),
+              ?note,
+            ],
           ),
           actions: [
             AppButton.secondary(

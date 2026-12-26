@@ -102,6 +102,7 @@ final class RebaseStage {
     required bool ownCleanup,
     required List<PlannedMessage> messages,
     required String? point,
+    String? interactiveHead,
     String? added,
   }) {
     _write('head-name', '${branch ?? 'detached HEAD'}\n');
@@ -120,6 +121,9 @@ final class RebaseStage {
     ];
     _write('keep/config', settings.join('\n'));
     if (point != null) _write('keep/point', point);
+    if (interactiveHead != null) {
+      _write('keep/interactive-head', interactiveHead);
+    }
     if (added != null) _write('keep/added', added);
     for (final PlannedMessage(:commit, :text, :folds) in messages) {
       _write('keep/message-${commit.value}', '$text\n');
@@ -174,6 +178,9 @@ final class RebaseNotes {
   final Directory _folder;
 
   String? get point => _read('point');
+
+  /// The original tip when the user planned the replay in the rebase dialog.
+  String? get interactiveHead => _read('interactive-head');
 
   /// The commit whose changes this rebase adds to another one.
   String? get added => _read('added');
