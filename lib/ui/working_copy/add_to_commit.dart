@@ -128,18 +128,22 @@ class AdditionCard extends ConsumerWidget {
   Future<void> _confirm(
     BuildContext context,
     WidgetRef ref,
+    OpenPreview open,
     BranchPreview shown,
   ) => ref.read(commitActionProvider.notifier).hold(repo, () async {
     final feedback = ref.read(actionFeedbackProvider);
-    if (!await ref.read(stagingProvider(repo).notifier).settled) {
+    final cards = ref.read(openAdditionProvider(repo.id).notifier);
+    final ready = await ref.read(stagingProvider(repo).notifier).settled;
+    if (!context.mounted || !cards.isCurrent(open)) return;
+    if (!ready) {
       feedback.showActionFailure(_notReady, label: _label);
       return;
     }
-    if (!context.mounted) return;
     await confirmPreview(
       context,
       ref,
       repo,
+      open,
       shown,
       sign:
           ref.read(commitDraftsProvider.notifier).of(repo.id).sign ??
@@ -160,7 +164,8 @@ class AdditionCard extends ConsumerWidget {
               repo: repo,
               open: open,
               preview: ref.watch(branchPreviewProvider((repo, open.request))),
-              onConfirm: (shown) => unawaited(_confirm(context, ref, shown)),
+              onConfirm: (shown) =>
+                  unawaited(_confirm(context, ref, open, shown)),
               onClose: cards.close,
             ),
     );

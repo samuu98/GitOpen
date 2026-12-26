@@ -85,6 +85,16 @@ class _Changes {
 
   Future<String> index(String path) => git(['show', ':$path']);
 
+  Future<void> stageExecutable(String path) async {
+    // update-index alone leaves the reverse change on disk on Linux.
+    if (!Platform.isWindows) {
+      final result = await Process.run('chmod', ['u+x', '${repo.path}/$path']);
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+    }
+    await git(['update-index', '--chmod=+x', path]);
+    expect(await git(['diff', '--name-only', '--', path]), isEmpty);
+  }
+
   List<String> get failures => [
     for (final op in container.read(operationsProvider))
       if (op.status == OperationStatus.failed) op.errorMessage ?? '',
@@ -322,7 +332,7 @@ void main() {
       await changes.git(['add', 'inner']);
       await changes.git(['commit', '-q', '-m', 'With a submodule']);
       await sandbox.commit(inner, {'i.txt': 'ii\n'}, 'Inner two');
-      await changes.git(['update-index', '--chmod=+x', 'run.sh']);
+      await changes.stageExecutable('run.sh');
 
       var files = await changes.files();
       expect([for (final f in files) f.path], ['inner', 'run.sh']);
@@ -354,7 +364,7 @@ void main() {
 
   test('a mode change in the index with lines on disk goes as one', () async {
     final changes = await _Changes.open({'run.sh': 'one\n'});
-    await changes.git(['update-index', '--chmod=+x', 'run.sh']);
+    await changes.stageExecutable('run.sh');
     changes.write('run.sh', 'one\ntwo\nthree\n');
     final file = await changes.file('run.sh');
     expect(file.byLine, isFalse);

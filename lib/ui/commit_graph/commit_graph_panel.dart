@@ -466,7 +466,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       ref.read(openPreviewProvider(widget.repo.id))?.applying != null;
 
   void _closePreview() {
-    if (_confirming) return;
+    if (_applying) return;
     ref.read(openPreviewProvider(widget.repo.id).notifier).close();
   }
 
@@ -485,11 +485,11 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     );
   }
 
-  Future<void> _confirm(BranchPreview shown) async {
+  Future<void> _confirm(OpenPreview open, BranchPreview shown) async {
     if (_confirming) return;
     _confirming = true;
     try {
-      await confirmPreview(context, ref, widget.repo, shown);
+      await confirmPreview(context, ref, widget.repo, open, shown);
     } finally {
       _confirming = false;
     }
@@ -1026,7 +1026,8 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
                             preview: ref.watch(
                               branchPreviewProvider((repo, open.request)),
                             ),
-                            onConfirm: (shown) => unawaited(_confirm(shown)),
+                            onConfirm: (shown) =>
+                                unawaited(_confirm(open, shown)),
                             onClose: _closePreview,
                           ),
                   );

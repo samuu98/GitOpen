@@ -188,7 +188,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await holdToConfirm(tester, 'Discard all');
     await window.until(
-      () => sandbox.read(repo.path, 'notes.md') == 'notes\n',
+      () => window.hasContents(repo, 'notes.md', 'notes\n'),
       'the discard',
     );
     expect(await unmerged(window, repo), 'both.txt\ngone.txt\n');

@@ -100,7 +100,7 @@ List<RepoActionEntry> stashActions(
   AppMenuItem(
     icon: Icons.list_outlined,
     label: 'View stashes',
-    value: (context, ref) => StashActions(context, ref)._viewStashes(repo),
+    value: (context, ref) => StashActions(context, ref).viewStashes(repo),
   ),
 ];
 
@@ -254,12 +254,36 @@ class StashActions {
     if (context.mounted) ref.invalidate(repoStatusProvider(repo));
   }
 
-  Future<void> _viewStashes(RepoLocation repo) async {
+  Future<void> viewStashes(RepoLocation repo, {Stash? selected}) async {
     final stashes = await _stashes(repo);
-    if (stashes == null || !context.mounted) return;
+    if (stashes == null || !context.mounted || !isOnScreen(context, repo)) {
+      return;
+    }
+    var index = 0;
+    if (selected != null) {
+      index = stashes.indexOf(selected);
+      if (index < 0) {
+        // A new stash moves the others. Never select a different commit at
+        // the old position, or guess between duplicate entries.
+        index = stashes.indexWhere((s) => s.sha == selected.sha);
+        if (index < 0 ||
+            stashes.lastIndexWhere((s) => s.sha == selected.sha) != index) {
+          ref
+              .read(actionFeedbackProvider)
+              .showActionFailure(
+                'The stash list changed. Reload the stashes and try again.',
+              );
+          return;
+        }
+      }
+    }
     await showDialog<void>(
       context: context,
-      builder: (_) => _StashListDialog(repo: repo, initialStashes: stashes),
+      builder: (_) => _StashListDialog(
+        repo: repo,
+        initialStashes: stashes,
+        initialSelection: index,
+      ),
     );
   }
 }
@@ -274,10 +298,12 @@ class _StashListDialog extends ConsumerStatefulWidget {
   const _StashListDialog({
     required this.repo,
     required this.initialStashes,
+    required this.initialSelection,
   });
 
   final RepoLocation repo;
   final List<Stash> initialStashes;
+  final int initialSelection;
 
   @override
   ConsumerState<_StashListDialog> createState() => _StashListDialogState();
@@ -285,7 +311,7 @@ class _StashListDialog extends ConsumerStatefulWidget {
 
 class _StashListDialogState extends ConsumerState<_StashListDialog> {
   late List<Stash> _stashes = List.of(widget.initialStashes);
-  int _selected = 0;
+  late int _selected = widget.initialSelection;
 
   /// Why the stashes could not be read again.
   String? _error;

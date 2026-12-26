@@ -105,13 +105,14 @@ void main() {
   Future<void> sendTags(AppWindow app, {required bool Function() until}) async {
     await app.tap(find.widgetWithText(AppButton, 'Push tags'));
     await app.waitFor(find.byType(GitToolbar));
-    bool isPushing() => !until() || app.container.read(busyProvider).isBusy;
+    bool isPushing() => app.container.read(busyProvider).isBusy || !until();
     for (var left = 400; left > 0 && isPushing(); left--) {
       await app.tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 50)),
       );
-      await app.tester.pump();
+      await app.tester.pump(const Duration(milliseconds: 20));
     }
+    expect(app.container.read(busyProvider).isBusy, isFalse);
   }
 
   for (final (name, follow) in [

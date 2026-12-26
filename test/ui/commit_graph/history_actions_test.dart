@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
@@ -25,11 +28,14 @@ import 'package:gitopen/ui/commit_graph/commit_graph_panel.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/commit_graph/commit_row.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
+import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/merge_preview/open_preview.dart';
+import 'package:gitopen/ui/merge_preview/preview_card.dart';
 import 'package:gitopen/ui/sidebar/branch_tree.dart';
 import 'package:gitopen/ui/sidebar/branch_tree_view.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/ui/working_copy/add_to_commit.dart';
 
 import '../../_helpers/fake_settings_store.dart';
 import '../../_helpers/hold_button.dart';
@@ -60,10 +66,12 @@ CommitInfo _commit(CommitSha sha, CommitSha parent, String summary) {
 
 class _Reads implements GitReadOperations {
   HistoryState history = _seen;
+  Completer<HistoryState>? checking;
   bool replayable = true;
 
   @override
-  Future<HistoryState> getHistory(RepoLocation repo) async => history;
+  Future<HistoryState> getHistory(RepoLocation repo) async =>
+      checking?.future ?? history;
 
   @override
   Future<bool> canReplay(
@@ -94,15 +102,38 @@ class _Reads implements GitReadOperations {
       throw UnimplementedError('${invocation.memberName}');
 }
 
-/// Never gets to the end of a preview.
-class _NoPreview implements BranchPreviewReader {
-  @override
-  Stream<BranchPreview> foresee(RepoLocation repo, PreviewRequest request) =>
-      const Stream.empty();
+class _Preview implements BranchPreviewReader {
+  BranchPreview? shown;
+  final checked = Completer<PreviewTips?>();
+  int checks = 0;
 
   @override
-  Future<PreviewTips?> tips(RepoLocation repo, PreviewRequest request) async =>
-      null;
+  Stream<BranchPreview> foresee(RepoLocation repo, PreviewRequest request) =>
+      shown?.request == request ? Stream.value(shown!) : const Stream.empty();
+
+  @override
+  Future<PreviewTips?> tips(RepoLocation repo, PreviewRequest request) {
+    checks++;
+    return checked.future;
+  }
+}
+
+class _Actions implements GitActionsController {
+  final merged = <String>[];
+
+  @override
+  Future<ActionResult> merge(
+    RepoLocation repo,
+    String ref,
+    MergeStrategy strategy,
+  ) async {
+    merged.add(ref);
+    return const ActionResult(ActionOutcome.success);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
 }
 
 /// Records the history each action was sent with.
@@ -184,6 +215,7 @@ class _Write implements GitWriteOperations {
 void main() {
   late _Reads reads;
   late _Write write;
+  late _Preview preview;
   late ProviderContainer container;
 
   final branches = [
@@ -208,9 +240,14 @@ void main() {
   ];
 
   /// Like the shell, shows [child] only while its repository is the open one.
-  Future<void> pump(WidgetTester tester, Widget child) async {
+  Future<void> pump(
+    WidgetTester tester,
+    Widget child, {
+    _Actions? actions,
+  }) async {
     reads = _Reads();
     write = _Write();
+    preview = _Preview();
     container = ProviderContainer(
       overrides: [
         gitReadOperationsProvider.overrideWithValue(reads),
@@ -237,7 +274,9 @@ void main() {
             entries: [],
           ),
         ),
-        branchPreviewReaderProvider.overrideWithValue(_NoPreview()),
+        branchPreviewReaderProvider.overrideWithValue(preview),
+        if (actions != null)
+          gitActionsControllerProvider.overrideWithValue(actions),
         appSettingsProvider.overrideWith(
           (ref) => AppSettingsNotifier(FakeSettingsStore()),
         ),
@@ -431,6 +470,99 @@ void main() {
       expect(errors().contains(historyChangedMessage), moved);
       await tester.pumpWidget(const SizedBox());
     }
+  });
+
+  for (final change in [
+    'Escape',
+    'rebase',
+    'strategy',
+    'reopen',
+    'close during history',
+    'unchanged',
+  ]) {
+    testWidgets('confirming a preview waits for reads: $change', (
+      tester,
+    ) async {
+      final actions = _Actions();
+      await pump(tester, CommitGraphPanel(repo: _repo), actions: actions);
+      const request = PreviewRequest(
+        action: PreviewAction.merge,
+        source: PreviewEnd.local('other'),
+        target: PreviewEnd.local('main'),
+      );
+      final tips = PreviewTips(source: _parent, target: _head, head: _head);
+      preview.shown = BranchPreview(
+        request: request,
+        tips: tips,
+        result: PreviewResult.fastForward,
+        conflicts: const NoConflicts(),
+      );
+      final provider = openPreviewProvider(_repo.id);
+      final cards = container.read(provider.notifier)..open(request);
+      await tester.pumpAndSettle();
+      final card = tester.widget<PreviewCard>(find.byType(PreviewCard));
+      card.onConfirm(card.preview.requireValue);
+      expect(preview.checks, 1);
+      switch (change) {
+        case 'Escape':
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          expect(container.read(provider), isNull);
+        case 'rebase':
+          cards.act(PreviewAction.rebase);
+        case 'strategy':
+          cards.mergeBy(MergeStrategy.squash);
+        case 'reopen':
+          cards
+            ..close()
+            ..open(request);
+        case 'close during history':
+          reads.checking = Completer();
+      }
+      final after = container.read(provider);
+      preview.checked.complete(tips);
+      await tester.pump();
+      if (reads.checking case final checking?) {
+        expect(container.read(provider), same(after));
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        checking.complete(_seen);
+        await tester.pump();
+      }
+      final confirmed = change == 'unchanged';
+      expect(actions.merged, confirmed ? [request.source.ref] : isEmpty);
+      expect(
+        container.read(provider),
+        confirmed || reads.checking != null ? isNull : same(after),
+      );
+    });
+  }
+
+  testWidgets('reopening an addition while staging cancels confirmation', (
+    tester,
+  ) async {
+    await pump(tester, AdditionCard(repo: _repo));
+    final request = PreviewRequest(
+      action: PreviewAction.addTo,
+      source: const PreviewEnd.head(),
+      target: PreviewEnd.commit(_parent),
+    );
+    preview.shown = BranchPreview(
+      request: request,
+      tips: PreviewTips(source: _head, target: _parent, head: _head),
+      result: PreviewResult.rewritten,
+      conflicts: const NoConflicts(),
+    );
+    final provider = openAdditionProvider(_repo.id);
+    final cards = container.read(provider.notifier)..open(request);
+    await tester.pumpAndSettle();
+    final card = tester.widget<PreviewCard>(find.byType(PreviewCard));
+    card.onConfirm(card.preview.requireValue);
+    cards
+      ..close()
+      ..open(request);
+    final reopened = container.read(provider);
+    await tester.pump();
+    expect(preview.checks, 0);
+    expect(container.read(provider), same(reopened));
   });
 
   testWidgets('to merge or to rebase, the menus open the preview', (

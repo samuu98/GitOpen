@@ -11,6 +11,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/git/merge_outcome.dart';
 import 'package:gitopen/application/main_view_provider.dart';
+import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/ui/conflicts/conflict_resolution_panel.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/working_copy/sheet_file.dart';
 import 'package:path/path.dart' as p;
@@ -53,6 +55,9 @@ void main() {
     await tester.pump();
     expect(app.container.read(activeWorkspaceIdProvider), a.id);
     expect(app.container.read(mainViewProvider), MainView.graph);
+    await app.waitFor(find.byType(ConflictResolutionPanel));
+    // The rail also starts a second Git process after reading the LFS version.
+    await repos.ended(app.container.read(gitLfsStatusProvider(a).future));
     await repos.close();
   });
 

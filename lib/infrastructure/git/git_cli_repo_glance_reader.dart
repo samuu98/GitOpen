@@ -107,6 +107,9 @@ final class _ReadingRunner extends GitProcessRunner {
   final Future<void>? _cancel;
 
   @override
+  Future<void> end(Process process) => _runner.end(process);
+
+  @override
   Future<Process> start(
     String workingDir,
     List<String> args, {

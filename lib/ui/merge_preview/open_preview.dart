@@ -56,6 +56,8 @@ class PreviewController extends Notifier<OpenPreview?> {
 
   void close() => state = null;
 
+  bool isCurrent(OpenPreview open) => ref.mounted && identical(state, open);
+
   void _ask(PreviewRequest request) =>
       state = OpenPreview(request: request, chooses: state!.chooses);
 
@@ -114,7 +116,7 @@ class PreviewController extends Notifier<OpenPreview?> {
   );
 
   /// Puts the card away while [confirmed] runs, or brings it back with null.
-  void apply(BranchPreview? confirmed) => state = OpenPreview(
+  OpenPreview apply(BranchPreview? confirmed) => state = OpenPreview(
     request: state!.request,
     chooses: state!.chooses,
     applying: confirmed,

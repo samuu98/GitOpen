@@ -4,18 +4,23 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
+import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/operations/busy_notifier.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/settings/app_settings_notifier.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/tag.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
+import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/sidebar/tag_row.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+
+import '../../_helpers/fake_settings_store.dart';
 
 final _tag = Tag(
   name: 'v1.2.3',
@@ -39,8 +44,29 @@ class _Read implements GitReadOperations {
   dynamic noSuchMethod(Invocation i) => throw UnimplementedError();
 }
 
+class _Write implements GitWriteOperations {
+  @override
+  Future<GitResult<String>> pushRemote(RepoLocation repo) async =>
+      const GitSuccess('fork');
+
+  @override
+  dynamic noSuchMethod(Invocation i) => throw UnimplementedError();
+}
+
 class _Controller implements GitActionsController {
   final List<String> checkouts = [];
+  final List<(String, String?)> pushed = [];
+
+  @override
+  Future<ActionResult> pushTag(
+    BuildContext context,
+    RepoLocation repo,
+    String tagName, {
+    String? remote,
+  }) async {
+    pushed.add((tagName, remote));
+    return const ActionResult(ActionOutcome.success);
+  }
 
   @override
   Future<ActionResult> checkout(
@@ -110,6 +136,40 @@ void main() {
     expect(find.textContaining('cannot be undone'), findsNothing);
   });
 
+  testWidgets('Push tag asks first, and sends where it said', (tester) async {
+    ignoreMenuOverflow();
+    final controller = _Controller();
+    final container = _container(controller);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(container: container, child: _row()),
+    );
+    Future<void> pushTag() async {
+      await tester.tap(find.text('v1.2.3'), buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Push tag'));
+      await tester.pumpAndSettle();
+    }
+
+    await pushTag();
+    expect(find.text('Push tag to fork?'), findsOneWidget);
+    expect(find.text('This sends the tag "v1.2.3" to fork.'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(controller.pushed, isEmpty);
+
+    await pushTag();
+    await tester.tap(find.widgetWithText(AppButton, 'Push tag'));
+    await tester.pumpAndSettle();
+    expect(controller.pushed, [('v1.2.3', 'fork')]);
+
+    await container
+        .read(appSettingsProvider.notifier)
+        .setConfirmPushPull(false);
+    await pushTag();
+    expect(controller.pushed.last, ('v1.2.3', null));
+    expect(find.byType(AppButton), findsNothing);
+  });
+
   testWidgets('double click checks the tag out once', (tester) async {
     final controller = _Controller();
     await tester.pumpWidget(
@@ -146,6 +206,10 @@ ProviderContainer _container(_Controller controller, {String? running}) {
   final container = ProviderContainer(
     overrides: [
       gitReadOperationsProvider.overrideWithValue(_Read()),
+      gitWriteOperationsProvider.overrideWithValue(_Write()),
+      appSettingsProvider.overrideWith(
+        (ref) => AppSettingsNotifier(FakeSettingsStore()),
+      ),
       gitActionsControllerProvider.overrideWithValue(controller),
       if (running != null)
         // Never-visible indicator: the test only needs the action to count as

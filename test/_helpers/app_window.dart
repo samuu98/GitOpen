@@ -243,6 +243,7 @@ bool get windowFontsAvailable => _windowsFonts.values
 
 Future<void> loadWindowFonts() async {
   await loadAppFonts();
+  if (!windowFontsAvailable) return;
   for (final MapEntry(key: family, value: files) in _windowsFonts.entries) {
     final loader = FontLoader(family);
     for (final file in files) {

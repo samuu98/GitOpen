@@ -21,6 +21,7 @@ Future<void> confirmPreview(
   BuildContext context,
   WidgetRef ref,
   RepoLocation repo,
+  OpenPreview open,
   BranchPreview shown, {
   bool sign = false,
 }) async {
@@ -37,8 +38,11 @@ Future<void> confirmPreview(
   final request = shown.request;
   final tips = shown.tips!;
 
-  if (await reader.tips(repo, request) != tips) {
-    if (!context.mounted) return;
+  var current = open;
+  if (!previews.isCurrent(current) || open.request != request) return;
+  final latest = await reader.tips(repo, request);
+  if (!context.mounted || !previews.isCurrent(current)) return;
+  if (latest != tips) {
     previews.tellMoved();
     ref
       ..invalidate(branchesProvider(repo))
@@ -47,23 +51,23 @@ Future<void> confirmPreview(
       ..invalidate(branchPreviewProvider((repo, request)));
     return;
   }
-  if (!context.mounted) return;
-  previews.apply(shown);
-
   try {
     if (shown.switches) {
+      current = previews.apply(shown);
       final switched = await safeCheckout(
         context: context,
         ref: ref,
         repo: repo,
         targetRef: request.changed.name,
       );
+      if (!previews.isCurrent(current)) return;
       if (!switched || !context.mounted) {
         previews.apply(null);
         return;
       }
       // The person may have kept changes that are in the way now.
       final now = await reader.foresee(repo, request).first;
+      if (!previews.isCurrent(current)) return;
       if (!now.canConfirm) {
         previews.apply(null);
         return;
@@ -80,8 +84,14 @@ Future<void> confirmPreview(
     try {
       history = await reads.getHistory(repo);
     } on GitReadException catch (error) {
-      previews.apply(null);
+      if (!previews.isCurrent(current)) return;
+      if (shown.switches) previews.apply(null);
       feedback.showActionFailure(error.message);
+      return;
+    }
+    if (!previews.isCurrent(current)) return;
+    if (!context.mounted) {
+      if (shown.switches) previews.apply(null);
       return;
     }
     final branch = adds
@@ -94,6 +104,7 @@ Future<void> confirmPreview(
       return;
     }
 
+    if (!shown.switches) current = previews.apply(shown);
     final result = await switch (request.action) {
       PreviewAction.merge => actions.merge(
         repo,
@@ -112,14 +123,14 @@ Future<void> confirmPreview(
         sign: sign,
       ),
     };
-    previews.close();
+    if (previews.isCurrent(current)) previews.close();
     if (result.outcome != ActionOutcome.success) return;
     feedback.showActionSuccess(
       doneWords(shown),
       operation: result.operationId,
     );
   } on Object {
-    previews.close();
+    if (previews.isCurrent(current)) previews.close();
     rethrow;
   }
 }
