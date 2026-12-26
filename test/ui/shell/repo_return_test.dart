@@ -44,10 +44,11 @@ void main() {
     await tester.pump();
     expect(find.text('c60'), findsOneWidget, reason: 'no empty flash');
     await app.waitFor(find.text('From the terminal'));
+    // The sidebar keeps the old list on screen while it reads the new one.
+    await app.waitFor(find.bySemanticsLabel(RegExp('Stashes.*1 saved')));
     final sidebar = app.container.read(sidebarDataProvider(a)).value!;
     expect(sidebar.branches.map((b) => b.name), contains('spring'));
     expect(sidebar.stashes.single.message, contains('half done'));
-    expect(find.bySemanticsLabel(RegExp('Stashes.*1 saved')), findsOneWidget);
     expect(find.bySemanticsLabel(RegExp('1 file changed')), findsWidgets);
     await repos.close();
   });

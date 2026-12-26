@@ -13,6 +13,7 @@ import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings_notifier.dart';
+import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/refs/remote.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -46,7 +47,7 @@ void main() {
         remoteUrlReaderProvider.overrideWithValue(origin),
         repoIdentityReaderProvider.overrideWithValue(_NoEmail()),
         gitWriteOperationsProvider.overrideWithValue(_Write(origin)),
-        gitReadOperationsProvider.overrideWithValue(_Read()),
+        gitReadOperationsProvider.overrideWithValue(_Read(origin)),
         gitHubApiProvider.overrideWithValue(api),
         lastFetchProvider.overrideWith((_, _) async => null),
         sidebarDataProvider.overrideWith(
@@ -299,6 +300,18 @@ class _Write implements GitWriteOperations {
 }
 
 class _Read implements GitReadOperations {
+  _Read(this._origin);
+  final _Origin _origin;
+
+  @override
+  Future<List<Remote>> getRemotes(RepoLocation repo) async => [
+    if (_origin.url case final url?)
+      Remote(name: 'origin', url: url, branches: const []),
+  ];
+
+  @override
+  Future<List<Branch>> getLocalBranches(RepoLocation repo) async => const [];
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

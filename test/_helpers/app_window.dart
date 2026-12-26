@@ -14,6 +14,7 @@ import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_profile_store.dart';
 import 'package:gitopen/application/github/github_api.dart';
+import 'package:gitopen/application/launcher/repo_launcher.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/infrastructure/updates/github_release_updater.dart';
@@ -62,6 +63,16 @@ class AppWindow {
         gitHubApiProvider.overrideWithValue(gitHub ?? _NoGitHub()),
         updaterProvider.overrideWithValue(updater ?? _NoUpdater()),
         appVersionProvider.overrideWith((ref) async => '1.14.1'),
+        // Asking this computer goes on after the window is closed.
+        availableEditorsProvider.overrideWith(
+          (ref) async => const [
+            EditorTarget(
+              id: 'vscode',
+              displayName: 'VS Code',
+              executable: 'code',
+            ),
+          ],
+        ),
         ...overrides,
       ],
     );
