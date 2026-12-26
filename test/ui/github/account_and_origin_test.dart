@@ -304,7 +304,10 @@ class _Read implements GitReadOperations {
   final _Origin _origin;
 
   @override
-  Future<List<Remote>> getRemotes(RepoLocation repo) async => [
+  Future<List<Remote>> getRemotes(
+    RepoLocation repo, {
+    Future<List<Branch>>? branches,
+  }) async => [
     if (_origin.url case final url?)
       Remote(name: 'origin', url: url, branches: const []),
   ];
