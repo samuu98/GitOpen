@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/ui/working_copy/flight.dart';
 import 'package:gitopen/ui/working_copy/staging.dart';
@@ -34,12 +35,16 @@ void main() {
       await window.show(repo);
       await window.untilShown(find.text('more'));
 
+      await tester.enterText(window.messageField, 'Take one');
       await tester.tap(find.text('more'));
       expect(window.container.read(stagingProvider(repo)).held, isNotNull);
       await tester.pump();
+      expect(find.text('Nothing taken yet'), findsNothing);
+      expect(find.text('+  more'), findsOneWidget);
+      expect(find.text('1 line taken'), findsOneWidget);
       await tester.pump(const Duration(milliseconds: 100));
       expect(flying, findsOneWidget);
-      expect(find.text('1 line taken'), findsNothing);
+      expect(find.text('1 line taken'), findsOneWidget);
       await tester.pump(FlightLayer.duration);
       await tester.pump();
       expect(flying, findsNothing);
@@ -48,8 +53,19 @@ void main() {
       // A block goes as a handful.
       await tester.tap(find.text('Lines 1 to 9'));
       await tester.pump();
+      expect(find.text('11 lines taken'), findsOneWidget);
       await tester.pump(const Duration(milliseconds: 100));
       expect(flying, findsNWidgets(FlightLayer.atOnce));
+      await tester.tap(find.text('a1').first);
+      await tester.pump();
+      expect(flying, findsNWidgets(FlightLayer.atOnce - 1));
+      expect(find.text('10 lines taken'), findsOneWidget);
+      await tester.tap(find.text('a1').first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(flying, findsNWidgets(FlightLayer.atOnce));
+      await window.press(LogicalKeyboardKey.escape);
+      expect(flying, findsNothing);
       await tester.pump(FlightLayer.duration);
       await tester.pump();
       expect(find.text('11 lines taken'), findsOneWidget);

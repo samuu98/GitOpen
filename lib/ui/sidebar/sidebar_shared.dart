@@ -147,10 +147,12 @@ Future<void> openSidebarWorkspace(
 /// Selects [sha] in the graph and asks the graph panel to scroll it into
 /// view. Also switches the main view back to the graph if the user is
 /// currently looking at the working-copy changes.
-void revealCommit(WidgetRef ref, CommitSha sha) {
+void revealCommit(WidgetRef ref, RepoLocation repo, CommitSha sha) {
+  final active = ref.read(activeWorkspaceIdProvider);
+  if (active != null && active != repo.id) return;
   ref.read(mainViewProvider.notifier).state = MainView.graph;
   ref.read(selectedCommitShaProvider.notifier).state = sha;
-  ref.read(scrollRequestProvider.notifier).state = sha;
+  ref.read(scrollRequestProvider.notifier).show(repo.id, sha);
 }
 
 /// Everything the sidebar renders for one repository, loaded in one shot so

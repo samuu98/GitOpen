@@ -174,6 +174,9 @@ class GraphPositions extends ChangeNotifier {
   }) {
     if (identical(nodes, _nodes) && metrics == _metrics) {
       this.rows = rows;
+      if (duration == Duration.zero && _controller.isAnimating) {
+        _controller.value = 1;
+      }
       return;
     }
     final before = {

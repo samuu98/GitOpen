@@ -15,6 +15,7 @@ import 'package:gitopen/ui/dialogs/branch_create_dialog.dart';
 import 'package:gitopen/ui/dialogs/delete_branch_dialog.dart';
 import 'package:gitopen/ui/dialogs/reflog_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/toolbar/branch_picker_dialog.dart';
 import 'package:gitopen/ui/toolbar/repo_action.dart';
@@ -98,17 +99,31 @@ class BranchActions {
   final WidgetRef ref;
 
   Future<void> _switchBranch(RepoLocation repo) async {
-    final branches = await ref
-        .read(gitReadOperationsProvider)
-        .getBranches(repo);
-    final locals = branches.where((b) => !b.isRemote).toList();
-    if (!context.mounted) return;
-    final selected = await _showBranchPickerDialog(
-      context,
-      title: 'Switch branch',
-      branches: locals.map((b) => b.name).toList(),
+    final selected = await showDialog<String>(
+      context: context,
+      animationStyle: AnimationStyle.noAnimation,
+      builder: (_) => Consumer(
+        builder: (context, ref, _) {
+          final locals = ref.watch(localBranchesProvider(repo));
+          return BranchPickerDialog(
+            title: 'Switch branch',
+            branches: [
+              if (!locals.hasError)
+                for (final b in locals.value ?? const <Branch>[]) b.name,
+            ],
+            message: switch (locals) {
+              AsyncError(:final error) => errorSentence(error),
+              _ when !locals.hasValue => 'Reading branches…',
+              _ when locals.value!.isEmpty => 'No local branches',
+              _ => null,
+            },
+          );
+        },
+      ),
     );
-    if (selected == null || !context.mounted) return;
+    if (selected == null || !context.mounted || !isOnScreen(context, repo)) {
+      return;
+    }
     await safeCheckout(
       context: context,
       ref: ref,

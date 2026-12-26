@@ -25,10 +25,6 @@ final class VersionContents {
   static const _ahead = 32;
   static const _behind = 8;
 
-  /// A read that takes this long and is not needed any more is stopped; one
-  /// just begun ends sooner than git starts again.
-  static const _slow = Duration(milliseconds: 200);
-
   final BlobReader _reader;
   final List<FileVersion> _versions;
 
@@ -44,7 +40,7 @@ final class VersionContents {
   List<int> _wanted = const [];
   int _cursor = 0;
   String? _reading;
-  final Stopwatch _since = Stopwatch();
+  bool _stopping = false;
   bool _closed = false;
 
   /// The content of the version at [index]: missing where the file was not
@@ -78,10 +74,20 @@ final class VersionContents {
         if (i >= 0 && i < _versions.length) i,
     ];
     final reading = _reading;
-    if (reading != null &&
-        _since.elapsed > _slow &&
-        !_wanted.any((i) => _versions[i].blob == reading)) {
-      _reader.stop();
+    if (reading != null && !_stopping) {
+      // The text and its comparison take priority over a read ahead.
+      final needed = _wanted
+          .take(index == 0 ? 1 : 2)
+          .where(
+            (i) => this[i] == null && errorAt(i) == null,
+          )
+          .firstOrNull;
+      if (needed != null
+          ? _versions[needed].blob != reading
+          : !_wanted.any((i) => _versions[i].blob == reading)) {
+        _stopping = true;
+        _reader.stop();
+      }
     }
     _next();
   }
@@ -106,9 +112,6 @@ final class VersionContents {
 
   Future<void> _read(int index, String blob) async {
     _reading = blob;
-    _since
-      ..reset()
-      ..start();
     FileContent? content;
     Object? error;
     try {
@@ -123,14 +126,22 @@ final class VersionContents {
     }
     _reading = null;
     if (_closed) return;
+    if (_stopping) {
+      // The cursor may already be back. Retry instead of caching a failure.
+      _stopping = false;
+      _next();
+      return;
+    }
+    // A rename or revert can put the same blob at a new cursor position.
+    final wanted = _wanted.where((i) => _versions[i].blob == blob).firstOrNull;
     if (content != null) {
       _kept[blob] = content;
       _size += content.bytes?.length ?? 0;
       _makeRoom();
-    } else if (_wanted.contains(index)) {
+    } else if (wanted != null) {
       _errors[blob] = error!;
     }
-    onRead(index);
+    if (wanted != null) onRead(wanted);
     _next();
   }
 

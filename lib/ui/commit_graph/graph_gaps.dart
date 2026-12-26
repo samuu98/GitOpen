@@ -127,6 +127,9 @@ class GraphGaps extends ChangeNotifier {
         gap.full = height;
         if (!_controller.isAnimating) gap.height = height;
       }
+      if (duration == Duration.zero && _controller.isAnimating) {
+        _controller.value = 1;
+      }
       _rows = _rowsWith((gap) => gap.height);
       if (!_controller.isAnimating) {
         _trim();

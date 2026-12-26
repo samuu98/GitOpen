@@ -58,9 +58,15 @@ final commitFullMessageProvider = FutureProvider.family
 
 /// What a commit says: its message and who made it, when and from what.
 class CommitDetailsView extends ConsumerStatefulWidget {
-  const CommitDetailsView({required this.repo, required this.sha, super.key});
+  const CommitDetailsView({
+    required this.repo,
+    required this.commit,
+    required this.passingBy,
+    super.key,
+  });
   final RepoLocation repo;
-  final CommitSha sha;
+  final CommitInfo commit;
+  final bool passingBy;
 
   static final _dateFmt = DateFormat('yyyy-MM-dd HH:mm');
 
@@ -93,13 +99,19 @@ class _CommitDetailsViewState extends ConsumerState<CommitDetailsView> {
 
   @override
   Widget build(BuildContext context) {
-    final key = (repo: widget.repo, sha: widget.sha);
-    final messageAsync = ref.watch(commitFullMessageProvider(key));
+    final key = (repo: widget.repo, sha: widget.commit.sha);
+    final message = widget.passingBy
+        ? null
+        : ref.watch(commitFullMessageProvider(key)).value;
+    final details = widget.passingBy
+        ? null
+        : ref.watch(commitDetailsProvider(key));
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
     final typography = AppTypography.of(context);
-    return ref
-        .watch(commitDetailsProvider(key))
+    return (details == null || details.isLoading && !details.hasValue
+            ? AsyncData<CommitInfo?>(widget.commit)
+            : details)
         .when(
           // Keep the commit details visible during background reloads.
           skipLoadingOnReload: true,
@@ -117,7 +129,7 @@ class _CommitDetailsViewState extends ConsumerState<CommitDetailsView> {
               );
             }
             final (summary, body) = _splitMessage(
-              messageAsync.value ?? c.summary,
+              message ?? c.summary,
             );
             return KeyboardScroll(
               controller: _scroll,
@@ -154,14 +166,18 @@ class _CommitDetailsViewState extends ConsumerState<CommitDetailsView> {
                               ),
                             ),
                           SelectionContainer.disabled(
-                            child: _Parents(parents: c.parentShas),
+                            child: _Parents(
+                              repo: widget.repo,
+                              parents: c.parentShas,
+                            ),
                           ),
                           SelectionContainer.disabled(
                             child: _CopySha(sha: c.sha),
                           ),
-                          SelectionContainer.disabled(
-                            child: _Signature(status: c.signatureStatus),
-                          ),
+                          if (details?.hasValue ?? false)
+                            SelectionContainer.disabled(
+                              child: _Signature(status: c.signatureStatus),
+                            ),
                         ],
                       ),
                       if (body.isNotEmpty) ...[
@@ -317,13 +333,14 @@ class _Person extends StatelessWidget {
 }
 
 class _Parents extends ConsumerWidget {
-  const _Parents({required this.parents});
+  const _Parents({required this.repo, required this.parents});
+  final RepoLocation repo;
   final List<CommitSha> parents;
 
   void _reveal(WidgetRef ref, CommitSha sha) {
     ref.read(mainViewProvider.notifier).state = MainView.graph;
     ref.read(selectedCommitShaProvider.notifier).state = sha;
-    ref.read(scrollRequestProvider.notifier).state = sha;
+    ref.read(scrollRequestProvider.notifier).show(repo.id, sha);
   }
 
   @override

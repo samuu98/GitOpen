@@ -235,7 +235,7 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
 
   void _activate(Branch branch) {
     _select(branch);
-    if (branch.tipSha != null) revealCommit(ref, branch.tipSha!);
+    if (branch.tipSha != null) revealCommit(ref, widget.repo, branch.tipSha!);
     final keyboard = HardwareKeyboard.instance;
     if (keyboard.isControlPressed ||
         keyboard.isMetaPressed ||

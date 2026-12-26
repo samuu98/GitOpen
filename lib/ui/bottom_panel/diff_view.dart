@@ -135,15 +135,10 @@ class DiffView extends ConsumerStatefulWidget {
     required this.repo,
     required this.sha,
     super.key,
-    this.ready = true,
     this.onFileInView,
   });
   final RepoLocation repo;
   final CommitSha sha;
-
-  /// False while what is above has not taken its place: the diff loads, and
-  /// shows once it does not have to move any more.
-  final bool ready;
 
   /// Told the path of the file the diff is at, as it scrolls.
   final ValueChanged<String>? onFileInView;
@@ -153,7 +148,12 @@ class DiffView extends ConsumerStatefulWidget {
 }
 
 class _DiffViewState extends ConsumerState<DiffView> {
-  final ScrollController _scroll = ScrollController();
+  double? _initialOffset;
+  late final _scroll = ScrollController(
+    onAttach: (position) {
+      if (_initialOffset case final offset?) position.correctPixels(offset);
+    },
+  );
   late final DiffSelection _selection = DiffSelection(_openRows);
 
   /// The user's own choice per file; other files follow [_expanded].
@@ -177,10 +177,6 @@ class _DiffViewState extends ConsumerState<DiffView> {
   /// The files as drawn last, each with its place in the scroll view.
   List<_FileLayout> _files = const [];
 
-  /// The last file the user chose, while the scroll view moves to it: it may be
-  /// too near the end to come to the top.
-  Object? _revealing;
-
   @override
   void initState() {
     super.initState();
@@ -189,12 +185,16 @@ class _DiffViewState extends ConsumerState<DiffView> {
 
   /// Says which file is at the top.
   void _tellFile() {
-    if (_revealing != null || _files.isEmpty || !_scroll.hasClients) return;
+    if (_files.isEmpty ||
+        !_scroll.hasClients ||
+        ref.read(revealFilePathProvider) != null) {
+      return;
+    }
     final position = _scroll.position;
     final atEnd =
         position.maxScrollExtent > 0 &&
         position.pixels >= position.maxScrollExtent;
-    final line = position.pixels + _revealMargin(position);
+    final line = position.pixels + _revealMargin(position.viewportDimension);
     final file = atEnd
         ? _files.last
         : _files.lastWhere((f) => f.top <= line, orElse: () => _files.first);
@@ -208,8 +208,7 @@ class _DiffViewState extends ConsumerState<DiffView> {
   }
 
   /// What is left over a file that is scrolled into view.
-  static double _revealMargin(ScrollPosition position) =>
-      position.viewportDimension * 0.05;
+  static double _revealMargin(double height) => height * 0.05;
 
   @override
   void didUpdateWidget(DiffView oldWidget) {
@@ -226,39 +225,6 @@ class _DiffViewState extends ConsumerState<DiffView> {
     _scroll.dispose();
     _selection.dispose();
     super.dispose();
-  }
-
-  /// Expands [path] (if collapsed), scrolls it into view, then clears the
-  /// pending reveal request. Clearing even when the path is absent avoids a
-  /// stuck request.
-  void _reveal(String path) {
-    ref.read(revealFilePathProvider.notifier).state = null;
-    if (_isCollapsed(path)) setState(() => _collapsed[path] = false);
-    // After the layout with the open file, which may be longer.
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted || !_scroll.hasClients) return;
-      final file = _files.where((f) => f.file.path == path).firstOrNull;
-      if (file == null) return;
-      final position = _scroll.position;
-      final target = (file.top - _revealMargin(position)).clamp(
-        0.0,
-        position.maxScrollExtent,
-      );
-      final motion = AppMotion.of(context);
-      final reveal = _revealing = Object();
-      widget.onFileInView?.call(path);
-      if (motion.normal == Duration.zero) {
-        position.jumpTo(target);
-      } else {
-        await position.animateTo(
-          target,
-          duration: motion.normal,
-          curve: motion.curve,
-        );
-      }
-      // Another choice meanwhile has cut this movement short.
-      if (identical(_revealing, reveal)) _revealing = null;
-    });
   }
 
   bool _isCollapsed(String path) =>
@@ -412,25 +378,23 @@ class _DiffViewState extends ConsumerState<DiffView> {
         ignoreWhitespace: ignoreWhitespace,
       )),
     );
-    final content = !widget.ready
-        ? null
-        : async.when(
-            // Keep the current diff visible during background reloads.
-            skipLoadingOnReload: true,
-            loading: () => null,
-            error: (e, _) => AppErrorState(
-              message: 'Failed to load changes',
-              detail: '$e',
-              onRetry: () => ref.invalidate(
-                commitDiffProvider((
-                  repo: widget.repo,
-                  sha: widget.sha,
-                  ignoreWhitespace: ignoreWhitespace,
-                )),
-              ),
-            ),
-            data: (d) => _content(context, d, reveal),
-          );
+    final content = async.when(
+      // Keep the current diff visible during background reloads.
+      skipLoadingOnReload: true,
+      loading: () => null,
+      error: (e, _) => AppErrorState(
+        message: 'Failed to load changes',
+        detail: '$e',
+        onRetry: () => ref.invalidate(
+          commitDiffProvider((
+            repo: widget.repo,
+            sha: widget.sha,
+            ignoreWhitespace: ignoreWhitespace,
+          )),
+        ),
+      ),
+      data: (d) => _content(context, d, reveal),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -485,25 +449,32 @@ class _DiffViewState extends ConsumerState<DiffView> {
   }
 
   Widget _content(BuildContext context, DiffResult d, String? reveal) {
+    if (reveal != null) _collapsed[reveal] = false;
+    final padding = _padding(context);
+    _layOut(context, d, padding.top);
+    final file = reveal == null
+        ? null
+        : _files.where((f) => f.file.path == reveal).firstOrNull;
+    if (reveal != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || ref.read(revealFilePathProvider) != reveal) return;
+        if (file != null && _scroll.hasClients) {
+          widget.onFileInView?.call(reveal);
+        }
+        ref.read(revealFilePathProvider.notifier).state = null;
+      });
+    }
     if (d.files.isEmpty) {
       return const AppEmptyState(
         icon: Icons.difference_outlined,
         title: 'No changes in this commit',
       );
     }
-    // Handle a pending reveal only once the files (and their keys) exist.
-    if (reveal != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _reveal(reveal);
-      });
-    }
-    final padding = _padding(context);
-    _layOut(context, d, padding.top);
     // Make the diff selectable like normal text. Line-number gutters,
     // the +/- prefix and the hunk/file headers are wrapped in
     // SelectionContainer.disabled (here and in DiffLineRow) so a
     // drag-copy yields only the code content.
-    return KeyboardScroll(
+    final view = KeyboardScroll(
       controller: _scroll,
       builder: (context, focusNode) => SelectionArea(
         focusNode: focusNode,
@@ -520,6 +491,22 @@ class _DiffViewState extends ConsumerState<DiffView> {
           ),
         ),
       ),
+    );
+    return LayoutBuilder(
+      builder: (_, room) {
+        _initialOffset = null;
+        if (file != null) {
+          // Place even a newly attached list before its visible rows are built.
+          final end = _files.last.top + _files.last.height + padding.bottom;
+          final offset = (file.top - _revealMargin(room.maxHeight)).clamp(
+            0.0,
+            math.max<double>(0, end - room.maxHeight),
+          );
+          _initialOffset = offset;
+          _scroll.positions.singleOrNull?.correctPixels(offset);
+        }
+        return view;
+      },
     );
   }
 

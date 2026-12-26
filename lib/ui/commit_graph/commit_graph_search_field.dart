@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/commit_search_provider.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
@@ -26,7 +27,10 @@ void focusCommitSearch(WidgetRef ref) =>
 
 /// The repository whose first result was asked for from the field. The list
 /// takes it once the search is over; whatever is pressed until then drops it.
-final firstResultRequestProvider = StateProvider<RepoId?>((_) => null);
+final firstResultRequestProvider = StateProvider<RepoId?>((ref) {
+  ref.watch(activeWorkspaceIdProvider);
+  return null;
+});
 
 /// Searches the commits of [repo] from any view, and shows History as soon as
 /// there is something to look for. The text belongs to its repository and
@@ -92,14 +96,14 @@ class _CommitGraphSearchFieldState
   void _onChanged(String text) {
     _debounce?.cancel();
     if (text.isEmpty) return _apply();
-    _debounce = Timer(const Duration(milliseconds: 300), _apply);
+    if (text.trim().isNotEmpty) showView(ref, MainView.graph);
+    _debounce = Timer(const Duration(milliseconds: 120), _apply);
   }
 
   void _apply() {
     _debounce?.cancel();
     ref.read(commitSearchTextProvider(widget.repo!.id).notifier).state =
         _text.text;
-    if (_text.text.trim().isNotEmpty) showView(ref, MainView.graph);
   }
 
   bool _onAnyKey(KeyEvent event) {
@@ -119,6 +123,7 @@ class _CommitGraphSearchFieldState
   void _toResults() {
     if (_text.text.trim().isEmpty) return;
     _apply();
+    showView(ref, MainView.graph);
     ref.read(firstResultRequestProvider.notifier).state = widget.repo!.id;
   }
 

@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
+import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/bottom_panel/changed_files.dart';
@@ -31,7 +32,7 @@ final _allFilesProvider = StateProvider<bool>((_) => false);
 class OpenedCommit extends ConsumerStatefulWidget {
   const OpenedCommit({
     required this.repo,
-    required this.sha,
+    required this.commit,
     required this.onResize,
     super.key,
     this.passingBy = false,
@@ -40,7 +41,8 @@ class OpenedCommit extends ConsumerStatefulWidget {
   static const double minHeight = 180;
 
   final RepoLocation repo;
-  final CommitSha sha;
+  final CommitInfo commit;
+  CommitSha get sha => commit.sha;
 
   /// The user goes through the commits without stopping: nothing is read.
   final bool passingBy;
@@ -94,16 +96,9 @@ class _OpenedCommitState extends ConsumerState<OpenedCommit> {
                   borderRadius: AppRadii.of(context).panelRadius,
                   child: ColoredBox(
                     color: AppPalette.of(context).bg2,
-                    child: widget.passingBy
-                        ? null
-                        : ContainedWheel(
-                            child: LayoutBuilder(
-                              builder: (_, room) => Consumer(
-                                builder: (context, ref, _) =>
-                                    _content(context, ref, room),
-                              ),
-                            ),
-                          ),
+                    child: ContainedWheel(
+                      child: LayoutBuilder(builder: _content),
+                    ),
                   ),
                 ),
               ),
@@ -115,16 +110,9 @@ class _OpenedCommitState extends ConsumerState<OpenedCommit> {
     );
   }
 
-  Widget _content(BuildContext context, WidgetRef ref, BoxConstraints room) {
-    final key = (repo: widget.repo, sha: widget.sha);
+  Widget _content(BuildContext context, BoxConstraints room) {
     final spacing = AppSpacing.of(context);
-    final details = ref.watch(commitDetailsProvider(key));
-    final message = ref.watch(commitFullMessageProvider(key));
     final short = CommitDetailsView.shortHeight(context);
-    // The message decides where the rest starts.
-    final ready =
-        (details.hasValue || details.hasError) &&
-        (message.hasValue || message.hasError);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -133,47 +121,45 @@ class _OpenedCommitState extends ConsumerState<OpenedCommit> {
             minHeight: short,
             maxHeight: math.max(short, room.maxHeight * 0.4),
           ),
-          child: SkeletonHandoff(
-            skeleton: const _HeadSkeleton(),
-            child: ready
-                ? CommitDetailsView(repo: key.repo, sha: key.sha)
-                : null,
+          child: CommitDetailsView(
+            repo: widget.repo,
+            commit: widget.commit,
+            passingBy: widget.passingBy,
           ),
         ),
-        Expanded(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SizedBox(
-                width: math.min(250, room.maxWidth * 0.42),
-                child: _Files(
-                  repo: widget.repo,
-                  sha: widget.sha,
-                  ready: ready,
-                  current: _file,
-                  onChoose: _choose,
+        if (!widget.passingBy)
+          Expanded(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  width: math.min(250, room.maxWidth * 0.42),
+                  child: _Files(
+                    repo: widget.repo,
+                    sha: widget.sha,
+                    current: _file,
+                    onChoose: _choose,
+                  ),
                 ),
-              ),
-              Expanded(
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(0, 0, spacing.xs, spacing.xs),
-                  child: ClipRRect(
-                    borderRadius: AppRadii.of(context).signRadius,
-                    child: ColoredBox(
-                      color: AppPalette.of(context).bg1,
-                      child: DiffView(
-                        repo: widget.repo,
-                        sha: widget.sha,
-                        ready: ready,
-                        onFileInView: (path) => _file.value = path,
+                Expanded(
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(0, 0, spacing.xs, spacing.xs),
+                    child: ClipRRect(
+                      borderRadius: AppRadii.of(context).signRadius,
+                      child: ColoredBox(
+                        color: AppPalette.of(context).bg1,
+                        child: DiffView(
+                          repo: widget.repo,
+                          sha: widget.sha,
+                          onFileInView: (path) => _file.value = path,
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
       ],
     );
   }
@@ -184,14 +170,12 @@ class _Files extends ConsumerWidget {
   const _Files({
     required this.repo,
     required this.sha,
-    required this.ready,
     required this.current,
     required this.onChoose,
   });
 
   final RepoLocation repo;
   final CommitSha sha;
-  final bool ready;
   final ValueListenable<String?> current;
   final ValueChanged<String> onChoose;
 
@@ -208,45 +192,39 @@ class _Files extends ConsumerWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Visibility(
-            visible: ready,
-            maintainSize: true,
-            maintainAnimation: true,
-            maintainState: true,
-            child: Row(
-              children: [
-                SizedBox(width: spacing.xs),
-                Expanded(
-                  child: Text(
-                    !ready || count == null
-                        ? ''
-                        : all
-                        ? 'All files'
-                        : count == 0
-                        ? 'No files changed'
-                        : count == 1
-                        ? '1 file changed'
-                        : '$count files changed',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTypography.of(
-                      context,
-                    ).meta.copyWith(color: palette.fg2),
-                  ),
+          Row(
+            children: [
+              SizedBox(width: spacing.xs),
+              Expanded(
+                child: Text(
+                  count == null
+                      ? ''
+                      : all
+                      ? 'All files'
+                      : count == 0
+                      ? 'No files changed'
+                      : count == 1
+                      ? '1 file changed'
+                      : '$count files changed',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.of(
+                    context,
+                  ).meta.copyWith(color: palette.fg2),
                 ),
-                SegmentedChoice<bool>(
-                  label: 'Files of the commit',
-                  options: const {false: 'Changed files', true: 'All files'},
-                  icons: const {
-                    false: Icons.difference_outlined,
-                    true: Icons.folder_outlined,
-                  },
-                  value: all,
-                  onChanged: (all) =>
-                      ref.read(_allFilesProvider.notifier).state = all,
-                ),
-              ],
-            ),
+              ),
+              SegmentedChoice<bool>(
+                label: 'Files of the commit',
+                options: const {false: 'Changed files', true: 'All files'},
+                icons: const {
+                  false: Icons.difference_outlined,
+                  true: Icons.folder_outlined,
+                },
+                value: all,
+                onChanged: (all) =>
+                    ref.read(_allFilesProvider.notifier).state = all,
+              ),
+            ],
           ),
           SizedBox(height: spacing.xxs),
           Expanded(
@@ -254,31 +232,28 @@ class _Files extends ConsumerWidget {
                 ? FileTreeViewWidget(repo: repo, sha: sha)
                 : SkeletonHandoff(
                     skeleton: const _FilesSkeleton(),
-                    child: !ready
-                        ? null
-                        : files.when(
-                            skipLoadingOnReload: true,
-                            loading: () => null,
-                            error: (e, _) => AppErrorState(
-                              message: 'Failed to load the changed files',
-                              detail: '$e',
-                              onRetry: () =>
-                                  ref.invalidate(commitFilesProvider(key)),
+                    child: files.when(
+                      skipLoadingOnReload: true,
+                      loading: () => null,
+                      error: (e, _) => AppErrorState(
+                        message: 'Failed to load the changed files',
+                        detail: '$e',
+                        onRetry: () => ref.invalidate(commitFilesProvider(key)),
+                      ),
+                      data: (files) => files.isEmpty
+                          ? const SizedBox.shrink()
+                          : ChangedFiles(
+                              files: files,
+                              current: current,
+                              onChoose: onChoose,
+                              onHistory: (path) => openFileHistory(
+                                ref,
+                                repo,
+                                path,
+                                at: sha,
+                              ),
                             ),
-                            data: (files) => files.isEmpty
-                                ? const SizedBox.shrink()
-                                : ChangedFiles(
-                                    files: files,
-                                    current: current,
-                                    onChoose: onChoose,
-                                    onHistory: (path) => openFileHistory(
-                                      ref,
-                                      repo,
-                                      path,
-                                      at: sha,
-                                    ),
-                                  ),
-                          ),
+                    ),
                   ),
           ),
         ],
@@ -376,34 +351,6 @@ class _EdgeState extends State<_Edge> {
               ),
             ),
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _HeadSkeleton extends StatelessWidget {
-  const _HeadSkeleton();
-
-  @override
-  Widget build(BuildContext context) {
-    final spacing = AppSpacing.of(context);
-    return SkeletonPulse(
-      child: Padding(
-        padding: spacing.panel,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.spaceAround,
-          children: [
-            const SkeletonBar(width: 260),
-            Row(
-              children: [
-                const SkeletonBar(width: 120),
-                SizedBox(width: spacing.lg),
-                const SkeletonBar(width: 90),
-              ],
-            ),
-          ],
         ),
       ),
     );

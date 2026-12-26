@@ -17,6 +17,7 @@ import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/conflicts/conflict_draft.dart';
 import 'package:gitopen/ui/conflicts/conflict_file_view.dart';
 import 'package:gitopen/ui/conflicts/conflict_side_card.dart';
+import 'package:gitopen/ui/conflicts/result_editor.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -222,6 +223,51 @@ Future<void> _pumpUntil(
 }
 
 void main() {
+  testWidgets('next conflict jumps even when already scrolled', (tester) async {
+    final lines = 'plain\n' * 50;
+    final read = _FakeRead('$lines$_conflictText$lines$_conflictText$lines');
+    await tester.pumpWidget(_host(read, _FakeWrite(read)));
+    await _pumpUntil(tester, _keepOurs);
+    await tester.pump();
+    final scroll = tester
+        .stateList<ScrollableState>(
+          find.descendant(
+            of: find.byType(ResultEditor),
+            matching: find.byType(Scrollable),
+          ),
+        )
+        .firstWhere((s) => s.position.axis == Axis.vertical)
+        .position;
+    final before = scroll.pixels;
+    expect(before, greaterThan(0));
+    await tester.tap(find.byTooltip('Following conflict (Alt+Down)'));
+    await tester.pump();
+    expect(scroll.pixels, greaterThan(before + scroll.viewportDimension));
+    expect(scroll.isScrollingNotifier.value, isFalse);
+  });
+
+  testWidgets('a conflict on the last lines leaves no room under the file', (
+    tester,
+  ) async {
+    final lines = 'plain\n' * 50;
+    final read = _FakeRead('$lines$_conflictText$lines$_conflictText');
+    await tester.pumpWidget(_host(read, _FakeWrite(read)));
+    await _pumpUntil(tester, _keepOurs);
+    await tester.pump();
+    final scroll = tester
+        .stateList<ScrollableState>(
+          find.descendant(
+            of: find.byType(ResultEditor),
+            matching: find.byType(Scrollable),
+          ),
+        )
+        .firstWhere((s) => s.position.axis == Axis.vertical)
+        .position;
+    await tester.tap(find.byTooltip('Following conflict (Alt+Down)'));
+    await tester.pump();
+    expect(scroll.pixels, scroll.maxScrollExtent);
+  });
+
   testWidgets('a BOM before the first marker is kept on save', (tester) async {
     final write = _FakeWrite();
     await tester.pumpWidget(_host(_FakeRead('\uFEFF$_conflictText'), write));

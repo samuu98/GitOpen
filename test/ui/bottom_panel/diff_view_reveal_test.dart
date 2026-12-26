@@ -9,10 +9,12 @@ import 'package:gitopen/ui/theme/app_palette.dart';
 import '../../_helpers/diff_view_harness.dart';
 
 void main() {
-  testWidgets('a reveal request scrolls to the file and is consumed',
-      (tester) async {
+  testWidgets('a reveal request scrolls to the file and is consumed', (
+    tester,
+  ) async {
     final diff = diffOf([
       fileDiffFixture('lib/a.dart'),
+      for (var i = 0; i < 50; i++) fileDiffFixture('lib/file$i.dart'),
       fileDiffFixture('lib/b.dart'),
     ]);
     final container = ProviderContainer(
@@ -21,6 +23,7 @@ void main() {
       ],
     );
     addTearDown(container.dispose);
+    container.read(revealFilePathProvider.notifier).state = 'lib/b.dart';
 
     await tester.pumpWidget(
       UncontrolledProviderScope(
@@ -37,14 +40,15 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await tester.pump();
+    expect(find.text('lib/b.dart').hitTestable(), findsOneWidget);
+    expect(container.read(revealFilePathProvider), isNull);
 
-    // Request reveal of the second file.
-    container.read(revealFilePathProvider.notifier).state = 'lib/b.dart';
-    await tester.pumpAndSettle();
+    container.read(revealFilePathProvider.notifier).state = 'lib/a.dart';
+    await tester.pump();
 
     // The request is consumed (reset to null) and the target is present.
     expect(container.read(revealFilePathProvider), isNull);
-    expect(find.text('lib/b.dart'), findsOneWidget);
+    expect(find.text('lib/a.dart').hitTestable(), findsOneWidget);
   });
 }

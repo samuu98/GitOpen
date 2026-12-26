@@ -112,6 +112,7 @@ class CommitRow extends StatelessWidget {
 
     return AppAnimatedRow(
       selected: isSelected,
+      instantSelection: true,
       focused: focused,
       visualStates: {if (showFocus) WidgetState.focused},
       expanded: isOpen,

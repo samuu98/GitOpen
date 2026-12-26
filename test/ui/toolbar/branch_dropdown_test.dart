@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -22,18 +24,26 @@ import '../../_helpers/restore_points.dart';
 const _repo = RepoLocation(RepoId('test'), 'unused', 'test');
 
 class _Read implements GitReadOperations {
+  _Read([this.pending]);
+  final Future<List<Branch>>? pending;
+
   @override
-  Future<List<Branch>> getBranches(RepoLocation repo) async => [
-    for (final name in ['main', 'here', 'pinned', 'done', 'open'])
-      Branch(
-        name: name,
-        fullName: 'refs/heads/$name',
-        isRemote: false,
-        isCurrent: name == 'here',
-        ahead: 0,
-        behind: 0,
-      ),
-  ];
+  Future<List<Branch>> getLocalBranches(RepoLocation repo) => getBranches(repo);
+
+  @override
+  Future<List<Branch>> getBranches(RepoLocation repo) async =>
+      pending ??
+      [
+        for (final name in ['main', 'here', 'pinned', 'done', 'open'])
+          Branch(
+            name: name,
+            fullName: 'refs/heads/$name',
+            isRemote: false,
+            isCurrent: name == 'here',
+            ahead: 0,
+            behind: 0,
+          ),
+      ];
 
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
@@ -66,11 +76,15 @@ class _Inspector with NoServers {
 }
 
 void main() {
-  Future<void> deleteMerged(WidgetTester tester, Set<String> merged) async {
+  Future<void> openMenu(
+    WidgetTester tester, {
+    Set<String> merged = const {},
+    Future<List<Branch>>? pending,
+  }) async {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
-          gitReadOperationsProvider.overrideWithValue(_Read()),
+          gitReadOperationsProvider.overrideWithValue(_Read(pending)),
           appSettingsProvider.overrideWith(
             (ref) => AppSettingsNotifier(
               FakeSettingsStore({
@@ -107,9 +121,31 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byType(BranchDropdown));
     await tester.pumpAndSettle();
+  }
+
+  Future<void> deleteMerged(WidgetTester tester, Set<String> merged) async {
+    await openMenu(tester, merged: merged);
     await tester.tap(find.text('Delete merged branches…'));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('switch accepts a filter before branches arrive', (tester) async {
+    final pending = Completer<List<Branch>>();
+    await openMenu(tester, pending: pending.future);
+    await tester.tap(find.text('Switch branch…'));
+    await tester.pump();
+    final filter = find.byType(TextField);
+    expect(filter, findsOneWidget);
+    expect(
+      ModalRoute.of(tester.element(filter))!.animation!.isCompleted,
+      isTrue,
+    );
+    await tester.enterText(filter, 'pin');
+    pending.complete(await _Read().getBranches(_repo));
+    await tester.pumpAndSettle();
+    expect(find.text('pinned'), findsOneWidget);
+    expect(find.text('main'), findsNothing);
+  });
 
   testWidgets('offers the merged ones, but not the current, the default or a '
       'pinned one', (tester) async {

@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -94,7 +93,7 @@ class ResultEditorState extends State<ResultEditor> {
   /// Lines open on each side of the one clicked.
   static const _around = 60;
 
-  final _vertical = ScrollController();
+  late final _vertical = ScrollController(onAttach: _showCurrent);
   final _text = TextEditingController();
 
   /// What the open field held so far with a CR of the file in it, which an undo
@@ -103,23 +102,18 @@ class ResultEditorState extends State<ResultEditor> {
   late final _focus = FocusNode(debugLabel: 'result', onKeyEvent: _onKey);
   late ResultRows _rows = ResultRows(widget.draft);
   late CodeMetrics _metrics;
+  double _height = 0;
   _Open? _open;
 
   /// The block [_open] is in, as the editor left it.
   ResultBlock? _block;
-  late int _shown = widget.draft.current;
+  int? _shown;
 
   /// The numbers and grounds under the text field, kept while they are the
   /// same: they are many.
   (Object, Widget)? _under;
 
   ConflictDraft get _draft => widget.draft;
-
-  @override
-  void initState() {
-    super.initState();
-    _showCurrent();
-  }
 
   @override
   void didUpdateWidget(ResultEditor oldWidget) {
@@ -130,9 +124,8 @@ class ResultEditorState extends State<ResultEditor> {
         when changed || !identical(_draft.block(open.segment), _block)) {
       _close();
     }
-    if (changed || _shown != _draft.current) {
-      _shown = _draft.current;
-      _showCurrent();
+    if (_vertical.hasClients && (changed || _shown != _draft.current)) {
+      _showCurrent(_vertical.position);
     }
   }
 
@@ -150,27 +143,14 @@ class ResultEditorState extends State<ResultEditor> {
   }
 
   /// Scrolls to the conflict on screen.
-  void _showCurrent() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_vertical.hasClients || _draft.conflicts.isEmpty) return;
-      final row = _rows.starts[_draft.conflicts[_draft.current]];
-      final to = math.min(
-        math.max(0, row - 3) * _metrics.rowHeight,
-        _vertical.position.maxScrollExtent,
-      );
-      final motion = AppMotion.of(context);
-      if (motion.normal == Duration.zero || _vertical.offset == 0) {
-        _vertical.jumpTo(to);
-      } else {
-        unawaited(
-          _vertical.animateTo(
-            to,
-            duration: motion.normal,
-            curve: motion.curve,
-          ),
-        );
-      }
-    });
+  void _showCurrent(ScrollPosition position) {
+    _shown = _draft.current;
+    if (_draft.conflicts.isEmpty) return;
+    final row = _rows.starts[_draft.conflicts[_draft.current]];
+    final end = _rows.count * _metrics.rowHeight - _height;
+    position.correctPixels(
+      math.max(0, math.min(math.max(0, row - 3) * _metrics.rowHeight, end)),
+    );
   }
 
   /// Opens the conflict on screen for typing.
@@ -435,14 +415,19 @@ class ResultEditorState extends State<ResultEditor> {
     );
     return MouseRegion(
       cursor: SystemMouseCursors.text,
-      child: CodeScroll(
-        vertical: _vertical,
-        width: _metrics.widthOf(_rows.cells),
-        slivers: [
-          rows(0, before),
-          SliverToBoxAdapter(child: open == null ? null : _field(open)),
-          rows(after, _rows.count),
-        ],
+      child: LayoutBuilder(
+        builder: (context, room) {
+          _height = room.maxHeight;
+          return CodeScroll(
+            vertical: _vertical,
+            width: _metrics.widthOf(_rows.cells),
+            slivers: [
+              rows(0, before),
+              SliverToBoxAdapter(child: open == null ? null : _field(open)),
+              rows(after, _rows.count),
+            ],
+          );
+        },
       ),
     );
   }

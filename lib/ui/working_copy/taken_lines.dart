@@ -9,37 +9,23 @@ import 'package:gitopen/ui/common/diff_rows.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/working_copy/changes_reader.dart';
-import 'package:gitopen/ui/working_copy/flight.dart';
 import 'package:gitopen/ui/working_copy/sheet_file.dart';
 import 'package:gitopen/ui/working_copy/sheet_place.dart';
 import 'package:gitopen/ui/working_copy/staging.dart';
-
-Iterable<SheetLine> _landed(
-  SheetFile file,
-  StagingState staging,
-  Set<InFlight> inFlight,
-) => file.changes.where(
-  (line) =>
-      staging.isTaken(file, line) && !inFlight.contains((file.path, line.line)),
-);
 
 /// What the commit takes, in words.
 String countTaken(
   List<SheetFile> files,
   StagingState staging,
-  Set<InFlight> inFlight,
 ) {
   var lines = 0;
   var others = 0;
   for (final file in files) {
-    if (inFlight.contains((file.path, null))) continue;
     if (file.lineCount == 0) {
       if (staging.takes(file) != false) others++;
       continue;
     }
-    lines += file.isRead
-        ? _landed(file, staging, inFlight).length
-        : staging.takenLines(file);
+    lines += staging.takenLines(file);
   }
   return switch ((lines, others)) {
     (0, 0) => 'Nothing taken yet',
@@ -75,11 +61,9 @@ class _Taken implements Placed {
 class TakenLines extends ConsumerStatefulWidget {
   const TakenLines({
     required this.repo,
-    required this.inFlight,
     super.key,
   });
   final RepoLocation repo;
-  final Set<InFlight> inFlight;
 
   @override
   ConsumerState<TakenLines> createState() => _TakenLinesState();
@@ -110,9 +94,9 @@ class _TakenLinesState extends ConsumerState<TakenLines> {
     var row = 0;
     var top = _edge;
     for (final file in files) {
-      if (widget.inFlight.contains((file.path, null))) continue;
       final lines = [
-        for (final l in _landed(file, staging, widget.inFlight)) l.line,
+        for (final l in file.changes)
+          if (staging.isTaken(file, l)) l.line,
       ];
       final count = file.isRead ? lines.length : staging.takenLines(file);
       final isWhole = file.lineCount == 0 && staging.takes(file) != false;
@@ -178,7 +162,7 @@ class _TakenLinesState extends ConsumerState<TakenLines> {
         child: Padding(
           padding: const EdgeInsets.all(18),
           child: Text(
-            widget.inFlight.isEmpty && files.isNotEmpty
+            files.isNotEmpty
                 ? 'Click a line on the left, and it comes here.'
                 : '',
             textAlign: TextAlign.center,

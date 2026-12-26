@@ -86,19 +86,48 @@ void main() {
     contents(200)
       ..lookAt(10, forward: true)
       ..lookAt(150, forward: false);
-    await blobs.answer();
+    await pumpEventQueue();
+    expect(blobs.asked, ['b10', 'b150']);
     await blobs.answer();
     await blobs.answer();
     expect(blobs.asked.take(4), ['b10', 'b150', 'b149', 'b151']);
   });
 
-  test('a slow read that is not needed any more is stopped', () async {
-    final sut = contents(200)..lookAt(10, forward: true);
-    await Future<void>.delayed(const Duration(milliseconds: 250));
-    sut.lookAt(150, forward: true);
+  test('turning back does not turn a cancelled read into an error', () async {
+    final sut = contents(200)
+      ..lookAt(10, forward: true)
+      ..lookAt(11, forward: true)
+      ..lookAt(10, forward: false);
     await pumpEventQueue();
-    expect(blobs.asked, ['b10', 'b150']);
+    expect(blobs.asked, ['b10', 'b10']);
     expect(sut.errorAt(10), isNull);
+    await blobs.answer();
+    expect(sut[10], isNotNull);
+  });
+
+  test('returning to cached text puts its comparison first', () async {
+    final sut = contents(100)..lookAt(10, forward: true);
+    await blobs.answer();
+    sut.lookAt(12, forward: true);
+    await pumpEventQueue();
+    expect(blobs.asked.last, 'b12');
+    sut.lookAt(10, forward: false);
+    await pumpEventQueue();
+    expect(blobs.asked.last, 'b9');
+  });
+
+  test('one blob shared by two versions wakes the current version', () async {
+    final sut =
+        VersionContents(blobs, [
+            _version(0),
+            _version(1),
+            _version(0),
+          ], onRead: read.add)
+          ..lookAt(0, forward: true)
+          ..lookAt(2, forward: true);
+    await blobs.answer();
+    expect(read, [2]);
+    expect(sut[2], isNotNull);
   });
 
   test('forgets what is far when it holds too much', () async {

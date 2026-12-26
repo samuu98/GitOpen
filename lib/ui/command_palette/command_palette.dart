@@ -70,6 +70,7 @@ class CommandPalette extends ConsumerStatefulWidget {
   static Future<PaletteCommand?> show(BuildContext context) {
     return showDialog<PaletteCommand>(
       context: context,
+      animationStyle: AnimationStyle.noAnimation,
       barrierColor: AppPalette.of(context).scrim,
       builder: (_) => const CommandPalette(),
     );

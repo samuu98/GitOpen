@@ -15,7 +15,6 @@ class MomentPanel extends StatelessWidget {
   const MomentPanel({
     required this.versions,
     required this.index,
-    required this.announced,
     required this.text,
     required this.before,
     required this.comparing,
@@ -27,9 +26,6 @@ class MomentPanel extends StatelessWidget {
   });
   final List<FileVersion> versions;
   final int index;
-
-  /// The version a screen reader is told: the one the cursor stopped on.
-  final int announced;
 
   /// The texts of this version and of the one before, when they are texts and
   /// are read.
@@ -59,8 +55,8 @@ class MomentPanel extends StatelessWidget {
             container: true,
             liveRegion: true,
             label: [
-              describeVersion(versions, announced),
-              if (announced == index) ?note,
+              describeVersion(versions, index),
+              ?note,
             ].join('. '),
             child: ExcludeSemantics(
               child: Column(
@@ -122,8 +118,7 @@ class MomentPanel extends StatelessWidget {
             onTap: onCompare,
           ),
           SizedBox(height: spacing.lg),
-          // Not on the way: they compare two texts.
-          for (final fact in announced == index ? _facts() : const <String>[])
+          for (final fact in _facts())
             Padding(
               padding: EdgeInsets.only(bottom: spacing.xs),
               child: Text(fact, style: quiet),

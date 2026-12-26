@@ -34,6 +34,7 @@ class _Git implements GitReadOperations {
   _Git({required this.detached});
 
   final bool detached;
+  Future<List<Tag>>? tags;
 
   @override
   Stream<CommitInfo> getCommits(RepoLocation repo, CommitQuery query) =>
@@ -74,7 +75,7 @@ class _Git implements GitReadOperations {
   ) async => {};
 
   @override
-  Future<List<Tag>> getTags(RepoLocation repo) async => [];
+  Future<List<Tag>> getTags(RepoLocation repo) async => tags ?? <Tag>[];
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -94,6 +95,26 @@ Future<GraphData> _load({bool detached = false, String search = ''}) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('late tags from the previous search leave the results alone', () async {
+    final old = Completer<List<Tag>>();
+    final git = _Git(detached: false)..tags = old.future;
+    final container = ProviderContainer(
+      overrides: [gitReadOperationsProvider.overrideWithValue(git)],
+    );
+    addTearDown(container.dispose);
+    final graph = commitGraphDataProvider(_repo);
+    container.listen(graph, (_, _) {});
+    await pumpEventQueue();
+    git.tags = null;
+    container.read(commitSearchTextProvider(_repo.id).notifier).state = 'c';
+    final found = await container.read(graph.future);
+    expect(found.nodes, hasLength(3));
+    old.complete([]);
+    await pumpEventQueue();
+    expect(container.read(lastGraphProvider(_repo)).data, same(found));
+    expect(container.read(graphPagesProvider(_repo)).nodes, found.nodes);
+  });
 
   test('a search gives stops on one line, joined by nothing', () async {
     final whole = await _load();

@@ -117,6 +117,9 @@ final commitGraphDataProvider =
   // Load only the current page window; it grows as the user scrolls toward the
   // bottom. Bodies are loaded on demand in the details panel, so each row
   // costs ~150 bytes.
+  // A newer search can finish while this one still waits for refs. Only the
+  // current read may replace the shared pages or the last graph.
+  if (!ref.mounted) throw const GraphReadReplaced();
   try {
     await pages.load(
       git,
@@ -140,6 +143,7 @@ final commitGraphDataProvider =
     logger.w('graph: git log timeout — ${error.message}');
     throw error;
   }
+  if (!ref.mounted) throw const GraphReadReplaced();
   logger.i('graph: commits=${pages.nodes.length}, tips=${tips.length}');
 
   // Bucket all branches by tip sha, splitting locals from remotes.

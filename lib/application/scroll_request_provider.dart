@@ -1,7 +1,30 @@
-import 'package:flutter_riverpod/legacy.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/domain/repositories/repo_id.dart';
 
-/// Set to a commit SHA to request the commit graph to scroll that commit
-/// into view. The graph panel consumes and clears it; the value carries no
-/// long-term state so consumers should not rely on its current value.
-final scrollRequestProvider = StateProvider<CommitSha?>((_) => null);
+/// Identity distinguishes successive requests even for the same commit.
+final class ScrollRequest {
+  ScrollRequest(this.repo, this.sha);
+  final RepoId repo;
+  final CommitSha sha;
+}
+
+final scrollRequestProvider = NotifierProvider<ScrollRequests, ScrollRequest?>(
+  ScrollRequests.new,
+);
+
+class ScrollRequests extends Notifier<ScrollRequest?> {
+  @override
+  ScrollRequest? build() {
+    ref.listen(activeWorkspaceIdProvider, (_, _) => clear());
+    return null;
+  }
+
+  void show(RepoId repo, CommitSha sha) {
+    final active = ref.read(activeWorkspaceIdProvider);
+    if (active == null || active == repo) state = ScrollRequest(repo, sha);
+  }
+
+  void clear() => state = null;
+}

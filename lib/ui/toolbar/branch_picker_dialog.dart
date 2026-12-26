@@ -8,10 +8,12 @@ class BranchPickerDialog extends StatefulWidget {
   const BranchPickerDialog({
     required this.title,
     required this.branches,
+    this.message,
     super.key,
   });
   final String title;
   final List<String> branches;
+  final String? message;
 
   @override
   State<BranchPickerDialog> createState() => _BranchPickerDialogState();
@@ -56,8 +58,11 @@ class _BranchPickerDialogState extends State<BranchPickerDialog> {
             const SizedBox(height: 8),
             Expanded(
               child: ListView.builder(
-                itemCount: filtered.length,
+                itemCount: widget.message == null ? filtered.length : 1,
                 itemBuilder: (_, i) {
+                  if (widget.message case final message?) {
+                    return Text(message, style: TextStyle(color: palette.fg2));
+                  }
                   final b = filtered[i];
                   final selected = _selected == b;
                   return InkWell(
@@ -93,7 +98,7 @@ class _BranchPickerDialogState extends State<BranchPickerDialog> {
         ),
         AppButton.primary(
           label: 'OK',
-          onPressed: _selected != null
+          onPressed: widget.branches.contains(_selected)
               ? () => Navigator.pop(context, _selected)
               : null,
         ),
