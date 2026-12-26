@@ -30,7 +30,6 @@ import 'package:gitopen/ui/working_copy/working_copy_providers.dart';
 /// Lines that were just taken, with the place of those on screen.
 typedef TakenRows = ({
   SheetFile file,
-  List<SheetLine> lines,
   List<({SheetLine? line, Rect rect})> rows,
 });
 
@@ -368,7 +367,6 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
     if (onTaken == null || item == null) return;
     onTaken((
       file: file,
-      lines: lines?.toList() ?? file.changes,
       rows: _inView(
         lines == null
             ? [(item: item, block: null, line: null)]

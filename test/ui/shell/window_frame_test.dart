@@ -15,6 +15,7 @@ import 'package:gitopen/application/settings/settings_open_provider.dart';
 import 'package:gitopen/ui/command_palette/command_palette.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_search_field.dart';
 import 'package:gitopen/ui/commit_graph/commit_row.dart';
+import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/common/line_icon.dart';
 import 'package:gitopen/ui/common/search_box.dart';
 import 'package:gitopen/ui/file_history/file_history_navigation.dart';
@@ -361,8 +362,18 @@ void main() {
       await app.press(LogicalKeyboardKey.digit2, control: true);
       expect(viewOf(app), MainView.changes);
       await app.press(LogicalKeyboardKey.keyF, control: true);
+      expect(app.tester.widget<TextField>(search).focusNode!.hasFocus, isTrue);
       await app.tester.enterText(search, 'second');
-      await app.waitFor(find.text('Second step'));
+      await app.tester.pump();
+      expect(viewOf(app), MainView.graph);
+      final repo = app.container.read(activeWorkspaceIdProvider)!;
+      await app.tester.pump(const Duration(milliseconds: 120));
+      expect(app.container.read(commitSearchTextProvider(repo)), 'second');
+      // The unfiltered list already contains the matching commit.
+      await app.waitFor(
+        find.byWidgetPredicate((w) => w is GraphMap && w.nodes.length == 1),
+      );
+      expect(find.text('Second step'), findsOneWidget);
       expect(viewOf(app), MainView.graph);
       expect(find.text('Start one'), findsNothing);
 
@@ -396,7 +407,10 @@ void main() {
           await app.press(view, control: true);
           // Before the search began.
           await look(app, 'start');
-          await app.press(key);
+          await app.tester.sendKeyEvent(key);
+          await app.tester.pump();
+          final repo = app.container.read(activeWorkspaceIdProvider)!;
+          expect(app.container.read(commitSearchTextProvider(repo)), 'start');
           await app.waitFor(find.text('Start one'));
           expect(withKeys(app), ['Start one'], reason: key.keyLabel);
 
@@ -859,7 +873,8 @@ void main() {
     inWindow('Commit says that a conflict comes first', (app) async {
       // The conflict takes the focus only after a case that used the keys, and
       // has a Ctrl+Enter of its own.
-      FocusManager.instance.primaryFocus!.unfocus();
+      final focus = FocusManager.instance.primaryFocus;
+      if (focus is! FocusScopeNode) focus?.unfocus();
       await app.settle();
       await app.press(LogicalKeyboardKey.enter, control: true);
       expect(viewOf(app), MainView.changes);

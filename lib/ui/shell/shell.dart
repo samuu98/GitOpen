@@ -83,7 +83,9 @@ class _ShellState extends ConsumerState<Shell> {
   /// moved the focus or left the page.
   void _goTo(MainView view) {
     showView(ref, view);
-    FocusManager.instance.primaryFocus?.unfocus();
+    // Leaving the shell scope itself would also leave its shortcuts.
+    final focus = FocusManager.instance.primaryFocus;
+    if (focus != _page.enclosingScope) focus?.unfocus();
     _awaited = view;
     WidgetsBinding.instance.ensureVisualUpdate();
     _lookAfterFrame();

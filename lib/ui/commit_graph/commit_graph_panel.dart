@@ -88,6 +88,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       ScrollController(
           keepScrollOffset: false,
           initialScrollOffset: _last.offset,
+          onAttach: (_) => _map.currentState?.placeRequest(),
         )
         ..addListener(_maybeLoadMore)
         ..addListener(() => _last.offset = _controller.offset);
@@ -160,7 +161,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       : _conflict = ConflictInLine(repo: repo);
 
   /// The reveal request being looked for in older commits.
-  CommitSha? _revealing;
+  ScrollRequest? _revealing;
 
   @override
   void initState() {
@@ -237,8 +238,13 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
 
   /// Shows the commit of a reveal request, first reading the older commits
   /// down to it. The request stays until this either shows it or says why not.
-  Future<void> _reveal(CommitSha sha) async {
-    if (!mounted || ref.read(scrollRequestProvider) != sha) return;
+  Future<void> _reveal(ScrollRequest request) async {
+    bool current() =>
+        mounted &&
+        widget.repo.id == request.repo &&
+        ref.read(scrollRequestProvider) == request;
+    if (!current() || request == _revealing) return;
+    final sha = request.sha;
     final repo = widget.repo;
     final graph = commitGraphDataProvider(repo);
     final data = ref.read(graph).value;
@@ -248,10 +254,10 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     if (index >= 0) {
       final map = _map.currentState;
       if (map == null || !_controller.hasClients) return;
-      ref.read(scrollRequestProvider.notifier).state = null;
+      ref.read(scrollRequestProvider.notifier).clear();
       final opened = ref.read(openedCommitProvider(repo.id));
       if (opened == null || opened == sha) {
-        map.show(index);
+        map.show(index, instant: true);
       } else {
         _open(sha, still: false);
       }
@@ -265,12 +271,12 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     }
     var failure = 'No visible branch or tag contains commit ${sha.short()}.';
     if (data.hasMore) {
-      _revealing = sha;
+      _revealing = request;
       try {
         final found = await ref
             .read(graphPagesProvider(repo))
             .loadUntil(ref.read(gitReadOperationsProvider), repo, sha);
-        if (!mounted) return;
+        if (!current()) return;
         if (found) {
           ref.invalidate(graph);
           return;
@@ -282,11 +288,11 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       } on TimeoutException {
         failure = 'git log took too long to reach ${sha.short()}.';
       } finally {
-        _revealing = null;
+        if (_revealing == request) _revealing = null;
       }
     }
-    if (!mounted || ref.read(scrollRequestProvider) != sha) return;
-    ref.read(scrollRequestProvider.notifier).state = null;
+    if (!current()) return;
+    ref.read(scrollRequestProvider.notifier).clear();
     feedback.showActionFailure(failure, label: 'Could not show the commit');
   }
 
@@ -311,11 +317,11 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       return;
     }
     if (_stop.isDrawn) {
-      _map.currentState?.show(0, near: true);
+      _map.currentState?.show(0, near: true, instant: true);
     } else if (widget.inConflict) {
       return;
     }
-    ref.read(scrollRequestProvider.notifier).state = null;
+    ref.read(scrollRequestProvider.notifier).clear();
   }
 
   /// The results of a search have colours of their own.
@@ -601,7 +607,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     });
     // The Tab key can come back to a row out of view.
     if (focused && _byKeys && _nodes.isNotEmpty) {
-      _map.currentState?.show(_current, near: true);
+      _map.currentState?.show(_current, near: true, instant: true);
     }
   }
 
@@ -802,7 +808,8 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
 
     // A scroll request from the sidebar or another panel may be older than
     // this panel, and waits for the commits on their way.
-    final wanted = ref.watch(scrollRequestProvider);
+    final request = ref.watch(scrollRequestProvider);
+    final wanted = request?.repo == repo.id ? request : null;
     if (wanted != null &&
         wanted != _revealing &&
         async.hasValue &&
@@ -814,7 +821,9 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       );
     }
 
-    if (ref.watch(firstResultRequestProvider) == repo.id && !async.isLoading) {
+    final firstResult =
+        ref.watch(firstResultRequestProvider) == repo.id && !async.isLoading;
+    if (firstResult) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _takeResults());
     }
 
@@ -851,7 +860,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
               onAction: _runBisectAction,
               onSelect: (sha) {
                 ref.read(selectedCommitShaProvider.notifier).state = sha;
-                ref.read(scrollRequestProvider.notifier).state = sha;
+                ref.read(scrollRequestProvider.notifier).show(repo.id, sha);
               },
             )
           else if (bisectAsync.hasError)
@@ -891,8 +900,23 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
                       _found.clear();
                     }
                     final refsBySha = _withStacks(data.refsBySha);
-                    final selected = ref.watch(selectedCommitShaProvider);
-                    final opened = ref.watch(openedCommitProvider(repo.id));
+                    // Paint the destination now. Consuming the request and
+                    // handing over focus must wait until after layout.
+                    final target = firstResult && searchActive
+                        ? _nodes.first.commit.sha
+                        : wanted?.sha;
+                    final requested = future == null && !async.isLoading
+                        ? _rowOf(target)
+                        : -1;
+                    final selection = ref.watch(selectedCommitShaProvider);
+                    final selected = requested >= 0 && target != stopSha
+                        ? target
+                        : selection;
+                    final previous = ref.watch(openedCommitProvider(repo.id));
+                    final opened =
+                        previous != null && requested >= 0 && target != stopSha
+                        ? target
+                        : previous;
                     final openRow = future == null ? _rowOf(opened) : -1;
                     if (future == null &&
                         opened != null &&
@@ -924,7 +948,8 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
                             nodes: data.nodes,
                             openIndex: openRow < 0 ? null : openRow,
                             openHeight: height,
-                            openBuilder: (context) => _opened(opened!),
+                            openBuilder: (context) =>
+                                _opened(data.nodes[openRow].commit),
                             conflict: _stop.isOpen ? _conflictOf(repo) : null,
                             onGhostsGone: () {
                               if (mounted) setState(_stop.clear);
@@ -932,7 +957,11 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
                             ghosts: _ghosts(data),
                             origins: _origins,
                             keepRowStill: _keepRowStill,
-                            instant: _skimming,
+                            requestRow: requested < 0 ? null : requested,
+                            branch: data.refsBySha[data.headSha?.value]
+                                ?.where((r) => r.isCurrent)
+                                .firstOrNull
+                                ?.name,
                             maxLane: data.maxLane,
                             headSha: data.isDetached
                                 ? ref.watch(
@@ -1238,10 +1267,10 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
         ref.watch(appSettingsProvider.select((s) => s.openedCommitHeight)),
   );
 
-  Widget _opened(CommitSha sha) => OpenedCommit(
-    key: ValueKey(sha),
+  Widget _opened(CommitInfo commit) => OpenedCommit(
+    key: ValueKey(commit.sha),
     repo: widget.repo,
-    sha: sha,
+    commit: commit,
     passingBy: _skimming,
     onResize: (height, {required done}) {
       final wanted = math.max(OpenedCommit.minHeight, height);
@@ -1251,7 +1280,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
         ref.read(appSettingsProvider.notifier).setOpenedCommitHeight(wanted),
       );
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        final row = _rowOf(sha);
+        final row = _rowOf(commit.sha);
         if (mounted && row >= 0) {
           _map.currentState?.show(row, near: true, instant: true);
         }

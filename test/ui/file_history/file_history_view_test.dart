@@ -12,6 +12,7 @@ import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/domain/blame/blame_line.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/diff/file_diff.dart';
 import 'package:gitopen/domain/files/file_content.dart';
@@ -107,6 +108,18 @@ class _Reader implements FileHistoryReader, BlobReader {
 }
 
 class _Git implements GitReadOperations {
+  final List<CommitSha?> blamed = [];
+
+  @override
+  Future<List<BlameLine>> getBlame(
+    RepoLocation repo,
+    String path, {
+    CommitSha? at,
+  }) async {
+    blamed.add(at);
+    return const [];
+  }
+
   @override
   Future<List<Branch>> getLocalBranches(RepoLocation repo) async => const [];
 
@@ -217,7 +230,6 @@ void main() {
     ]) {
       await key(tester, press);
       expect(_position(version, 5), findsOneWidget);
-      await rest(tester);
       expect(_line('version $version'), findsOneWidget);
       expect(find.byType(DiffLineRow), findsNWidgets(3));
       expect(find.text('Change $version'), findsOneWidget);
@@ -256,7 +268,9 @@ void main() {
     });
   }
 
-  testWidgets('lines arrive, leave and move on the way', (tester) async {
+  testWidgets('manual jumps interrupt playback at the chosen text', (
+    tester,
+  ) async {
     await open(
       tester,
       _Reader([
@@ -272,7 +286,8 @@ void main() {
     final top = tester.getTopLeft(_line('top')).dy;
     expect(end(), closeTo(top + 2 * height, 0.01));
 
-    await key(tester, LogicalKeyboardKey.arrowRight);
+    await key(tester, LogicalKeyboardKey.space);
+    await tester.pump(const Duration(milliseconds: 900));
     await tester.pump(const Duration(milliseconds: 60));
     expect(_line('goes'), findsOneWidget, reason: 'it is still leaving');
     expect(_line('two'), findsOneWidget);
@@ -280,13 +295,27 @@ void main() {
     expect(onTheWay, greaterThan(top + 2 * height));
     expect(onTheWay, lessThan(top + 4 * height));
 
-    // Another version before the end: everything goes on from where it is.
     await key(tester, LogicalKeyboardKey.arrowRight);
-    expect(end(), closeTo(onTheWay, 1));
-    expect(_line('two'), findsOneWidget);
-    await rest(tester);
+    expect(_line('two'), findsNothing);
     expect(end(), closeTo(top + height, 0.01));
     expect(find.byType(DiffLineRow), findsNWidgets(2));
+  });
+
+  testWidgets('Blame reads the version one stops at, not those gone past', (
+    tester,
+  ) async {
+    await open(tester, five);
+    await tester.tap(find.byType(Switch));
+    await rest(tester);
+    final git = container.read(gitReadOperationsProvider) as _Git;
+    expect(git.blamed, hasLength(1));
+    for (var i = 0; i < 3; i++) {
+      await key(tester, LogicalKeyboardKey.arrowLeft);
+      await tester.pump(const Duration(milliseconds: 30));
+    }
+    expect(_position(2, 5), findsOneWidget);
+    await rest(tester);
+    expect(git.blamed, hasLength(2));
   });
 
   testWidgets('with reduced motion a version is there at once', (tester) async {
@@ -352,8 +381,15 @@ void main() {
     await rest(tester);
   });
 
-  testWidgets('Escape goes back to the section it came from', (tester) async {
+  testWidgets('Escape stops playback before leaving the history', (
+    tester,
+  ) async {
     await open(tester, five);
+    await key(tester, LogicalKeyboardKey.space);
+    await key(tester, LogicalKeyboardKey.escape);
+    expect(container.read(mainViewProvider), MainView.fileHistory);
+    await rest(tester);
+    expect(_position(1, 5), findsOneWidget);
     await key(tester, LogicalKeyboardKey.escape);
     expect(container.read(mainViewProvider), MainView.changes);
   });
@@ -404,7 +440,6 @@ void main() {
         hasDecreaseAction: true,
       ),
     );
-    await rest(tester);
     expect(
       tester.getSemantics(
         find.bySemanticsLabel(

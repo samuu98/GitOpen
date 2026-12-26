@@ -92,7 +92,7 @@ void main() {
   ) async {
     await open(tester);
     await tester.tap(_inFiles('units.dart'));
-    await tester.pumpAndSettle();
+    await tester.pump();
     expect(_marked(tester), 'lib/units.dart');
     final header = find.byKey(const ValueKey('collapse-lib/units.dart'));
     expect(

@@ -180,12 +180,12 @@ class PreviewLanding extends Notifier<bool> {
   @override
   bool build() {
     ref.listen(busyProvider, (_, busy) {
-      if (busy.actions.isEmpty) state = false;
+      if (!busy.isBusy) state = false;
     });
     return false;
   }
 
-  void start() => state = ref.read(busyProvider).actions.isNotEmpty;
+  void start() => state = ref.read(busyProvider).isBusy;
 }
 
 /// Whether the graph looks the same with [a] and with [b].

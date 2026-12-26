@@ -77,7 +77,7 @@ class _ReflogDialogState extends ConsumerState<ReflogDialog> {
                   semanticLabel: '${e.selector}, ${e.message}',
                   padding: spacing.compactRow,
                   onTap: () {
-                    revealCommit(ref, e.sha);
+                    revealCommit(ref, widget.repo, e.sha);
                     Navigator.pop(context);
                   },
                   child: (context, visual) => Row(

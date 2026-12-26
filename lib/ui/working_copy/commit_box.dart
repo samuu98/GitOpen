@@ -23,7 +23,6 @@ import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/working_copy/add_to_commit.dart';
 import 'package:gitopen/ui/working_copy/commit_action.dart';
 import 'package:gitopen/ui/working_copy/commit_options.dart';
-import 'package:gitopen/ui/working_copy/flight.dart';
 import 'package:gitopen/ui/working_copy/staging.dart';
 import 'package:gitopen/ui/working_copy/taken_lines.dart';
 
@@ -95,14 +94,10 @@ void askToCommit(WidgetRef ref, RepoLocation repo, {bool thenPush = false}) {
 class CommitBox extends ConsumerStatefulWidget {
   const CommitBox({
     required this.repo,
-    required this.inFlight,
     required this.landing,
     super.key,
   });
   final RepoLocation repo;
-
-  /// Taken already, but still on their way here.
-  final Set<InFlight> inFlight;
 
   /// The place of the lines, where the others land.
   final GlobalKey landing;
@@ -217,7 +212,6 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
   String _taken() => countTaken(
     ref.read(shownFilesProvider(widget.repo)),
     ref.read(stagingProvider(widget.repo)),
-    widget.inFlight,
   );
 
   bool get _canCommit =>
@@ -305,10 +299,7 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
             child: TakenDrag(
               enabled: _hasTaken && !committing,
               words: _taken,
-              child: TakenLines(
-                repo: widget.repo,
-                inFlight: widget.inFlight,
-              ),
+              child: TakenLines(repo: widget.repo),
             ),
           ),
           _footer(context, committing: committing),
@@ -391,7 +382,7 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      countTaken(files, staging, widget.inFlight),
+                      countTaken(files, staging),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: style,

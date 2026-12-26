@@ -129,7 +129,9 @@ class _VersionRulerState extends State<VersionRuler>
   @override
   void didUpdateWidget(VersionRuler oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_dragging && _place.value != _middle) _go();
+    if (!_dragging && _place.value != _middle) {
+      _go(jump: !widget.playing && widget.index != oldWidget.index);
+    }
   }
 
   @override
@@ -141,8 +143,8 @@ class _VersionRulerState extends State<VersionRuler>
   }
 
   /// Glides to the middle of the version, at once with reduced motion.
-  void _go() {
-    if (_still) {
+  void _go({bool jump = false}) {
+    if (jump || _still) {
       _ticker.stop();
       if (!_dragging) _place.value = _middle;
       _last = _place.value;

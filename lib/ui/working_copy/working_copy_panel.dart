@@ -67,7 +67,8 @@ class _WorkingCopyPanelState extends ConsumerState<WorkingCopyPanel> {
             child: FlightLayer(
               key: ValueKey(repo.id),
               target: _landing,
-              builder: (context, inFlight, onTaken) => LayoutBuilder(
+              repo: repo,
+              builder: (context, onTaken) => LayoutBuilder(
                 builder: (context, constraints) {
                   final gap = constraints.maxWidth < 900 ? 12.0 : _gap;
                   final box = (constraints.maxWidth * .4).clamp(
@@ -96,7 +97,6 @@ class _WorkingCopyPanelState extends ConsumerState<WorkingCopyPanel> {
                                     _Paper(
                                       child: CommitBox(
                                         repo: repo,
-                                        inFlight: inFlight,
                                         landing: _landing,
                                       ),
                                     ),
@@ -113,7 +113,7 @@ class _WorkingCopyPanelState extends ConsumerState<WorkingCopyPanel> {
                                 child: Consumer(
                                   builder: (context, ref, _) => CommitChain(
                                     repo: repo,
-                                    level: _level(ref, inFlight),
+                                    level: _level(ref),
                                   ),
                                 ),
                               ),
@@ -168,29 +168,11 @@ class _WorkingCopyPanelState extends ConsumerState<WorkingCopyPanel> {
     );
   }
 
-  /// The share of the changed lines that is taken and has landed.
-  double _level(WidgetRef ref, Set<InFlight> inFlight) {
-    final repo = widget.repo;
-    double share(int taken, int all) => all == 0 ? 0 : math.max(0, taken) / all;
-    if (inFlight.isEmpty) {
-      return ref.watch(
-        takenShareProvider(repo).select((s) => share(s.taken, s.all)),
-      );
-    }
-    var (:all, :taken) = ref.watch(takenShareProvider(repo));
-    for (final (path, line) in inFlight) {
-      final file = line != null
-          ? null
-          : ref
-                .read(shownFilesProvider(repo))
-                .where((file) => file.path == path)
-                .firstOrNull;
-      taken -= file == null
-          ? 1
-          : ref.read(stagingProvider(repo)).shareOf(file).taken;
-    }
-    return share(taken, all);
-  }
+  double _level(WidgetRef ref) => ref.watch(
+    takenShareProvider(widget.repo).select(
+      (s) => s.all == 0 ? 0.0 : s.taken / s.all,
+    ),
+  );
 }
 
 /// A sheet of paper on the desk of the view.

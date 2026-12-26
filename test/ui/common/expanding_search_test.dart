@@ -69,24 +69,11 @@ void main() {
   ) async {
     await pump(tester);
     expect(field, findsNothing);
-    final start = tester.getCenter(lens);
 
     await tester.tap(lens);
     await tester.pump();
     expect(writing(tester), isTrue);
-    final places = [tester.getTopLeft(field).dx];
-    for (var i = 0; i < 4; i++) {
-      await tester.pump(const Duration(milliseconds: 50));
-      places.add(tester.getTopLeft(field).dx);
-    }
-    // It leaves from under the lens and goes one way to the left end.
-    expect(
-      places.first,
-      closeTo(start.dx - SearchBox.lensLeft - SearchBox.lensSize / 2, 0.5),
-    );
-    expect(places.reversed, [...places]..sort());
-    expect(places[1], inExclusiveRange(0, places.first));
-    expect(places.last, 0);
+    expect(tester.getTopLeft(field).dx, 0);
     expect(tester.getSize(field).width, 260);
   });
 

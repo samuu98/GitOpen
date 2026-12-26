@@ -9,6 +9,7 @@ import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/scroll_request_provider.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
+import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/infrastructure/git/git_cli_read_operations.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_panel.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
@@ -68,8 +69,9 @@ class _Panel {
     }
   }
 
-  void ask(String sha) =>
-      container.read(scrollRequestProvider.notifier).state = CommitSha(sha);
+  void ask(String sha) => container
+      .read(scrollRequestProvider.notifier)
+      .show(repo.location.id, CommitSha(sha));
 
   Future<void> answered() =>
       waitFor(() => container.read(scrollRequestProvider) == null);
@@ -88,6 +90,26 @@ Finder _row(String summary) => find
     .hitTestable();
 
 void main() {
+  test('a reveal is forgotten across a round trip to another repository', () {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final active = container.read(activeWorkspaceIdProvider.notifier);
+    final repo = RepoId.newId();
+    active.state = repo;
+    final sha = CommitSha('a' * 40);
+    void ask() =>
+        container.read(scrollRequestProvider.notifier).show(repo, sha);
+    ask();
+    final first = container.read(scrollRequestProvider);
+    active.state = RepoId.newId();
+    ask();
+    expect(container.read(scrollRequestProvider), isNull);
+    active.state = repo;
+    expect(container.read(scrollRequestProvider), isNull);
+    ask();
+    expect(container.read(scrollRequestProvider), isNot(same(first)));
+  });
+
   Future<(_Panel, String)> open(WidgetTester tester, {String? old}) async {
     final repo = (await tester.runAsync(() => GraphRepo.create(1500)))!;
     addTearDown(() => tester.runAsync(repo.dispose));

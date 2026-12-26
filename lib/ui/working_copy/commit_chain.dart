@@ -147,7 +147,7 @@ class _CommitChainState extends ConsumerState<CommitChain>
 
   void _open(CommitInfo commit) {
     ref.read(openedCommitProvider(widget.repo.id).notifier).state = commit.sha;
-    revealCommit(ref, commit.sha);
+    revealCommit(ref, widget.repo, commit.sha);
   }
 
   void _add(CommitInfo commit) => unawaited(askToAdd(ref, widget.repo, commit));

@@ -76,7 +76,7 @@ class _StatusBarState extends ConsumerState<StatusBar> {
 
   void _showConflict() {
     showView(ref, MainView.graph);
-    ref.read(scrollRequestProvider.notifier).state = stopSha;
+    ref.read(scrollRequestProvider.notifier).show(widget.repo!.id, stopSha);
   }
 
   Widget _content(RepoLocation repo) {

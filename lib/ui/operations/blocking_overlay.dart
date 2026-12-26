@@ -34,6 +34,7 @@ class _BlockingOverlayState extends ConsumerState<BlockingOverlay> {
 
   /// Had the focus before Cancel took it.
   FocusNode? _before;
+  String? _shownKey;
 
   @override
   void initState() {
@@ -69,15 +70,20 @@ class _BlockingOverlayState extends ConsumerState<BlockingOverlay> {
   KeyEventResult _onKey(KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     final busy = ref.read(busyProvider);
-    final isWhole = busy.actions.any((a) => !isSyncAction(a.key));
-    final isShut = isWhole || busy.actions.any(_isPullHere);
+    final running = busy.actions.where((a) => a.running);
+    final isWhole = running.any((a) => !isSyncAction(a.key));
+    final isShut = isWhole || running.any(_isPullHere);
     // What asks something over the window keeps its keys.
     if (!isShut ||
         !(ModalRoute.of(context)?.isCurrent ?? true) ||
         ref.read(closingProvider).asks) {
       return KeyEventResult.ignored;
     }
-    return _isFree(event, isWhole: isWhole, isShown: busy.isVisible)
+    return _isFree(
+          event,
+          isWhole: isWhole,
+          isShown: running.any((a) => a.visible && !isSyncAction(a.key)),
+        )
         ? KeyEventResult.ignored
         : KeyEventResult.handled;
   }
@@ -140,25 +146,31 @@ class _BlockingOverlayState extends ConsumerState<BlockingOverlay> {
   @override
   Widget build(BuildContext context) {
     final busy = ref.watch(busyProvider);
-    // Visible, not busy: an action that beats the show delay never flashes an
-    // overlay, and one that got shown keeps it for the minimum window.
-    final shown = busy.actions.where((a) => a.visible);
-    final blocking = shown.where((a) => !isSyncAction(a.key));
+    final shown = busy.actions.where((a) => a.visible && a.running);
+    final blocking = shown.lastWhereOrNull((a) => !isSyncAction(a.key));
     final palette = AppPalette.of(context);
     final repo = ref.watch(activeWorkspaceIdProvider);
-    if (blocking.isEmpty) {
+    if (blocking == null) {
       _giveFocusBack();
-      if (!shown.any((a) => a.key == '${repo?.value}/pull')) {
-        return const SizedBox.shrink();
+      if (shown.any(_isPullHere)) {
+        return Positioned.fill(
+          top: TopBar.height,
+          child: ModalBarrier(dismissible: false, color: palette.scrim),
+        );
       }
+      // Only hold an indicator that was actually on screen before completion.
+      final held = busy.actions.firstWhereOrNull(
+        (a) => a.key == _shownKey && a.visible,
+      );
+      if (held == null) return const SizedBox.shrink();
       return Positioned.fill(
-        top: TopBar.height,
-        child: ModalBarrier(dismissible: false, color: palette.scrim),
+        child: IgnorePointer(child: _indicator(context, held.label, null)),
       );
     }
 
     // The graph is showing what was done: keep the window shut, not covered.
     if (repo != null && ref.watch(previewLandingProvider(repo))) {
+      _shownKey = null;
       _giveFocusBack();
       return const Positioned.fill(child: ModalBarrier(dismissible: false));
     }
@@ -173,52 +185,62 @@ class _BlockingOverlayState extends ConsumerState<BlockingOverlay> {
               syncActionOf(o, busy) == null,
         );
     if (cancelable == null) _giveFocusBack();
-    final label = blocking.last.label ?? cancelable?.label ?? 'Working…';
+    _shownKey = blocking.key;
 
     return Positioned.fill(
       child: Stack(
         children: [
           ModalBarrier(dismissible: false, color: palette.scrim),
-          Center(
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-              decoration: BoxDecoration(
-                color: palette.bg2,
-                borderRadius: AppRadii.of(context).dialogRadius,
-                border: Border.all(color: palette.border),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const SizedBox(
-                    width: 22,
-                    height: 22,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    label,
-                    style: AppTypography.of(
-                      context,
-                    ).body.copyWith(color: palette.fg0),
-                  ),
-                  if (cancelable != null) ...[
-                    const SizedBox(height: 14),
-                    FocusScope(
-                      node: _panel,
-                      child: AppButton.secondary(
-                        label: 'Cancel',
-                        onPressed: () => ref
-                            .read(operationsProvider.notifier)
-                            .cancel(cancelable.id),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
+          _indicator(context, blocking.label, cancelable),
         ],
+      ),
+    );
+  }
+
+  Widget _indicator(
+    BuildContext context,
+    String? actionLabel,
+    RunningOperation? cancelable,
+  ) {
+    final palette = AppPalette.of(context);
+    final label = actionLabel ?? cancelable?.label ?? 'Working…';
+    return Center(
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+        decoration: BoxDecoration(
+          color: palette.bg2,
+          borderRadius: AppRadii.of(context).dialogRadius,
+          border: Border.all(color: palette.border),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              label,
+              style: AppTypography.of(
+                context,
+              ).body.copyWith(color: palette.fg0),
+            ),
+            if (cancelable != null) ...[
+              const SizedBox(height: 14),
+              FocusScope(
+                node: _panel,
+                child: AppButton.secondary(
+                  label: 'Cancel',
+                  onPressed: () => ref
+                      .read(operationsProvider.notifier)
+                      .cancel(cancelable.id),
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

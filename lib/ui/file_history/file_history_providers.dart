@@ -41,12 +41,18 @@ final fileHistoryProvider = FutureProvider.family
           );
     });
 
+/// Versions gone past in less than this start no git of their own.
+const _pause = Duration(milliseconds: 120);
+
 /// Who wrote each line of a version (`git blame --porcelain`).
 final fileBlameProvider = FutureProvider.family
     .autoDispose<List<BlameLine>, ({RepoLocation repo, FileVersion version})>(
-      (ref, key) => ref
-          .watch(gitReadOperationsProvider)
-          .getBlame(key.repo, key.version.path, at: key.version.sha),
+      (ref, key) async {
+        final git = ref.watch(gitReadOperationsProvider);
+        await Future<void>.delayed(_pause);
+        if (!ref.mounted) return const [];
+        return git.getBlame(key.repo, key.version.path, at: key.version.sha);
+      },
     );
 
 typedef FileComparisonKey = ({
@@ -66,10 +72,13 @@ final fileComparisonProvider = FutureProvider.family
       final left = Completer<void>();
       ref.onDispose(left.complete);
       final reader = ref.watch(fileHistoryReaderProvider);
+      await Future<void>.delayed(_pause);
+      if (!ref.mounted) return (onDisk: false, diff: null);
       // Read again when the working copy is.
       await ref.watch(repoStatusProvider(key.repo).future);
+      if (!ref.mounted) return (onDisk: false, diff: null);
       final now = await reader.onDisk(key.repo, key.path);
-      if (!now.exists) return (onDisk: false, diff: null);
+      if (!ref.mounted || !now.exists) return (onDisk: false, diff: null);
       return (
         onDisk: true,
         diff: await reader.compareWithDisk(

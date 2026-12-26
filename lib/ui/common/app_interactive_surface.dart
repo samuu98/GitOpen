@@ -29,6 +29,7 @@ class AppInteractiveSurface extends StatefulWidget {
     this.semanticLabel,
     this.tooltip,
     this.selected = false,
+    this.instantSelection = false,
     this.autofocus = false,
     this.onSecondaryTapDown,
     this.height,
@@ -57,6 +58,7 @@ class AppInteractiveSurface extends StatefulWidget {
   final String? semanticLabel;
   final String? tooltip;
   final bool selected;
+  final bool instantSelection;
   final bool autofocus;
 
   /// Opens the menu of the surface: a right click, and the menu key or
@@ -177,6 +179,7 @@ class _AppInteractiveSurfaceState extends State<AppInteractiveSurface> {
   void didUpdateWidget(AppInteractiveSurface oldWidget) {
     super.didUpdateWidget(oldWidget);
     _turned =
+        widget.instantSelection && widget.selected != oldWidget.selected ||
         _enabled !=
         (oldWidget.onTap != null || oldWidget.onSecondaryTapDown != null);
   }
