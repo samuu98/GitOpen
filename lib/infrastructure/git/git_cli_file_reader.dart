@@ -223,16 +223,31 @@ final class GitCliFileReader {
   }
 
   Future<DiffResult> getStashDiff(RepoLocation repo, CommitSha stash) async {
+    // The commit, HEAD, the index and, when it has them, the untracked files:
+    // `stash show` gives those only since git 2.32.
+    final commits = (await _runner.run(repo.path, [
+      ...['rev-list', '--parents', '--max-count=1', stash.value, '--'],
+    ])).trim().split(' ');
     final stdout = await _runner.run(repo.path, [
       ...gitDiffConfig,
       '-c',
       'core.quotepath=false',
-      'stash',
+      // The untracked files are a first commit, the rest is a merge: settings
+      // can hide either.
+      '-c',
+      'log.showRoot=true',
+      '-c',
+      'log.diffMerges=separate',
       'show',
+      '--first-parent',
+      '-m',
+      '--format=',
       '--raw',
       '-p',
       ...gitDiffOptions,
       stash.value,
+      ...commits.skip(3),
+      '--',
     ]);
     return DiffParser(stdout).parse();
   }

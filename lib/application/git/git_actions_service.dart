@@ -456,18 +456,28 @@ final class GitActionsService {
     }
   }
 
-  /// `git push <remote> <tag>` — pushes exactly one tag ref, with progress +
-  /// auth-retry.
+  /// `git push <remote> <tag>` — pushes exactly one tag ref to the remote a
+  /// push of the current branch goes to, with progress + auth-retry.
   Future<ActionResult> pushTag(
     RepoLocation repo,
     String tagName, {
     required AuthPrompt prompt,
     required ProgressSink progress,
-    String remote = 'origin',
-  }) {
+  }) async {
+    final String remote;
+    switch (await _write.pushRemote(repo)) {
+      case GitFailure(:final message):
+        return ActionResult(
+          ActionOutcome.failed,
+          message: 'Push tag failed: $message',
+          severity: MessageSeverity.error,
+        );
+      case GitSuccess(:final value):
+        remote = value;
+    }
     return _runStream(
       OpKind.push,
-      'Pushing tag $tagName',
+      'Pushing tag $tagName to ${redactSecrets(remote)}',
       RemoteRequest(repo, remote: remote, push: true),
       (auth) => _write.push(
         repo,
@@ -537,6 +547,63 @@ final class GitActionsService {
       progress: progress,
     );
   }
+
+  /// `git submodule update` for the one at [path], with progress + auth-retry.
+  /// [confirmKeep] is asked before it leaves commits that nothing else in the
+  /// submodule has: a new branch there keeps them.
+  Future<ActionResult> updateSubmodule(
+    RepoLocation repo,
+    String path, {
+    required bool init,
+    required Future<bool> Function(SubmoduleWork work) confirmKeep,
+    required AuthPrompt prompt,
+    required ProgressSink progress,
+  }) async {
+    SubmoduleWork? confirmed;
+    // Read again after the question: it can stay open for long.
+    while (true) {
+      switch (await _write.readSubmodule(repo, path)) {
+        case GitFailure(:final message):
+          return _submoduleFailed(message);
+        case GitSuccess(value: (urls: _, missing: _, :final work?))
+            when work != confirmed:
+          if (!await confirmKeep(work)) {
+            return const ActionResult(ActionOutcome.failed);
+          }
+          confirmed = work;
+        case GitSuccess(value: (:final urls, :final missing, :final work)):
+          if (work != null) {
+            if (await _write.keepSubmoduleWork(repo, path, work)
+                case GitFailure(:final message)) {
+              return _submoduleFailed(message);
+            }
+          }
+          return _runStream(
+            OpKind.other,
+            'Updating submodule $path',
+            RemoteRequest(repo),
+            (auth) =>
+                _write.updateSubmodule(repo, path, init: init, auth: auth),
+            others: urls,
+            prompt: prompt,
+            progress: progress,
+            // Git does not repair a checkout that was stopped halfway.
+            cancelable: missing,
+            stopped: const ActionResult(
+              ActionOutcome.failed,
+              message: 'The update of the submodule was stopped.',
+              severity: MessageSeverity.info,
+            ),
+          );
+      }
+    }
+  }
+
+  static ActionResult _submoduleFailed(String message) => ActionResult(
+    ActionOutcome.failed,
+    message: 'Submodule update failed: $message',
+    severity: MessageSeverity.error,
+  );
 
   /// Fetches GitHub PR [number] into a private ref, with progress +
   /// auth-retry. No local branch moves.
@@ -864,7 +931,12 @@ final class GitActionsService {
     bool ownSettings = false,
   }) async {
     final List<String> paths;
-    switch (await _write.rebasePaths(repo, onto, expected)) {
+    switch (await _write.rebasePaths(
+      repo,
+      onto,
+      expected,
+      scripted: !ownSettings,
+    )) {
       case GitFailure(:final message):
         return _refused(message, typed);
       case GitSuccess(:final value):
@@ -1381,16 +1453,6 @@ final class GitActionsService {
     ),
   );
 
-  Future<ActionResult> stashPatch(
-    RepoLocation repo,
-    List<String> patches,
-    String message, {
-    List<String>? worktreePatches,
-  }) => _simple(
-    'Stash',
-    _write.stashPatch(repo, patches, message, worktreePatches: worktreePatches),
-  );
-
   /// Applies exactly [stash].
   Future<ActionResult> stashApply(RepoLocation repo, Stash stash) => _simple(
     'Stash apply',
@@ -1469,10 +1531,6 @@ final class GitActionsService {
   /// Resolves a conflicted file with what it holds on disk.
   Future<ActionResult> markResolved(RepoLocation repo, String path) =>
       _simple('Mark resolved', _write.stageFiles(repo, [path]));
-
-  /// Discards the hunks in [patch] from the working tree.
-  Future<ActionResult> discardHunk(RepoLocation repo, String patch) =>
-      _simple('Discard', _write.discardPatch(repo, patch));
 
   /// Makes the file at [path] what it was in [version], given as the user reads
   /// it, whose content is [blob]. A change to commit, behind a restore point.

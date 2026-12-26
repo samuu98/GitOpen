@@ -312,6 +312,18 @@ typedef SubmoduleUpdate = ({
   Map<String, List<String>> missing,
 });
 
+/// The commits a submodule is at that none of its branches or remotes has: how
+/// many, the last one, and the name of the new branch that keeps them.
+typedef SubmoduleWork = ({int count, String head, String branch});
+
+/// What an update of one submodule starts from: the URLs it can contact,
+/// whether git has to clone it, and the commits it would leave behind.
+typedef SubmoduleStart = ({
+  List<String> urls,
+  bool missing,
+  SubmoduleWork? work,
+});
+
 /// A pull whose merge or rebase waits for Continue.
 final class PullStopped {
   const PullStopped(this.conflicts);
@@ -440,12 +452,6 @@ abstract interface class GitWriteOperations {
   /// (`git checkout --track <remoteRef>`). Git derives the local name by
   /// stripping the remote prefix; fails if that local branch already exists.
   Future<GitResult<void>> checkoutTrack(RepoLocation r, String remoteRef);
-  Future<GitResult<void>> deleteBranch(
-    RepoLocation r,
-    String name, {
-    bool force = false,
-    bool remote = false,
-  });
 
   /// Deletes the local branch [name] only while it is at [sha]. When it is
   /// checked out in [worktree], that one is left detached at [sha].
@@ -580,6 +586,9 @@ abstract interface class GitWriteOperations {
     AuthSpec? auth,
   });
 
+  /// The remote a push of the current branch goes to.
+  Future<GitResult<String>> pushRemote(RepoLocation r);
+
   /// Where a force push of the current branch goes with the settings of now.
   Future<GitResult<ForcePushTarget>> resolveForcePush(
     RepoLocation r, {
@@ -695,11 +704,14 @@ abstract interface class GitWriteOperations {
   );
 
   /// Paths changed by the commits a rebase of [expected] onto [onto] replays.
+  /// Fails when the rebase would write over ignored files. One that is
+  /// [scripted] looks for those by itself.
   Future<GitResult<List<String>>> rebasePaths(
     RepoLocation r,
     String onto,
-    HistoryState expected,
-  );
+    HistoryState expected, {
+    required bool scripted,
+  });
 
   /// Every rebase keeps [point], the restore point taken for it, until it
   /// ends, and gives it back to [onEnded].
@@ -782,20 +794,23 @@ abstract interface class GitWriteOperations {
 
   Stream<GitProgress> clone(String url, String destination, {AuthSpec? auth});
 
+  /// What [updateSubmodule] finds at [path].
+  Future<GitResult<SubmoduleStart>> readSubmodule(RepoLocation r, String path);
+
+  /// Creates the branch that keeps [work] in the submodule at [path].
+  Future<GitResult<void>> keepSubmoduleWork(
+    RepoLocation r,
+    String path,
+    SubmoduleWork work,
+  );
+
   /// Updates a single submodule at [path] (`git submodule update`). When
   /// [init] is true, also registers and clones an uninitialized submodule
-  /// (`--init`).
-  Future<GitResult<void>> updateSubmodule(
+  /// (`--init`). Stopping it removes a clone that is not complete.
+  Stream<GitProgress> updateSubmodule(
     RepoLocation r,
     String path, {
-    bool init = true,
-  });
-
-  /// Updates every submodule in the superproject (`git submodule update`,
-  /// no path). When [init] is true, uninitialized submodules are registered
-  /// and cloned first (`--init`).
-  Future<GitResult<void>> updateAllSubmodules(
-    RepoLocation r, {
-    bool init = true,
+    required bool init,
+    AuthSpec? auth,
   });
 }

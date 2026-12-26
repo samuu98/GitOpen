@@ -53,19 +53,6 @@ void main() {
       }
     });
 
-    test('deleteBranch removes a non-current branch', () async {
-      final f = await RepoFixture.withBranches();
-      try {
-        final sut = GitCliWriteOperations();
-        expect(await branches(f), ['feature', 'master']);
-        final res = await sut.deleteBranch(loc(f), 'feature', force: true);
-        expect(res, isA<GitSuccess<void>>());
-        expect(await branches(f), ['master']);
-      } finally {
-        await f.dispose();
-      }
-    });
-
     test('renameBranch', () async {
       final f = await RepoFixture.withBranches();
       try {

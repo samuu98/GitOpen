@@ -306,7 +306,6 @@ final class GitCliBranchStacks implements BranchStackOperations {
     final result = await _git.capture(repo.path, [
       'log',
       '--walk-reflogs',
-      '--no-show-signature',
       '--format=%H %gs',
       _ref(branch),
       '--',
@@ -329,7 +328,6 @@ final class GitCliBranchStacks implements BranchStackOperations {
         '--stdin',
         '--reverse',
         '--topo-order',
-        '--no-show-signature',
         '--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s',
       ], revisions.map((revision) => '$revision\n').join()),
     ))

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/git/git_result.dart';
+import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/remote.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -12,6 +13,7 @@ import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/dialogs/remote_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/sidebar/branch_tree.dart';
 import 'package:gitopen/ui/sidebar/branch_tree_view.dart';
@@ -258,15 +260,7 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
         );
 
       case 'remove':
-        final confirmed = await ConfirmDialog.show(
-          context,
-          title: 'Remove remote?',
-          body:
-              'Remote "${remote.name}" will be removed. Tracking branches '
-              'under it will no longer update.',
-          confirmLabel: 'Remove',
-          dangerous: true,
-        );
+        final confirmed = await _confirmRemove();
         if (!confirmed || !context.mounted) return;
         await _runRemoteWrite(
           ref,
@@ -275,6 +269,52 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
           () => write.removeRemote(repo, remote.name),
         );
     }
+  }
+
+  Future<bool> _confirmRemove() async {
+    final Remote remote;
+    final List<String> followers;
+    try {
+      final read = ref.read(gitReadOperationsProvider);
+      final remotes = await read.getRemotes(widget.repo);
+      remote = remotes.firstWhere((r) => r.name == widget.remote.name);
+      final names = [for (final remote in remotes) remote.name];
+      followers = [
+        for (final branch in await read.getLocalBranches(widget.repo))
+          if (branch.upstreamFullName case final upstream?
+              when remoteNameForBranch(
+                    upstream.replaceFirst('refs/remotes/', ''),
+                    names,
+                  ) ==
+                  remote.name)
+            branch.name,
+      ];
+    } on Object catch (error) {
+      if (mounted) {
+        ref.read(actionFeedbackProvider).showActionFailure('$error');
+      }
+      return false;
+    }
+    if (!mounted) return false;
+    final copies = switch (remote.branches.length) {
+      0 => '',
+      1 => ', and so does the copy here of its 1 server branch',
+      final count =>
+        ', and so do the copies here of its $count server branches',
+    };
+    final lost = followers.isEmpty
+        ? ''
+        : 'These local branches follow a branch of it and lose that: '
+              '${shortList(followers)}.\n\n';
+    return ConfirmDialog.show(
+      context,
+      title: 'Remove remote?',
+      body:
+          '"${remote.name}" goes away with its settings$copies. The server '
+          'does not change.\n\n${lost}This cannot be undone.',
+      confirmLabel: 'Remove',
+      dangerous: true,
+    );
   }
 }
 

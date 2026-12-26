@@ -408,7 +408,6 @@ final class _Search {
       // Git keeps the author, the date and the message of what it makes again.
       final result = await _runner.capture(_dir, [
         'log',
-        '--no-show-signature',
         '--left-right',
         '--format=%m%x00%H%x00%ae%x00%at%x00%B%x01',
         '$from...$to',
@@ -459,7 +458,6 @@ final class _Search {
       'log',
       '--no-walk=unsorted',
       '--stdin',
-      '--no-show-signature',
       '--format=%x01%H %T %P',
       '--patch',
       '--full-index',
@@ -536,7 +534,6 @@ final class _Search {
     if (from.isEmpty) return;
     final args = [
       'log',
-      '--no-show-signature',
       '--ignore-missing',
       '--format=%H%x00%P%x00%ct%x00%an%x00%ae%x00%ce%x00%B%x01',
       '--stdin',

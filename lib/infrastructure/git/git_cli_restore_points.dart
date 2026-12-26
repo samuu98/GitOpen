@@ -1039,7 +1039,6 @@ final class GitCliRestorePoints implements RestorePoints {
         'log',
         '-g',
         '-1',
-        '--no-show-signature',
         '--format=%gs',
         ref,
         '--',
@@ -1419,7 +1418,6 @@ final class GitCliRestorePoints implements RestorePoints {
       final result = await _runner.capture(repo.path, [
         'log',
         '-1',
-        '--no-show-signature',
         '--format=%H%x00%P%x00%s',
         '${entry.sha}^1',
         '--',
@@ -1444,7 +1442,6 @@ final class GitCliRestorePoints implements RestorePoints {
     final result = await _runner.capture(repo.path, [
       'log',
       '-1',
-      '--no-show-signature',
       '--format=%ct',
       entry.sha,
       '--',

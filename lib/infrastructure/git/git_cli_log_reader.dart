@@ -254,57 +254,6 @@ final class GitCliLogReader {
     final parts = out.trim().split(RegExp(r'\s+'));
     return (left: int.parse(parts[0]), right: int.parse(parts[1]));
   }
-
-  Future<List<CommitInfo>> getFileHistory(
-    RepoLocation repo,
-    String path, {
-    int? take,
-  }) async {
-    // --follow tracks the file across renames; -z + the shared base format
-    // means each commit produces exactly [_baseCommitFieldCount] NUL-separated
-    // fields, parsed identically to [getCommits].  `--` keeps git from
-    // treating the path as a revision. The file-history list does not show
-    // signature status, so verification (%G?) is omitted.
-    final args = <String>[
-      '--literal-pathspecs',
-      'log',
-      '--follow',
-      '-z',
-      '--encoding=UTF-8',
-      '--format=${commitLogFormat(verifySignature: false)}',
-    ];
-    if (take != null) args.add('--max-count=$take');
-    args
-      ..add('--')
-      ..add(path);
-
-    final stdout = await _runner.run(repo.path, args);
-    return _parseCommitRecords(
-      stdout,
-      commitLogFieldCount(verifySignature: false),
-    );
-  }
-
-  /// Splits the buffered NUL-separated output of a `log --format` invocation
-  /// into [CommitInfo]s.  Shared by [getFileHistory]; mirrors the
-  /// field-chunking the streaming [getCommits] does, so a record is exactly
-  /// [fieldCount] fields.  A trailing empty token (from the final NUL
-  /// terminator) is dropped before chunking.
-  List<CommitInfo> _parseCommitRecords(String stdout, int fieldCount) {
-    if (stdout.isEmpty) return const [];
-    final tokens = stdout.split('\x00');
-    if (tokens.isNotEmpty && tokens.last.isEmpty) tokens.removeLast();
-
-    final commits = <CommitInfo>[];
-    var i = 0;
-    while (i + fieldCount <= tokens.length) {
-      commits.add(
-        _parseCommitFields(tokens.sublist(i, i + fieldCount)),
-      );
-      i += fieldCount;
-    }
-    return commits;
-  }
 }
 
 Future<String> readEditableCommitMessage(

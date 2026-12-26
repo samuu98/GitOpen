@@ -112,13 +112,15 @@ void main() {
           prompt: prompt,
           progress: progress,
         ),
-        'push tag': (remote, prompt) => service().pushTag(
-          repo,
-          'v1',
-          remote: remote,
-          prompt: prompt,
-          progress: progress,
-        ),
+        'push tag': (remote, prompt) async {
+          await run(['config', 'remote.pushDefault', remote]);
+          return service().pushTag(
+            repo,
+            'v1',
+            prompt: prompt,
+            progress: progress,
+          );
+        },
         'delete remote branch': (remote, prompt) async =>
             service().deleteRemoteBranch(
               repo,

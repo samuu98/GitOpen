@@ -264,12 +264,15 @@ class GitProcessRunner {
     }
     final env = buildGitEnvironment(environment);
     final ended = ActionRecord.current?.started(args, workingDir);
+    // With it git writes what it thinks of a signature before the commit, also
+    // in a format of the app. No command on record or in an error has this.
+    final all = ['-c', 'log.showSignature=false', ...args];
     try {
       final process = startProcess != null
-          ? await startProcess(executable, args, workingDir, env)
+          ? await startProcess(executable, all, workingDir, env)
           : await Process.start(
               executable,
-              args,
+              all,
               workingDirectory: workingDir,
               environment: env,
               includeParentEnvironment: false,

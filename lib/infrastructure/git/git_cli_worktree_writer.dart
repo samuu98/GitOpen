@@ -113,6 +113,36 @@ Future<List<String>> ignoredInTheWay(
   ];
 }
 
+/// The refusal for the [ignored] files found in the way, and what [helps].
+GitFailure<Never> ignoredFilesFailure(List<String> ignored, String helps) =>
+    GitFailure(
+      GitErrorKind.dirtyWorkingTree,
+      'these ignored files could be overwritten: ${ignored.join(', ')}. $helps',
+    );
+
+/// Ignored files at the paths [target] has and [from] has not: only there can
+/// a move from one to the other meet a file git does not track.
+Future<List<String>> ignoredWhereAdded(
+  GitProcessRunner runner,
+  String root,
+  String from,
+  String target,
+) async => ignoredInTheWay(
+  runner,
+  root,
+  (await runner.run(root, [
+    'diff-tree',
+    '-r',
+    '-z',
+    '--name-only',
+    '--no-renames',
+    '--diff-filter=A',
+    from,
+    target,
+    '--',
+  ])).split('\x00').where((path) => path.isNotEmpty),
+);
+
 /// Working-tree and index mutations (write/stage/unstage/discard/commit) for
 /// the write-operations facade.  Moved verbatim from `GitCliWriteOperations`.
 final class GitCliWorktreeWriter {

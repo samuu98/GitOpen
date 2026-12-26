@@ -197,13 +197,6 @@ final class GitCliReadOperations implements GitReadOperations {
   ) => _guard(() => _log.countDivergence(repo, a, b));
 
   @override
-  Future<List<CommitInfo>> getFileHistory(
-    RepoLocation repo,
-    String path, {
-    int? take,
-  }) => _guard(() => _log.getFileHistory(repo, path, take: take));
-
-  @override
   Future<List<Branch>> getLocalBranches(RepoLocation repo) =>
       _guard(() => _refs.getLocalBranches(repo));
 

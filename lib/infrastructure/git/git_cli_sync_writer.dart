@@ -72,7 +72,7 @@ final class GitCliSyncWriter {
           );
         }
         final branch = ref.substring(_heads.length);
-        final config = await _config(r);
+        final config = await _config(r.path);
         final sources = config['branch.$branch.merge'] ?? const [];
         if (sources.length != 1) {
           return GitFailure(
@@ -146,7 +146,7 @@ final class GitCliSyncWriter {
       '--progress',
       '--',
       start.remote,
-      ...?(await _config(r))['remote.${start.remote}.fetch'],
+      ...?(await _config(r.path))['remote.${start.remote}.fetch'],
       '+${start.source}:${start.fetched}',
     ],
     auth: auth,
@@ -202,11 +202,7 @@ final class GitCliSyncWriter {
     // Neither command keeps ignored files, and no restore point has them.
     final ignored = await _ignoredInTheWay(r, start.head, sha, strategy);
     if (ignored.isNotEmpty) {
-      return GitFailure(
-        GitErrorKind.dirtyWorkingTree,
-        'these ignored files could be overwritten: ${ignored.join(', ')}. '
-        'Move them away and pull again.',
-      );
+      return ignoredFilesFailure(ignored, 'Move them away and pull again.');
     }
     final List<String> args;
     // A branch without commits has nothing to replay.
@@ -270,7 +266,7 @@ final class GitCliSyncWriter {
     if (strategy == PullStrategy.ffOnly || start.head == null) {
       return '--ff-only';
     }
-    final setting = (await _config(r))['pull.ff']?.last;
+    final setting = (await _config(r.path))['pull.ff']?.last;
     if (setting == null) return null;
     if (setting == 'only') return '--ff-only';
     const read = ['config', '--type=bool', '--get', 'pull.ff'];
@@ -354,7 +350,7 @@ final class GitCliSyncWriter {
       id: '${started.path} $since',
       remote: branch.startsWith(_heads)
           ? (await _config(
-              r,
+              r.path,
             ))['branch.${branch.substring(_heads.length)}.remote']?.last
           : null,
     );
@@ -467,6 +463,22 @@ final class GitCliSyncWriter {
     List<String> paths,
     PullStrategy strategy, {
     AuthSpec? auth,
+  }) => _update(
+    folder,
+    paths,
+    _updateSubmodules(strategy),
+    auth: auth,
+    explain: _submodulesNotUpdated,
+  );
+
+  /// Runs [update] for the submodules at [paths] in [folder]. Stopping it
+  /// removes the clones that are not complete.
+  Stream<GitProgress> _update(
+    String folder,
+    List<String> paths,
+    List<String> update, {
+    AuthSpec? auth,
+    String Function(String error)? explain,
   }) {
     late final Directory modules;
     late final Set<String> known;
@@ -478,18 +490,105 @@ final class GitCliSyncWriter {
         );
         known = _repositoriesIn(modules).toSet();
         return [
-          ..._updateSubmodules(strategy),
+          ...update,
           '--',
           for (final path in paths) ':(literal)$path',
         ];
       },
       auth: auth,
-      explain: _submodulesNotUpdated,
+      explain: explain,
       onStopped: () => _removeUnfinished(modules, known, [
         for (final path in paths) p.join(folder, path),
       ]),
     );
   }
+
+  /// We deliberately do NOT force `protocol.file.allow=always`: that would
+  /// re-enable the local/`file://` submodule transport git disables by default
+  /// (CVE-2022-39253 mitigation). Submodules over https/ssh initialize fine;
+  /// users who genuinely vendor local-path submodules can opt in via their own
+  /// `git config protocol.file.allow` rather than have the client weaken it
+  /// for everyone.
+  Stream<GitProgress> updateSubmodule(
+    RepoLocation r,
+    String path, {
+    required bool init,
+    AuthSpec? auth,
+  }) => _update(
+    r.path,
+    [path],
+    ['submodule', 'update', '--progress', if (init) '--init'],
+    auth: auth,
+  );
+
+  Future<GitResult<SubmoduleStart>> readSubmodule(
+    RepoLocation r,
+    String path,
+  ) => _git.guard(() async {
+    final folder = p.join(r.path, path);
+    final modules = await _config(r.path, const ['--file', '.gitmodules']);
+    final name = [
+      for (final MapEntry(:key, :value) in modules.entries)
+        if (key.startsWith('submodule.') &&
+            key.endsWith('.path') &&
+            value.last == path)
+          key.substring(0, key.length - '.path'.length),
+    ].firstOrNull;
+    final config = await _config(r.path);
+    // In a folder without a repository git would answer for this one.
+    final cloned =
+        FileSystemEntity.typeSync(p.join(folder, '.git')) !=
+        FileSystemEntityType.notFound;
+    final own = cloned
+        ? await _config(folder)
+        : const <String, List<String>>{};
+    SubmoduleWork? work;
+    // These two do not leave the commits the submodule is at.
+    if (cloned &&
+        !const {'merge', 'none'}.contains(config['$name.update']?.last)) {
+      final head = (await _reader.head(folder)).sha;
+      final recorded = await _runner.run(r.path, [
+        ...['--literal-pathspecs', 'ls-files', '--stage', '--', path],
+      ]);
+      if (head != null && !recorded.contains(' $head ')) {
+        final out = await _runner.run(folder, [
+          ...['rev-list', '--count', head, '--not', '--branches', '--remotes'],
+        ]);
+        final count = int.parse(out.trim());
+        if (count > 0) {
+          work = (
+            count: count,
+            head: head,
+            branch: 'kept-${head.substring(0, 8)}',
+          );
+        }
+      }
+    }
+    return GitSuccess((
+      urls: {
+        ?modules['$name.url']?.last,
+        ?config['$name.url']?.last,
+        for (final MapEntry(:key, :value) in own.entries)
+          if (key.startsWith('remote.') && key.endsWith('.url')) value.last,
+      }.where((url) => remoteHost(url) != null).toList(),
+      missing: (await _withoutRepository(r.path, [folder])).isNotEmpty,
+      work: work,
+    ));
+  });
+
+  Future<GitResult<void>> keepSubmoduleWork(
+    RepoLocation r,
+    String path,
+    SubmoduleWork work,
+  ) => _git.guard(() async {
+    await _runner.run(p.join(r.path, path), [
+      'branch',
+      '--no-track',
+      work.branch,
+      work.head,
+    ]);
+    return const GitSuccess(null);
+  });
 
   Stream<GitProgress> updatePulledSubmodules(
     RepoLocation r,
@@ -681,7 +780,7 @@ final class GitCliSyncWriter {
   /// The push of the current branch alone, when git by itself would send other
   /// branches too, or in its place. Null when it would not.
   Future<List<String>?> _onlyCurrentBranch(RepoLocation r) async {
-    final config = await _config(r);
+    final config = await _config(r.path);
     final branch = (await _reader.head(r.path)).branch;
     final name = branch?.replaceFirst(_heads, '');
     final remote = _pushRemote(config, name);
@@ -738,7 +837,7 @@ final class GitCliSyncWriter {
       return refuse('You are not on a branch with commits.');
     }
     final name = source.substring(_heads.length);
-    final config = await _config(r);
+    final config = await _config(r.path);
     final upstreamRemote = _upstreamRemote(config, name);
     final remote = _pushRemote(config, name);
     final upstream = config['branch.$name.merge']?.last;
@@ -985,9 +1084,14 @@ final class GitCliSyncWriter {
     auth: auth,
   );
 
-  Future<_Config> _config(RepoLocation r) async {
+  Future<_Config> _config(
+    String folder, [
+    List<String> source = const [],
+  ]) async {
     final config = <String, List<String>>{};
-    final out = await _runner.run(r.path, ['config', '--list', '-z']);
+    final out = await _runner.run(folder, [
+      ...['config', ...source, '--list', '-z'],
+    ]);
     for (final record in out.split('\x00')) {
       if (record.isEmpty) continue;
       final end = record.indexOf('\n');
@@ -1047,6 +1151,14 @@ final class GitCliSyncWriter {
     }
     return null;
   }
+
+  Future<GitResult<String>> pushRemote(RepoLocation r) => _git.guard(() async {
+    final config = await _config(r.path);
+    final branch = (await _reader.head(r.path)).branch;
+    final remote = _pushRemote(config, branch?.replaceFirst(_heads, ''));
+    // The branch follows one of this repository, so no server is named.
+    return GitSuccess(remote == '.' ? _defaultRemote(config) : remote);
+  });
 
   /// The remote git uses when nothing names one.
   String _defaultRemote(_Config config) {

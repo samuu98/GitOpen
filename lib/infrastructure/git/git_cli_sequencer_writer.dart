@@ -13,6 +13,7 @@ import 'package:gitopen/infrastructure/git/diff_parser.dart';
 import 'package:gitopen/infrastructure/git/git_cli_log_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_ref_writer.dart';
 import 'package:gitopen/infrastructure/git/git_cli_status_reader.dart';
+import 'package:gitopen/infrastructure/git/git_cli_worktree_writer.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 import 'package:gitopen/infrastructure/git/scripted_rebase.dart';
@@ -60,6 +61,99 @@ final class GitCliSequencerWriter {
   GitCliSequencerWriter(this._git);
   final GitResultRunner _git;
 
+  /// The refusal when ignored files are where [target] would write others.
+  /// [written], the arguments of a diff, gives what the action writes: the rest
+  /// of [target] stays out of the worktree. Asked only when there is a file.
+  Future<GitFailure<Never>?> _refusal(
+    RepoLocation r,
+    String target,
+    List<String> written,
+    String again,
+  ) async {
+    final List<String> ignored;
+    try {
+      ignored = await ignoredWhereAdded(_git.runner, r.path, 'HEAD', target);
+    } on GitProcessException {
+      // The action says what is wrong with it. The first commit has nothing
+      // before it, so its revert writes nothing.
+      return null;
+    }
+    if (ignored.isEmpty) return null;
+    final [command, ...revisions] = written;
+    final paths = (await _git.runner.run(r.path, [
+      command,
+      '-r',
+      '-z',
+      '--name-only',
+      '--no-renames',
+      '--diff-filter=d',
+      ...revisions,
+      '--',
+    ])).split('\x00').where((path) => path.isNotEmpty);
+    final inTheWay = await ignoredInTheWay(_git.runner, r.path, paths);
+    return inTheWay.isEmpty
+        ? null
+        : ignoredFilesFailure(inTheWay, 'Move them away and $again again.');
+  }
+
+  /// What a rebase writes when it starts from [onto] and makes [commits] again:
+  /// every path they change, and the ignored files in the way of it. Without
+  /// [onto], they are the whole history. All are full commit ids.
+  Future<({List<String> changed, List<String> ignored})> _replay(
+    RepoLocation r,
+    String? onto,
+    String head,
+    Iterable<String> commits,
+  ) async {
+    final out = await _git.runner.runWithStdin(
+      r.path,
+      [
+        'diff-tree',
+        '--stdin',
+        '-r',
+        '-z',
+        '--root',
+        '--name-status',
+        '--no-renames',
+      ],
+      [
+        // A second commit on the line stands for the parent of the first.
+        if (onto != null) '$onto $head\n',
+        for (final commit in commits) '$commit\n',
+      ].join(),
+    );
+    final start = <String>{};
+    final written = <String>{};
+    final removed = <String>{};
+    var commit = '';
+    final fields = out.split('\x00');
+    for (var i = 0; i < fields.length - 1; i++) {
+      if (fields[i].length > 1) {
+        commit = fields[i];
+        continue;
+      }
+      final status = fields[i];
+      final path = fields[++i];
+      if (commit == onto) {
+        if (status == 'A') start.add(path);
+      } else {
+        (status == 'D' ? removed : written).add(path);
+      }
+    }
+    return (
+      changed: {...written, ...removed}.toList(),
+      // What HEAD tracks is no ignored file. The commits write another path
+      // only when one of them takes it away again.
+      ignored: await ignoredInTheWay(_git.runner, r.path, {
+        ...start,
+        ...written.intersection(removed),
+      }),
+    );
+  }
+
+  static GitFailure<Never> _inTheWayOfRebase(List<String> ignored) =>
+      ignoredFilesFailure(ignored, 'Move them away and rebase again.');
+
   Future<GitResult<MergeOutcome>> merge(
     RepoLocation r,
     String ref, {
@@ -78,6 +172,8 @@ final class GitCliSequencerWriter {
       case MergeStrategy.noCommit:
         args.addAll(['--no-ff', '--no-commit']);
     }
+    final refusal = await _refusal(r, ref, ['diff', 'HEAD...$ref'], 'merge');
+    if (refusal != null) return refusal;
     args.addAll(['--', await _git.nameOf(r, ref)]);
     // Capture stdout+stderr so both can be inspected on failure.
     final result = await _git.capture(r.path, args);
@@ -159,16 +255,42 @@ final class GitCliSequencerWriter {
   Future<GitResult<List<String>>> rebasePaths(
     RepoLocation r,
     String onto,
-    HistoryState expected,
-  ) => _guard(() async {
+    HistoryState expected, {
+    required bool scripted,
+  }) => _guard(() async {
     if (await readHistory(_git.runner, r) != expected) return historyChanged;
+    final head = expected.head.value;
     final commits = await _git.runner.run(r.path, [
       'rev-list',
       '--end-of-options',
-      '$onto..${expected.head.value}',
+      '$onto..$head',
       '--',
     ]);
-    return GitSuccess(await readChangedPaths(_git.runner, r.path, commits));
+    if (scripted) {
+      return GitSuccess(await readChangedPaths(_git.runner, r.path, commits));
+    }
+    final start = (await _git.runner.run(r.path, [
+      'rev-parse',
+      '--verify',
+      '--end-of-options',
+      '$onto^{commit}',
+    ])).trim();
+    final replay = await _replay(
+      r,
+      start,
+      head,
+      const LineSplitter().convert(commits),
+    );
+    if (replay.ignored.isNotEmpty) {
+      final merges = await _git.runner.run(r.path, [
+        ...['rev-list', '--merges', '--max-count=1', '$start..$head', '--'],
+      ]);
+      // Otherwise the branch is up to date, and git leaves it as it is.
+      if (merges.isNotEmpty || !await isAncestor(_git, r, start, head)) {
+        return _inTheWayOfRebase(replay.ignored);
+      }
+    }
+    return GitSuccess(replay.changed);
   });
 
   Future<GitResult<RebaseOutcome>> rebase(
@@ -478,6 +600,7 @@ final class GitCliSequencerWriter {
       final gitDir = await _gitDir(r);
       if (rebaseFolder(gitDir) != null) return _rebaseInProgress;
       final (:onto, :commits, :todo) = await plan();
+      await _checkReplay(r, onto, expected.head.value, commits, todo);
       final comment = commentCharFor([
         await _git.runner.run(r.path, [
           'log',
@@ -593,6 +716,62 @@ final class GitCliSequencerWriter {
     }
   });
 
+  /// Refuses a scripted rebase that would write over ignored files.
+  Future<void> _checkReplay(
+    RepoLocation r,
+    String? onto,
+    String head,
+    List<String> commits,
+    List<String> todo,
+  ) async {
+    var (changed: _, :ignored) = await _replay(r, onto, head, commits);
+    if (ignored.isEmpty) return;
+    // Git goes straight to the first commit that is not picked as it is.
+    var kept = 0;
+    while (kept < commits.length && todo[kept] == 'pick ${commits[kept]}') {
+      kept++;
+    }
+    if (kept > 0 && onto != null && await isAncestor(_git, r, onto, head)) {
+      ignored = (await _replay(
+        r,
+        commits[kept - 1],
+        head,
+        commits.skip(kept),
+      )).ignored;
+      if (ignored.isEmpty) return;
+    }
+    throw _Refused(_inTheWayOfRebase(ignored));
+  }
+
+  /// Refuses to go on with a rebase when one of the commits that wait adds a
+  /// file where an ignored one is now.
+  Future<void> _checkWaiting(RepoLocation r) async {
+    final folder = rebaseFolder(await _gitDir(r));
+    if (folder == null) return;
+    final commits = waitingCommits(folder);
+    if (commits.isEmpty) return;
+    final added = await _git.runner.runWithStdin(r.path, [
+      'diff-tree',
+      '--stdin',
+      '-r',
+      '-z',
+      '--root',
+      '--no-commit-id',
+      '--name-only',
+      '--no-renames',
+      '--diff-filter=A',
+    ], commits.map((commit) => '$commit\n').join());
+    final ignored = await ignoredInTheWay(
+      _git.runner,
+      r.path,
+      added.split('\x00').where((path) => path.isNotEmpty),
+    );
+    if (ignored.isEmpty) return;
+    throw _Refused(
+      ignoredFilesFailure(ignored, 'Move them away and go on again.'),
+    );
+  }
+
   Future<GitResult<void>> rebaseAbort(
     RepoLocation r,
     OnRebaseEnded? onEnded,
@@ -651,6 +830,7 @@ final class GitCliSequencerWriter {
     OnRebaseEnded? onEnded,
     AuthSpec? auth,
   ) => _goOn(r, () async {
+    await _checkWaiting(r);
     if (await _losesFoldTarget(r)) {
       // Git skips a commit without changes on its own.
       final args = ['diff-index', '--cached', '--quiet', 'HEAD', '--'];
@@ -670,6 +850,7 @@ final class GitCliSequencerWriter {
     OnRebaseEnded? onEnded,
     AuthSpec? auth,
   ) => _goOn(r, () async {
+    await _checkWaiting(r);
     final gitDir = await _gitDir(r);
     final waiting = File(p.join(gitDir, 'REBASE_HEAD'));
     if (RebaseNotes.of(gitDir)?.added case final added?
@@ -767,6 +948,7 @@ final class GitCliSequencerWriter {
     OnRebaseEnded? onEnded,
     AuthSpec? auth,
   ) => _goOn(r, () async {
+    await _checkWaiting(r);
     final gitDir = await _gitDir(r);
     bool has(String name) => File(p.join(gitDir, name)).existsSync();
     final rebase = rebaseFolder(gitDir);
@@ -903,6 +1085,10 @@ final class GitCliSequencerWriter {
   ) => _git.guard(() async {
     // Capture stdout for conflict detection (git may write CONFLICT to
     // stdout).
+    final refusal = await _refusal(r, sha.value, [
+      ...['diff-tree', '--root', '--no-commit-id', sha.value],
+    ], 'cherry-pick');
+    if (refusal != null) return refusal;
     final result = await _git.capture(r.path, ['cherry-pick', sha.value]);
     final out = result.stdout.toString();
     final err = result.stderr.toString();
@@ -936,6 +1122,11 @@ final class GitCliSequencerWriter {
     RepoLocation r,
     CommitSha sha,
   ) => _git.guard(() async {
+    final before = '${sha.value}^';
+    final refusal = await _refusal(r, before, [
+      ...['diff-tree', sha.value, before],
+    ], 'revert');
+    if (refusal != null) return refusal;
     final result = await _git.capture(r.path, [
       'revert',
       '--no-edit',

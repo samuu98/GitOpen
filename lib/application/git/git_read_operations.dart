@@ -201,17 +201,6 @@ abstract interface class GitReadOperations {
     CommitSha b,
   );
 
-  /// Commits that touched [path], newest first, following renames
-  /// (`git log --follow`).  [take] caps the number of commits returned
-  /// (`--max-count`); null returns the full history.  The returned
-  /// [CommitInfo]s carry the same fields as bulk [getCommits] (body omitted —
-  /// fetch on demand via [getCommitFullMessage]).
-  Future<List<CommitInfo>> getFileHistory(
-    RepoLocation repo,
-    String path, {
-    int? take,
-  });
-
   /// Per-line authorship for [path] (`git blame --porcelain`).  When [at] is
   /// given, blames the file as of that revision instead of the working tree.
   Future<List<BlameLine>> getBlame(
