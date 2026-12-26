@@ -65,7 +65,9 @@ class UpdatesSection extends ConsumerWidget {
                       label: checking ? 'Checking…' : 'Check now',
                       onPressed: checking || flow.installing
                           ? null
-                          : ref.read(updateControllerProvider.notifier).check,
+                          : () => ref
+                                .read(updateControllerProvider.notifier)
+                                .check(),
                     ),
                     SizedBox(width: spacing.md),
                     if (flow.message != null)

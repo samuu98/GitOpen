@@ -16,7 +16,6 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
     unawaited(_hydrate());
   }
   final ActivityLogStore _log;
-  static const _stderrMax = 50;
 
   /// Finished ones the user cleared from the list, which can still be undone.
   List<RunningOperation> _cleared = const [];
@@ -205,8 +204,9 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
           );
 
   /// A null [fraction] says that how much of [phase] is done is not known.
+  /// Neither is stored, so a step costs no write.
   void updateProgress(String id, double? fraction, String phase) {
-    _update(
+    _change(
       id,
       (op) => op.copyWith(
         progress: fraction,
@@ -214,14 +214,6 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
         phase: redactSecrets(phase),
       ),
     );
-  }
-
-  void appendStderr(String id, String line) {
-    _update(id, (op) {
-      final next = [...op.stderrTail, redactSecrets(line)];
-      if (next.length > _stderrMax) next.removeAt(0);
-      return op.copyWith(stderrTail: next);
-    });
   }
 
   void finishSuccess(String id) {
@@ -282,13 +274,19 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
     await _log.clearCompleted();
   }
 
-  void _update(String id, RunningOperation Function(RunningOperation) f) {
+  void _update(String id, RunningOperation Function(RunningOperation) f) =>
+      unawaited(_log.upsert(_change(id, f)));
+
+  /// Changes the operation [id] on screen only.
+  RunningOperation _change(
+    String id,
+    RunningOperation Function(RunningOperation) f,
+  ) {
     state = state.map((o) => o.id == id ? f(o) : o).toList();
-    final updated = state.firstWhere(
+    return state.firstWhere(
       (o) => o.id == id,
       orElse: () => throw StateError('no op $id'),
     );
-    unawaited(_log.upsert(updated));
   }
 
   String _id() =>

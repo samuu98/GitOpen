@@ -96,8 +96,6 @@ class AppSettingsNotifier extends StateNotifier<AppSettingsState> {
       ),
       commitSignoffDefault: (all['commit_signoff_default'] as bool?) ?? false,
       gpgSignByDefault: (all['gpg_sign_by_default'] as bool?) ?? false,
-      fontSize: (all['font_size'] as int?) ?? 12,
-      fontFamily: all['font_family'] as String?,
       githubClientId: all['github_client_id'] as String?,
       autoUpdateCheck: (all['auto_update_check'] as bool?) ?? true,
       autoRefresh: (all['auto_refresh'] as bool?) ?? true,
@@ -251,16 +249,6 @@ class AppSettingsNotifier extends StateNotifier<AppSettingsState> {
   Future<void> setGpgSignByDefault(bool v) async {
     state = state.copyWith(gpgSignByDefault: v);
     await _repo.put('gpg_sign_by_default', v);
-  }
-
-  Future<void> setFontSize(int v) async {
-    state = state.copyWith(fontSize: v);
-    await _repo.put('font_size', v);
-  }
-
-  Future<void> setFontFamily(String? v) async {
-    state = state.copyWith(fontFamily: v);
-    await _repo.put('font_family', v);
   }
 
   Future<void> setGithubClientId(String? v) async {

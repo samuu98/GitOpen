@@ -38,7 +38,10 @@ typedef _Item = ({
   bool selected,
   int count,
 
-  /// The count as a screen reader says it.
+  /// Whether something waits there that has no number.
+  bool news,
+
+  /// The count or the news as a screen reader says it.
   String inWords,
   VoidCallback onTap,
 });
@@ -130,6 +133,7 @@ class _SideRailState extends ConsumerState<SideRail> {
       binding: binding,
       selected: !settingsOpen && view == target,
       count: count,
+      news: false,
       inWords: inWords,
       onTap: () => showView(ref, target),
     );
@@ -142,13 +146,17 @@ class _SideRailState extends ConsumerState<SideRail> {
       count: running,
       inWords: '$running running',
     );
+    final hasUpdate = ref.watch(
+      updateControllerProvider.select((flow) => flow.update != null),
+    );
     final settings = (
       icon: LineIcons.settings,
       label: 'Settings',
       binding: 'openSettings',
       selected: settingsOpen,
       count: 0,
-      inWords: '',
+      news: hasUpdate,
+      inWords: 'update available',
       onTap: () => ref.read(settingsOpenProvider.notifier).state = true,
     );
     if (repo == null) {
@@ -162,6 +170,7 @@ class _SideRailState extends ConsumerState<SideRail> {
               view != MainView.activity &&
               view != MainView.repositories,
           count: 0,
+          news: false,
           inWords: '',
           onTap: () => showView(ref, MainView.graph),
         ),
@@ -203,6 +212,7 @@ class _SideRailState extends ConsumerState<SideRail> {
         binding: 'showStashes',
         selected: false,
         count: stashes,
+        news: false,
         inWords: '$stashes saved',
         onTap: () => showStashes(ref),
       ),
@@ -212,6 +222,7 @@ class _SideRailState extends ConsumerState<SideRail> {
         binding: 'toggleBranches',
         selected: !settingsOpen && ref.watch(branchDrawerOpenProvider),
         count: 0,
+        news: false,
         inWords: '',
         onTap: () => toggleBranchDrawer(ref),
       ),
@@ -344,7 +355,7 @@ class _RailButton extends StatelessWidget {
           onTap: item.onTap,
           selected: item.selected,
           tooltip: tooltip,
-          semanticLabel: count == 0
+          semanticLabel: count == 0 && !item.news
               ? item.label
               : '${item.label}, ${item.inWords}',
           focusNode: focusNode,
@@ -381,6 +392,22 @@ class _RailButton extends StatelessWidget {
                       fontSize: 10,
                       height: 1,
                     ),
+                  ),
+                ),
+              ),
+            ),
+          )
+        else if (item.news)
+          Positioned(
+            top: 6,
+            right: 6,
+            child: IgnorePointer(
+              child: SizedBox.square(
+                dimension: 8,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: palette.accentCurrent,
+                    shape: BoxShape.circle,
                   ),
                 ),
               ),

@@ -166,14 +166,6 @@ abstract interface class GitHubApi {
     required String token,
   });
 
-  Future<PullRequestComment> createReviewCommentReply(
-    RepoSlug slug,
-    int number,
-    int commentId,
-    String body, {
-    required String token,
-  });
-
   /// The review threads of a pull request with their comments. When GitHub
   /// limits the requests half way, the threads read so far, with the gap named.
   Future<ReviewThreads> listReviewThreads(

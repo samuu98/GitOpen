@@ -17,8 +17,6 @@ final class AppSettingsState extends Equatable {
     this.defaultPullStrategy = DefaultPullStrategy.merge,
     this.commitSignoffDefault = false,
     this.gpgSignByDefault = false,
-    this.fontSize = 12,
-    this.fontFamily,
     this.githubClientId,
     this.autoUpdateCheck = true,
     this.autoRefresh = true,
@@ -42,8 +40,6 @@ final class AppSettingsState extends Equatable {
   /// When true, the commit compose panel defaults its "Sign (GPG)" toggle on,
   /// so new commits are GPG-signed unless the user turns it off per-commit.
   final bool gpgSignByDefault;
-  final int fontSize;
-  final String? fontFamily;
   final String? githubClientId;
   final bool autoUpdateCheck;
 
@@ -97,8 +93,6 @@ final class AppSettingsState extends Equatable {
     DefaultPullStrategy? defaultPullStrategy,
     bool? commitSignoffDefault,
     bool? gpgSignByDefault,
-    int? fontSize,
-    Object? fontFamily = _omitted,
     Object? githubClientId = _omitted,
     bool? autoUpdateCheck,
     bool? autoRefresh,
@@ -122,10 +116,6 @@ final class AppSettingsState extends Equatable {
       defaultPullStrategy: defaultPullStrategy ?? this.defaultPullStrategy,
       commitSignoffDefault: commitSignoffDefault ?? this.commitSignoffDefault,
       gpgSignByDefault: gpgSignByDefault ?? this.gpgSignByDefault,
-      fontSize: fontSize ?? this.fontSize,
-      fontFamily: fontFamily == _omitted
-          ? this.fontFamily
-          : fontFamily as String?,
       githubClientId: githubClientId == _omitted
           ? this.githubClientId
           : githubClientId as String?,
@@ -152,8 +142,6 @@ final class AppSettingsState extends Equatable {
     defaultPullStrategy,
     commitSignoffDefault,
     gpgSignByDefault,
-    fontSize,
-    fontFamily,
     githubClientId,
     autoUpdateCheck,
     autoRefresh,

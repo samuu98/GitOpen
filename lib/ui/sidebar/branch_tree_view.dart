@@ -128,7 +128,7 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
   Widget build(BuildContext context) {
     // Watch hidden refs + pinned branches so the tree re-renders on change.
     ref
-      ..watch(hiddenRefsProvider)
+      ..watch(hiddenRefsProvider(widget.repo.id))
       ..watch(drawerToggledProvider);
     _pinned = ref.watch(
       appSettingsProvider.select(
@@ -559,7 +559,8 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
           ? null
           : widget.marks[branch.name];
       final isHidden =
-          fullName != null && ref.read(hiddenRefsProvider).contains(fullName);
+          fullName != null &&
+          ref.read(hiddenRefsProvider(widget.repo.id)).contains(fullName);
       return Opacity(
         opacity: isHidden ? 0.5 : 1.0,
         child: AppInteractiveSurface(
@@ -689,8 +690,9 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
                     icon: isHidden ? Icons.visibility_off : Icons.visibility,
                     size: AppSpacing.of(context).compactControlHeight,
                     iconSize: AppSpacing.of(context).compactIconSize,
-                    onPressed: () =>
-                        ref.read(hiddenRefsProvider.notifier).toggle(fullName),
+                    onPressed: () => ref
+                        .read(hiddenRefsProvider(widget.repo.id).notifier)
+                        .toggle(fullName),
                   ),
               ],
             ),

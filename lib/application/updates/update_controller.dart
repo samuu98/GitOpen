@@ -82,19 +82,26 @@ class UpdateController extends StateNotifier<UpdateState> {
 
   bool get _busy => state.installing || state.phase == UpdatePhase.checking;
 
-  Future<void> check() async {
+  /// Looks for a newer release. A [quiet] check does not tell that it failed,
+  /// and leaves what [reportFailedInstall] said on screen.
+  Future<void> check({bool quiet = false}) async {
     if (_busy) return;
-    state = const UpdateState(phase: UpdatePhase.checking);
+    bool keeps() => quiet && state.phase == UpdatePhase.failed;
+    if (!keeps()) state = const UpdateState(phase: UpdatePhase.checking);
     try {
       final release = await _updater.checkForUpdate(await _currentVersion());
       final asset = release == null
           ? null
           : _updater.installerAssetFor(release);
       final verifiable = asset?.sha256 != null;
+      if (!mounted) return;
       state = UpdateState(
+        phase: keeps() ? UpdatePhase.failed : UpdatePhase.idle,
         update: release,
         installer: verifiable ? asset : null,
-        message: release == null
+        message: keeps()
+            ? state.message
+            : release == null
             ? 'You are up to date.'
             : asset == null || verifiable
             ? 'Update available: v${release.version}'
@@ -102,10 +109,13 @@ class UpdateController extends StateNotifier<UpdateState> {
                   'checksum for it: install it from the release page.',
       );
     } on Object catch (e) {
-      state = UpdateState(
-        phase: UpdatePhase.failed,
-        message: 'Check failed: ${errorSentence(e)}',
-      );
+      if (!mounted || keeps()) return;
+      state = quiet
+          ? const UpdateState()
+          : UpdateState(
+              phase: UpdatePhase.failed,
+              message: 'Check failed: ${errorSentence(e)}',
+            );
     }
   }
 
@@ -150,6 +160,10 @@ class UpdateController extends StateNotifier<UpdateState> {
   }
 
   /// Shows why the installer started by the previous run did not finish.
-  void reportFailedInstall(String reason) =>
-      state = UpdateState(phase: UpdatePhase.failed, message: reason);
+  void reportFailedInstall(String reason) => state = UpdateState(
+    phase: UpdatePhase.failed,
+    message: reason,
+    update: state.update,
+    installer: state.installer,
+  );
 }

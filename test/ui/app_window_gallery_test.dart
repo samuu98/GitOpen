@@ -11,12 +11,16 @@ import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/application/settings/settings_open_provider.dart';
+import 'package:gitopen/application/updates/app_release.dart';
+import 'package:gitopen/infrastructure/updates/github_release_updater.dart';
 import 'package:gitopen/main.dart';
 import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/common/diff_prefs.dart';
 import 'package:gitopen/ui/common/file_list_mode_toggle.dart';
 import 'package:gitopen/ui/common/line_icon.dart';
+import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/file_history/version_ruler.dart';
+import 'package:gitopen/ui/shell/closing.dart';
 import 'package:gitopen/ui/sidebar/sidebar.dart';
 
 import '../_helpers/app_window.dart';
@@ -41,6 +45,22 @@ const _sizes = [
   Size(1440, 900),
   Size(2200, 1200),
 ];
+
+class _Updater extends GitHubReleaseUpdater {
+  static const _installer = ReleaseAsset(
+    name: 'GitOpen-Setup-9.9.9.exe',
+    downloadUrl: 'x',
+    sizeBytes: 1,
+    sha256: 'ab',
+  );
+
+  @override
+  Future<AppRelease?> checkForUpdate(String currentVersion) async =>
+      const AppRelease(version: '9.9.9', assets: [_installer]);
+
+  @override
+  ReleaseAsset? installerAssetFor(AppRelease release) => _installer;
+}
 
 /// The commit the scenes select: it changes several files.
 const _commit = 'Debounce the dashboard refresh';
@@ -169,6 +189,26 @@ Future<void> _settings(AppWindow app, DemoRepo? repo) async {
   await app.waitFor(find.text('General'));
 }
 
+/// A newer release, as the startup check finds it.
+Future<void> _update(AppWindow app, DemoRepo? repo) async {
+  await app.tester.runAsync(() => checkForUpdatesAtStartup(app.container));
+  await _settings(app, repo);
+  await app.tap(find.text('Updates'));
+  await app.waitFor(find.text('Release page'));
+}
+
+Future<void> _closing(AppWindow app, DemoRepo? repo) async {
+  await app.waitFor(find.text(_commit));
+  final location = app.container.read(workspaceManagerProvider).single.location;
+  app.container.read(operationsProvider.notifier)
+    ..start(OpKind.push, 'Pushing main to origin', repo: location)
+    ..start(OpKind.clone, 'Cloning https://example.com/tide-tables.git');
+  app.container.read(closingProvider.notifier).mayClose();
+  // The work under the question goes on, with its indicators.
+  await app.waitFor(find.byType(AppDialog), brief: true);
+  await app.settle();
+}
+
 Future<void> _welcome(AppWindow app, DemoRepo? repo) async {
   await app.waitFor(find.byType(GitOpenApp));
 }
@@ -240,6 +280,8 @@ void main() {
         ('command_palette', _commandPalette, _Fixture.working),
         ('delete_branch', _deleteBranch, _Fixture.working),
         ('settings', _settings, _Fixture.working),
+        ('update', _update, _Fixture.working),
+        ('closing', _closing, _Fixture.working),
         ('welcome', _welcome, _Fixture.none),
         ('file_history', _fileHistory, _Fixture.working),
         ('github_signed_out', _githubSignedOut, _Fixture.github),
@@ -262,6 +304,8 @@ void main() {
     'drawer_pinned',
     'rebasing',
     'long_names',
+    'update',
+    'closing',
   };
 
   for (final (name, scene, fixture) in scenes) {
@@ -305,6 +349,7 @@ void main() {
                 size: size,
                 theme: theme,
                 repoPath: repo?.path,
+                updater: name == 'update' ? _Updater() : null,
               );
               await scene(app, repo);
               await app.applySystemFonts();

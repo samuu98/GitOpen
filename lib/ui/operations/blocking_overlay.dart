@@ -9,6 +9,7 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/merge_preview/open_preview.dart';
 import 'package:gitopen/ui/operations/sync_operations.dart';
+import 'package:gitopen/ui/shell/closing.dart';
 import 'package:gitopen/ui/shell/top_bar.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -71,7 +72,9 @@ class _BlockingOverlayState extends ConsumerState<BlockingOverlay> {
     final isWhole = busy.actions.any((a) => !isSyncAction(a.key));
     final isShut = isWhole || busy.actions.any(_isPullHere);
     // What asks something over the window keeps its keys.
-    if (!isShut || !(ModalRoute.of(context)?.isCurrent ?? true)) {
+    if (!isShut ||
+        !(ModalRoute.of(context)?.isCurrent ?? true) ||
+        ref.read(closingProvider).asks) {
       return KeyEventResult.ignored;
     }
     return _isFree(event, isWhole: isWhole, isShown: busy.isVisible)

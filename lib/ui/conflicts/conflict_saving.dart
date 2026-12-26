@@ -7,6 +7,7 @@ import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/stopped_operation.dart';
+import 'package:gitopen/application/operations/unlisted_work.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/diff/merge_conflict.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -31,6 +32,19 @@ enum SaveEnd {
 
 /// Writes the result of [draft] over the file it was read from, and stages it.
 Future<({SaveEnd end, String? error})> saveConflict(
+  WidgetRef ref,
+  RepoLocation repo,
+  String path,
+  ConflictDraft draft,
+) => ref
+    .read(unlistedWorkProvider)
+    .during(
+      'Saving $path',
+      repo,
+      () => _saveConflict(ref, repo, path, draft),
+    );
+
+Future<({SaveEnd end, String? error})> _saveConflict(
   WidgetRef ref,
   RepoLocation repo,
   String path,

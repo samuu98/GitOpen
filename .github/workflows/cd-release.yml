@@ -58,7 +58,18 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          if git rev-parse --quiet --verify "refs/tags/v$version" >/dev/null; then
+          tag="refs/tags/v$version"
+          if git rev-parse --quiet --verify "$tag" >/dev/null; then
+            # A change can pass the version guard of its pull request while the
+            # run that creates this tag still builds. Without this check it
+            # would stay unpublished and nobody would know.
+            inputs=$(bash scripts/ci/release-inputs.sh)
+            mapfile -t inputs <<< "$inputs"
+            missing=$(git rev-list "$tag..HEAD" -- "${inputs[@]}")
+            if [ -n "$missing" ] && ! git diff --quiet "$tag" HEAD -- "${inputs[@]}"; then
+              echo "::error file=pubspec.yaml::This change is not published: v$version was released without it. Raise the version in pubspec.yaml to release it."
+              exit 1
+            fi
             echo "released=true" >> "$GITHUB_OUTPUT"
             echo "v$version is already released — build and release jobs will be skipped."
           else
