@@ -24,6 +24,7 @@ import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_panel.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/commit_graph/commit_row.dart';
+import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/merge_preview/open_preview.dart';
 import 'package:gitopen/ui/sidebar/branch_tree.dart';
 import 'package:gitopen/ui/sidebar/branch_tree_view.dart';
@@ -258,6 +259,7 @@ void main() {
             const {},
             0,
             hasMore: false,
+            headSha: _head,
           ),
         ),
       ],
@@ -377,17 +379,21 @@ void main() {
     });
   }
 
-  testWidgets('Reword and Edit are not offered on a commit that cannot be '
+  testWidgets('Reword and Edit are off on a commit that cannot be '
       'replayed', (tester) async {
     await pump(tester, CommitGraphPanel(repo: _repo));
     reads.replayable = false;
     await openMenu(tester, find.byType(CommitRow));
-    expect(find.text('Reword message…'), findsNothing);
-    expect(find.text('Edit (amend) here'), findsNothing);
-    expect(find.text('Reset (hard)'), findsOneWidget);
+    bool isOn(String label) => tester
+        .widgetList<AppContextMenuRow>(find.byType(AppContextMenuRow))
+        .singleWhere((row) => row.label == label)
+        .enabled;
+    expect(isOn('Reword message…'), isFalse);
+    expect(isOn('Edit (amend) here'), isFalse);
+    expect(isOn('Reset (hard)'), isTrue);
   });
 
-  testWidgets('Undo is not offered when HEAD is no longer that commit', (
+  testWidgets('Undo is off when HEAD is no longer that commit', (
     tester,
   ) async {
     await pump(tester, CommitGraphPanel(repo: _repo));
@@ -397,7 +403,10 @@ void main() {
       head: _parent,
     );
     await openMenu(tester, find.byType(CommitRow));
-    expect(find.text('Undo last commit (soft reset)'), findsNothing);
+    final undo = tester
+        .widgetList<AppContextMenuRow>(find.byType(AppContextMenuRow))
+        .singleWhere((row) => row.label == 'Undo last commit (soft reset)');
+    expect(undo.enabled, isFalse);
   });
 
   Widget sidebar() => CustomScrollView(

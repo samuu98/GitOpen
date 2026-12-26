@@ -171,13 +171,26 @@ class _ImageSide extends ConsumerWidget {
 
 /// 'W × H px', resolved by decoding the image header asynchronously.
 /// Renders nothing until (or unless) the decode succeeds.
-class _DimensionsLabel extends StatelessWidget {
+class _DimensionsLabel extends StatefulWidget {
   const _DimensionsLabel({required this.bytes});
   final Uint8List bytes;
 
+  @override
+  State<_DimensionsLabel> createState() => _DimensionsLabelState();
+}
+
+class _DimensionsLabelState extends State<_DimensionsLabel> {
+  late Future<({int width, int height})> _size = _decode();
+
+  @override
+  void didUpdateWidget(_DimensionsLabel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.bytes, widget.bytes)) _size = _decode();
+  }
+
   Future<({int width, int height})> _decode() {
     final completer = Completer<({int width, int height})>();
-    ui.decodeImageFromList(bytes, (image) {
+    ui.decodeImageFromList(widget.bytes, (image) {
       completer.complete((width: image.width, height: image.height));
       image.dispose();
     });
@@ -189,7 +202,7 @@ class _DimensionsLabel extends StatelessWidget {
     final palette = AppPalette.of(context);
     final typography = AppTypography.of(context);
     return FutureBuilder(
-      future: _decode(),
+      future: _size,
       builder: (context, snapshot) {
         final size = snapshot.data;
         if (size == null) return const SizedBox.shrink();

@@ -261,6 +261,15 @@ class ActionRunner {
     try {
       await _refresh(repo, scopes, gitHub);
     } on Object {
+      // Who left sees it when the repository comes back: it is read then.
+      if (_isStale(generation)) {
+        if (!_disposed && opId != null) _operations.finishSuccess(opId);
+        return ActionRun<T>(
+          ActionRunStatus.stale,
+          value: value,
+          operationId: list(),
+        );
+      }
       final listed = list();
       void retry() => unawaited(refreshOnly(repo, scopes, gitHub: gitHub));
       if (opId != null) {
@@ -268,7 +277,11 @@ class ActionRunner {
       } else {
         _ref
             .read(actionFeedbackProvider)
-            .showActionFailure(refreshFailureMessage, retry: retry);
+            .showActionFailure(
+              refreshFailureMessage,
+              repo: repo,
+              retry: retry,
+            );
       }
       return ActionRun<T>(
         ActionRunStatus.refreshFailed,
@@ -343,6 +356,7 @@ class ActionRunner {
           .read(actionFeedbackProvider)
           .showActionFailure(
             refreshFailureMessage,
+            repo: repo,
             retry: () => unawaited(refreshOnly(repo, scopes, gitHub: gitHub)),
           );
     }

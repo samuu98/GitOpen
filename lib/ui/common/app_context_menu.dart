@@ -1,5 +1,6 @@
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
@@ -48,6 +49,18 @@ class AppContextMenu {
     BuildContext context, {
     required Offset globalPosition,
     required List<AppContextMenuEntry<T>> entries,
+  }) => showChanging(
+    context,
+    globalPosition: globalPosition,
+    entries: ValueNotifier(entries),
+  );
+
+  /// The same for [entries] that change while it is open: always as many, in
+  /// the same order, so that none moves under the pointer.
+  static Future<T?> showChanging<T>(
+    BuildContext context, {
+    required Offset globalPosition,
+    required ValueListenable<List<AppContextMenuEntry<T>>> entries,
   }) => _open(context, globalPosition & Size.zero, entries);
 
   /// Opens the menu of the button [context] belongs to: under it, or above it
@@ -62,7 +75,7 @@ class AppContextMenu {
     return _open(
       context,
       box.localToGlobal(Offset.zero) & box.size,
-      entries,
+      ValueNotifier(entries),
       minWidth: matchWidth ? box.size.width : 0,
     );
   }
@@ -70,7 +83,7 @@ class AppContextMenu {
   static Future<T?> _open<T>(
     BuildContext context,
     Rect anchor,
-    List<AppContextMenuEntry<T>> entries, {
+    ValueListenable<List<AppContextMenuEntry<T>>> entries, {
     double minWidth = 0,
   }) {
     final navigator = Navigator.of(context);
@@ -105,7 +118,7 @@ class _MenuRoute<T> extends PopupRoute<T> {
     required this.themes,
   });
 
-  final List<AppContextMenuEntry<T>> entries;
+  final ValueListenable<List<AppContextMenuEntry<T>>> entries;
   final Rect anchor;
   final double minWidth;
   final Curve curve;
@@ -145,7 +158,13 @@ class _MenuRoute<T> extends PopupRoute<T> {
   ) => themes.wrap(
     Flow(
       delegate: _MenuFlow(anchor: anchor, growth: animation),
-      children: [_Menu<T>(entries: entries, minWidth: minWidth)],
+      children: [
+        ValueListenableBuilder(
+          valueListenable: entries,
+          builder: (context, entries, _) =>
+              _Menu<T>(entries: entries, minWidth: minWidth),
+        ),
+      ],
     ),
   );
 }
@@ -168,6 +187,9 @@ class _MenuFlow extends FlowDelegate {
 
   final Rect anchor;
   final Animation<double> growth;
+
+  /// The side it grows to, which stays when an entry gets a longer name.
+  bool? _fromRight;
 
   static const double _margin = 8;
   static const double _maxWidth = 460;
@@ -198,7 +220,7 @@ class _MenuFlow extends FlowDelegate {
   void paintChildren(FlowPaintingContext context) {
     final window = context.size;
     final menu = context.getChildSize(0)!;
-    final fromRight =
+    final fromRight = _fromRight ??=
         anchor.left + menu.width > window.width - _margin &&
         anchor.right - menu.width >= _margin;
     final above = menu.height > _roomBelow(window) && menu.height <= _roomAbove;
@@ -257,9 +279,8 @@ class _MenuState<T> extends State<_Menu<T>> {
   /// How long a pause makes the next letter start a new word.
   static const _typingPause = Duration(milliseconds: 700);
 
-  late final List<AppMenuItem<T>> _items = widget.entries
-      .whereType<AppMenuItem<T>>()
-      .toList();
+  List<AppMenuItem<T>> get _items =>
+      widget.entries.whereType<AppMenuItem<T>>().toList();
   late final List<FocusNode> _nodes = [
     for (final item in _items) FocusNode(debugLabel: 'menu ${item.label}'),
   ];

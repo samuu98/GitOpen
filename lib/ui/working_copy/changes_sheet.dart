@@ -108,7 +108,7 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
   void _tellSelected() {
     final path = _place.cursor?.path;
     ref
-        .read(selectedFileProvider.notifier)
+        .read(selectedFileProvider(widget.repo).notifier)
         .state = path == null || !_files.any((f) => f.path == path)
         ? null
         : (path: path, staged: false);

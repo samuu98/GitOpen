@@ -6,11 +6,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
+import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/infrastructure/logging/app_logger.dart';
+import 'package:gitopen/ui/auto_refresh/repo_auto_refresh_scope.dart';
 import 'package:gitopen/ui/common/app_scroll_configuration.dart';
 import 'package:gitopen/ui/common/author_avatar.dart';
 import 'package:gitopen/ui/conflicts/conflict_draft.dart';
@@ -58,7 +61,7 @@ Future<void> main() async {
     return true;
   };
 
-  final container = ProviderContainer();
+  final container = appContainer();
 
   // Records every app lifecycle transition to the log file. Diagnostic for the
   // "black, unclickable window after the app has been in the background"
@@ -86,7 +89,7 @@ Future<void> main() async {
 
   await _rehydrate(container);
   _subscribePersistence(container);
-  _subscribeRepoSwitch(container);
+  subscribeRepoSwitch(container);
 
   await _loadSettings(container);
   unawaited(checkForUpdatesAtStartup(container));
@@ -109,6 +112,12 @@ Future<void> main() async {
     appWindow.show();
   });
 }
+
+/// A read that fails says so at once: git answers the same a second time. What
+/// goes over the network can still ask for another try, provider by provider.
+@visibleForTesting
+ProviderContainer appContainer({List<Override> overrides = const []}) =>
+    ProviderContainer(overrides: overrides, retry: (_, _) => null);
 
 Future<void> _rehydrate(ProviderContainer container) async {
   try {
@@ -144,13 +153,25 @@ Future<void> keepConflictWork(ProviderContainer container) async {
   }
 }
 
-/// Clears per-repo selection state whenever the active workspace changes.
-/// Without this the commit-details pane keeps showing the previous repo's
-/// selection after switching.
-void _subscribeRepoSwitch(ProviderContainer container) {
+/// Swaps the selected commit whenever the active workspace changes. Without
+/// this the commit-details pane keeps showing the previous repo's selection
+/// after switching. A repository that comes back is read again; the first time,
+/// what opens it has just read it.
+@visibleForTesting
+void subscribeRepoSwitch(ProviderContainer container) {
+  final left = <RepoId?, CommitSha?>{};
+  final shown = {container.read(activeWorkspaceIdProvider)};
   container.listen(activeWorkspaceIdProvider, (previous, next) {
     if (previous == next) return;
-    container.read(selectedCommitShaProvider.notifier).state = null;
+    final selected = container.read(selectedCommitShaProvider.notifier);
+    left[previous] = selected.state;
+    selected.state = left[next];
+    if (shown.add(next)) return;
+    for (final workspace in container.read(workspaceManagerProvider)) {
+      if (workspace.location.id == next) {
+        refreshReturned(container, workspace.location);
+      }
+    }
   });
 }
 

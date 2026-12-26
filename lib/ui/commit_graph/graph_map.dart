@@ -29,6 +29,7 @@ class GraphMap extends StatefulWidget {
     required this.hasMore,
     required this.rowBuilder,
     super.key,
+    this.returns = false,
     this.openIndex,
     this.openHeight = 0,
     this.openBuilder,
@@ -49,6 +50,9 @@ class GraphMap extends StatefulWidget {
   final bool hasMore;
   final Widget Function(BuildContext context, int index, GraphLayout layout)
   rowBuilder;
+
+  /// The list was on screen before, and starts from where it was left.
+  final bool returns;
 
   /// The row with something open under it.
   final int? openIndex;
@@ -112,7 +116,7 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
     if (widget.openIndex != null && widget.conflict == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || widget.openIndex == null) return;
-        show(widget.openIndex!, instant: true);
+        show(widget.openIndex!, near: widget.returns, instant: true);
       });
     }
   }

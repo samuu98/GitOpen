@@ -14,6 +14,7 @@ import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/bottom_panel/diff_syntax.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
@@ -26,6 +27,7 @@ import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/toolbar/repo_action.dart';
 import 'package:gitopen/ui/working_copy/diff_preview_pane.dart';
 import 'package:gitopen/ui/working_copy/working_copy_providers.dart';
+import 'package:path/path.dart' as p;
 
 Future<String?> promptStashFileMessage(BuildContext context, String title) {
   var message = '';
@@ -56,55 +58,51 @@ Future<String?> promptStashFileMessage(BuildContext context, String title) {
 }
 
 /// The stash actions that are not about one row of the drawer.
-/// [selectedFile] is the one selected in Changes, if any.
-List<RepoActionEntry> stashActions(RepoLocation repo, {String? selectedFile}) =>
-    [
-      AppMenuItem(
-        icon: Icons.save_outlined,
-        label: 'Stash changes…',
-        value: (context, ref) => StashActions(context, ref).stashSave(repo),
+/// [selected] is the file selected in Changes, if any.
+List<RepoActionEntry> stashActions(
+  RepoLocation repo, {
+  ({String path, WorkingFileEntry entry})? selected,
+}) => [
+  AppMenuItem(
+    icon: Icons.save_outlined,
+    label: 'Stash changes…',
+    value: (context, ref) => StashActions(context, ref).stashSave(repo),
+  ),
+  if (selected case (:final path, :final entry)
+      when entry.workingTreeState != WorkingFileState.conflicted &&
+          entry.indexState != WorkingFileState.conflicted)
+    AppMenuItem(
+      icon: Icons.inventory_outlined,
+      label: 'Stash selected file (${p.basename(path)})…',
+      value: (context, ref) => StashActions(context, ref)._stashSelectedFile(
+        repo,
+        path,
+        includeUntracked: entry.workingTreeState == WorkingFileState.untracked,
       ),
-      if (selectedFile != null)
-        AppMenuItem(
-          icon: Icons.inventory_outlined,
-          label: 'Stash selected file…',
-          value: (context, ref) {
-            final actions = StashActions(context, ref);
-            final entry = actions._entryForSelection(
-              ref.read(workingCopyStatusProvider(repo)).value ?? const [],
-              selectedFile,
-            );
-            return actions._stashSelectedFile(
-              repo,
-              selectedFile,
-              includeUntracked:
-                  entry?.workingTreeState == WorkingFileState.untracked,
-            );
-          },
-        ),
-      AppMenuItem(
-        icon: Icons.arrow_downward,
-        label: 'Apply latest stash',
-        value: (context, ref) => StashActions(
-          context,
-          ref,
-        )._onLatest(repo, ref.read(gitActionsControllerProvider).stashApply),
-      ),
-      AppMenuItem(
-        icon: Icons.eject_outlined,
-        label: 'Pop latest stash',
-        value: (context, ref) => StashActions(
-          context,
-          ref,
-        )._onLatest(repo, ref.read(gitActionsControllerProvider).stashPop),
-      ),
-      const AppMenuDivider(),
-      AppMenuItem(
-        icon: Icons.list_outlined,
-        label: 'View stashes',
-        value: (context, ref) => StashActions(context, ref)._viewStashes(repo),
-      ),
-    ];
+    ),
+  AppMenuItem(
+    icon: Icons.arrow_downward,
+    label: 'Apply latest stash',
+    value: (context, ref) => StashActions(
+      context,
+      ref,
+    )._onLatest(repo, ref.read(gitActionsControllerProvider).stashApply),
+  ),
+  AppMenuItem(
+    icon: Icons.eject_outlined,
+    label: 'Pop latest stash',
+    value: (context, ref) => StashActions(
+      context,
+      ref,
+    )._onLatest(repo, ref.read(gitActionsControllerProvider).stashPop),
+  ),
+  const AppMenuDivider(),
+  AppMenuItem(
+    icon: Icons.list_outlined,
+    label: 'View stashes',
+    value: (context, ref) => StashActions(context, ref)._viewStashes(repo),
+  ),
+];
 
 /// "…" in the header of the stashes.
 class StashDropdown extends ConsumerWidget {
@@ -119,7 +117,7 @@ class StashDropdown extends ConsumerWidget {
       showActionMenu(
         context,
         ref,
-        stashActions(repo, selectedFile: ref.read(selectedFileProvider)?.path),
+        stashActions(repo, selected: ref.read(selectedChangeProvider(repo))),
       ),
     ),
   );
@@ -140,13 +138,18 @@ class StashActions {
   }
 
   Future<Stash?> _latestStash(RepoLocation repo) async {
+    final stashes = await _stashes(repo);
+    if (stashes?.isEmpty ?? false) {
+      ref.read(actionFeedbackProvider).showActionFailure('No stashes.');
+    }
+    return stashes?.firstOrNull;
+  }
+
+  /// The stashes, or null after saying why they cannot be read.
+  Future<List<Stash>?> _stashes(RepoLocation repo) async {
     final feedback = ref.read(actionFeedbackProvider);
     try {
-      final stashes = await ref
-          .read(gitReadOperationsProvider)
-          .getStashes(repo);
-      if (stashes.isEmpty) feedback.showActionFailure('No stashes.');
-      return stashes.firstOrNull;
+      return await ref.read(gitReadOperationsProvider).getStashes(repo);
     } on GitReadException catch (error) {
       feedback.showActionFailure('Stash check failed: ${error.message}');
       return null;
@@ -238,7 +241,7 @@ class StashActions {
     String path, {
     required bool includeUntracked,
   }) async {
-    final msg = await promptStashFileMessage(context, 'Stash selected file');
+    final msg = await promptStashFileMessage(context, 'Stash $path');
     if (msg == null || !context.mounted) return;
     await ref
         .read(gitActionsControllerProvider)
@@ -252,26 +255,12 @@ class StashActions {
   }
 
   Future<void> _viewStashes(RepoLocation repo) async {
-    final stashes = await ref.read(gitReadOperationsProvider).getStashes(repo);
-    if (!context.mounted) return;
+    final stashes = await _stashes(repo);
+    if (stashes == null || !context.mounted) return;
     await showDialog<void>(
       context: context,
       builder: (_) => _StashListDialog(repo: repo, initialStashes: stashes),
     );
-  }
-
-  WorkingFileEntry? _entryForSelection(
-    List<WorkingFileEntry> entries,
-    String path,
-  ) {
-    for (final entry in entries) {
-      // Git names an untracked folder, not the files in it.
-      if (entry.path == path ||
-          (entry.path.endsWith('/') && path.startsWith(entry.path))) {
-        return entry;
-      }
-    }
-    return null;
   }
 }
 
@@ -298,6 +287,9 @@ class _StashListDialogState extends ConsumerState<_StashListDialog> {
   late List<Stash> _stashes = List.of(widget.initialStashes);
   int _selected = 0;
 
+  /// Why the stashes could not be read again.
+  String? _error;
+
   Stash? get _selectedStash {
     if (_stashes.isEmpty) return null;
     final index = _selected.clamp(0, _stashes.length - 1);
@@ -305,11 +297,18 @@ class _StashListDialogState extends ConsumerState<_StashListDialog> {
   }
 
   Future<void> _refreshStashes() async {
-    final stashes = await ref
-        .read(gitReadOperationsProvider)
-        .getStashes(widget.repo);
+    var stashes = const <Stash>[];
+    String? error;
+    try {
+      stashes = await ref
+          .read(gitReadOperationsProvider)
+          .getStashes(widget.repo);
+    } on GitReadException catch (failure) {
+      error = failure.message;
+    }
     if (!mounted) return;
     setState(() {
+      _error = error;
       _stashes = stashes;
       if (_stashes.isEmpty) {
         _selected = 0;
@@ -372,7 +371,16 @@ class _StashListDialogState extends ConsumerState<_StashListDialog> {
       width: 820,
       busy: pending,
       contentPadding: const EdgeInsets.all(12),
-      content: _stashes.isEmpty
+      content: _error != null
+          ? SizedBox(
+              height: 220,
+              child: AppErrorState(
+                message: 'Could not read the stashes',
+                detail: _error,
+                onRetry: _refreshStashes,
+              ),
+            )
+          : _stashes.isEmpty
           ? SizedBox(
               height: 220,
               child: Center(

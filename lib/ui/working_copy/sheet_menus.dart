@@ -145,7 +145,11 @@ class SheetMenus {
     final chosen = await showSheetMenu(
       anchor,
       canBringBack: shown.any((f) => _staging.takes(f) != false),
-      canDiscard: _ref.read(shownFilesProvider(_repo)).any((f) => f.onDisk),
+      canDiscard: _ref
+          .read(shownFilesProvider(_repo))
+          .any(
+            (f) => f.onDisk && !f.isConflicted,
+          ),
       drawn: tight
           ? (
               words: _ref.read(wordDiffEnabledProvider),
@@ -258,11 +262,13 @@ Future<FileChoice?> showFileMenu(
         icon: Icons.remove_circle_outline,
       ),
     const AppMenuDivider(),
-    const AppMenuItem(
-      value: FileChoice.stash,
-      label: 'Stash file…',
-      icon: Icons.inventory_outlined,
-    ),
+    // Git has no version of a file in conflict to go back to.
+    if (!file.isConflicted)
+      const AppMenuItem(
+        value: FileChoice.stash,
+        label: 'Stash file…',
+        icon: Icons.inventory_outlined,
+      ),
     if (!file.path.endsWith('/'))
       const AppMenuItem(
         value: FileChoice.history,
@@ -288,7 +294,7 @@ Future<FileChoice?> showFileMenu(
             icon: Icons.visibility_off_outlined,
           ),
     ],
-    if (file.onDisk) ...[
+    if (file.onDisk && !file.isConflicted) ...[
       const AppMenuDivider(),
       AppMenuItem(
         value: FileChoice.discard,

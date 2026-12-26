@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart';
 import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/watch/debouncer.dart';
@@ -10,7 +11,44 @@ import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
+import 'package:gitopen/ui/github/github_providers.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
+
+/// Reads again, whatever the settings, all that the window shows of [repo],
+/// which comes back on screen: nobody watched it meanwhile.
+void refreshReturned(ProviderContainer container, RepoLocation repo) {
+  _views(repo, RepoRefreshScope.values.toSet()).forEach(container.invalidate);
+  container.invalidate(githubOpenPullsProvider(repo));
+  // Those that were kept are read now: found old by a build, they could not
+  // tell what depends on them.
+  for (final kept in <FutureProvider<Object?>>[
+    repoStatusProvider(repo),
+    sidebarDataProvider(repo),
+    commitCountProvider(repo),
+    lastFetchProvider(repo),
+    githubOpenPullsProvider(repo),
+  ]) {
+    if (container.exists(kept)) container.read(kept);
+  }
+}
+
+/// The providers of each of [scopes].
+List<ProviderOrFamily> _views(
+  RepoLocation repo,
+  Set<RepoRefreshScope> scopes,
+) => [
+  if (scopes.contains(RepoRefreshScope.worktree)) repoStatusProvider(repo),
+  if (scopes.contains(RepoRefreshScope.refs)) ...[
+    localBranchesProvider(repo),
+    remoteBranchesProvider(repo),
+    sidebarDataProvider(repo),
+    commitGraphDataProvider(repo),
+  ],
+  if (scopes.contains(RepoRefreshScope.state)) ...[
+    repoStateProvider(repo),
+    bisectStateProvider(repo),
+  ],
+];
 
 /// Invisible host for a repo's auto-refresh. Subscribes to the
 /// [repoWatcherProvider] stream (debounced 400 ms so multi-command operations
@@ -153,22 +191,7 @@ class _RepoAutoRefreshScopeState extends ConsumerState<RepoAutoRefreshScope> {
   /// Maps each scope to its providers and invalidates them.
   void _invalidate(Set<RepoRefreshScope> scopes) {
     if (!mounted) return;
-    final repo = widget.repo;
-    if (scopes.contains(RepoRefreshScope.worktree)) {
-      ref.invalidate(repoStatusProvider(repo));
-    }
-    if (scopes.contains(RepoRefreshScope.refs)) {
-      ref
-        ..invalidate(localBranchesProvider(repo))
-        ..invalidate(remoteBranchesProvider(repo))
-        ..invalidate(sidebarDataProvider(repo))
-        ..invalidate(commitGraphDataProvider(repo));
-    }
-    if (scopes.contains(RepoRefreshScope.state)) {
-      ref
-        ..invalidate(repoStateProvider(repo))
-        ..invalidate(bisectStateProvider(repo));
-    }
+    _views(widget.repo, scopes).forEach(ref.invalidate);
   }
 
   @override

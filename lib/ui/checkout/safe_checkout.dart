@@ -11,6 +11,7 @@ import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/dialogs/checkout_changes_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
 import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 
@@ -381,6 +382,10 @@ Future<bool> _leaveCurrent({
         includeUntracked: true,
       );
       if (stashRes.outcome != ActionOutcome.success) return false;
+      if (!context.mounted) {
+        feedback.showActionFailure(_leftInStash(label), repo: repo);
+        return false;
+      }
     case CheckoutAction.keep:
       break;
   }
@@ -388,7 +393,15 @@ Future<bool> _leaveCurrent({
   if (!context.mounted) return false;
   final result = await checkout(discard);
   if (result case ActionResult(inTheWay: _?, :final message?)) {
-    feedback.showActionFailure(message);
+    feedback.showActionFailure(message, repo: repo);
+  }
+  if (action == CheckoutAction.stash &&
+      result.outcome != ActionOutcome.success) {
+    if (!context.mounted || !isOnScreen(context, repo)) {
+      feedback.showActionFailure(_leftInStash(label), repo: repo);
+    } else {
+      await _offerStashBack(context, ref, repo, label);
+    }
   }
   if (result.restorePoint case final id? when context.mounted) {
     final restore = await ConfirmDialog.show(
@@ -402,6 +415,43 @@ Future<bool> _leaveCurrent({
     if (restore) await controller.restorePoint(repo, id);
   }
   return result.outcome == ActionOutcome.success;
+}
+
+String _leftInStash(String label) =>
+    'The switch to "$label" did not happen. Your changes are in the stash '
+    '"Auto-stash before checkout to $label".';
+
+/// Offers the changes that were put away for a switch that did not happen.
+Future<void> _offerStashBack(
+  BuildContext context,
+  WidgetRef ref,
+  RepoLocation repo,
+  String label,
+) async {
+  final wanted = await ConfirmDialog.show(
+    context,
+    title: 'Bring back your changes?',
+    body:
+        '${_leftInStash(label)} Bringing them back puts them in the files '
+        'again.',
+    confirmLabel: 'Bring back',
+  );
+  if (!wanted || !context.mounted) return;
+  try {
+    final stashes = await ref.read(gitReadOperationsProvider).getStashes(repo);
+    if (!context.mounted) return;
+    final own = stashes.where(
+      (s) => s.message.endsWith('Auto-stash before checkout to $label'),
+    );
+    if (own.isEmpty) return;
+    await ref
+        .read(gitActionsControllerProvider)
+        .stashPop(context, repo, own.first);
+  } on GitReadException catch (error) {
+    if (context.mounted) {
+      ref.read(actionFeedbackProvider).showActionFailure(error.message);
+    }
+  }
 }
 
 Future<bool> _checkoutTargetExists(

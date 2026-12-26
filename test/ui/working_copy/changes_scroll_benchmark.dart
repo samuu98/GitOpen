@@ -88,11 +88,8 @@ void main() {
           overrides: [appDatabaseProvider.overrideWithValue(db)],
         );
         container.read(activeWorkspaceIdProvider.notifier).state = repo.id;
-        container
-          ..listen(selectedFileProvider, (_, _) {})
-          ..read(selectedFileProvider.notifier).state = name == 'lines'
-              ? (path: files.keys.single, staged: false)
-              : null;
+        container.read(selectedFileProvider(repo).notifier).state =
+            name == 'lines' ? (path: files.keys.single, staged: false) : null;
         final opening = Stopwatch()..start();
         await tester.pumpWidget(
           UncontrolledProviderScope(

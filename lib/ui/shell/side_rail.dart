@@ -170,11 +170,10 @@ class _SideRailState extends ConsumerState<SideRail> {
       ];
     }
 
-    // This provider, not the status behind it: the stash actions read it
-    // whatever the view, and the file selected in Changes with it.
-    ref.listen(selectedFileProvider, (_, _) {});
+    // The stash actions read it whatever the view.
+    ref.listen(workingCopyStatusProvider(repo), (_, _) {});
     final changed =
-        ref.watch(workingCopyStatusProvider(repo)).value?.length ?? 0;
+        ref.watch(repoStatusProvider(repo)).value?.entries.length ?? 0;
     final pulls = _countPulls(repo);
     final stashes =
         ref.watch(sidebarDataProvider(repo)).value?.stashes.length ?? 0;
