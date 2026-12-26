@@ -316,6 +316,9 @@ class _Read implements GitReadOperations {
   Future<List<Branch>> getLocalBranches(RepoLocation repo) async => const [];
 
   @override
+  Future<List<Branch>> getRemoteBranches(RepoLocation repo) async => const [];
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
