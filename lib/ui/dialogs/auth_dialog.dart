@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/auth/account_emails.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
+import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/ui/common/segmented_choice.dart';
@@ -59,6 +60,7 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
   static const double _signInHeight = 240;
   static const double _fieldsHeight = 160;
 
+  late final bool _isGitHub = sameHost(widget.host, 'github.com');
   late final TabController _tabs;
   final _userCtl = TextEditingController();
   final _tokenCtl = TextEditingController();
@@ -71,7 +73,7 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
   void initState() {
     super.initState();
     _tabs = TabController(
-      length: widget.host == 'github.com' ? 3 : 2,
+      length: _isGitHub ? 3 : 2,
       vsync: this,
     )..addListener(() => setState(() {}));
     final existing = widget.editing;
@@ -93,7 +95,6 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
 
   @override
   Widget build(BuildContext context) {
-    final isGitHub = widget.host == 'github.com';
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
     return AppDialog(
@@ -114,7 +115,7 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
                 options: {
                   0: 'HTTPS Token',
                   1: 'SSH Key',
-                  if (isGitHub) 2: 'GitHub Login',
+                  if (_isGitHub) 2: 'GitHub Login',
                 },
                 value: _tabs.index,
                 onChanged: _tabs.animateTo,
@@ -123,13 +124,13 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
           ),
           Divider(height: 1, thickness: 1, color: palette.border),
           SizedBox(
-            height: isGitHub ? _signInHeight : _fieldsHeight,
+            height: _isGitHub ? _signInHeight : _fieldsHeight,
             child: TabBarView(
               controller: _tabs,
               children: [
                 _httpsTab(context),
                 _sshTab(context),
-                if (isGitHub)
+                if (_isGitHub)
                   GitHubOAuthTab(
                     clientId:
                         ref.read(appSettingsProvider).githubClientId ?? '',

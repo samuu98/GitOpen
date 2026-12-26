@@ -225,29 +225,74 @@ final class GitHubRestApi implements GitHubApi {
     String headSha, {
     required String token,
   }) async {
-    final runs = await _getMapListPages(
-      '/repos/${slug.owner}/${slug.repo}/commits/$headSha/check-runs',
-      token,
-      key: 'check_runs',
-    );
+    // A run started again is listed beside the one before it.
+    final runs = <(Object?, Object?), Map<String, dynamic>>{};
+    final contexts = <Map<String, dynamic>>[];
+    String? after;
+    do {
+      final data = await _graphql(
+        token,
+        query: r'''
+query Checks($owner: String!, $repo: String!, $sha: GitObjectID!, $after: String) {
+  repository(owner: $owner, name: $repo) {
+    object(oid: $sha) {
+      ... on Commit {
+        statusCheckRollup {
+          contexts(first: 100, after: $after) {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              ... on CheckRun {
+                name status conclusion startedAt checkSuite { id }
+              }
+              ... on StatusContext { state }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+''',
+        variables: {
+          'owner': slug.owner,
+          'repo': slug.repo,
+          'sha': headSha,
+          'after': after,
+        },
+      );
+      final commit = _mapOf(_mapOf(data['repository'])['object']);
+      final page = _mapOf(_mapOf(commit['statusCheckRollup'])['contexts']);
+      for (final context in _nodesOf(page)) {
+        if (context['name'] == null) {
+          contexts.add(context);
+          continue;
+        }
+        runs.update(
+          (_mapOf(context['checkSuite'])['id'], context['name']),
+          (other) => _startedAfter(context, other) ? context : other,
+          ifAbsent: () => context,
+        );
+      }
+      after = _nextOf(page);
+    } while (after != null);
     var succeeded = 0;
     var failed = 0;
     var pending = 0;
-    for (final raw in runs) {
-      final run = raw as Map<String, dynamic>;
-      if (run['status'] != 'completed') {
-        pending++;
-        continue;
-      }
-      switch (run['conclusion']) {
-        case 'success' || 'neutral' || 'skipped':
+    for (final context in contexts.followedBy(runs.values)) {
+      // A check run that has not ended has no conclusion, and a commit status
+      // has only a state.
+      switch (context['state'] ??
+          (context['status'] == 'COMPLETED' ? context['conclusion'] : null)) {
+        case 'SUCCESS' || 'NEUTRAL' || 'SKIPPED':
           succeeded++;
+        case null || 'PENDING' || 'EXPECTED':
+          pending++;
         default:
           failed++;
       }
     }
     return CheckSummary(
-      total: runs.length,
+      total: succeeded + failed + pending,
       succeeded: succeeded,
       failed: failed,
       pending: pending,
@@ -967,7 +1012,7 @@ query OpenPullRequests($owner: String!, $repo: String!) {
   }
 
   /// Pagination variant for endpoints whose list is nested in a JSON object
-  /// (Actions jobs and check runs).
+  /// (Actions jobs).
   Future<List<dynamic>> _getMapListPages(
     String path,
     String token, {
@@ -1066,23 +1111,25 @@ query OpenPullRequests($owner: String!, $repo: String!) {
       if (body != null) 'Content-Type': 'application/json',
     };
     final encodedBody = body == null ? null : jsonEncode(body);
+    Future<http.Response> send(Uri uri) => switch (method) {
+      'GET' => _client.get(uri, headers: headers),
+      'POST' => _client.post(
+        uri,
+        headers: headers,
+        body: encodedBody,
+      ),
+      'PATCH' => _client.patch(
+        uri,
+        headers: headers,
+        body: encodedBody,
+      ),
+      'PUT' => _client.put(uri, headers: headers, body: encodedBody),
+      _ => throw StateError('Unsupported HTTP method $method'),
+    }.timeout(requestTimeout);
     try {
-      final request = switch (method) {
-        'GET' => _client.get(uri, headers: headers),
-        'POST' => _client.post(
-          uri,
-          headers: headers,
-          body: encodedBody,
-        ),
-        'PATCH' => _client.patch(
-          uri,
-          headers: headers,
-          body: encodedBody,
-        ),
-        'PUT' => _client.put(uri, headers: headers, body: encodedBody),
-        _ => throw StateError('Unsupported HTTP method $method'),
-      };
-      response = await request.timeout(requestTimeout);
+      final first = await send(uri);
+      final moved = _movedTo(uri, first);
+      response = moved == null ? first : await send(moved);
     } on http.ClientException catch (e) {
       throw GitHubApiException(GitHubApiErrorKind.network, e.message);
     } on SocketException catch (e) {
@@ -1092,8 +1139,38 @@ query OpenPullRequests($owner: String!, $repo: String!) {
         GitHubApiErrorKind.network,
         'GitHub did not respond in time. Try again.',
       );
+    } on FormatException {
+      // Its text has the token in it.
+      throw const GitHubApiException(
+        GitHubApiErrorKind.auth,
+        'The token has a character that cannot be sent. Copy it again.',
+      );
     }
     return _decodeResponse(response);
+  }
+
+  /// Whether [run] is newer than [other]. One that waits has no start yet.
+  static bool _startedAfter(
+    Map<String, dynamic> run,
+    Map<String, dynamic> other,
+  ) => switch ((run['startedAt'], other['startedAt'])) {
+    (final String start, final String before) => start.compareTo(before) > 0,
+    (final start, _) => start == null,
+  };
+
+  /// Where GitHub sends a change of a repository that has another name now:
+  /// Dart follows only the reads. Never to another server, which would get the
+  /// token.
+  static Uri? _movedTo(Uri uri, http.Response response) {
+    final location = response.headers['location'];
+    if (location == null || !const {307, 308}.contains(response.statusCode)) {
+      return null;
+    }
+    final to = Uri.tryParse(location);
+    final target = to == null ? null : uri.resolveUri(to);
+    return target?.scheme == uri.scheme && target?.authority == uri.authority
+        ? target
+        : null;
   }
 
   dynamic _decodeResponse(http.Response response) {

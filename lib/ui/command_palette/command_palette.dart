@@ -345,7 +345,7 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
       repositoryActions(
         repo,
         editors: ref.read(availableEditorsProvider).value ?? const [],
-        account: ref.read(repoActiveProfileProvider(repo)).value,
+        account: ref.read(repoGitProfileProvider(repo)).value,
       ),
     ),
     view(

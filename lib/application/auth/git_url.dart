@@ -53,6 +53,17 @@ String? sshHost(String url) {
   return match?[1] ?? match?[2];
 }
 
+/// What comes after the host in a remote [url], scp form included.
+String remotePath(String url) {
+  final text = url.trim();
+  final scheme = text.indexOf('://');
+  if (scheme < 0) {
+    return text.substring(text.indexOf(':', text.indexOf('@') + 1) + 1);
+  }
+  final slash = text.indexOf('/', scheme + 3);
+  return slash < 0 ? '' : text.substring(slash);
+}
+
 /// The name git gives the folder it clones [url] into: the last part of its
 /// path. Empty for an address that has none yet.
 String repositoryNameOf(String url) {
@@ -71,12 +82,14 @@ String repositoryNameOf(String url) {
 
 /// Whether [a] and [b], typed for an account or read from a URL, are one host.
 bool sameHost(String a, String b) {
-  final host = _hostName(a);
-  return host != null && host == _hostName(b);
+  final host = accountHost(a);
+  return host != null && host == accountHost(b);
 }
 
-String? _hostName(String host) =>
-    remoteHost(host.contains('://') ? host : 'https://${host.trim()}');
+/// A host as [remoteHost] spells it, from what was [typed] for it: a name or an
+/// address. Null when it names none.
+String? accountHost(String typed) =>
+    remoteHost(typed.contains('://') ? typed : 'https://${typed.trim()}');
 
 /// The origin git may ask credentials for when it contacts [url]. HTTPS only,
 /// except on this machine; an SSH remote still reaches Git LFS over HTTPS.

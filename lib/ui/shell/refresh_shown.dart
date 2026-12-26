@@ -8,7 +8,11 @@ import 'package:gitopen/ui/github/github_providers.dart';
 /// Reads [repo] again, whatever the watcher saw of it. GitHub is asked again
 /// only from its own view.
 void refreshShown(WidgetRef ref, RepoLocation repo) {
+  // The origin can have changed in a terminal.
+  ref.read(authResolverProvider).clearCache(repo.id.value);
   ref
+    ..invalidate(githubSlugProvider(repo))
+    ..invalidate(repoGitProfileProvider(repo))
     ..invalidate(gitReadOperationsProvider)
     ..invalidate(repoStateProvider(repo))
     ..invalidate(gitLfsStatusProvider(repo))

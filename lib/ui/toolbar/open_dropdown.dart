@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
+import 'package:gitopen/application/auth/auth_resolver.dart';
 import 'package:gitopen/application/git/remote_web_url.dart';
 import 'package:gitopen/application/launcher/repo_launcher.dart';
 import 'package:gitopen/application/providers.dart';
@@ -107,7 +108,7 @@ class OpenDropdown extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final editors = ref.watch(availableEditorsProvider).value ?? const [];
-    final account = ref.watch(repoActiveProfileProvider(repo)).value;
+    final account = ref.watch(repoGitProfileProvider(repo)).value;
     return AppIconButton(
       icon: Icons.more_horiz,
       tooltip: 'Repository actions',
@@ -154,5 +155,8 @@ Future<void> _switchAccount(
   if (chosen == null) return;
   await ref
       .read(appSettingsProvider.notifier)
-      .setAuthBinding(repo.id.value, chosen.id);
+      .setAuthBinding(
+        accountBindingKey(repo.id.value, chosen.spec),
+        chosen.id,
+      );
 }

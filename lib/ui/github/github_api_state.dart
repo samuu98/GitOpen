@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
+import 'package:gitopen/application/auth/auth_resolver.dart';
 import 'package:gitopen/application/github/github_api.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -29,7 +30,10 @@ Future<void> _signIn(
     again: true,
   );
   if (profile == null) return;
-  await settings.setAuthBinding(repo.id.value, profile.id);
+  await settings.setAuthBinding(
+    accountBindingKey(repo.id.value, profile.spec),
+    profile.id,
+  );
   if (expired != null && profile.id != expired.id) {
     final someoneElse =
         profile.isNamed &&

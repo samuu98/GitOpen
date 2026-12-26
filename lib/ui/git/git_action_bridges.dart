@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
+import 'package:gitopen/application/auth/auth_resolver.dart';
 import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/git/auth_failure_classifier.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
@@ -43,7 +44,10 @@ class DialogAuthPrompt implements AuthPrompt {
     if (repoHost == null || sameHost(repoHost, host)) {
       await _ref
           .read(appSettingsProvider.notifier)
-          .setAuthBinding(repo.id.value, chosen.id);
+          .setAuthBinding(
+            accountBindingKey(repo.id.value, chosen.spec),
+            chosen.id,
+          );
     }
     return chosen;
   }

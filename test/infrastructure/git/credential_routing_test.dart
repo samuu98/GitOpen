@@ -513,6 +513,40 @@ void main() {
     expectSecretNotInArguments();
   });
 
+  test('two token accounts for one host are asked about, a key is not one of '
+      'them', () async {
+    profiles
+      ..add(_profile('b', hostA.host, user: 'bob', secret: 'token-b'))
+      ..add(
+        AuthProfile(
+          id: 'key',
+          host: hostA.host,
+          username: 'key',
+          spec: const AuthSsh(privateKeyPath: '/keys/id'),
+        ),
+      );
+    final prompt = _Prompt(_profile('a', hostA.host));
+    final result = await operations['fetch']!('origin', prompt);
+    expect(result.outcome, ActionOutcome.success, reason: progress.error);
+    expect(prompt.host, hostA.host);
+
+    profiles
+      ..clear()
+      ..add(_profile('a', hostA.host))
+      ..add(
+        AuthProfile(
+          id: 'key',
+          host: hostA.host,
+          username: 'key',
+          spec: const AuthSsh(privateKeyPath: '/keys/id'),
+        ),
+      );
+    final silent = _Prompt();
+    final again = await operations['fetch']!('origin', silent);
+    expect(again.outcome, ActionOutcome.success, reason: progress.error);
+    expect(silent.host, isNull);
+  });
+
   test('unreadable saved accounts leave git to its own sign-in', () async {
     profiles.failure = StateError('locked');
     final result = await operations['fetch']!('origin', _Prompt());

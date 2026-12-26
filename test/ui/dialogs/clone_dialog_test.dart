@@ -353,6 +353,49 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  for (final (url, account) in const [
+    (
+      'git@github.com:o/r.git',
+      AuthSsh(privateKeyPath: '/keys/id'),
+    ),
+    (
+      'https://github.com/o/r.git',
+      AuthHttpsPat(username: 'u', token: 'secret'),
+    ),
+  ]) {
+    testWidgets('with a key and a token saved, $url takes its own', (
+      tester,
+    ) async {
+      final stream = StreamController<GitProgress>();
+      final write = _CloneWrite(() => stream.stream);
+      final ops = OperationsNotifier(_ActivityStore());
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            gitWriteOperationsProvider.overrideWithValue(write),
+            folderTakenProvider.overrideWith((ref, path) => false),
+            authProfileStoreProvider.overrideWithValue(
+              _Profiles(withKey: true),
+            ),
+            operationsProvider.overrideWith((ref) => ops),
+          ],
+          child: MaterialApp(
+            theme: ThemeData(extensions: [AppPalette.dark()]),
+            home: const Scaffold(body: CloneDialog()),
+          ),
+        ),
+      );
+      final fields = find.byType(TextField);
+      await tester.enterText(fields.at(0), url);
+      await tester.enterText(fields.at(1), 'dest');
+      await tester.tap(find.text('Clone'));
+      await tester.pump();
+      expect(write.auth, account);
+      ops.cancel(ops.state.single.id);
+      await tester.pumpAndSettle();
+    });
+  }
+
   group('where it goes', () {
     late _CloneWrite write;
     late Set<String> taken;
@@ -579,8 +622,9 @@ final class _CloneWrite implements GitWriteOperations {
 }
 
 final class _Profiles implements AuthProfileStore {
-  _Profiles({this.locked = false});
+  _Profiles({this.locked = false, this.withKey = false});
   final bool locked;
+  final bool withKey;
 
   @override
   Future<List<AuthProfile>> forHost(String host) async => [
@@ -591,6 +635,13 @@ final class _Profiles implements AuthProfileStore {
       username: 'u',
       spec: AuthHttpsPat(username: 'u', token: 'secret'),
     ),
+    if (withKey)
+      const AuthProfile(
+        id: 'key',
+        host: 'github.com',
+        username: 'u',
+        spec: AuthSsh(privateKeyPath: '/keys/id'),
+      ),
   ];
 
   @override
