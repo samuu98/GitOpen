@@ -122,7 +122,9 @@ final commitGraphDataProvider =
       git,
       repo,
       GraphQuery(tips.toList(), search),
-      search == last.search
+      // The list may still have to follow a new search.
+      search == last.search ||
+              (!search.isEmpty && search == last.data?.search)
           ? pages.rowsInUse ?? limit
           : search.isEmpty
           ? last.historyRows ?? limit

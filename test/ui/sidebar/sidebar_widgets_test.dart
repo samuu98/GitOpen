@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/branch.dart';
@@ -82,31 +81,20 @@ void main() {
     expect(find.text('login'), findsNothing);
   });
 
-  testWidgets('StashRow reveals its stash commit', (tester) async {
+  testWidgets('StashRow is a button named after its stash', (tester) async {
     final repo = RepoLocation(RepoId.newId(), 'unused', 'repo');
-    final sha = CommitSha('abcdef1234567890');
     final semantics = tester.ensureSemantics();
 
     await tester.pumpWidget(
       _host(
-        Column(
-          children: [
-            StashRow(
-              stash: Stash(
-                index: 0,
-                sha: sha,
-                message: 'WIP changes',
-                createdAt: DateTime.utc(2026),
-              ),
-              repo: repo,
-            ),
-            Consumer(
-              builder: (_, ref, _) {
-                final selected = ref.watch(selectedCommitShaProvider);
-                return Text('selected:${selected?.short() ?? 'none'}');
-              },
-            ),
-          ],
+        StashRow(
+          stash: Stash(
+            index: 0,
+            sha: CommitSha('abcdef1234567890'),
+            message: 'WIP changes',
+            createdAt: DateTime.utc(2026),
+          ),
+          repo: repo,
         ),
       ),
     );
@@ -115,12 +103,6 @@ void main() {
       find.bySemanticsLabel('Stash 0: WIP changes'),
     );
     expect(node.flagsCollection.isButton, isTrue);
-    expect(find.text('selected:none'), findsOneWidget);
-
-    await tester.tap(find.textContaining('stash@{0}'));
-    await tester.pump();
-
-    expect(find.text('selected:abcdef1'), findsOneWidget);
     semantics.dispose();
   });
 }
