@@ -85,22 +85,7 @@ final class FileRowActions {
     BuildContext context,
     RepoLocation repo,
     WorkingFileEntry entry,
-  ) async {
-    final isUntracked = entry.workingTreeState == WorkingFileState.untracked;
-    final confirmed = await ConfirmDialog.show(
-      context,
-      title: isUntracked ? 'Delete the new file?' : 'Discard changes?',
-      body: isUntracked
-          ? '"${entry.path}" is in no commit yet, and goes away from this '
-                'computer. $restorePointNote'
-          : 'The changes to "${entry.path}" that are not taken yet go away. '
-                '$restorePointNote',
-      confirmLabel: isUntracked ? 'Delete' : 'Discard',
-      hold: true,
-    );
-    if (!confirmed || !context.mounted) return;
-    await discardEntries(context, _ref, repo, [entry]);
-  }
+  ) => discardEntries(context, _ref, repo, [entry]);
 
   /// Tells git to leave out [target] of the new file at [path].
   Future<void> ignore(

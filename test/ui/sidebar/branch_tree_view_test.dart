@@ -246,7 +246,8 @@ void main() {
     await tester.pumpWidget(_host([_current, _local]));
     expect(find.text('master'), findsOneWidget);
     expect(find.text('develop'), findsOneWidget);
-    expect(find.text('✓'), findsOneWidget);
+    final tick = tester.widget<Icon>(find.byIcon(Icons.check));
+    expect(tick.semanticLabel, 'Current branch');
   });
 
   testWidgets('local branch context menu offers Checkout and Rename', (

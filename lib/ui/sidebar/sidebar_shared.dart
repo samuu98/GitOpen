@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/main_view_provider.dart';
+import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/scroll_request_provider.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -118,6 +119,28 @@ class SidebarRowSurface extends StatelessWidget {
     // Always wrapped, so toggling the callback keeps the element tree (and
     // the surface's hover/focus state) stable; a null callback is inert.
     return GestureDetector(onDoubleTap: onDoubleTap, child: surface);
+  }
+}
+
+/// Another repository can take the row away while the folder answers.
+Future<void> openSidebarWorkspace(
+  WidgetRef ref,
+  String path, {
+  required String label,
+}) async {
+  final manager = ref.read(workspaceManagerProvider.notifier);
+  final active = ref.read(activeWorkspaceIdProvider.notifier);
+  final awaited = askForRepository(
+    ProviderScope.containerOf(ref.context, listen: false),
+  );
+  final ops = ref.read(operationsProvider.notifier);
+  final opId = ops.start(OpKind.other, label);
+  try {
+    final workspace = await manager.open(path);
+    if (awaited()) active.state = workspace.location.id;
+    ops.finishSuccess(opId);
+  } on Object catch (error) {
+    ops.finishFailure(opId, '$error');
   }
 }
 

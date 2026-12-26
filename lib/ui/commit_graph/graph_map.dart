@@ -30,6 +30,7 @@ class GraphMap extends StatefulWidget {
     required this.rowBuilder,
     super.key,
     this.returns = false,
+    this.revealOpen = true,
     this.openIndex,
     this.openHeight = 0,
     this.openBuilder,
@@ -53,6 +54,7 @@ class GraphMap extends StatefulWidget {
 
   /// The list was on screen before, and starts from where it was left.
   final bool returns;
+  final bool revealOpen;
 
   /// The row with something open under it.
   final int? openIndex;
@@ -113,7 +115,9 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
     super.initState();
     _gaps.addListener(() => _positions?.rows = _gaps.rows);
     // The conflict comes first.
-    if (widget.openIndex != null && widget.conflict == null) {
+    if (widget.revealOpen &&
+        widget.openIndex != null &&
+        widget.conflict == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || widget.openIndex == null) return;
         show(widget.openIndex!, near: widget.returns, instant: true);

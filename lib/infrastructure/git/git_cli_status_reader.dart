@@ -143,6 +143,8 @@ final class GitCliStatusReader {
             path: path,
             indexState: _mapIndex(xy[0]),
             workingTreeState: _mapWorktree(xy[1]),
+            isSubmodule: parts[4] == submoduleMode || parts[5] == submoduleMode,
+            submoduleCommitOnly: parts[2] == 'SC..',
           ),
         );
         i++;
@@ -166,6 +168,8 @@ final class GitCliStatusReader {
             path: newPath,
             indexState: _mapIndex(xy[0]),
             workingTreeState: _mapWorktree(xy[1]),
+            isSubmodule: parts[4] == submoduleMode || parts[5] == submoduleMode,
+            submoduleCommitOnly: parts[2] == 'SC..',
             oldPath: origPath,
           ),
         );
