@@ -12,6 +12,7 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/application/settings/settings_open_provider.dart';
 import 'package:gitopen/application/updates/app_release.dart';
+import 'package:gitopen/application/updates/update_controller.dart';
 import 'package:gitopen/infrastructure/updates/github_release_updater.dart';
 import 'package:gitopen/main.dart';
 import 'package:gitopen/ui/commit_graph/graph_map.dart';
@@ -60,6 +61,13 @@ class _Updater extends GitHubReleaseUpdater {
 
   @override
   ReleaseAsset? installerAssetFor(AppRelease release) => _installer;
+
+  @override
+  Future<void> downloadAndInstall(
+    ReleaseAsset asset, {
+    void Function(double progress)? onProgress,
+    void Function(UpdatePhase phase)? onPhase,
+  }) async {}
 }
 
 /// The commit the scenes select: it changes several files.
@@ -197,6 +205,14 @@ Future<void> _update(AppWindow app, DemoRepo? repo) async {
   await app.waitFor(find.text('Release page'));
 }
 
+/// An update whose restart was called off.
+Future<void> _updateLater(AppWindow app, DemoRepo? repo) async {
+  await _update(app, repo);
+  await app.container.read(updateControllerProvider.notifier).install();
+  app.container.read(closingProvider.notifier).keepOpen();
+  await app.waitFor(find.textContaining('when you close GitOpen'));
+}
+
 Future<void> _closing(AppWindow app, DemoRepo? repo) async {
   await app.waitFor(find.text(_commit));
   final location = app.container.read(workspaceManagerProvider).single.location;
@@ -281,6 +297,7 @@ void main() {
         ('delete_branch', _deleteBranch, _Fixture.working),
         ('settings', _settings, _Fixture.working),
         ('update', _update, _Fixture.working),
+        ('update_later', _updateLater, _Fixture.working),
         ('closing', _closing, _Fixture.working),
         ('welcome', _welcome, _Fixture.none),
         ('file_history', _fileHistory, _Fixture.working),
@@ -305,6 +322,7 @@ void main() {
     'rebasing',
     'long_names',
     'update',
+    'update_later',
     'closing',
   };
 
@@ -349,7 +367,7 @@ void main() {
                 size: size,
                 theme: theme,
                 repoPath: repo?.path,
-                updater: name == 'update' ? _Updater() : null,
+                updater: name.startsWith('update') ? _Updater() : null,
               );
               await scene(app, repo);
               await app.applySystemFonts();

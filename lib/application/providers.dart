@@ -21,6 +21,7 @@ import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_dir_probe.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
+import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/lost_work.dart';
 import 'package:gitopen/application/git/repo_overview_reader.dart';
@@ -547,8 +548,8 @@ typedef TagsToPush = ({
   List<String>? missing,
 });
 
-/// Finds where "Push tags" goes, as git does, and asks each address there which
-/// tags it has. Nobody is asked anything for it.
+/// Finds where "Push tags" goes, and asks each address there which tags it has.
+/// Nobody is asked anything for it.
 final tagsToPushReaderProvider =
     Provider<Future<TagsToPush> Function(RepoLocation repo)>((ref) {
       final runner = ref.watch(gitProcessRunnerProvider);
@@ -573,25 +574,13 @@ final tagsToPushReaderProvider =
       }
 
       return (repo) async {
-        Future<String?> first(List<String> args) async {
-          try {
-            return (await lines(runner, repo, args)).firstOrNull;
-          } on GitProcessException {
-            return null;
-          }
+        final String remote;
+        switch (await ref.read(gitWriteOperationsProvider).pushRemote(repo)) {
+          case GitFailure(:final kind, :final message):
+            throw GitReadException(kind, message);
+          case GitSuccess(:final value):
+            remote = value;
         }
-
-        final branch = await first(['symbolic-ref', '-q', 'HEAD']);
-        final remote =
-            (branch == null
-                ? null
-                : await first([
-                    'for-each-ref',
-                    '--format=%(push:remotename)',
-                    branch,
-                  ])) ??
-            await first(['config', '--get', 'remote.pushDefault']) ??
-            'origin';
         final local = await lines(runner, repo, [
           'for-each-ref',
           '--format=%(refname:strip=2)',

@@ -38,7 +38,9 @@ class Closing extends Notifier<ClosingState> {
   static const _step = Duration(milliseconds: 200);
 
   bool _decided = false;
-  bool _waiting = false;
+
+  /// The wait for the end of the work, unless it was called off.
+  Object? _waiting;
   bool _updateSeen = false;
 
   @override
@@ -57,11 +59,18 @@ class Closing extends Notifier<ClosingState> {
     final work = _running();
     if (work.isEmpty && !unexpected) return true;
     state = ClosingState(asks: work.isNotEmpty, work: work);
-    if (!_waiting) unawaited(_closeAfterWork());
+    if (_waiting == null) unawaited(_closeAfterWork());
     return false;
   }
 
   void wait() => state = ClosingState(work: state.work);
+
+  /// The window stays, also once the work is over.
+  void keepOpen() {
+    _waiting = null;
+    state = const ClosingState();
+    ref.read(updateControllerProvider.notifier).finishLater();
+  }
 
   void closeAnyway() {
     wait();
@@ -74,18 +83,16 @@ class Closing extends Notifier<ClosingState> {
   }
 
   Future<void> _closeAfterWork() async {
-    _waiting = true;
+    final waiting = _waiting = Object();
     final failedBefore = _failed();
     // One action can be over a moment before the next one of the same request
     // begins.
     for (var quiet = 0; quiet < 2;) {
       await Future<void>.delayed(_step);
-      if (!ref.mounted || _decided) return;
+      if (!ref.mounted || _decided || _waiting != waiting) return;
       if (_failed().difference(failedBefore).isNotEmpty) {
         // Whoever asked has to see what went wrong.
-        state = const ClosingState();
-        _waiting = false;
-        return;
+        return keepOpen();
       }
       final work = _running();
       if (!listEquals(work, state.work)) {
@@ -192,7 +199,7 @@ class _ClosingQuestionState extends ConsumerState<ClosingQuestion> {
     final closing = ref.read(closingProvider.notifier);
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.escape): closing.wait,
+        const SingleActivator(LogicalKeyboardKey.escape): closing.keepOpen,
       },
       child: FocusScope(
         node: _scope,
@@ -244,6 +251,10 @@ class _ClosingQuestionState extends ConsumerState<ClosingQuestion> {
                   AppButton.danger(
                     label: 'Close anyway',
                     onPressed: closing.closeAnyway,
+                  ),
+                  AppButton.secondary(
+                    label: 'Keep open',
+                    onPressed: closing.keepOpen,
                   ),
                   AppButton.primary(
                     label: 'Wait',
