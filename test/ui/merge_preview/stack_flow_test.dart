@@ -241,6 +241,7 @@ void main() {
   testWidgets('the menu of a sign sets and removes the parent', (tester) async {
     await open(tester);
     await app.rightClick(sign('feature/export'));
+    await app.tap(find.text('More'));
     await app.waitFor(find.text('Change parent (feature/alerts)…'));
     await app.tap(find.text('Remove parent'));
     String parents() => repo.git(['config', '--get-regexp', 'gitopen-parent']);
@@ -248,6 +249,7 @@ void main() {
 
     await app.settle();
     await app.rightClick(sign('feature/export'));
+    await app.tap(find.text('More'));
     await app.tap(find.text('Set parent…'));
     final picker = find.byType(AppDialog);
     await app.tap(find.descendant(of: picker, matching: find.text('main')));

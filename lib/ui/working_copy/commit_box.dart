@@ -17,6 +17,7 @@ import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/magnetic.dart';
 import 'package:gitopen/ui/git/undo_actions.dart';
+import 'package:gitopen/ui/merge_preview/open_preview.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -407,7 +408,9 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
                 : _draft.amend
                 ? 'Amend'
                 : 'Commit',
-            isReady: enabled,
+            isReady:
+                enabled &&
+                ref.watch(openAdditionProvider(widget.repo.id)) == null,
             // What is missing is said by the click too.
             onTap: committing ? null : () => unawaited(_commit()),
           ),

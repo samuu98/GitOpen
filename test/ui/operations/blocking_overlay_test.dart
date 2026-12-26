@@ -84,7 +84,7 @@ void main() {
     expect(find.text('Fetching'), findsNothing);
   });
 
-  testWidgets('keeps the window shut, but uncovered, while a preview lands', (
+  testWidgets('a verified landing drops the barrier and the held indicator', (
     tester,
   ) async {
     final repo = RepoId.newId();
@@ -114,16 +114,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('Merging'), findsOneWidget);
 
-    container.read(previewLandingProvider(repo).notifier).start();
-    await tester.pump();
-    expect(find.text('Merging'), findsNothing);
-    expect(tester.widget<ModalBarrier>(barrier).color, isNull);
-
+    expect(barrier, findsOneWidget);
     container.read(busyProvider.notifier).end('merge');
+    container.read(previewLandingProvider(repo).notifier).start();
     await tester.pump();
     expect(barrier, findsNothing);
     expect(find.text('Merging'), findsNothing);
-    expect(container.read(previewLandingProvider(repo)), isFalse);
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pump();
     expect(barrier, findsNothing);

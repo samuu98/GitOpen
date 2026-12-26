@@ -53,6 +53,7 @@ Future<void> _stack(WidgetTester tester, AppWindow app, _Shoot shoot) async {
   );
   await shoot('graph');
   await app.rightClick(_sign('feature/export'));
+  await app.tap(find.text('More'));
   await app.waitFor(find.text('Remove parent'));
   await shoot('menu');
   await app.press(LogicalKeyboardKey.escape);
@@ -103,6 +104,7 @@ Future<void> _refused(WidgetTester tester, AppWindow app, _Shoot shoot) async {
   await shoot('card_refused');
   await app.press(LogicalKeyboardKey.escape);
   await app.rightClick(_sign('feature/export'));
+  await app.tap(find.text('More'));
   await app.tap(find.text('Change parent (feature/alerts)…'));
   await app.waitFor(find.byType(AppDialog));
   await shoot('parent');

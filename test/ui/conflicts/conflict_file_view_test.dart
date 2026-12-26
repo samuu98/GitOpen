@@ -484,6 +484,9 @@ void main() {
     await tester.tap(_keepTheirs);
     await tester.pump();
     expect(find.text('Kept'), findsOneWidget);
+    final kept = tester.widget<AppButton>(_keepTheirs);
+    expect(kept.selected, isTrue);
+    expect(kept.kind, AppButtonKind.secondary);
     expect(_enabled(tester, _finish), isTrue);
     // A second click lets go of it.
     await tester.tap(_keepTheirs);

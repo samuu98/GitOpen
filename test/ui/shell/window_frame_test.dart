@@ -216,6 +216,31 @@ void main() {
       expect(app.tester.widget<TextField>(search).focusNode!.hasFocus, isTrue);
     });
 
+    inWindow('the repository popover reopens while closing', (app) async {
+      await app.press(LogicalKeyboardKey.keyF, control: true);
+      await app.press(LogicalKeyboardKey.keyT, control: true);
+      final popover = find.byType(RepoTreePopover);
+      // Even if the next frame comes after the end of the exit.
+      for (final delay in [Duration.zero, const Duration(milliseconds: 100)]) {
+        await app.tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await app.tester.pump();
+        await app.tester.pump(const Duration(milliseconds: 60));
+        expect(popover, findsOneWidget);
+        await app.tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await app.tester.sendKeyEvent(LogicalKeyboardKey.keyT);
+        await app.tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await app.tester.pump(delay);
+        await app.tester.pump();
+        expect(_focusIsIn(popover), isTrue);
+        await app.settle();
+      }
+      await app.tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await app.tester.pump();
+      await app.tester.pump(const Duration(milliseconds: 120));
+      expect(popover, findsNothing);
+      expect(app.tester.widget<TextField>(search).focusNode!.hasFocus, isTrue);
+    });
+
     inWindow('the shortcut of a page leads into its list, whose row shows it', (
       app,
     ) async {

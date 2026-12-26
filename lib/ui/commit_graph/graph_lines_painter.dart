@@ -221,7 +221,9 @@ class GraphLinesPainter extends CustomPainter {
     final radius = isHead ? metrics.headRadius : metrics.stopRadius;
     final stroke = isHead ? metrics.headStroke : metrics.stopStroke;
     final open = _open;
-    if (open > 0 && ghosts!.commits.contains(node.commit.sha)) {
+    if (open > 0 &&
+        !ghosts!.landed &&
+        ghosts!.commits.contains(node.commit.sha)) {
       final ring = Path()
         ..addOval(Rect.fromCircle(center: center, radius: radius));
       canvas

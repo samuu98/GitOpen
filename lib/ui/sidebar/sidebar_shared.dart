@@ -91,7 +91,7 @@ class SidebarRowSurface extends StatelessWidget {
 
   final Widget child;
   final VoidCallback? onTap;
-  final GestureTapDownCallback? onSecondaryTapDown;
+  final Future<void> Function(TapDownDetails)? onSecondaryTapDown;
 
   /// A row's own double-click action (checkout). Null ignores double clicks —
   /// what a row does while its action, or a checkout, is already running.

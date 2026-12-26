@@ -44,6 +44,7 @@ class AppIconButton extends StatelessWidget {
       tooltip: tooltip,
       height: size ?? spacing.compactControlHeight,
       width: size ?? spacing.compactControlHeight,
+      hitPadding: EdgeInsets.symmetric(horizontal: spacing.xxs / 2),
       hoverColor: palette.bg4,
       foregroundColor:
           color ??

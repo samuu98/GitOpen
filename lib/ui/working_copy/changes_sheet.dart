@@ -74,6 +74,7 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
   final GlobalKey _viewport = GlobalKey();
 
   bool _asked = false;
+  SheetStop? _menuStop;
   final ValueNotifier<int> _drawn = ValueNotifier(0);
 
   @override
@@ -196,6 +197,7 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
     if (cursor == null || keys.isAltPressed) return KeyEventResult.ignored;
     final shift = keys.isShiftPressed;
     void menu({bool oneSide = false}) {
+      _reveal(cursor);
       final rect = _rectOf(cursor);
       final box = context.findRenderObject()! as RenderBox;
       final at = box.localToGlobal(rect.bottomLeft + const Offset(48, 0));
@@ -379,9 +381,19 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
   }
 
   Future<void> _menu(SheetStop stop, Offset at, {required bool oneSide}) async {
-    if (stop.item.file == null) return;
+    if (_menuStop != null) return;
+    _menuStop = stop;
     _moveCursor(stop);
-    await _menus.open(context, stop, at, oneSide: oneSide);
+    try {
+      if (stop.item.file == null) {
+        await _menus.openFolder(context, stop.item.path, at, _shown);
+      } else {
+        await _menus.open(context, stop, at, oneSide: oneSide);
+      }
+    } finally {
+      _menuStop = null;
+      if (mounted) _redraw();
+    }
   }
 
   Future<void> _sheetMenu(BuildContext anchor, {required bool tight}) async {
@@ -483,7 +495,7 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
         title: 'No file has "${_filter.text.trim()}" in its name',
       );
     }
-    final cursor = _focus.hasFocus ? _layout.cursor : null;
+    final cursor = _menuStop ?? (_focus.hasFocus ? _layout.cursor : null);
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
@@ -503,7 +515,7 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
                 index: i,
                 width: constraints.maxWidth,
                 staging: staging,
-                cursor: identical(cursor?.item, _layout.items[i])
+                cursor: cursor?.item.path == _layout.items[i].path
                     ? cursor
                     : null,
                 selection: _selection,

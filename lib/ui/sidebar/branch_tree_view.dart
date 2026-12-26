@@ -392,7 +392,18 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
     final selected = await AppContextMenu.show<String>(
       context,
       globalPosition: globalPos,
-      entries: entries,
+      entries: prioritizeMenu(entries, [
+        if (!isCurrent) 'checkout',
+        'join',
+        if (isCurrent) ...[
+          'compare_with',
+          'stack_update',
+          'rename',
+        ] else ...[
+          'merge',
+          'compare_current',
+        ],
+      ]),
     );
 
     if (selected == null || !context.mounted) return;

@@ -15,6 +15,7 @@ import 'package:gitopen/ui/common/diff_horizontal_scroll.dart';
 import 'package:gitopen/ui/common/diff_prefs.dart';
 import 'package:gitopen/ui/common/diff_strips.dart';
 import 'package:gitopen/ui/common/hold_button.dart';
+import 'package:gitopen/ui/working_copy/sheet_file.dart';
 import 'package:gitopen/ui/working_copy/sheet_lines.dart';
 import 'package:gitopen/ui/working_copy/staging.dart';
 
@@ -271,6 +272,10 @@ void main() {
     String? confirm,
   }) async {
     await window.tester.tap(row, buttons: kSecondaryButton);
+    if (item == 'Delete file' || item == 'Ignore this folder') {
+      await window.untilShown(find.text('More'));
+      await window.tester.tap(find.text('More'));
+    }
     await window.untilShown(find.text(item));
     await window.tester.pump(const Duration(milliseconds: 400));
     await window.tester.tap(find.text(item));
@@ -533,6 +538,9 @@ void main() {
     await tester.tap(row, buttons: kSecondaryButton);
     await window.untilShown(find.text('Ignore this file'));
     await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Ignore all *.log'), findsNothing);
+    await tester.tap(find.text('More'));
+    await tester.pumpAndSettle();
     expect(find.text('Ignore all *.log'), findsOneWidget);
     expect(find.text('Ignore this folder'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
@@ -897,6 +905,33 @@ void main() {
     await window.close();
   });
 
+  testWidgets('Take folder respects the file filter', (tester) async {
+    final repo = await throwawayRepo(tester, {'a.txt': 'a\n'});
+    write(repo.path, 'lib/one.txt', 'first\n');
+    write(repo.path, 'lib/two.txt', 'second\n');
+    final window = await _open(tester, repo, first: 'second');
+    await tester.runAsync(
+      () => window.container
+          .read(appSettingsProvider.notifier)
+          .setFileListsAsTree(true),
+    );
+    await tester.tap(find.byTooltip('Filter changed files'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'two.txt');
+    await tester.pumpAndSettle();
+    expect(find.text('first'), findsNothing);
+    await tester.tap(find.byType(SheetFolder), buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Take folder'));
+    await tester.pumpAndSettle();
+    await _settle(window, repo);
+    expect(
+      await window.git(repo, ['diff', '--cached', '--name-only']),
+      'lib/two.txt\n',
+    );
+    await window.close();
+  });
+
   testWidgets('as a tree, folders with one child are one, and close', (
     tester,
   ) async {
@@ -920,6 +955,14 @@ void main() {
     await tester.tap(find.text('lib/ui/deep'));
     await tester.pump();
     expect(find.text('second'), findsOneWidget);
+    final folder = find.byType(SheetFolder);
+    await tester.tap(folder, buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    expect(find.text('Ignore this folder'), findsOneWidget);
+    expect(tester.widget<SheetFolder>(folder).current, isTrue);
+    await tester.tap(find.text('Ignore this folder'));
+    await window.untilShown(find.textContaining('.gitignore'));
+    expect(read(repo.path, '.gitignore').trim(), '/lib/ui/deep/');
     await window.close();
   });
 

@@ -168,7 +168,7 @@ class SheetFileHeader extends StatelessWidget {
         onMenu: onMenu,
         height: height,
         builder: (context, {required active}) => Padding(
-          padding: EdgeInsets.only(left: 6 + indent, right: 10),
+          padding: EdgeInsets.only(left: 2 + indent, right: 10),
           child: Row(
             children: [
               _Chevron(
@@ -176,7 +176,6 @@ class SheetFileHeader extends StatelessWidget {
                 tooltip: '${closed ? 'Open' : 'Close'} ${file.path}',
                 onTap: onToggleOpen,
               ),
-              const SizedBox(width: 4),
               ExcludeSemantics(child: ChangeLetter(state: file.state)),
               const SizedBox(width: 10),
               Expanded(
@@ -275,8 +274,9 @@ class _ChevronState extends State<_Chevron> {
                 color: _hover ? palette.interactionHover : null,
                 borderRadius: AppRadii.of(context).controlRadius,
               ),
-              child: SizedBox.square(
-                dimension: 24,
+              child: SizedBox(
+                width: 32,
+                height: double.infinity,
                 child: Icon(
                   widget.closed ? Icons.chevron_right : Icons.expand_more,
                   size: 16,
@@ -295,6 +295,7 @@ class _ChevronState extends State<_Chevron> {
 class SheetBlockHeader extends StatelessWidget {
   const SheetBlockHeader({
     required this.block,
+    required this.current,
     required this.height,
     required this.taken,
     required this.onTake,
@@ -304,6 +305,7 @@ class SheetBlockHeader extends StatelessWidget {
     super.key,
   });
   final SheetBlock block;
+  final bool current;
   final double height;
   final bool taken;
   final VoidCallback onTake;
@@ -330,7 +332,7 @@ class SheetBlockHeader extends StatelessWidget {
       child: _Row(
         label: '$_where, block',
         taken: taken,
-        current: false,
+        current: current,
         onTap: onTake,
         onMenu: onMenu,
         height: height,
@@ -384,6 +386,7 @@ class SheetFolder extends StatelessWidget {
     required this.closed,
     required this.current,
     required this.onToggleOpen,
+    required this.onMenu,
     super.key,
   });
   final String name;
@@ -392,6 +395,7 @@ class SheetFolder extends StatelessWidget {
   final bool closed;
   final bool current;
   final VoidCallback onToggleOpen;
+  final GestureTapDownCallback onMenu;
 
   @override
   Widget build(BuildContext context) {
@@ -402,7 +406,7 @@ class SheetFolder extends StatelessWidget {
         taken: false,
         current: current,
         onTap: onToggleOpen,
-        onMenu: (_) {},
+        onMenu: onMenu,
         height: height,
         builder: (context, {required active}) => Padding(
           padding: EdgeInsets.only(left: 10 + indent, right: 10),

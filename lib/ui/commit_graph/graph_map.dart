@@ -36,6 +36,7 @@ class GraphMap extends StatefulWidget {
     this.openBuilder,
     this.keepRowStill = false,
     this.requestRow,
+    this.restoring = false,
     this.branch,
     this.ghosts,
     this.origins = const {},
@@ -73,6 +74,7 @@ class GraphMap extends StatefulWidget {
   /// An external reveal, including the first result of a search.
   final int? requestRow;
   final String? branch;
+  final bool restoring;
 
   /// The commits among [nodes] that are a preview, or were one until now.
   final GraphGhosts? ghosts;
@@ -131,6 +133,18 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _follow();
+    if (_landing.isAnimating && AppMotion.of(context).fast == Duration.zero) {
+      _landing.value = 1;
+      if (widget.ghosts?.leaving ?? false) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _finishLeaving());
+      }
+    }
+  }
+
+  void _finishLeaving() {
+    if (mounted && (widget.ghosts?.leaving ?? false) && _landing.isCompleted) {
+      widget.onGhostsGone?.call();
+    }
   }
 
   @override
@@ -139,6 +153,8 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
     final previous = oldWidget.openIndex;
     final next = widget.openIndex;
     final navigating =
+        oldWidget.ghosts != null && widget.ghosts == null ||
+        widget.restoring ||
         widget.requestRow != null ||
         previous != null &&
             next != null &&
@@ -148,14 +164,19 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
             widget.ghosts == null &&
             oldWidget.ghosts == null;
     _follow(navigating: navigating);
+    if (_landing.isAnimating &&
+        !(widget.ghosts?.leaving ?? false) &&
+        !(widget.ghosts?.landed ?? false)) {
+      _landing.value = 1;
+    }
     final motion = AppMotion.of(context);
     if ((widget.ghosts?.leaving ?? false) &&
         !(oldWidget.ghosts?.leaving ?? false)) {
-      _landing.value = motion.normal == Duration.zero ? 1 : 0;
+      _landing.value = motion.fast == Duration.zero ? 1 : 0;
       unawaited(
         _landing
-            .animateTo(1, duration: motion.normal, curve: motion.curve)
-            .then((_) => widget.onGhostsGone?.call()),
+            .animateTo(1, duration: motion.fast, curve: motion.curve)
+            .then((_) => _finishLeaving()),
       );
     }
     if ((widget.ghosts?.landed ?? false) &&
@@ -165,7 +186,7 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
         _landing.animateTo(
           1,
           duration: motion.rearrange,
-          curve: motion.rearrangeCurve,
+          curve: motion.closeDashes,
         ),
       );
     }
@@ -223,7 +244,9 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
           duration: navigating ? Duration.zero : motion.rearrange,
           curve: motion.rearrangeCurve,
           origins: widget.origins,
-          arriving: widget.ghosts?.commits ?? const {},
+          arriving: widget.ghosts?.landed ?? false
+              ? const {}
+              : widget.ghosts?.commits ?? const {},
         );
     }
     _metrics = metrics;

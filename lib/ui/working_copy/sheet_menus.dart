@@ -100,6 +100,57 @@ class SheetMenus {
     }
   }
 
+  Future<void> openFolder(
+    BuildContext context,
+    String path,
+    Offset at,
+    List<SheetFile> shown,
+  ) async {
+    final files = shown.where((file) => file.path.startsWith(path)).toList();
+    if (files.isEmpty) return;
+    final staging = _staging;
+    final newFile = files
+        .where(
+          (file) => file.isUntracked && staging.takes(file) != true,
+        )
+        .firstOrNull;
+    final choice = await AppContextMenu.show<FileChoice>(
+      context,
+      globalPosition: at,
+      entries: [
+        if (files.any((file) => staging.takes(file) != true))
+          const AppMenuItem(
+            value: FileChoice.take,
+            label: 'Take folder',
+            icon: Icons.add_circle_outline,
+          ),
+        if (files.any((file) => staging.takes(file) != false))
+          const AppMenuItem(
+            value: FileChoice.back,
+            label: 'Bring back folder',
+            icon: Icons.remove_circle_outline,
+          ),
+        if (newFile != null && ignorePattern(path, IgnoreTarget.folder) != null)
+          const AppMenuItem(
+            value: FileChoice.ignoreFolder,
+            label: 'Ignore this folder',
+            icon: Icons.visibility_off_outlined,
+          ),
+      ],
+    );
+    if (!context.mounted || choice == null) return;
+    if (choice == FileChoice.ignoreFolder) {
+      await _actions.ignore(
+        context,
+        newFile!,
+        IgnoreTarget.folder,
+        folder: path,
+      );
+    } else {
+      await _taking.takeFiles(context, files, take: choice == FileChoice.take);
+    }
+  }
+
   Future<void> _openFile(
     BuildContext context,
     SheetFile file,
@@ -248,62 +299,71 @@ Future<FileChoice?> showFileMenu(
 }) => AppContextMenu.show(
   context,
   globalPosition: at,
-  entries: [
-    if (takes != true)
-      const AppMenuItem(
-        value: FileChoice.take,
-        label: 'Take file',
-        icon: Icons.add_circle_outline,
-      ),
-    if (takes != false)
-      const AppMenuItem(
-        value: FileChoice.back,
-        label: 'Bring back file',
-        icon: Icons.remove_circle_outline,
-      ),
-    const AppMenuDivider(),
-    // Git has no version of a file in conflict to go back to.
-    if (!file.isConflicted)
-      const AppMenuItem(
-        value: FileChoice.stash,
-        label: 'Stash file…',
-        icon: Icons.inventory_outlined,
-      ),
-    if (!file.path.endsWith('/'))
-      const AppMenuItem(
-        value: FileChoice.history,
-        label: 'File history',
-        icon: Icons.history,
-      ),
-    // Git goes on with a file it has, whatever is ignored.
-    if (file.isUntracked && takes != true) ...[
-      const AppMenuDivider(),
-      for (final (value, target, label) in [
-        (FileChoice.ignoreFile, IgnoreTarget.file, 'Ignore this file'),
-        (
-          FileChoice.ignoreEnding,
-          IgnoreTarget.ending,
-          'Ignore all *.${endingOf(file.path)}',
+  entries: prioritizeMenu(
+    [
+      if (takes != true)
+        const AppMenuItem(
+          value: FileChoice.take,
+          label: 'Take file',
+          icon: Icons.add_circle_outline,
         ),
-        (FileChoice.ignoreFolder, IgnoreTarget.folder, 'Ignore this folder'),
-      ])
-        if (ignorePattern(file.path, target) != null)
-          AppMenuItem(
-            value: value,
-            label: label,
-            icon: Icons.visibility_off_outlined,
-          ),
-    ],
-    if (file.onDisk && !file.isConflicted) ...[
+      if (takes != false)
+        const AppMenuItem(
+          value: FileChoice.back,
+          label: 'Bring back file',
+          icon: Icons.remove_circle_outline,
+        ),
       const AppMenuDivider(),
-      AppMenuItem(
-        value: FileChoice.discard,
-        label: file.isUntracked ? 'Delete file' : 'Discard changes',
-        icon: Icons.delete_outline,
-        danger: true,
-      ),
+      // Git has no version of a file in conflict to go back to.
+      if (!file.isConflicted)
+        const AppMenuItem(
+          value: FileChoice.stash,
+          label: 'Stash file…',
+          icon: Icons.inventory_outlined,
+        ),
+      if (!file.path.endsWith('/'))
+        const AppMenuItem(
+          value: FileChoice.history,
+          label: 'File history',
+          icon: Icons.history,
+        ),
+      // Git goes on with a file it has, whatever is ignored.
+      if (file.isUntracked && takes != true) ...[
+        const AppMenuDivider(),
+        for (final (value, target, label) in [
+          (FileChoice.ignoreFile, IgnoreTarget.file, 'Ignore this file'),
+          (
+            FileChoice.ignoreEnding,
+            IgnoreTarget.ending,
+            'Ignore all *.${endingOf(file.path)}',
+          ),
+          (FileChoice.ignoreFolder, IgnoreTarget.folder, 'Ignore this folder'),
+        ])
+          if (ignorePattern(file.path, target) != null)
+            AppMenuItem(
+              value: value,
+              label: label,
+              icon: Icons.visibility_off_outlined,
+            ),
+      ],
+      if (file.onDisk && !file.isConflicted) ...[
+        const AppMenuDivider(),
+        AppMenuItem(
+          value: FileChoice.discard,
+          label: file.isUntracked ? 'Delete file' : 'Discard changes',
+          icon: Icons.delete_outline,
+          danger: true,
+        ),
+      ],
     ],
-  ],
+    [
+      FileChoice.take,
+      FileChoice.back,
+      if (file.isUntracked) FileChoice.ignoreFile,
+      FileChoice.history,
+      FileChoice.stash,
+    ],
+  ),
 );
 
 enum SheetChoice { back, words, split, tree, close, open, discard }

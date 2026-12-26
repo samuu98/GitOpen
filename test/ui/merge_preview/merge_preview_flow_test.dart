@@ -2,6 +2,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/commit_graph/ref_sign.dart';
@@ -137,6 +139,8 @@ void main() {
       brief: true,
     );
     expect(repo.git(['log', '-1', '--format=%P', 'main']), '$main $wind');
+    final graph = find.byType(GraphMap);
+    expect(tester.widget<GraphMap>(graph).ghosts?.landed, isTrue);
     expect(card, findsNothing);
     expect(find.text('preview'), findsNothing);
 
@@ -148,6 +152,17 @@ void main() {
       await tester.pump(const Duration(milliseconds: 20));
     }
     expect(repo.sha('main'), main);
+    await app.waitFor(
+      find.byWidgetPredicate(
+        (w) =>
+            w is GraphMap &&
+            w.headSha?.value == main &&
+            !app.container.read(busyProvider).isBusy,
+      ),
+      brief: true,
+    );
+    expect(app.container.read(selectedCommitShaProvider)?.value, main);
+    expect(tester.widget<GraphMap>(graph).ghosts, isNull);
     await app.close();
   });
 
@@ -164,6 +179,10 @@ void main() {
     );
     expect(repo.sha('${PreviewRepo.wind}~3'), repo.sha('main'));
     expect(repo.git(['branch', '--show-current']), PreviewRepo.wind);
+    expect(
+      tester.widget<GraphMap>(find.byType(GraphMap)).ghosts?.landed,
+      isTrue,
+    );
 
     // The switch before it can be undone too.
     await tester.tap(
@@ -265,6 +284,10 @@ void main() {
     await app.tap(confirm('Rebase'));
     await app.waitFor(find.byType(ConflictResolutionPanel));
     expect(find.textContaining('units.ts'), findsWidgets);
+    expect(
+      tester.widget<GraphMap>(find.byType(GraphMap)).ghosts?.landed,
+      isNot(true),
+    );
     await app.close();
   });
 

@@ -1,5 +1,4 @@
-import 'dart:ui';
-
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -126,6 +125,18 @@ void main() {
     expect(find.text('dir/sub/deep.txt'), findsOneWidget);
     expect(find.text('root.txt'), findsOneWidget);
     expect(find.text('dir/sub'), findsNothing);
+  });
+
+  testWidgets('the file menu marks its row without shifting the file', (
+    tester,
+  ) async {
+    await _pump(tester, asTree: true);
+    final file = find.text('root.txt');
+    final before = tester.getRect(file);
+    await tester.tap(file, buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    expect(find.text('File history'), findsOneWidget);
+    expect(tester.getRect(file), before);
   });
 
   testWidgets('sizes have a unit', (tester) async {

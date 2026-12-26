@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_select.dart';
+import 'package:gitopen/ui/merge_preview/preview_card.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -61,6 +62,51 @@ final _menu = find.descendant(
 String? get _current => FocusManager.instance.primaryFocus?.debugLabel;
 
 void main() {
+  testWidgets('a preview reverses in place and leaves in 120 ms', (
+    tester,
+  ) async {
+    Future<void> show(String? label, {bool still = false}) => tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(disableAnimations: still),
+          child: PreviewCardPlace(
+            card: label == null ? null : Text(label),
+            onTapElsewhere: () {},
+          ),
+        ),
+      ),
+    );
+    double opacity() => tester
+        .widget<Opacity>(
+          find.descendant(
+            of: find.byType(PreviewCardPlace),
+            matching: find.byType(Opacity),
+          ),
+        )
+        .opacity;
+
+    await show(null);
+    await show('first');
+    await tester.pump(const Duration(milliseconds: 60));
+    final opening = opacity();
+    await show(null);
+    expect(opacity(), opening);
+    await tester.pump(const Duration(milliseconds: 60));
+    final closing = opacity();
+    expect(closing, inExclusiveRange(0, opening));
+    await show('second');
+    expect(find.text('first'), findsNothing);
+    expect(opacity(), closing);
+    await tester.pumpAndSettle();
+    await show(null);
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(find.text('second'), findsNothing);
+    await show('still', still: true);
+    expect(opacity(), 1);
+    await show(null, still: true);
+    expect(find.text('still'), findsNothing);
+  });
+
   testWidgets('the arrows go around, Home and End to the edges, Enter picks', (
     tester,
   ) async {

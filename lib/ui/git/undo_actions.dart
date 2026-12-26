@@ -1,11 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/commit_search_provider.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/restore_points.dart';
+import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/scroll_request_provider.dart';
 import 'package:gitopen/application/working_copy/commit_draft.dart';
 import 'package:gitopen/application/workspaces/other_repo_name.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -93,6 +97,10 @@ class UndoActions {
       if (!confirmed || !context.mounted) return;
     }
 
+    final status = repoStatusProvider(repo);
+    final before = _ref.exists(status)
+        ? _ref.read(status).value?.headSha
+        : null;
     final result = await _ref
         .read(gitActionsControllerProvider)
         .restorePoint(repo, point, shownByCaller: () => true);
@@ -104,6 +112,15 @@ class UndoActions {
       return;
     }
     _ref.read(operationsProvider.notifier).markUndone(op.id);
+    if (_ref.read(activeWorkspaceIdProvider) == repo.id &&
+        _ref.read(mainViewProvider) == MainView.graph &&
+        _ref.read(commitSearchProvider(repo.id)).isEmpty) {
+      final restored = _ref.read(status).asData?.value.headSha;
+      if (restored != null && restored != before) {
+        _ref.read(selectedCommitShaProvider.notifier).state = restored;
+        _ref.read(scrollRequestProvider.notifier).show(repo.id, restored);
+      }
+    }
     if (plan.message case final message?) {
       await _returnMessage(repo, message, back: !op.isUndo);
     }

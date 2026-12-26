@@ -162,17 +162,13 @@ class _BlockingOverlayState extends ConsumerState<BlockingOverlay> {
       final held = busy.actions.firstWhereOrNull(
         (a) => a.key == _shownKey && a.visible,
       );
-      if (held == null) return const SizedBox.shrink();
+      if (held == null ||
+          repo != null && ref.watch(previewLandingProvider(repo))) {
+        return const SizedBox.shrink();
+      }
       return Positioned.fill(
         child: IgnorePointer(child: _indicator(context, held.label, null)),
       );
-    }
-
-    // The graph is showing what was done: keep the window shut, not covered.
-    if (repo != null && ref.watch(previewLandingProvider(repo))) {
-      _shownKey = null;
-      _giveFocusBack();
-      return const Positioned.fill(child: ModalBarrier(dismissible: false));
     }
 
     // Cancel comes from a running network op that registered an onCancel.

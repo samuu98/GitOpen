@@ -59,7 +59,7 @@ class ToolbarSplitButton extends StatelessWidget {
           foregroundColor: ink,
           focusColor: ring,
           borderRadius: BorderRadius.horizontal(left: corner),
-          padding: const EdgeInsets.only(left: 10, right: 8),
+          padding: const EdgeInsets.only(left: 10, right: 4),
           child: (context, visual) => ConstrainedBox(
             // Room for the words of its progress, which has the same width.
             constraints: BoxConstraints(
@@ -89,7 +89,7 @@ class ToolbarSplitButton extends StatelessWidget {
             tooltip: menuTooltip,
             semanticLabel: menuTooltip,
             height: spacing.compactControlHeight,
-            width: 20,
+            width: spacing.compactControlHeight,
             baseColor: ground,
             hoverColor: hover,
             foregroundColor: ink,

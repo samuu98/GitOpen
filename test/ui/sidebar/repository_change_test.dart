@@ -292,6 +292,10 @@ void main() {
         await show(tester);
         await tester.tap(find.text(row).first, buttons: kSecondaryButton);
         await tester.pumpAndSettle();
+        if (row == 'develop' || row == 'server') {
+          await tester.tap(find.text('More'));
+          await tester.pumpAndSettle();
+        }
         await tillComesOnScreen(tester);
         await tester.tap(find.text(entry).last);
         await tester.pumpAndSettle();
@@ -306,6 +310,8 @@ void main() {
   ) async {
     await show(tester);
     await tester.tap(find.text('api').first, buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('More'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Change parent (develop)…'));
     await tester.pumpAndSettle();
@@ -332,6 +338,10 @@ void main() {
   Future<void> choose(WidgetTester tester, String row, String entry) async {
     await tester.tap(find.text(row).first, buttons: kSecondaryButton);
     await tester.pumpAndSettle();
+    if (row == 'develop') {
+      await tester.tap(find.text('More'));
+      await tester.pumpAndSettle();
+    }
     await tester.tap(find.text(entry).last);
   }
 

@@ -159,6 +159,8 @@ void main() {
     await clickWith(tester, LogicalKeyboardKey.controlLeft, ['api', 'notes']);
     await tester.tap(find.text('api'), buttons: kSecondaryButton);
     await tester.pumpAndSettle();
+    await tester.tap(find.text('More'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Delete 2 branches…'));
     await tester.pumpAndSettle();
     expect(find.text('Delete 2 branches?'), findsOneWidget);

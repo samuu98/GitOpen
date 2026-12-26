@@ -59,6 +59,10 @@ class _ChangedFilesState extends State<ChangedFiles> {
 
   /// The focus came from a click: it needs no ring.
   bool _clicked = false;
+  final _prototype = GlobalKey();
+  String? _menuPath;
+
+  double get _rowHeight => _prototype.currentContext!.size!.height;
 
   @override
   void initState() {
@@ -93,7 +97,7 @@ class _ChangedFilesState extends State<ChangedFiles> {
     if (!_scroll.hasClients) return;
     final position = _scroll.position;
     final view = position.viewportDimension;
-    final row = (position.maxScrollExtent + view) / widget.files.length;
+    final row = _rowHeight;
     final top = _index * row;
     final to = top < position.pixels
         ? top
@@ -106,16 +110,17 @@ class _ChangedFilesState extends State<ChangedFiles> {
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    if (event is KeyUpEvent || widget.files.isEmpty) {
+      return KeyEventResult.ignored;
+    }
     if (widget.onHistory != null &&
         (event.logicalKey == LogicalKeyboardKey.contextMenu ||
             event.logicalKey == LogicalKeyboardKey.f10 &&
                 HardwareKeyboard.instance.isShiftPressed)) {
+      _follow();
       final list = context.findRenderObject()! as RenderBox;
       final position = _scroll.position;
-      final row =
-          (position.maxScrollExtent + position.viewportDimension) /
-          widget.files.length;
+      final row = _rowHeight;
       final below = math.min(
         (_index + 1) * row - position.pixels,
         list.size.height,
@@ -143,6 +148,7 @@ class _ChangedFilesState extends State<ChangedFiles> {
   }
 
   Future<void> _showMenu(FileDiff file, Offset at) async {
+    setState(() => _menuPath = file.path);
     final chosen = await AppContextMenu.show<String>(
       context,
       globalPosition: at,
@@ -154,11 +160,14 @@ class _ChangedFilesState extends State<ChangedFiles> {
         ),
       ],
     );
-    if (chosen == 'history' && mounted) widget.onHistory!(file.path);
+    if (!mounted) return;
+    setState(() => _menuPath = null);
+    if (chosen == 'history') widget.onHistory?.call(file.path);
   }
 
   @override
   Widget build(BuildContext context) {
+    if (widget.files.isEmpty) return const SizedBox.shrink();
     return Focus(
       focusNode: _focus,
       includeSemantics: false,
@@ -168,7 +177,7 @@ class _ChangedFilesState extends State<ChangedFiles> {
         builder: (context, _) => ListView.builder(
           controller: _scroll,
           padding: EdgeInsets.zero,
-          prototypeItem: _row(0),
+          prototypeItem: KeyedSubtree(key: _prototype, child: _row(0)),
           itemCount: widget.files.length,
           itemBuilder: (context, i) => _row(i),
         ),
@@ -184,7 +193,7 @@ class _ChangedFilesState extends State<ChangedFiles> {
       file: file,
       current: current,
       focused: focused,
-      showFocus: focused && !_clicked,
+      showFocus: file.path == _menuPath || focused && !_clicked,
       onTap: () {
         _clicked = true;
         _focus.requestFocus();

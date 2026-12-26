@@ -206,6 +206,7 @@ class _ProfileRow extends StatelessWidget {
           ),
           SizedBox(width: spacing.xs),
           AppButton.danger(
+            quiet: true,
             label: 'Delete',
             compact: true,
             onPressed: () async {

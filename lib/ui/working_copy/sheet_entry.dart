@@ -72,7 +72,7 @@ class SheetEntry extends StatelessWidget {
       item.top,
       item.height,
       staging.asked[item.path],
-      cursor == null ? null : (cursor!.line,),
+      cursor == null ? null : (cursor!.block, cursor!.line),
       taking.marked?.path == item.path ? taking.marked : null,
     );
   }
@@ -81,7 +81,8 @@ class SheetEntry extends StatelessWidget {
   Widget build(BuildContext context) {
     final item = _item;
     final file = item.file;
-    final onHeader = cursor != null && cursor!.line == null;
+    final here = (item: item, block: null, line: null);
+    final onHeader = cursor != null && cursor!.block == null;
     void toggleOpen() => onSetOpen(item, open: item.closed);
     if (file == null) {
       return SheetFolder(
@@ -91,9 +92,10 @@ class SheetEntry extends StatelessWidget {
         closed: item.closed,
         current: onHeader,
         onToggleOpen: toggleOpen,
+        onMenu: (details) => onMenu(here, details.globalPosition),
       );
     }
-    final here = (item: item, block: null, line: null);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -132,6 +134,7 @@ class SheetEntry extends StatelessWidget {
             width: width,
             staging: staging,
             selection: selection,
+            currentBlock: cursor?.line == null ? cursor?.block : null,
             canPatch: (lines) => actions.onlyOnDisk(file, lines).isNotEmpty,
             markOf: (line) => cursor != null && identical(cursor!.line, line)
                 ? LineMark.current
