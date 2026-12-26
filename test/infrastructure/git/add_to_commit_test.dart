@@ -535,8 +535,35 @@ void main() {
 
       expect(result.outcome, ActionOutcome.success, reason: result.message);
       expect(bytesOf(dir), onDisk);
+      expect(await git(dir, ['show', 'HEAD~2:a.txt']), 'a\n');
     },
   );
+
+  test('an ignored file changed since capture stops the addition', () async {
+    final target = await commit(dir, {'build.log': 'old\n'}, 'log');
+    await git(dir, ['rm', '-q', 'build.log']);
+    await git(dir, ['commit', '-q', '-m', 'without']);
+    await commit(dir, {'.gitignore': '*.log\n'}, 'ignore');
+    write(dir, 'build.log', 'mine\n');
+    write(dir, 'a.txt', 'a\n');
+    await git(dir, ['add', 'a.txt']);
+    final head = await sha(dir, 'HEAD');
+    final service = GitActionsService(
+      write: _Slow(() async => write(dir, 'build.log', 'newer\n')),
+      restorePoints: GitCliRestorePoints(),
+      resolveProfile: (_) async => null,
+      errorText: (e) => '$e',
+    );
+    final result = await service.addToCommit(
+      repo,
+      CommitSha(target),
+      sign: false,
+    );
+    expect(result.outcome, ActionOutcome.failed);
+    expect(read(dir, 'build.log'), 'newer\n');
+    expect(await sha(dir, 'HEAD'), head);
+    expect(await git(dir, ['show', ':a.txt']), 'a\n');
+  });
 
   test('hooks run as in a commit, and other branches stay', () async {
     final target = await commit(dir, {'a.txt': 'a\n'}, 'a');

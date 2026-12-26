@@ -16,6 +16,7 @@ import 'package:gitopen/infrastructure/git/git_cli_status_reader.dart';
 import 'package:gitopen/infrastructure/git/git_cli_worktree_writer.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
+import 'package:gitopen/infrastructure/git/restore_point_store.dart';
 import 'package:gitopen/infrastructure/git/scripted_rebase.dart';
 import 'package:gitopen/infrastructure/git/worktree_snapshot.dart';
 import 'package:path/path.dart' as p;
@@ -429,6 +430,15 @@ final class GitCliSequencerWriter {
       if (await readStaged(_git.runner, r.path) != addition.staged) {
         throw _Refused.because('What is taken changed: try again.');
       }
+      // Refuse before even a failed fixup would put the old bytes back.
+      final ignored = await ignoredInTheWay(
+        _git.runner,
+        r.path,
+        addition.paths,
+      );
+      if (ignored.isNotEmpty && !await _savedForAddition(r, point, ignored)) {
+        return _inTheWayOfRebase(ignored);
+      }
       final args = ['commit', if (sign) '-S', '--fixup=${target.value}'];
       started = true;
       final made = await _git.capture(r.path, args);
@@ -600,7 +610,14 @@ final class GitCliSequencerWriter {
       final gitDir = await _gitDir(r);
       if (rebaseFolder(gitDir) != null) return _rebaseInProgress;
       final (:onto, :commits, :todo) = await plan();
-      await _checkReplay(r, onto, expected.head.value, commits, todo);
+      await _checkReplay(
+        r,
+        onto,
+        expected.head.value,
+        commits,
+        todo,
+        additionPoint: added == null ? null : point,
+      );
       final comment = commentCharFor([
         await _git.runner.run(r.path, [
           'log',
@@ -716,14 +733,48 @@ final class GitCliSequencerWriter {
     }
   });
 
+  /// Only an addition puts back the raw bytes of untracked files that
+  /// disappear during replay. Check the actual point, including after a stop.
+  Future<bool> _savedForAddition(
+    RepoLocation r,
+    String? point,
+    List<String> ignored,
+  ) async {
+    if (point == null) return false;
+    final reader = WorktreeSnapshotReader(_git.runner);
+    final dirs = await reader.gitDirs(r.path);
+    final store = RestorePointStore(_git.runner, r.path, dirs.common);
+    final state = await store.read(point);
+    if (state case {
+      'before': {
+        'tree': {
+          'files': final Map<String, dynamic> files,
+          'index': final Map<String, dynamic> index,
+        },
+      },
+    }) {
+      final now = await reader.contents(r.path, ignored);
+      return ignored.every((path) {
+        final saved = files[path];
+        return saved is String &&
+            (saved.startsWith('${SavedFile.file} ') ||
+                saved.startsWith('${SavedFile.executable} ')) &&
+            index[path] == '' &&
+            saved == now[path];
+      });
+    }
+    return false;
+  }
+
   /// Refuses a scripted rebase that would write over ignored files.
   Future<void> _checkReplay(
     RepoLocation r,
     String? onto,
     String head,
     List<String> commits,
-    List<String> todo,
-  ) async {
+    List<String> todo, {
+    required String? additionPoint,
+  }) async {
     var (changed: _, :ignored) = await _replay(r, onto, head, commits);
     if (ignored.isEmpty) return;
     // Git goes straight to the first commit that is not picked as it is.
@@ -740,13 +791,15 @@ final class GitCliSequencerWriter {
       )).ignored;
       if (ignored.isEmpty) return;
     }
+    if (await _savedForAddition(r, additionPoint, ignored)) return;
     throw _Refused(_inTheWayOfRebase(ignored));
   }
 
   /// Refuses to go on with a rebase when one of the commits that wait adds a
   /// file where an ignored one is now.
   Future<void> _checkWaiting(RepoLocation r) async {
-    final folder = rebaseFolder(await _gitDir(r));
+    final gitDir = await _gitDir(r);
+    final folder = rebaseFolder(gitDir);
     if (folder == null) return;
     final commits = waitingCommits(folder);
     if (commits.isEmpty) return;
@@ -767,6 +820,11 @@ final class GitCliSequencerWriter {
       added.split('\x00').where((path) => path.isNotEmpty),
     );
     if (ignored.isEmpty) return;
+    final notes = RebaseNotes.of(gitDir);
+    if (notes?.added != null &&
+        await _savedForAddition(r, notes?.point, ignored)) {
+      return;
+    }
     throw _Refused(
       ignoredFilesFailure(ignored, 'Move them away and go on again.'),
     );

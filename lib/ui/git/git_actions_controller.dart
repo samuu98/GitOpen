@@ -216,8 +216,9 @@ class GitActionsController {
   Future<ActionResult> pushTag(
     BuildContext context,
     RepoLocation repo,
-    String tagName,
-  ) {
+    String tagName, {
+    String? remote,
+  }) {
     return _run(
       context,
       repo,
@@ -225,7 +226,13 @@ class GitActionsController {
       scopes: _tagScopes,
       (prompt, progress) => _ref
           .read(gitActionsServiceProvider)
-          .pushTag(repo, tagName, prompt: prompt, progress: progress),
+          .pushTag(
+            repo,
+            tagName,
+            remote: remote,
+            prompt: prompt,
+            progress: progress,
+          ),
     );
   }
 

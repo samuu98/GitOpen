@@ -215,7 +215,8 @@ class GeneralSection extends ConsumerWidget {
                   label: 'Confirm before pull/push',
                   description:
                       'Ask for confirmation before pulling from or '
-                      'pushing to the remote from the toolbar or the palette.',
+                      'pushing to the remote from the toolbar or the palette, '
+                      'and before sending a tag.',
                   divider: false,
                   child: Align(
                     alignment: Alignment.centerLeft,

@@ -327,7 +327,8 @@ void main() {
     expect(find.textContaining('In "$file", $says. '), findsOneWidget);
     await holdToConfirm(window.tester, 'Discard');
     await window.until(
-      () => read(repo.path, file) == leaves || window.failures.isNotEmpty,
+      () =>
+          window.hasContents(repo, file, leaves) || window.failures.isNotEmpty,
       'the discard of $line',
     );
     expect(window.failures, isEmpty);
@@ -443,7 +444,7 @@ void main() {
     await holdToConfirm(tester, 'Discard');
     const both = 'Bread 3.50\nCake 2.00\nCake 2.50\nMilk\nTea\n';
     await window.until(
-      () => read(repo.path, 'menu.txt') != 'Bread 3.50\nCake 2.50\nMilk\nTea\n',
+      () => window.hasContents(repo, 'menu.txt', both),
       'the discard',
     );
     expect(read(repo.path, 'menu.txt'), both);
@@ -472,7 +473,9 @@ void main() {
     await choose(window, _line('Bread 3.50'), 'Stash line');
     const left = 'Bread 3.20\nCake 2.50\nMilk\nTea\n';
     await window.until(
-      () => read(repo.path, 'menu.txt') == left || window.failures.isNotEmpty,
+      () =>
+          window.hasContents(repo, 'menu.txt', left) ||
+          window.failures.isNotEmpty,
       'the stash',
     );
     expect(window.failures, isEmpty);

@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/auth/git_url.dart';
+import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/tag.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -10,6 +12,7 @@ import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/git/restore_point_prompt.dart';
+import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -123,9 +126,33 @@ class TagRow extends ConsumerWidget {
         );
 
       case 'push_tag':
+        String? remote;
+        if (ref.read(appSettingsProvider).confirmPushPull) {
+          final found = await ref
+              .read(gitActionsServiceProvider)
+              .pushRemote(repo);
+          if (!context.mounted) return;
+          switch (found) {
+            case GitFailure(:final message):
+              ref
+                  .read(actionFeedbackProvider)
+                  .showActionFailure(message, repo: repo);
+              return;
+            case GitSuccess(:final value):
+              remote = value;
+          }
+          final where = redactSecrets(remote);
+          final confirmed = await ConfirmDialog.show(
+            context,
+            title: 'Push tag to $where?',
+            body: 'This sends the tag "${tag.name}" to $where.',
+            confirmLabel: 'Push tag',
+          );
+          if (!confirmed || !context.mounted) return;
+        }
         await ref
             .read(gitActionsControllerProvider)
-            .pushTag(context, repo, tag.name);
+            .pushTag(context, repo, tag.name, remote: remote);
 
       case 'delete_tag':
         if (!context.mounted) return;

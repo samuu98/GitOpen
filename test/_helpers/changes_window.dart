@@ -103,6 +103,15 @@ class ChangesWindow {
     );
   }
 
+  /// Git can unlink a file before replacing it during a discard or stash.
+  bool hasContents(RepoLocation repo, String file, String expected) {
+    try {
+      return sandbox.read(repo.path, file) == expected;
+    } on PathNotFoundException {
+      return false;
+    }
+  }
+
   /// Lets real git processes finish until [ready], then the animations.
   Future<void> until(bool Function() ready, [String what = '']) async {
     final watch = Stopwatch()..start();

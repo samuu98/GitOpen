@@ -625,7 +625,11 @@ void main() {
 
     test('waits for the person when it does not fit', () async {
       await wrong();
-      await commit(dir, {'wrong.txt': 'right\n'}, 'Right');
+      // Two commits of a script can have the same second, as an amended one.
+      write(dir, 'wrong.txt', 'right\n');
+      await git(dir, ['add', 'wrong.txt']);
+      await git(dir, ['commit', '-qm', 'Right', '--date=2020-01-01T00:00:00Z']);
+      expect(await dropped(), ['Wrong']);
       final stop = await update('x');
       expect(stop.outcome, ActionOutcome.conflict, reason: stop.message);
       write(dir, 'wrong.txt', 'both\n');

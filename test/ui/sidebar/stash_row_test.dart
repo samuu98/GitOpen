@@ -1,0 +1,58 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/main_view_provider.dart';
+import 'package:gitopen/application/settings/app_settings.dart';
+import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/sidebar/stash_row.dart';
+import 'package:gitopen/ui/working_copy/diff_preview_pane.dart';
+
+import '../../_helpers/app_window.dart';
+import '../../_helpers/changes_window.dart' show throwawayRepo;
+import '../../_helpers/git_sandbox.dart' as sandbox;
+import '../../_helpers/screenshot.dart';
+
+void main() {
+  setUpAll(loadAppFonts);
+
+  testWidgets('a drawer stash opens its own diff after the list moves', (
+    tester,
+  ) async {
+    final repo = await throwawayRepo(tester, {'notes.txt': 'original\n'});
+    Future<void> stash(String text) async {
+      await tester.runAsync(() async {
+        sandbox.write(repo.path, 'notes.txt', '$text\n');
+        await sandbox.git(repo.path, ['stash', 'push', '-m', text]);
+      });
+    }
+
+    await stash('older work');
+    await stash('latest work');
+    final app = await AppWindow.open(
+      tester,
+      size: const Size(1280, 900),
+      theme: AppTheme.light,
+      repoPath: repo.path,
+    );
+    app.container.read(drawerSectionRequestProvider.notifier).state =
+        DrawerSection.stashes;
+    app.container.read(branchDrawerRequestProvider.notifier).state = true;
+    final row = find.byWidgetPredicate(
+      (w) => w is StashRow && w.stash.message.contains('older work'),
+    );
+    await app.waitFor(row);
+    await stash('meanwhile');
+    await tester.tap(row);
+    await app.waitFor(find.byType(AppDialog));
+    expect(find.byType(AppDialog), findsOneWidget);
+    final patch = find.descendant(
+      of: find.byType(AppDialog),
+      matching: find.byType(HunkBlock),
+    );
+    await app.waitFor(patch);
+    expect(
+      tester.widget<HunkBlock>(patch).hunk.lines.map((l) => l.content),
+      contains('older work'),
+    );
+    await app.close();
+  });
+}

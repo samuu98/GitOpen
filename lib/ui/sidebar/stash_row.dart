@@ -10,6 +10,7 @@ import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/ui/toolbar/stash_dropdown.dart';
 
 /// One stash in the Stashes section, with apply / pop / drop context menu.
 class StashRow extends ConsumerWidget {
@@ -35,7 +36,9 @@ class StashRow extends ConsumerWidget {
       onSecondaryTapDown: pending
           ? null
           : (details) => _showContextMenu(context, ref, details.globalPosition),
-      onTap: pending ? null : () => revealCommit(ref, stash.sha),
+      onTap: pending
+          ? null
+          : () => StashActions(context, ref).viewStashes(repo, selected: stash),
       child: Padding(
         padding: const EdgeInsets.only(left: kSidebarRowIndent - 1, right: 26),
         child: Row(

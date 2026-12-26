@@ -460,32 +460,38 @@ final class GitActionsService {
     }
   }
 
-  /// `git push <remote> <tag>` — pushes exactly one tag ref to the remote a
-  /// push of the current branch goes to, with progress + auth-retry.
+  /// `git push <remote> <tag>` — pushes exactly one tag ref to [remote], by
+  /// default the one a push of the current branch goes to, with progress +
+  /// auth-retry.
   Future<ActionResult> pushTag(
     RepoLocation repo,
     String tagName, {
     required AuthPrompt prompt,
     required ProgressSink progress,
+    String? remote,
   }) async {
-    final String remote;
-    switch (await _write.pushRemote(repo)) {
-      case GitFailure(:final message):
-        return ActionResult(
-          ActionOutcome.failed,
-          message: 'Push tag failed: $message',
-          severity: MessageSeverity.error,
-        );
-      case GitSuccess(:final value):
-        remote = value;
+    final String to;
+    if (remote != null) {
+      to = remote;
+    } else {
+      switch (await _write.pushRemote(repo)) {
+        case GitFailure(:final message):
+          return ActionResult(
+            ActionOutcome.failed,
+            message: 'Push tag failed: $message',
+            severity: MessageSeverity.error,
+          );
+        case GitSuccess(:final value):
+          to = value;
+      }
     }
     return _runStream(
       OpKind.push,
-      'Pushing tag $tagName to ${redactSecrets(remote)}',
-      RemoteRequest(repo, remote: remote, push: true),
+      'Pushing tag $tagName to ${redactSecrets(to)}',
+      RemoteRequest(repo, remote: to, push: true),
       (auth) => _write.push(
         repo,
-        remote: remote,
+        remote: to,
         ref: 'refs/tags/$tagName',
         auth: auth,
       ),

@@ -40,19 +40,7 @@ final class UnattendedGitRunner extends GitProcessRunner {
       },
       startProcess: startProcess,
     );
-    var running = true;
-    unawaited(process.exitCode.whenComplete(() => running = false));
-    unawaited(
-      _stopped.then((_) async {
-        if (!running) return;
-        // On Windows the transport git started outlives it, and holds the
-        // output open while its server does not answer.
-        if (Platform.isWindows) {
-          await Process.run('taskkill', ['/T', '/F', '/PID', '${process.pid}']);
-        }
-        process.kill();
-      }),
-    );
+    unawaited(_stopped.then((_) => end(process)));
     return process;
   }
 
@@ -70,9 +58,14 @@ final class UnattendedGitRunner extends GitProcessRunner {
   }
 
   Future<String?> _configuredSsh(String workingDir) async {
-    final result = await GitProcessRunner(
-      executable: executable,
-    ).capture(workingDir, ['config', '--get', 'core.sshCommand']);
+    final result =
+        await GitProcessRunner(
+          executable: executable,
+        ).capture(workingDir, [
+          'config',
+          '--get',
+          'core.sshCommand',
+        ], cancel: _stopped);
     final command = (result.stdout as String).trim();
     return command.isEmpty ? null : command;
   }
