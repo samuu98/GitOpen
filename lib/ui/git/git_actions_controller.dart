@@ -14,6 +14,7 @@ import 'package:gitopen/application/git/restore_points.dart';
 import 'package:gitopen/application/git/stash_safety_operations.dart';
 import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/application/main_view_provider.dart';
+import 'package:gitopen/application/operations/action_record.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -681,6 +682,7 @@ class GitActionsController {
   }) async {
     final prompt = DialogAuthPrompt(context, _ref);
     final pushed = <String>[];
+    var gone = 0;
     final run = await _ref
         .read(actionRunnerProvider)
         .runAndRefresh(
@@ -688,31 +690,46 @@ class GitActionsController {
           repo: repo,
           scopes: _refScopes,
           label: 'Deleting branches…',
-          action: () => _ref
-              .read(branchDeletionFlowProvider)
-              .deleteMany(
-                repo,
-                requests,
-                onProgress: onProgress,
-                confirmUncovered: (files) =>
-                    confirmUncoveredFiles(context, files),
-                deleteRemote: (remoteRef, sha) async {
-                  final result = await _ref
-                      .read(gitActionsServiceProvider)
-                      .deleteRemoteBranch(
-                        repo,
-                        remoteRef,
-                        sha: sha,
-                        prompt: prompt,
-                        progress: OperationsProgressSink(_ref),
-                      );
-                  if (result.operationId case final id?) pushed.add(id);
-                  return result.outcome == ActionOutcome.failed
-                      ? 'Could not delete the branch on the server.'
-                      : null;
-                },
-              ),
+          action: () async {
+            final results = await _ref
+                .read(branchDeletionFlowProvider)
+                .deleteMany(
+                  repo,
+                  requests,
+                  onProgress: onProgress,
+                  confirmUncovered: (files) =>
+                      confirmUncoveredFiles(context, files),
+                  deleteRemote: (remoteRef, sha) async {
+                    final result = await _ref
+                        .read(gitActionsServiceProvider)
+                        .deleteRemoteBranch(
+                          repo,
+                          remoteRef,
+                          sha: sha,
+                          prompt: prompt,
+                          progress: OperationsProgressSink(_ref),
+                        );
+                    if (result.operationId case final id?) pushed.add(id);
+                    return result.outcome == ActionOutcome.failed
+                        ? 'Could not delete the branch on the server.'
+                        : null;
+                  },
+                );
+            gone = results
+                .where((r) => r.error == null || r.worktreeLeft)
+                .length;
+            if (gone > 0 && gone < results.length) {
+              ActionRecord.current?.action =
+                  'Delete $gone of ${results.length} branches';
+            }
+            return results;
+          },
         );
+    // Without a word it would be quiet, as what an open dialog tells.
+    if (run.operationId case final id?
+        when gone > 0 && run.value!.any((r) => r.error != null)) {
+      _ref.read(operationsProvider.notifier).tell(id);
+    }
     pushed.forEach(_ref.read(operationsProvider.notifier).finishSuccess);
     return run;
   }

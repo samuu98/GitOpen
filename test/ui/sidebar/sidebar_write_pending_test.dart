@@ -69,7 +69,10 @@ class _Read implements GitReadOperations {
   @override
   Future<List<Tag>> getTags(RepoLocation repo) async => [];
   @override
-  Future<List<Remote>> getRemotes(RepoLocation repo) {
+  Future<List<Remote>> getRemotes(
+    RepoLocation repo, {
+    Future<List<Branch>>? branches,
+  }) {
     remoteCalls++;
     return remoteCalls <= remoteAnswers
         ? Future.value([remote])

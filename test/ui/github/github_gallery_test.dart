@@ -345,6 +345,12 @@ final _scenes = <String, Future<void> Function(AppWindow app, _Station api)>{
     await app.tap(find.text('Actions'));
     await app.waitFor(find.text('Nightly forecasts'));
   },
+  'actions_rerun': (app, _) async {
+    await _show(app, find.text('Actions'));
+    await app.tap(find.text('Actions'));
+    await app.tap(find.byTooltip('Re-run all jobs'));
+    await app.waitFor(find.text('Re-run all jobs?'));
+  },
   'run': (app, _) async {
     await _show(app, find.text('Actions'));
     await app.tap(find.text('Actions'));

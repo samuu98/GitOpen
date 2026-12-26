@@ -78,6 +78,8 @@ lines, a stop for each commit and a sign for each branch.
   the one its address needs, the GitHub pages the token.
 - **Updating a submodule** uses your saved account. Commits that would be left
   on no branch are kept on a new one.
+- **The Actions list can be read again**, and running all the jobs again asks
+  first.
 - Long histories are read a page at a time, and a diff of thousands of lines
   draws only what is on screen.
 
@@ -109,7 +111,11 @@ lines, a stop for each commit and a sign for each branch.
 - **The GitHub pages follow the remote** when its address changes, and
   repositories that changed name on GitHub.
 - **Saved accounts that cannot be read** are never written over.
-- **Stopping a Git LFS transfer** ends it.
+- **Stopping a Git LFS transfer** ends it, and so does stopping a search or a
+  file history.
+- **When only some branches could be deleted**, the notice says how many, and
+  which ones stayed.
+- **A list of server branches that is not whole** says so.
 
 ### Removed
 - The text size setting, which had no effect.

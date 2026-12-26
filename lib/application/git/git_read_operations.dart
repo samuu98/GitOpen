@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:typed_data';
 
 import 'package:gitopen/application/git/bisect_state.dart';
@@ -80,6 +81,11 @@ class CommitQuery {
   final String? touchingContent;
 }
 
+/// Server branches read up to the time limit: there can be more.
+final class CutBranches extends UnmodifiableListView<Branch> {
+  CutBranches(super.source);
+}
+
 abstract interface class GitReadOperations {
   Future<BisectState?> getBisectState(RepoLocation repo);
 
@@ -125,7 +131,8 @@ abstract interface class GitReadOperations {
 
   /// Remote tracking branches (`refs/remotes`).  May time out on repos
   /// with very large unpruned remote ref sets — implementations are
-  /// expected to return whatever partial list they got rather than hang.
+  /// expected to return whatever partial list they got, as [CutBranches],
+  /// rather than hang.
   Future<List<Branch>> getRemoteBranches(RepoLocation repo);
 
   /// The name of the branch [remote] starts from, as it was when it was
@@ -136,7 +143,13 @@ abstract interface class GitReadOperations {
   /// want the full list and are happy waiting for both.
   Future<List<Branch>> getBranches(RepoLocation repo);
   Future<List<Tag>> getTags(RepoLocation repo);
-  Future<List<Remote>> getRemotes(RepoLocation repo);
+
+  /// The remotes with their branches, taken from [branches] when what
+  /// [getRemoteBranches] gives was asked for already.
+  Future<List<Remote>> getRemotes(
+    RepoLocation repo, {
+    Future<List<Branch>>? branches,
+  });
   Future<List<Stash>> getStashes(RepoLocation repo);
 
   /// Patch stored in the commit [stash], parsed through the normal diff model.

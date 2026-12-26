@@ -196,6 +196,7 @@ class _SidebarState extends ConsumerState<Sidebar> {
       all.stashes,
       all.submodules,
       all.worktrees,
+      remotesCut: all.remotesCut,
     ).matching(filter);
     final pinnedSet = ref.watch(
       appSettingsProvider.select(
@@ -243,7 +244,8 @@ class _SidebarState extends ConsumerState<Sidebar> {
         .firstOrNull
         ?.key;
     if (filtering && firstSection == null) {
-      return _EmptyHint('Nothing matches "$filter"');
+      final nothing = 'Nothing matches "$filter"';
+      return _EmptyHint(all.remotesCut ? '$nothing. $_cutWords' : nothing);
     }
     FocusNode? firstOf(DrawerSection section, [int index = 0]) =>
         section == firstSection && index == 0 ? _firstResult : null;
@@ -327,12 +329,12 @@ class _SidebarState extends ConsumerState<Sidebar> {
               ],
             ),
           ),
-        if (!filtering || data.remotes.isNotEmpty)
+        if (!filtering || data.remotes.isNotEmpty || data.remotesCut)
           section(
             DrawerSection.remotes,
             'Remotes',
             actions: [AddRemoteIconButton(repo: repo, onChanged: _refresh)],
-            sliver: data.remotes.isEmpty
+            sliver: data.remotes.isEmpty && !data.remotesCut
                 ? SliverToBoxAdapter(
                     child: AddRemoteEmptyState(repo: repo, onChanged: _refresh),
                   )
@@ -347,6 +349,8 @@ class _SidebarState extends ConsumerState<Sidebar> {
                           filter: filter,
                           firstFocus: firstOf(DrawerSection.remotes, i),
                         ),
+                      if (data.remotesCut)
+                        const SliverToBoxAdapter(child: _EmptyHint(_cutWords)),
                     ],
                   ),
           ),
@@ -422,6 +426,9 @@ class _SidebarState extends ConsumerState<Sidebar> {
     );
   }
 }
+
+const _cutWords =
+    'Reading the server branches took too long, so some are missing here.';
 
 /// Says what the line under it stands on.
 class _StackHeader extends StatelessWidget {

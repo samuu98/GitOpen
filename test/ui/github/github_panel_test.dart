@@ -595,6 +595,40 @@ void main() {
     expect(find.byType(PullRequestDetailView), findsNothing);
   });
 
+  testWidgets('Actions: the list of runs is read again on request', (
+    tester,
+  ) async {
+    final api = _FakeApi();
+    await _pump(tester, repo: repo, api: api, profile: profile);
+    await tester.tap(find.text('Actions'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 recent run'), findsOneWidget);
+    final before = api.runsCalls;
+
+    await tester.tap(find.byTooltip('Read the runs again'));
+    await tester.pumpAndSettle();
+
+    expect(api.runsCalls, before + 1);
+    expect(api.rerunRunId, isNull);
+  });
+
+  testWidgets('Actions: re-run all jobs asks first, naming the run', (
+    tester,
+  ) async {
+    final api = _FakeApi();
+    await _pump(tester, repo: repo, api: api, profile: profile);
+    await tester.tap(find.text('Actions'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Re-run all jobs'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('"CI GitOpen" on main'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    expect(api.rerunRunId, isNull);
+  });
+
   testWidgets('Actions: re-run all jobs calls the API', (tester) async {
     final api = _FakeApi();
     await _pump(tester, repo: repo, api: api, profile: profile);
@@ -602,6 +636,8 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.tap(find.byTooltip('Re-run all jobs'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Re-run all jobs'));
     await tester.pumpAndSettle();
 
     expect(api.rerunRunId, 9);
@@ -1131,6 +1167,9 @@ void main() {
     api.runsGate = Completer<void>();
     final before = api.runsCalls;
     await tester.tap(find.byTooltip('Re-run all jobs'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Re-run all jobs'));
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
     await tester.tap(find.byTooltip('Re-run all jobs'));
@@ -1564,6 +1603,8 @@ void main() {
       await tester.pumpAndSettle();
       api.runsGate = Completer<void>();
       await tester.tap(find.byTooltip('Re-run all jobs'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Re-run all jobs'));
       await pumpUntilPending(tester, find.byType(CircularProgressIndicator));
       await capture('actions_pending');
       api.runsGate!.complete();

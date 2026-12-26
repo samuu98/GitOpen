@@ -50,7 +50,10 @@ class _ReloadFake implements GitReadOperations {
   @override
   Future<List<Tag>> getTags(RepoLocation repo) async => const [];
   @override
-  Future<List<Remote>> getRemotes(RepoLocation repo) async => const [];
+  Future<List<Remote>> getRemotes(
+    RepoLocation repo, {
+    Future<List<Branch>>? branches,
+  }) async => const [];
   @override
   Future<List<Stash>> getStashes(RepoLocation repo) async => const [];
   @override

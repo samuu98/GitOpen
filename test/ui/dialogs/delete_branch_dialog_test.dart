@@ -7,7 +7,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/git/branch_deletion_flow.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
+import 'package:gitopen/application/git/restore_points.dart';
+import 'package:gitopen/application/operations/action_record.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
+import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
@@ -77,6 +80,31 @@ class _Write implements GitWriteOperations {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
+}
+
+/// Restore points that tell the action on record what they hold of it.
+class _Recorded extends FakeRestorePoints {
+  @override
+  Future<GitResult<RestoreCapture>> capture(
+    RepoLocation repo,
+    String action,
+    RestoreWriteSet writes, {
+    List<String> acceptUncovered = const [],
+  }) {
+    ActionRecord.current?.action = action;
+    return super.capture(
+      repo,
+      action,
+      writes,
+      acceptUncovered: acceptUncovered,
+    );
+  }
+
+  @override
+  Future<void> complete(RepoLocation repo, String id) {
+    ActionRecord.current?.point = id;
+    return super.complete(repo, id);
+  }
 }
 
 /// One branch that can lose commits or move after the dialog opened.
@@ -246,7 +274,7 @@ Future<void> _openBatch(
           BranchDeletionFlow(
             inspector: inspector ?? _OneBranch(),
             write: write,
-            restorePoints: FakeRestorePoints(),
+            restorePoints: _Recorded(),
           ),
         ),
         operationsProvider.overrideWith(
@@ -506,6 +534,42 @@ void main() {
     expect(find.byIcon(Icons.check_box_outline_blank), findsNothing);
     expect(find.text('Close'), findsOneWidget);
   });
+
+  for (final (refused, picked, status, title, message) in [
+    ('none', 3, OperationStatus.success, 'Delete 3 branches', null),
+    (
+      'kept',
+      3,
+      OperationStatus.failed,
+      'Delete 2 of 3 branches',
+      '1 not deleted: kept. Held.',
+    ),
+  ]) {
+    testWidgets('with $refused refused, the notice and Activity say what went '
+        'and what did not', (tester) async {
+      await _openBatch(
+        tester,
+        _Write()..refused = refused,
+        branches: [
+          _local('one'),
+          _local('kept'),
+          _local('two'),
+          _local('main'),
+        ],
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(DeleteBranchesDialog)),
+      );
+      await tester.tap(find.text('Delete $picked of 4 branches'));
+      await tester.pumpAndSettle();
+      final operation = container.read(operationsProvider).single;
+      expect(operation.status, status);
+      expect(operation.title, title);
+      expect(operation.errorMessage, message);
+      expect(operation.quiet, isFalse);
+      expect(operation.canUndo, isTrue);
+    });
+  }
 
   testWidgets('a branch that moved is shown again, not deleted', (
     tester,

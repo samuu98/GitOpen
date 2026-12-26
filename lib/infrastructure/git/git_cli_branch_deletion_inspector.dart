@@ -271,7 +271,7 @@ class GitCliBranchDeletionInspector implements BranchDeletionInspector {
     ).wait.timeout(
       _serverTimeout,
       onTimeout: () {
-        process.kill();
+        unawaited(_runner.end(process));
         throw GitProcessException(command, -1, 'The server did not answer.');
       },
     );
