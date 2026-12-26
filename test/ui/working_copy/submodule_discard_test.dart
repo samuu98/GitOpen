@@ -31,6 +31,8 @@ void main() {
       final row = find.textContaining('fresh');
       await window.untilShown(row);
       await tester.tap(row.first, buttons: kSecondaryButton);
+      await window.untilShown(find.text('More'));
+      await tester.tap(find.text('More'));
       await window.untilShown(find.text('Delete file'));
       await tester.tap(find.text('Delete file'));
       await window.untilShown(find.byType(ConfirmDialog));
@@ -123,6 +125,10 @@ void main() {
           );
         } else {
           await tester.tap(row.first, buttons: kSecondaryButton);
+          await tester.pump();
+          if (find.text('More').evaluate().isNotEmpty) {
+            await tester.tap(find.text('More'));
+          }
           final item = find.text(nested ? 'Delete file' : 'Discard changes');
           await window.untilShown(item);
           await tester.tap(item);

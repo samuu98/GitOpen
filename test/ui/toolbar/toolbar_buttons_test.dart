@@ -94,8 +94,25 @@ void main() {
       _host(onTap: () => done.add('push'), onMenu: () => done.add('menu')),
     );
     await tester.tap(find.text('Push'));
-    await tester.tap(find.byTooltip('More ways to push'));
+    final caret = tester.getRect(find.byTooltip('More ways to push'));
+    expect(caret.width, greaterThanOrEqualTo(28));
+    await tester.tapAt(caret.centerRight - const Offset(1, 0));
     expect(done, ['push', 'menu']);
+  });
+
+  testWidgets('a change of emphasis switches the ink and ground together', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_host(onTap: () {}));
+    await tester.pumpWidget(_host(onTap: () {}, filled: true));
+    for (final part in tester.widgetList<AnimatedContainer>(
+      find.descendant(
+        of: find.byType(ToolbarSplitButton),
+        matching: find.byType(AnimatedContainer),
+      ),
+    )) {
+      expect(part.duration, Duration.zero);
+    }
   });
 
   testWidgets('filled, it shows its count in the accent', (tester) async {

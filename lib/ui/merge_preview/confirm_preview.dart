@@ -24,6 +24,7 @@ Future<void> confirmPreview(
   OpenPreview open,
   BranchPreview shown, {
   bool sign = false,
+  VoidCallback? onSuccess,
 }) async {
   // The conflict panel can take the place of the graph, and of [ref], before
   // this ends.
@@ -123,7 +124,12 @@ Future<void> confirmPreview(
         sign: sign,
       ),
     };
-    if (previews.isCurrent(current)) previews.close();
+    if (previews.isCurrent(current)) {
+      if (context.mounted && result.outcome == ActionOutcome.success) {
+        onSuccess?.call();
+      }
+      previews.close();
+    }
     if (result.outcome != ActionOutcome.success) return;
     feedback.showActionSuccess(
       doneWords(shown),

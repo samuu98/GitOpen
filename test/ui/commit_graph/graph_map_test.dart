@@ -226,9 +226,25 @@ void main() {
       );
       expect(positions.at(0, 0), place(0, 0), reason: 'nothing jumps');
       expect(_painter(tester).landing.value, 0);
-      await tester.pump(const Duration(milliseconds: 230));
+      await tester.pump(const Duration(milliseconds: 340));
+      expect(_painter(tester).landing.value, 0);
+      await tester.pump(const Duration(milliseconds: 60));
       expect(_painter(tester).landing.value, inExclusiveRange(0, 1));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(_painter(tester).landing.value, 1);
+    });
+
+    testWidgets('enabling reduced motion finishes a landing immediately', (
+      tester,
+    ) async {
+      final nodes = _pair(lane: 1);
+      final commits = {nodes.first.commit.sha};
+      final landed = GraphGhosts(nodes, commits, landed: true);
+      await tester.pumpWidget(_app(nodes, ghosts: GraphGhosts(nodes, commits)));
+      await tester.pumpWidget(_app(nodes, ghosts: landed));
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(_painter(tester).landing.value, 0);
+      await tester.pumpWidget(_app(nodes, ghosts: landed, reduceMotion: true));
       expect(_painter(tester).landing.value, 1);
     });
 

@@ -2,9 +2,11 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/ui/common/progress_button.dart';
+import 'package:gitopen/ui/merge_preview/stack_update.dart';
 import 'package:gitopen/ui/toolbar/toolbar_buttons.dart';
 
 import '../../_helpers/hold_button.dart';
@@ -40,6 +42,23 @@ Future<void> _settle(WidgetTester tester) async {
 
 void main() {
   setUpAll(loadAppFonts);
+
+  testWidgets('Push yields to the stack only in History', (tester) async {
+    final bar = await SyncBar.pump(tester, ahead: 2);
+    await tester.pumpAndSettle();
+    bool strong() => tester
+        .widget<ToolbarSplitButton>(
+          _in(_push, find.byType(ToolbarSplitButton)),
+        )
+        .filled;
+    expect(strong(), isTrue);
+    bar.container.read(openStackProvider(SyncBar.repo.id).notifier).open('a');
+    await tester.pump();
+    expect(strong(), isFalse);
+    bar.container.read(mainViewProvider.notifier).state = MainView.activity;
+    await tester.pump();
+    expect(strong(), isTrue);
+  });
 
   testWidgets('a pull fills its button, says Done, and is Pull again', (
     tester,

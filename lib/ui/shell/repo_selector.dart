@@ -14,9 +14,24 @@ import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// Shows and hides the tree of the known repositories, from the switcher, the
 /// shortcut and the palette.
-final repoPopoverProvider = Provider<OverlayPortalController>(
-  (_) => OverlayPortalController(),
-);
+final repoPopoverProvider = Provider<RepoPopoverController>((ref) {
+  final controller = RepoPopoverController();
+  ref.onDispose(controller.dispose);
+  return controller;
+});
+
+class RepoPopoverController extends ValueNotifier<bool> {
+  RepoPopoverController() : super(false);
+  final portal = OverlayPortalController();
+
+  bool get isShowing => value;
+  void toggle() => value ? hide() : show();
+  void hide() => value = false;
+  void show() {
+    value = true;
+    portal.show();
+  }
+}
 
 /// The repository switcher of the bar: name and path of the open one. It opens
 /// the repository tree popover (the persistent catalog of known repos,
@@ -46,7 +61,7 @@ class _RepoSelectorState extends ConsumerState<RepoSelector> {
     final name = active?.displayName ?? 'Choose a repository';
 
     return OverlayPortal.overlayChildLayoutBuilder(
-      controller: portal,
+      controller: portal.portal,
       overlayChildBuilder: (_, opener) => _buildOverlay(portal, opener),
       child: AppInteractiveSurface(
         onTap: portal.toggle,
@@ -100,7 +115,7 @@ class _RepoSelectorState extends ConsumerState<RepoSelector> {
   }
 
   Widget _buildOverlay(
-    OverlayPortalController portal,
+    RepoPopoverController portal,
     OverlayChildLayoutInfo opener,
   ) {
     const gap = 4.0;
@@ -108,26 +123,40 @@ class _RepoSelectorState extends ConsumerState<RepoSelector> {
       opener.childPaintTransform,
       opener.childSize.bottomLeft(Offset.zero),
     ).dy;
-    return Stack(
-      children: [
-        // Full-screen barrier: a tap anywhere outside the popover dismisses it.
-        Positioned.fill(
-          child: GestureDetector(
-            behavior: HitTestBehavior.translucent,
-            onTap: portal.hide,
-          ),
-        ),
-        GrowUnder(
-          opener: opener,
-          gap: gap,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: math.max(0, opener.overlaySize.height - top - 2 * gap),
+    return ValueListenableBuilder(
+      valueListenable: portal,
+      builder: (context, open, _) => Stack(
+        children: [
+          // A tap outside dismisses the popover.
+          Positioned.fill(
+            child: IgnorePointer(
+              ignoring: !open,
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: portal.hide,
+              ),
             ),
-            child: RepoTreePopover(onDismiss: portal.hide),
           ),
-        ),
-      ],
+          GrowUnder(
+            opener: opener,
+            gap: gap,
+            onHidden: () {
+              if (!portal.isShowing) portal.portal.hide();
+            },
+            child: !open
+                ? null
+                : ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: math.max(
+                        0,
+                        opener.overlaySize.height - top - 2 * gap,
+                      ),
+                    ),
+                    child: RepoTreePopover(onDismiss: portal.hide),
+                  ),
+          ),
+        ],
+      ),
     );
   }
 }

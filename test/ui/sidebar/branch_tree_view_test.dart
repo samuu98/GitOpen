@@ -258,7 +258,12 @@ void main() {
     await tester.tap(find.text('develop'), buttons: kSecondaryButton);
     await tester.pumpAndSettle();
     expect(find.text('Checkout'), findsOneWidget);
+    expect(find.text('Rename…'), findsNothing);
+    expect(find.text('Delete…'), findsNothing);
+    await tester.tap(find.text('More'));
+    await tester.pumpAndSettle();
     expect(find.text('Rename…'), findsOneWidget);
+    expect(find.text('Delete…'), findsOneWidget);
   });
 
   testWidgets(
@@ -271,6 +276,9 @@ void main() {
       await tester.tap(find.text('feature'), buttons: kSecondaryButton);
       await tester.pumpAndSettle();
       expect(find.text('Checkout as local branch'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyD, character: 'd');
+      await tester.pumpAndSettle();
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'menu Delete…');
       expect(find.text('Rename…'), findsNothing);
     },
   );

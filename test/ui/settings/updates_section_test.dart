@@ -10,6 +10,7 @@ import 'package:gitopen/application/updates/app_release.dart';
 import 'package:gitopen/application/updates/update_controller.dart';
 import 'package:gitopen/infrastructure/updates/github_release_updater.dart';
 import 'package:gitopen/ui/common/progress_button.dart';
+import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/services/app_quitter.dart';
 import 'package:gitopen/ui/settings/sections/updates_section.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -94,6 +95,12 @@ void main() {
 
     await tester.tap(find.text('Check now'));
     await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<AppButton>(find.widgetWithText(AppButton, 'Check now'))
+          .kind,
+      AppButtonKind.secondary,
+    );
     await tester.tap(find.text('Download & install'));
     await tester.pumpAndSettle();
 

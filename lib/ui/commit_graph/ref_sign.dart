@@ -251,6 +251,9 @@ class MoreSigns extends StatelessWidget {
       semanticLabel: '$count more: show all branches and tags of this commit',
       alignment: null,
       height: spacing.graph.signHeight,
+      hitPadding: EdgeInsets.symmetric(
+        vertical: (spacing.graph.rowHeight - spacing.graph.signHeight) / 2,
+      ),
       padding: EdgeInsets.fromLTRB(spacing.sm, 1, spacing.sm, 0),
       borderRadius: AppRadii.of(context).signRadius,
       baseColor: palette.bg3,

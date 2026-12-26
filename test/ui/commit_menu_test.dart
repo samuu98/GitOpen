@@ -57,6 +57,8 @@ void main() {
   /// Opens the menu, and waits for what git says of the commit.
   Future<void> menuOf(AppWindow app, String summary) async {
     await app.tester.tap(_row(summary), buttons: kSecondaryButton);
+    await app.waitFor(find.text('More'));
+    await app.tap(find.text('More'));
     await app.waitFor(_entry('Reset (soft)', enabled: true));
   }
 
@@ -72,6 +74,11 @@ void main() {
     // Git has no time to answer here.
     await app.settle();
     expect(find.text('Copy SHA'), findsOneWidget);
+    expect(tester.widget<CommitRow>(row).showFocus, isTrue);
+    expect(find.byType(AppContextMenuRow), findsNWidgets(5));
+    expect(find.text('Reset (hard)'), findsNothing);
+    await tester.tap(find.text('More'));
+    await app.settle();
     const undo = 'Undo last commit (soft reset)';
     for (final label in ['Reset (hard)', 'Reword message…', undo]) {
       expect(_entry(label, enabled: false), findsOneWidget);

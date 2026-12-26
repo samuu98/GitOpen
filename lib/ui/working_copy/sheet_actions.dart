@@ -147,11 +147,14 @@ class SheetActions {
   Future<void> ignore(
     BuildContext context,
     SheetFile file,
-    IgnoreTarget target,
-  ) => _act(context, file, 'Ignore', (now) async {
+    IgnoreTarget target, {
+    String? folder,
+  }) => _act(context, file, 'Ignore', (now) async {
     // It can have been taken meanwhile, and then the line changes nothing.
-    if (!now.isUntracked) return sayGone('Ignore');
-    await _actions.ignore(context, _repo, now.path, target);
+    if (!now.isUntracked || folder != null && !now.path.startsWith(folder)) {
+      return sayGone('Ignore');
+    }
+    await _actions.ignore(context, _repo, folder ?? now.path, target);
   });
 
   Future<void> discardAll(

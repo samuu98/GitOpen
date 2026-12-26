@@ -85,6 +85,7 @@ class CheckoutChangesDialog extends StatelessWidget {
         // Away from the two that lose nothing.
         if (undiscardable.isEmpty)
           HoldButton(
+            quiet: true,
             label: 'Discard',
             onConfirmed: () => Navigator.pop(context, CheckoutAction.discard),
           ),

@@ -13,6 +13,7 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/recover/recover_view.dart';
+import 'package:gitopen/ui/status_bar/status_bar.dart';
 import 'package:gitopen/ui/working_copy/commit_box.dart';
 import 'package:path/path.dart' as p;
 
@@ -127,6 +128,15 @@ void main() {
     );
     expect(typed(tester), endsWith('draft'));
     await app.waitFor(find.text('Undone: Commit "Second tide"'), brief: true);
+    final bar = find.byType(StatusBar);
+    expect(
+      find.descendant(of: bar, matching: find.text('main')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: bar, matching: find.textContaining('1 file changed')),
+      findsOneWidget,
+    );
 
     await tester.enterText(box, 'Second tide\n\nWith a body');
     FocusManager.instance.primaryFocus!.unfocus();

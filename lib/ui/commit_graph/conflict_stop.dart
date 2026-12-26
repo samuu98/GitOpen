@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
@@ -61,7 +62,10 @@ class ConflictStop {
         commit.head == before.head) {
       return _agree(now, before) ? _draw(now, before) : _drawn!.data;
     }
-    if (_madeFrom(before, now, now.headSha ?? head) case final made?) {
+    final made = commit == null && !read.hasError
+        ? _madeFrom(before, now, now.headSha ?? head)
+        : null;
+    if (made != null) {
       clear();
       landed = made;
       return null;
@@ -113,8 +117,11 @@ class ConflictStop {
       final parent = commit.parentShas.firstOrNull;
       if (parent == stop.head) {
         final isIt = stop.op == InProgressOp.merge
-            ? commit.parentShas.length > 1
-            : commit.summary == stop.summary;
+            ? stop.merged.isNotEmpty &&
+                  listEquals(commit.parentShas.skip(1).toList(), stop.merged)
+            : commit.summary == stop.summary &&
+                  (stop.op != InProgressOp.rebase ||
+                      commit.author == stop.author);
         return isIt ? commit.sha : null;
       }
       commit = newest[parent];

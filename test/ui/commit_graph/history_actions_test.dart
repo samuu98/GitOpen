@@ -344,6 +344,8 @@ void main() {
   Future<void> openMenu(WidgetTester tester, Finder row) async {
     await tester.tap(row, buttons: kSecondaryButton);
     await tester.pumpAndSettle();
+    await tester.tap(find.text('More'));
+    await tester.pumpAndSettle();
   }
 
   Future<void> openGraphMenu(WidgetTester tester) async {
@@ -352,6 +354,7 @@ void main() {
   }
 
   Future<void> press(WidgetTester tester, String label) async {
+    await tester.ensureVisible(find.text(label).last);
     await tester.tap(find.text(label).last);
     await tester.pumpAndSettle();
   }

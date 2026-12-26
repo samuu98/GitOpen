@@ -9,6 +9,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/common/file_list_mode_toggle.dart';
 import 'package:gitopen/ui/common/skeleton.dart';
@@ -321,12 +322,14 @@ class _FileRowState extends ConsumerState<_FileRow> {
     return MouseRegion(
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
+      child: AppInteractiveSurface(
+        onTap: null,
         onSecondaryTapDown: (d) => _showMenu(d.globalPosition),
-        child: Material(
-          color: _hover ? palette.bg3 : Colors.transparent,
-          child: row,
-        ),
+        semanticLabel: e.fullPath,
+        hoverColor: palette.bg3,
+        alignment: null,
+        borderWidth: 0,
+        child: (context, visual) => row,
       ),
     );
   }

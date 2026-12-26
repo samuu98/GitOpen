@@ -208,6 +208,7 @@ class _ProfileTile extends ConsumerWidget {
             SizedBox(width: spacing.xs),
           ],
           AppButton.danger(
+            quiet: true,
             label: 'Remove',
             compact: true,
             onPressed: () =>

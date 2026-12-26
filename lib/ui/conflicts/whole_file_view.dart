@@ -156,9 +156,7 @@ class WholeFileView extends StatelessWidget {
               if (_diskIsApart)
                 AppButton(
                   compact: true,
-                  kind: choice == WholeFileChoice.disk
-                      ? AppButtonKind.primary
-                      : AppButtonKind.secondary,
+                  selected: choice == WholeFileChoice.disk,
                   label: _kind.hasBothSides
                       ? 'Use the file on disk'
                       : 'Keep the file',

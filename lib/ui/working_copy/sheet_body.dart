@@ -36,6 +36,7 @@ class SheetBody extends ConsumerWidget {
     required this.staging,
     required this.selection,
     required this.canPatch,
+    required this.currentBlock,
     required this.markOf,
     required this.onLine,
     required this.onMenu,
@@ -56,6 +57,7 @@ class SheetBody extends ConsumerWidget {
 
   /// Whether some lines can be stashed or discarded.
   final bool Function(Iterable<SheetLine> lines) canPatch;
+  final SheetBlock? currentBlock;
   final LineMark Function(SheetLine line) markOf;
   final ValueChanged<SheetStop> onLine;
   final void Function(SheetStop stop, Offset at) onMenu;
@@ -147,6 +149,7 @@ class SheetBody extends ConsumerWidget {
       children: [
         SheetBlockHeader(
           block: block,
+          current: block == currentBlock,
           height: layout.blockHeader,
           taken: block.changes.every((line) => staging.isTaken(_file, line)),
           onTake: () => onBlock(block),

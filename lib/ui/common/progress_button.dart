@@ -135,10 +135,9 @@ class _ProgressButtonState extends State<ProgressButton>
   @override
   void didUpdateWidget(ProgressButton oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if ((widget.failure != null) != _card.isShowing) {
+    if (widget.failure != null && !_card.isShowing) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        widget.failure == null ? _card.hide() : _card.show();
+        if (mounted && widget.failure != null) _card.show();
       });
     }
     final work = widget.work;
@@ -200,6 +199,14 @@ class _ProgressButtonState extends State<ProgressButton>
     if (!_working || !_rest.hasFocus) return;
     _before = FocusManager.instance.primaryFocus;
     _status.requestFocus();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_cover.isAnimating && AppMotion.of(context).fast == Duration.zero) {
+      _cover.value = _covered ? 1 : 0;
+    }
   }
 
   @override
@@ -282,6 +289,7 @@ class _ProgressButtonState extends State<ProgressButton>
                   AnimatedOpacity(
                     opacity: _working && work.fraction != null ? 1 : 0,
                     duration: motion.fast,
+                    curve: motion.curve,
                     child: TweenAnimationBuilder<double>(
                       key: ValueKey(_run),
                       tween: Tween(begin: 0, end: _filled),
@@ -298,10 +306,12 @@ class _ProgressButtonState extends State<ProgressButton>
                   // The words of one face never lie over those of the other.
                   FadeTransition(
                     opacity: _cover.drive(
-                      CurveTween(curve: const Interval(0.9, 1)),
+                      CurveTween(curve: Interval(0.9, 1, curve: motion.curve)),
                     ),
                     child: AnimatedSwitcher(
                       duration: motion.fast,
+                      switchInCurve: motion.curve,
+                      switchOutCurve: motion.curve.flipped,
                       child: _done != null
                           ? _buildDone(context)
                           : _buildRunning(context, work, onCancel),
@@ -431,7 +441,6 @@ class _ProgressButtonState extends State<ProgressButton>
 
   Widget _buildCard(BuildContext context, OverlayChildLayoutInfo button) {
     final failure = widget.failure;
-    if (failure == null) return const SizedBox.shrink();
     final middle = MatrixUtils.transformPoint(
       button.childPaintTransform,
       button.childSize.center(Offset.zero),
@@ -441,7 +450,10 @@ class _ProgressButtonState extends State<ProgressButton>
       gap: AppSpacing.of(context).xs,
       // Towards the side of the window with more room.
       toLeft: middle.dx > button.overlaySize.width / 2,
-      child: _FailureCard(failure: failure),
+      onHidden: () {
+        if (mounted && widget.failure == null) _card.hide();
+      },
+      child: failure == null ? null : _FailureCard(failure: failure),
     );
   }
 }

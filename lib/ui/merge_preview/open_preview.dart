@@ -168,9 +168,7 @@ class DrawnPreview extends Notifier<BranchPreview?> {
       !sameDrawing(previous, next);
 }
 
-/// Whether the graph has just become what the preview said, while the rest of
-/// the window is still read again: the motion is the feedback, and nothing
-/// should cover it.
+/// Suppresses a held progress indicator over the verified result.
 final previewLandingProvider =
     NotifierProvider.family<PreviewLanding, bool, RepoId>(PreviewLanding.new);
 
@@ -180,12 +178,12 @@ class PreviewLanding extends Notifier<bool> {
   @override
   bool build() {
     ref.listen(busyProvider, (_, busy) {
-      if (!busy.isBusy) state = false;
+      if (!busy.isVisible || busy.isBusy) state = false;
     });
     return false;
   }
 
-  void start() => state = ref.read(busyProvider).isBusy;
+  void start() => state = ref.read(busyProvider).isVisible;
 }
 
 /// Whether the graph looks the same with [a] and with [b].

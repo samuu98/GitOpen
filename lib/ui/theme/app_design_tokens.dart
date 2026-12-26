@@ -496,6 +496,21 @@ final class AppMotion extends ThemeExtension<AppMotion> {
   /// Lines and stops sliding to a new place.
   final Duration rearrange;
 
+  /// The single drawing at startup, and the final beat of a landing.
+  Duration get startup => normal + fast;
+
+  Curve get closeDashes {
+    if (rearrange <= fast) return curve;
+    // Use seconds, as the animation controller does at the interval boundary.
+    double seconds(Duration d) =>
+        d.inMicroseconds / Duration.microsecondsPerSecond;
+    return Interval(
+      seconds(rearrange - fast) / seconds(rearrange),
+      1,
+      curve: curve,
+    );
+  }
+
   /// One turn of a repeated movement: the branch of the app mark drawing
   /// itself, the breathing of a loading list.
   final Duration cycle;

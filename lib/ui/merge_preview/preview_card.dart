@@ -34,32 +34,21 @@ class PreviewCardPlace extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final motion = AppMotion.of(context);
     return TapRegion(
       enabled: card != null,
       onTapUpOutside: (_) {
         // Not a click in a menu or a dialog that the card itself opened.
         if (ModalRoute.isCurrentOf(context) ?? true) onTapElsewhere();
       },
-      child: AnimatedSwitcher(
-        duration: motion.normal,
-        switchInCurve: motion.curve,
-        switchOutCurve: motion.curve.flipped,
-        transitionBuilder: (child, animation) => AnimatedBuilder(
-          animation: animation,
-          builder: (context, child) => IgnorePointer(
-            ignoring: animation.status == AnimationStatus.reverse,
-            child: Opacity(
-              opacity: animation.value.clamp(0, 1),
-              child: Transform.translate(
-                offset: Offset(0, 6 * (1 - animation.value)),
-                child: child,
-              ),
-            ),
+      child: ReversibleSurface(
+        builder: (context, t, child) => Opacity(
+          opacity: t,
+          child: Transform.translate(
+            offset: Offset(0, 6 * (1 - t)),
+            child: child,
           ),
-          child: child,
         ),
-        child: card ?? const SizedBox.shrink(),
+        child: card,
       ),
     );
   }

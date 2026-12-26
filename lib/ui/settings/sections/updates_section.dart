@@ -60,7 +60,10 @@ class UpdatesSection extends ConsumerWidget {
               children: [
                 Row(
                   children: [
-                    AppButton.primary(
+                    AppButton(
+                      kind: flow.update != null && flow.installer != null
+                          ? AppButtonKind.secondary
+                          : AppButtonKind.primary,
                       icon: Icons.refresh,
                       label: checking ? 'Checking…' : 'Check now',
                       onPressed: checking || flow.installing

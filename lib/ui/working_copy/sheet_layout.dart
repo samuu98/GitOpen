@@ -324,7 +324,9 @@ class SheetLayout {
   }
 
   double heightOf(SheetStop stop) => stop.block == null
-      ? header
+      ? stop.item.file == null
+            ? folder
+            : header
       : stop.line == null
       ? blockHeader
       : line;

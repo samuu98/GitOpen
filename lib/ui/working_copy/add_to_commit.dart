@@ -82,7 +82,7 @@ Future<String?> whyNotAdd(
     onError: (_, _) {},
   );
   try {
-    final (:commits, count: _, words: _) = await unpushed.read();
+    final commits = (await unpushed.read()).commits;
     return commits.any((commit) => commit.sha == sha)
         ? null
         : 'pushed, or of another branch';

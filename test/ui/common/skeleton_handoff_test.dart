@@ -54,7 +54,7 @@ void main() {
     expect(shown, findsNothing);
   });
 
-  testWidgets('late content that is taller grows without a jump', (
+  testWidgets('taller content takes its final space immediately', (
     tester,
   ) async {
     await show(tester);
@@ -62,9 +62,9 @@ void main() {
     double below() => tester.getTopLeft(find.text('below')).dy;
     final before = below();
     await show(tester, child: const SizedBox(height: 100));
-    expect(below(), before);
+    expect(below(), before + 60);
     await tester.pump(const Duration(milliseconds: 60));
-    expect(below(), inExclusiveRange(before, before + 60));
+    expect(below(), before + 60);
     await tester.pumpAndSettle();
     expect(below(), before + 60);
   });

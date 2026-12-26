@@ -6,9 +6,11 @@ import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
+import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
+import 'package:gitopen/application/settings/settings_open_provider.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -21,11 +23,15 @@ import 'package:gitopen/ui/dialogs/push_branch_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/git/repo_on_screen.dart';
 import 'package:gitopen/ui/git/restore_point_prompt.dart';
+import 'package:gitopen/ui/git/stack_push.dart';
+import 'package:gitopen/ui/merge_preview/open_preview.dart';
+import 'package:gitopen/ui/merge_preview/stack_update.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/operations/sync_operations.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/toolbar/repo_action.dart';
 import 'package:gitopen/ui/toolbar/toolbar_buttons.dart';
+import 'package:gitopen/ui/working_copy/staging.dart';
 
 /// Fetch, and the ways to pull. The way chosen is the one Pull uses from then
 /// on, as in the settings.
@@ -71,6 +77,31 @@ List<RepoActionEntry> pushActions(RepoLocation repo) => [
 /// Pull and Push of the bar, each with its count and the caret of its menu.
 class GitToolbar extends ConsumerWidget {
   const GitToolbar({required this.repo, super.key});
+
+  bool _hasLocalAction(WidgetRef ref, RepoLocation repo) {
+    if (ref.watch(settingsOpenProvider)) return true;
+    return switch (ref.watch(mainViewProvider)) {
+      MainView.changes =>
+        ref.watch(hasTakenProvider(repo)) ||
+            ref.watch(openAdditionProvider(repo.id)) != null ||
+            ref.watch(
+              commitDraftsProvider.select(
+                (drafts) => drafts[repo.id.value]?.amend ?? false,
+              ),
+            ),
+      MainView.graph =>
+        ref.watch(openStackProvider(repo.id)) != null ||
+            ref.watch(openPreviewProvider(repo.id)) != null ||
+            (ref
+                    .watch(stackPushProvider(repo))
+                    .value
+                    ?.any(
+                      (push) => push.unknown == null,
+                    ) ??
+                false),
+      _ => false,
+    };
+  }
 
   /// Null while no repository is open: both are off then.
   final RepoLocation? repo;
@@ -140,7 +171,11 @@ class GitToolbar extends ConsumerWidget {
             icon: LineIcons.push,
             label: 'Push',
             count: ahead,
-            filled: ahead > 0,
+            filled:
+                ahead > 0 &&
+                repo != null &&
+                !status!.hasConflicts &&
+                !_hasLocalAction(ref, repo),
             semanticLabel: ahead == 0
                 ? 'Push'
                 : 'Push, ${commitsInWords(ahead)} to push',

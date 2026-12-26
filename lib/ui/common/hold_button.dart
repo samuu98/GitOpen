@@ -13,12 +13,14 @@ class HoldButton extends StatefulWidget {
   const HoldButton({
     required this.label,
     required this.onConfirmed,
+    this.quiet = false,
     super.key,
   });
 
   /// What it does, as a button says it: "Discard".
   final String label;
   final VoidCallback onConfirmed;
+  final bool quiet;
 
   /// What the button says when it must be held.
   static String heldLabel(String label) =>
@@ -86,7 +88,11 @@ class _HoldButtonState extends State<HoldButton>
   @override
   Widget build(BuildContext context) {
     if (AppMotion.of(context).hold == Duration.zero) {
-      return AppButton.danger(label: widget.label, onPressed: _confirm);
+      return AppButton.danger(
+        quiet: widget.quiet,
+        label: widget.label,
+        onPressed: _confirm,
+      );
     }
     return Listener(
       onPointerDown: _press,
@@ -96,6 +102,7 @@ class _HoldButtonState extends State<HoldButton>
       child: AppButton.danger(
         label: HoldButton.heldLabel(widget.label),
         semanticLabel: widget.label,
+        quiet: widget.quiet,
         fill: _held,
         onPressed: () {
           if (!_byPointer) _confirm();

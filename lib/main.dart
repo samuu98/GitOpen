@@ -295,6 +295,12 @@ class GitOpenApp extends ConsumerWidget {
     const typography = AppTypography.desktop();
     const motion = AppMotion.standard();
     return MaterialApp(
+      themeAnimationDuration:
+          reduceMotion ||
+              (MediaQuery.maybeDisableAnimationsOf(context) ?? false)
+          ? Duration.zero
+          : motion.normal,
+      themeAnimationCurve: motion.curve,
       navigatorKey: ref.watch(windowNavigatorProvider),
       title: 'GitOpen',
       debugShowCheckedModeBanner: false,

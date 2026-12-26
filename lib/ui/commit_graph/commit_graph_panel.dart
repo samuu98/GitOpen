@@ -103,6 +103,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
 
   /// The focus did not come from a click, so it shows.
   bool _byKeys = true;
+  CommitSha? _menuSha;
 
   /// The current row while no commit is selected.
   int _firstRow = 0;
@@ -147,6 +148,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
 
   /// The commits a confirmed preview became, each with the one drawn for it.
   Map<CommitSha, CommitSha> _landed = const {};
+  CommitSha? _landedHead;
   GraphGhosts? _landedGhosts;
   List<CommitNode>? _landedIn;
   bool _confirming = false;
@@ -363,6 +365,8 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       }
     } else if (_stop.landed case final made?) {
       _landed = {made: stopSha};
+      _landedHead =
+          data.headSha ?? ref.read(repoStatusProvider(repo)).value?.headSha;
       _landedIn = null;
       _origins = _landed;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -389,11 +393,8 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       return _future?.data ?? data;
     }
     final before = _future;
-    if (_applying && _land(data)) {
-      final landing = ref.read(previewLandingProvider(widget.repo.id).notifier);
-      WidgetsBinding.instance.addPostFrameCallback((_) => landing.start());
-      return data;
-    }
+    // The graph can refresh before the action reports failure or a conflict.
+    if (_applying && before != null) return before.data;
     final pos = _controller.hasClients ? _controller.position : null;
     _draw(
       futureGraph(
@@ -418,7 +419,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || row < 0 || _future != future) return;
         _offsetBefore ??= _controller.offset;
-        _map.currentState?.show(row, near: true);
+        _map.currentState?.show(row, near: true, instant: true);
       });
     }
     return future.data;
@@ -437,51 +438,51 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     _future = future;
   }
 
-  /// Puts [data] in the place of the preview, when it has what that drew.
-  bool _land(GraphData data) {
+  void _land(BranchPreview shown) {
     final future = _future;
-    if (future == null) return false;
-    final ghosts = <CommitSha, CommitInfo>{
-      for (final node in future.data.nodes)
-        if (future.ghosts.commits.contains(node.commit.sha))
-          node.commit.sha: node.commit,
-    };
-    if (ghosts.isEmpty) {
-      if (data.headSha != future.data.headSha) return false;
-      _draw(null);
-      return true;
+    final repo = widget.repo;
+    final data = ref.read(commitGraphDataProvider(repo)).asData?.value;
+    final status = ref.read(repoStatusProvider(repo)).asData?.value;
+    if (future == null ||
+        data == null ||
+        status == null ||
+        status.hasConflicts ||
+        status.headSha == null ||
+        (shown.request.changed.isHead
+            ? !status.isDetached || !data.isDetached
+            : status.headSha != data.headSha ||
+                  status.currentBranch != shown.request.changed.name) ||
+        ref.read(repoStateProvider(repo)).asData?.value != InProgressOp.none ||
+        shown.request.action != PreviewAction.merge &&
+            shown.request.action != PreviewAction.rebase) {
+      return;
     }
-    // They are the newest of their line, so they come among the first rows.
-    final real = <CommitSha, CommitInfo>{
-      for (final node in data.nodes.take(ghosts.length + 1000))
-        node.commit.sha: node.commit,
-    };
-    final landed = <CommitSha, CommitSha>{};
-    var ghost = ghosts[future.data.headSha];
-    var commit = real[data.headSha];
-    while (ghost != null) {
-      if (commit == null ||
-          commit.parentShas.length != ghost.parentShas.length ||
-          commit.summary != ghost.summary && ghost.parentShas.length == 1) {
-        return false;
-      }
-      landed[commit.sha] = ghost.sha;
-      final parent = ghost.parentShas.first;
-      ghost = ghosts[parent];
-      if (ghost == null && commit.parentShas.first != parent) return false;
-      commit = real[commit.parentShas.first];
-    }
+    final landed = future.landing(data, head: status.headSha);
+    if (landed.isEmpty) return;
     _draw(null);
     _landed = landed;
+    _landedHead = status.headSha;
     _landedIn = null;
     _origins = landed;
-    return true;
+    ref.read(previewLandingProvider(repo.id).notifier).start();
+    if (ref.read(openedCommitProvider(repo.id)) == null) {
+      ref.read(selectedCommitShaProvider.notifier).state = status.headSha;
+    }
   }
 
   /// The commits of the drawing on screen that are, or just were, a preview.
   GraphGhosts? _ghosts(GraphData shown) {
     if (_stop.ghosts ?? _future?.ghosts case final ghosts?) return ghosts;
     if (_landed.isEmpty) return null;
+    final head = shown.isDetached
+        ? ref.watch(repoStatusProvider(widget.repo)).value?.headSha
+        : shown.headSha;
+    if (head != _landedHead) {
+      _landed = const {};
+      _landedGhosts = null;
+      _landedIn = null;
+      return null;
+    }
     if (!identical(_landedIn, shown.nodes)) {
       _landedIn = shown.nodes;
       _landedGhosts = GraphGhosts(
@@ -521,7 +522,14 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     if (_confirming) return;
     _confirming = true;
     try {
-      await confirmPreview(context, ref, widget.repo, open, shown);
+      await confirmPreview(
+        context,
+        ref,
+        widget.repo,
+        open,
+        shown,
+        onSuccess: () => _land(shown),
+      );
     } finally {
       _confirming = false;
     }
@@ -534,28 +542,12 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       _byKeys = before?.chooses ?? false;
       final stopped = before?.applying != null && widget.inConflict;
       if (_rowsFocus.context != null && !stopped) _rowsFocus.requestFocus();
-      if (before?.applying != null) {
-        final data = ref.read(commitGraphDataProvider(widget.repo)).value;
-        if (data != null) _land(data);
-        // It happened: the new commit is where the eyes are.
-        final tip = data?.headSha;
-        if (_landed.containsKey(tip) &&
-            ref.read(openedCommitProvider(widget.repo.id)) == null) {
-          ref.read(selectedCommitShaProvider.notifier).state = tip;
-        }
-      } else if (offset != null && _controller.hasClients) {
-        final motion = AppMotion.of(context);
-        if (motion.normal == Duration.zero) {
-          _controller.jumpTo(offset);
-        } else {
-          unawaited(
-            _controller.animateTo(
-              offset,
-              duration: motion.normal,
-              curve: motion.curve,
-            ),
-          );
-        }
+      if (before?.applying == null &&
+          offset != null &&
+          _controller.hasClients) {
+        _controller.jumpTo(
+          offset.clamp(0, _controller.position.maxScrollExtent),
+        );
       }
     } else if (before == null) {
       // The results of a search have no lines to draw the future on.
@@ -773,7 +765,8 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     if (key == LogicalKeyboardKey.contextMenu ||
         key == LogicalKeyboardKey.f10 && keyboard.isShiftPressed) {
       if (commit.sha == stopSha) return KeyEventResult.handled;
-      final place = _map.currentState!.placeOf(current);
+      final map = _map.currentState!..show(current, near: true, instant: true);
+      final place = map.placeOf(current);
       unawaited(
         _showCommitContextMenu(
           context,
@@ -957,6 +950,11 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
                             ghosts: _ghosts(data),
                             origins: _origins,
                             keepRowStill: _keepRowStill,
+                            restoring: ref
+                                .read(busyProvider)
+                                .isRunning(
+                                  '${repo.id.value}/$restorePointActionKey',
+                                ),
                             requestRow: requested < 0 ? null : requested,
                             branch: data.refsBySha[data.headSha?.value]
                                 ?.where((r) => r.isCurrent)
@@ -986,10 +984,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
                                         false),
                                 // The new tip stays marked while the rest of
                                 // the window follows.
-                                isSelected:
-                                    future != null ||
-                                        _applying &&
-                                            _landed.containsKey(data.headSha)
+                                isSelected: future != null
                                     ? data.headSha == sha
                                     : sha == stopSha
                                     ? here && selected == null
@@ -1176,7 +1171,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     required bool isOpen,
   }) {
     final sha = node.commit.sha;
-    final showFocus = focused && _byKeys;
+    final showFocus = sha == _menuSha || focused && _byKeys;
     final look = (
       node.commit,
       node.lane,
@@ -1434,11 +1429,24 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
         enabled: history != null,
       ),
     ];
-    final shown = ValueNotifier(entries());
+    final preferred = [
+      if (sign != null) 'join',
+      if (isTip) ...[
+        'reword',
+        'add_taken',
+        'branch_here',
+      ] else ...[
+        'merge',
+        'compare_now',
+        'cherry_pick',
+      ],
+      'copy_sha',
+    ];
+    final shown = ValueNotifier(prioritizeMenu(entries(), preferred));
     Future<void> learn(Future<void> Function() read) async {
       try {
         await read();
-        shown.value = entries();
+        shown.value = prioritizeMenu(entries(), preferred);
       } on Object {
         // What it was about stays off, or the panel is gone.
       }
@@ -1476,11 +1484,13 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
             InProgressOp.bisect,
       ),
     );
+    setState(() => _menuSha = sha);
     final selected = await AppContextMenu.showChanging<String>(
       context,
       globalPosition: globalPos,
       entries: shown,
     );
+    if (mounted) setState(() => _menuSha = null);
 
     if (selected == null || !context.mounted) return;
     // Opening another repository unmounts this panel under an open dialog;
