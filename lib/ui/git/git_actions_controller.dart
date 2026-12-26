@@ -245,6 +245,51 @@ class GitActionsController {
     );
   }
 
+  /// Updates the submodule at [path], and clones it first with [init]. Asks
+  /// before it leaves commits that nothing else has.
+  Future<ActionResult> updateSubmodule(
+    BuildContext context,
+    RepoLocation repo,
+    String path, {
+    required bool init,
+  }) {
+    return _run(
+      context,
+      repo,
+      key: 'submodule-update:$path',
+      scopes: const {RefreshScope.sidebar, RefreshScope.status},
+      (prompt, progress) => _ref
+          .read(gitActionsServiceProvider)
+          .updateSubmodule(
+            repo,
+            path,
+            init: init,
+            confirmKeep: (work) => _confirmKeep(context, path, work),
+            prompt: prompt,
+            progress: progress,
+          ),
+    );
+  }
+
+  Future<bool> _confirmKeep(
+    BuildContext context,
+    String path,
+    SubmoduleWork work,
+  ) async {
+    if (!context.mounted) return false;
+    final one = work.count == 1;
+    return ConfirmDialog.show(
+      context,
+      title: 'Update the submodule?',
+      body:
+          '"$path" stands on ${one ? '1 commit' : '${work.count} commits'} '
+          'that none of its branches or remotes has. The update leaves '
+          '${one ? 'it' : 'them'}, so ${one ? 'it is' : 'they are'} kept on '
+          'a new branch in the submodule, "${work.branch}".',
+      confirmLabel: '${one ? 'Keep it' : 'Keep them'} and update',
+    );
+  }
+
   /// Fetches GitHub PR [number] without moving a local branch.
   Future<ActionResult> fetchPullRequest(
     BuildContext context,
@@ -923,17 +968,6 @@ class GitActionsController {
         () => _ref.read(gitActionsServiceProvider).markResolved(repo, path),
       );
 
-  /// Discards a unified-diff patch from the working tree.
-  Future<ActionResult> discardHunk(
-    RepoLocation repo,
-    String patch,
-  ) => _runLocal(
-    repo,
-    key: 'discard-hunk:${patch.hashCode}',
-    scopes: _worktreeScopes,
-    () => _ref.read(gitActionsServiceProvider).discardHunk(repo, patch),
-  );
-
   /// Makes the file at [path] what it was in [version].
   Future<ActionResult> bringFileBack(
     BuildContext context,
@@ -1195,7 +1229,7 @@ const Set<RefreshScope> _stashScopes = {
   RefreshScope.workingCopy,
 };
 
-/// Worktree-only edits (conflict sides, hunk discards).
+/// Worktree-only edits (conflict sides).
 const Set<RefreshScope> _worktreeScopes = {
   RefreshScope.status,
   RefreshScope.repoState,

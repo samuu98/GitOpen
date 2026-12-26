@@ -63,8 +63,9 @@ class _FakeWrite implements GitWriteOperations {
   Future<GitResult<List<String>>> rebasePaths(
     RepoLocation r,
     String onto,
-    HistoryState expected,
-  ) async => pathsResult;
+    HistoryState expected, {
+    required bool scripted,
+  }) async => pathsResult;
 
   @override
   Future<GitResult<void>> checkout(
@@ -100,14 +101,6 @@ class _FakeWrite implements GitWriteOperations {
     lastStashPaths = List.of(paths);
     return voidResult;
   }
-
-  @override
-  Future<GitResult<void>> stashPatch(
-    RepoLocation r,
-    List<String> patches,
-    String message, {
-    List<String>? worktreePatches,
-  }) async => voidResult;
 
   @override
   Future<GitResult<void>> stashPop(RepoLocation r, Stash stash) async =>
@@ -539,13 +532,5 @@ void main() {
 
     expect(r.outcome, ActionOutcome.failed);
     expect(r.message, contains('Resolve failed: no side'));
-  });
-
-  test('discardHunk success → success', () async {
-    final write = _FakeWrite()..voidResult = const GitSuccess<void>(null);
-
-    final r = await service(write).discardHunk(repo, 'patch');
-
-    expect(r.outcome, ActionOutcome.success);
   });
 }

@@ -206,14 +206,6 @@ final class GitCliWriteOperations implements GitWriteOperations {
       _refs.checkoutTrack(r, remoteRef);
 
   @override
-  Future<GitResult<void>> deleteBranch(
-    RepoLocation r,
-    String name, {
-    bool force = false,
-    bool remote = false,
-  }) => _refs.deleteBranch(r, name, force: force, remote: remote);
-
-  @override
   Future<GitResult<void>> deleteBranchAt(
     RepoLocation r,
     String name,
@@ -322,17 +314,25 @@ final class GitCliWriteOperations implements GitWriteOperations {
   ) => _refs.reset(r, to, mode, expected);
 
   @override
-  Future<GitResult<void>> updateSubmodule(
+  Future<GitResult<SubmoduleStart>> readSubmodule(
     RepoLocation r,
-    String path, {
-    bool init = true,
-  }) => _refs.updateSubmodule(r, path, init: init);
+    String path,
+  ) => _sync.readSubmodule(r, path);
 
   @override
-  Future<GitResult<void>> updateAllSubmodules(
-    RepoLocation r, {
-    bool init = true,
-  }) => _refs.updateAllSubmodules(r, init: init);
+  Future<GitResult<void>> keepSubmoduleWork(
+    RepoLocation r,
+    String path,
+    SubmoduleWork work,
+  ) => _sync.keepSubmoduleWork(r, path, work);
+
+  @override
+  Stream<GitProgress> updateSubmodule(
+    RepoLocation r,
+    String path, {
+    required bool init,
+    AuthSpec? auth,
+  }) => _sync.updateSubmodule(r, path, init: init, auth: auth);
 
   // ---- Sequencing (merge/rebase/cherry-pick/revert) -----------------------
 
@@ -361,8 +361,9 @@ final class GitCliWriteOperations implements GitWriteOperations {
   Future<GitResult<List<String>>> rebasePaths(
     RepoLocation r,
     String onto,
-    HistoryState expected,
-  ) => _sequencer.rebasePaths(r, onto, expected);
+    HistoryState expected, {
+    required bool scripted,
+  }) => _sequencer.rebasePaths(r, onto, expected, scripted: scripted);
 
   @override
   Future<GitResult<RebaseOutcome>> rebase(
@@ -577,6 +578,9 @@ final class GitCliWriteOperations implements GitWriteOperations {
     pushTags: pushTags,
     auth: auth,
   );
+
+  @override
+  Future<GitResult<String>> pushRemote(RepoLocation r) => _sync.pushRemote(r);
 
   @override
   Future<GitResult<ForcePushTarget>> resolveForcePush(

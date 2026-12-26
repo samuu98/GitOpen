@@ -118,8 +118,9 @@ class _Write implements GitWriteOperations {
   Future<GitResult<List<String>>> rebasePaths(
     RepoLocation r,
     String onto,
-    HistoryState expected,
-  ) async => const GitSuccess([]);
+    HistoryState expected, {
+    required bool scripted,
+  }) async => const GitSuccess([]);
 
   @override
   Future<GitResult<void>> reset(

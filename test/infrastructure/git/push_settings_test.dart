@@ -125,6 +125,69 @@ void main() {
     });
   }
 
+  group('a tag goes', () {
+    /// The remotes that have the tag after it was pushed, and what was shown.
+    Future<(List<String>, String)> pushTag() async {
+      await git(box.dir, ['tag', 'v1']);
+      final result = await box.service.pushTag(
+        box.repo,
+        'v1',
+        prompt: NoPrompt(),
+        progress: box.sink,
+      );
+      expect(result.outcome, ActionOutcome.success);
+      final names = (await git(box.dir, ['remote'])).trim().split('\n');
+      return (
+        [
+          for (final name in names)
+            if ((await git(box.dir, ['ls-remote', '--tags', name])).isNotEmpty)
+              name,
+        ],
+        box.sink.operations.first.label,
+      );
+    }
+
+    setUp(() async {
+      await git(box.root.path, ['init', '-q', '--bare', 'fork']);
+      final fork = '${box.root.path}/fork'.replaceAll(r'\', '/');
+      await git(box.dir, ['remote', 'add', 'fork', fork]);
+    });
+
+    test('where a push of the branch goes', () async {
+      await git(box.dir, ['config', 'remote.pushDefault', 'fork']);
+      final (remotes, label) = await pushTag();
+      expect(remotes, ['fork']);
+      expect(label, 'Pushing tag v1 to fork');
+    });
+
+    test('where the branch follows, without a setting for pushes', () async {
+      await git(box.dir, ['config', 'branch.master.remote', 'fork']);
+      expect((await pushTag()).$1, ['fork']);
+    });
+
+    test('to origin when nothing says where', () async {
+      for (final branch in ['--no-track', '--detach']) {
+        await git(box.dir, [
+          ...['switch', '-q', branch],
+          if (branch == '--no-track') ...['-c', 'new'],
+        ]);
+        expect((await pushTag()).$1, ['origin']);
+        await git(box.dir, ['tag', '-d', 'v1']);
+        await git(box.dir, ['push', '-q', 'origin', ':refs/tags/v1']);
+      }
+      // The branch follows one of this repository.
+      await git(box.dir, ['switch', '-q', '-c', 'local', '--track', 'other']);
+      expect((await pushTag()).$1, ['origin']);
+    });
+
+    test('to the only remote, whatever its name', () async {
+      await git(box.dir, ['remote', 'remove', 'fork']);
+      await git(box.dir, ['remote', 'rename', 'origin', 'upstream']);
+      await git(box.dir, ['switch', '-q', '-c', 'new', '--no-track']);
+      expect((await pushTag()).$1, ['upstream']);
+    });
+  });
+
   test('a pattern can give the branch another name on the server', () async {
     await git(box.dir, [
       ...['config', 'remote.origin.push', 'refs/heads/*:refs/heads/ada/*'],

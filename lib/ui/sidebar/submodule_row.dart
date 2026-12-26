@@ -1,12 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/submodule.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
-import 'package:gitopen/ui/git/action_runner.dart';
-import 'package:gitopen/ui/operations/action_feedback.dart';
+import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -104,27 +102,14 @@ class SubmoduleRow extends ConsumerWidget {
       ],
     );
     if (selected == null || !context.mounted) return;
-    final write = ref.read(gitWriteOperationsProvider);
-    final feedback = ref.read(actionFeedbackProvider);
-    // `init` and `update` both go through updateSubmodule; `init: true`
-    // additionally registers + clones an uninitialized submodule.
-    final run = await ref
-        .read(actionRunnerProvider)
-        .runAndRefresh(
-          key: 'submodule-update:${submodule.path}',
-          repo: repo,
-          scopes: const {RefreshScope.sidebar, RefreshScope.status},
-          label: 'Updating submodule…',
-          action: () => write.updateSubmodule(
-            repo,
-            submodule.path,
-            init: selected == 'init',
-          ),
-          failed: (result) => result is GitFailure<void>,
+    await ref
+        .read(gitActionsControllerProvider)
+        .updateSubmodule(
+          context,
+          repo,
+          submodule.path,
+          init: selected == 'init',
         );
-    if (run.value case GitFailure<void>(:final message)) {
-      feedback.showActionFailure(message);
-    }
   }
 }
 

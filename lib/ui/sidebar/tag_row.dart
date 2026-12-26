@@ -9,6 +9,7 @@ import 'package:gitopen/ui/checkout/safe_checkout.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -131,7 +132,9 @@ class TagRow extends ConsumerWidget {
         final confirmed = await ConfirmDialog.show(
           context,
           title: 'Delete tag?',
-          body: 'Tag "${tag.name}" will be deleted. This cannot be undone.',
+          body:
+              'Tag "${tag.name}" is deleted here. On a server it stays. '
+              '$restorePointNote',
           confirmLabel: 'Delete',
           dangerous: true,
         );

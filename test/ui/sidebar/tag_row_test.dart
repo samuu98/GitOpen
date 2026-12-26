@@ -13,6 +13,7 @@ import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/sidebar/tag_row.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -94,6 +95,19 @@ void main() {
     expect(find.text('Checkout'), findsOneWidget);
     expect(find.text('Push tag'), findsOneWidget);
     expect(find.text('Delete tag'), findsOneWidget);
+  });
+
+  testWidgets('the question before a deletion tells what Undo does', (
+    tester,
+  ) async {
+    ignoreMenuOverflow();
+    await tester.pumpWidget(_host());
+    await tester.tap(find.text('v1.2.3'), buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete tag'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining(restorePointNote), findsOneWidget);
+    expect(find.textContaining('cannot be undone'), findsNothing);
   });
 
   testWidgets('double click checks the tag out once', (tester) async {

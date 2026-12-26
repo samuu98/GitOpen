@@ -53,6 +53,26 @@ void main() {
     }
   });
 
+  test('a tag message keeps the lines that start with #', () async {
+    final f = await RepoFixture.withLinearHistory(1);
+    try {
+      final sut = GitCliWriteOperations();
+      final repo = RepoLocation(RepoId.newId(), f.path, 't');
+      const messages = {'v2': '# Release 2\n\n#123 fixed', 'v3': '# Only this'};
+      for (final MapEntry(key: name, value: message) in messages.entries) {
+        final res = await sut.createTag(repo, name, message: message);
+        expect(res, isA<GitSuccess<void>>());
+        const format = '--format=%(contents)';
+        expect(
+          (await git(f.path, ['tag', '--list', name, format])).trim(),
+          message,
+        );
+      }
+    } finally {
+      await f.dispose();
+    }
+  });
+
   test('deleteTag', () async {
     final f = await RepoFixture.withLinearHistory(1);
     try {

@@ -294,7 +294,7 @@ final class _Run {
     final range = '${now.target.value}..${now.source.value}';
     final base = await _git(['merge-base', now.target.value, now.source.value]);
     final (emails, changes) = await (
-      _read(['log', '--no-show-signature', '--format=%ae', range, '--']),
+      _read(['log', '--format=%ae', range, '--']),
       _changes(ignoreSubmodules: 'dirty'),
     ).wait;
     final brought = const LineSplitter().convert(emails);
@@ -640,7 +640,6 @@ final class _Run {
   static const _log = [
     'log',
     '-z',
-    '--no-show-signature',
     '--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%s%x00%m',
   ];
 

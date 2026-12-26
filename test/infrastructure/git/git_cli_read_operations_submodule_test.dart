@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/domain/refs/submodule.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -98,8 +97,7 @@ void main() {
         );
 
         final write = GitCliWriteOperations();
-        final res = await write.updateSubmodule(loc(f), 'sub');
-        expect(res, isA<GitSuccess<void>>());
+        await write.updateSubmodule(loc(f), 'sub', init: true).drain<void>();
 
         // The submodule's working tree is back and content is present.
         expect(
@@ -117,23 +115,5 @@ void main() {
       }
     });
 
-    test('updateAllSubmodules with init re-initializes all submodules',
-        () async {
-      final f = await template.copy();
-      try {
-        await deinit(f.path);
-        final write = GitCliWriteOperations();
-        final res = await write.updateAllSubmodules(loc(f));
-        expect(res, isA<GitSuccess<void>>());
-
-        final read = GitCliReadOperations();
-        expect(
-          (await read.getSubmodules(loc(f))).single.status,
-          SubmoduleStatus.upToDate,
-        );
-      } finally {
-        await f.dispose();
-      }
-    });
   });
 }

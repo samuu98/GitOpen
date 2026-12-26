@@ -247,6 +247,21 @@ bool nextFoldsIntoCurrent(Directory folder) {
       folds.contains(verbs('git-rebase-todo').firstOrNull);
 }
 
+/// The commits the rebase in [folder] has still to make, oldest first.
+List<String> waitingCommits(Directory folder) {
+  final file = File(p.join(folder.path, 'git-rebase-todo'));
+  if (!file.existsSync()) return const [];
+  return [
+    for (final line in latin1.decode(file.readAsBytesSync()).split('\n'))
+      ?_waiting.firstMatch(line)?[1],
+  ];
+}
+
+final _waiting = RegExp(
+  r'^\s*(?:p|pick|r|reword|e|edit|s|squash|f|fixup)\s+(?:-[cC]\s+)?'
+  '([0-9a-f]{40}(?:[0-9a-f]{24})?)(?![0-9a-f])',
+);
+
 List<String> _options(List<String> settings) => [
   for (final setting in settings) ...['-c', setting],
 ];
