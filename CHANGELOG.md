@@ -72,7 +72,7 @@ lines, a stop for each commit and a sign for each branch.
 - **Removing a remote** says which branches go with it and which ones lose the
   branch they follow.
 - **Closing the window or updating waits for the work that is running**, by name.
-  You can still close at once.
+  You can still close at once, or keep it open.
 - **When a new version is out**, a mark on Settings says so.
 - **An SSH key and a token of the same server** can be saved together: Git takes
   the one its address needs, the GitHub pages the token.
@@ -104,6 +104,9 @@ lines, a stop for each commit and a sign for each branch.
 - **The preview of a stash** also shows the new files in it.
 - **A tag is pushed where its branch is pushed**, and keeps the lines of its
   message that start with `#`.
+- **Push tags names the remote the tags really go to.**
+- **The end of a bisect names the right commit.** After a last answer of Good it
+  showed the title of another one.
 - **The file selected in one repository** is no longer used in another one, and
   the branches hidden in one stay visible in the others.
 - **The checks of a pull request** count every service that reports them, and a
