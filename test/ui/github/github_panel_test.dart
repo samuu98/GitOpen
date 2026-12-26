@@ -4,6 +4,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
@@ -43,6 +44,7 @@ final class _FakeApi implements GitHubApi {
   Error? updateError;
   final bool emptyPr;
   CreatePullRequestRequest? createdRequest;
+  RepoSlug? createdIn;
   UpdatePullRequestRequest? updatedRequest;
   MergePullRequestRequest? mergedRequest;
   SubmitReviewRequest? submittedReview;
@@ -300,6 +302,7 @@ final class _FakeApi implements GitHubApi {
     await createGate?.future;
     if (createError case final error?) throw error;
     createdRequest = request;
+    createdIn = slug;
     return getPullRequest(slug, 13, token: token);
   }
 
@@ -554,6 +557,67 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(WorkflowRunDetailView), findsNothing);
     expect(find.text('main'), findsOneWidget);
+  });
+
+  testWidgets('another origin has nothing of the repository before', (
+    tester,
+  ) async {
+    final api = _FakeApi();
+    final origin = StateProvider<RepoSlug>((_) => (owner: 'o', repo: 'fork'));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          gitHubApiProvider.overrideWithValue(api),
+          operationsProvider.overrideWith(
+            (ref) => OperationsNotifier(InMemoryActivityLog()),
+          ),
+          githubSlugProvider.overrideWith((ref, _) async => ref.watch(origin)),
+          repoActiveProfileProvider.overrideWith((ref, _) async => profile),
+          repoStatusProvider.overrideWith(
+            (ref, _) async => const RepoStatus(
+              isDetached: false,
+              isBare: false,
+              entries: [],
+              currentBranch: 'main',
+            ),
+          ),
+        ],
+        child: screenshotApp(
+          theme: ThemeData(extensions: [AppPalette.dark()]),
+          home: Scaffold(body: GitHubPanel(repo: repo)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Improve the widget'));
+    await tester.pumpAndSettle();
+    expect(find.byType(PullRequestDetailView), findsOneWidget);
+    if (find.text('Create PR').evaluate().isEmpty) {
+      await tester.tap(find.byTooltip('All pull requests'));
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.text('Create PR'));
+    await tester.pumpAndSettle();
+
+    ProviderScope.containerOf(
+      tester.element(find.byType(GitHubPanel)),
+    ).read(origin.notifier).state = (
+      owner: 'main',
+      repo: 'project',
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(PullRequestDetailView), findsNothing);
+
+    // What was being written goes where it was written for.
+    await tester.enterText(
+      find.byKey(const Key('create-pr-title')),
+      'For the fork',
+    );
+    await tester.enterText(find.byKey(const Key('create-pr-head')), 'topic');
+    await tester.tap(find.text('Create').last);
+    await tester.pumpAndSettle();
+    expect(api.createdIn, (owner: 'o', repo: 'fork'));
+    expect(find.byType(PullRequestDetailView), findsNothing);
   });
 
   testWidgets('Actions: re-run all jobs calls the API', (tester) async {

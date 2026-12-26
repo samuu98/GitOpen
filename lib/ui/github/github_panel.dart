@@ -39,19 +39,22 @@ class _GitHubPanelState extends ConsumerState<GitHubPanel> {
     if (profileAsync.isLoading) return loading;
     final token = githubTokenOf(profileAsync.value?.spec);
     if (token == null) return GitHubSignInCta(repo: widget.repo);
+    // Another origin is another page: what was open or being written is of the
+    // repository it was for.
+    final page = ValueKey((widget.repo.id, slug));
     return Column(
       children: [
         GitHubTabsBar(active: _tab, onSelect: (v) => setState(() => _tab = v)),
         Expanded(
           child: _tab == 'prs'
               ? PullRequestsTab(
-                  key: ValueKey(widget.repo.id),
+                  key: page,
                   repo: widget.repo,
                   slug: slug,
                   token: token,
                 )
               : GitHubActionsTab(
-                  key: ValueKey(widget.repo.id),
+                  key: page,
                   repo: widget.repo,
                   slug: slug,
                   token: token,

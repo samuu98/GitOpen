@@ -25,16 +25,18 @@ import 'package:win32/win32.dart';
 ///
 /// The blob is DPAPI-protected at rest (per-user, optionally per-machine).
 class DpapiStorage implements AuthStorage {
-  DpapiStorage._();
+  DpapiStorage({Future<Directory> Function()? directory})
+    : _directory = directory ?? credentialsDirectory;
 
   /// Shared lazily-created singleton instance.
-  static final DpapiStorage instance = DpapiStorage._();
+  static final DpapiStorage instance = DpapiStorage();
+
+  final Future<Directory> Function() _directory;
 
   /// Resolved once and cached.
   Directory? _credDir;
 
-  Future<Directory> _getCredDir() async =>
-      _credDir ??= await credentialsDirectory();
+  Future<Directory> _getCredDir() async => _credDir ??= await _directory();
 
   File _fileFor(Directory dir, String key) => credentialFile(dir, key, 'bin');
 
@@ -42,7 +44,9 @@ class DpapiStorage implements AuthStorage {
   // Public API
   // ---------------------------------------------------------------------------
 
-  /// Returns the stored value for [key], or `null` if absent / unreadable.
+  /// Returns the stored value for [key], or `null` if absent. Throws an
+  /// [UnreadableEntry] when it is there: another program can hold the file, or
+  /// the key material of the user can have changed.
   @override
   Future<String?> read(String key) async {
     final dir = await _getCredDir();
@@ -51,11 +55,11 @@ class DpapiStorage implements AuthStorage {
     try {
       final encrypted = file.readAsBytesSync();
       final plain = _dpApiDecrypt(encrypted);
-      if (plain == null) return null;
-      return utf8.decode(plain);
+      if (plain != null) return utf8.decode(plain);
     } on Object catch (_) {
-      return null;
+      // Said below, without what was read.
     }
+    throw UnreadableEntry(file.path);
   }
 
   /// Encrypts [value] and stores it under [key].
@@ -71,9 +75,7 @@ class DpapiStorage implements AuthStorage {
   /// Deletes the entry for [key]. No-op if absent.
   @override
   Future<void> delete(String key) async {
-    final dir = await _getCredDir();
-    final file = _fileFor(dir, key);
-    if (file.existsSync()) file.deleteSync();
+    deleteFile(_fileFor(await _getCredDir(), key));
   }
 
   /// Deletes all stored credentials.

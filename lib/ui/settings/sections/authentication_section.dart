@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/auth/account_emails.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
+import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
@@ -23,7 +24,7 @@ final _profilesProvider = FutureProvider.autoDispose<List<AuthProfile>>((
   // of truth for the profile list.
   ref.watch(appSettingsProvider.select((s) => s.authRepoBindings));
   return ref.read(authProfileStoreProvider).list();
-});
+}, retry: (_, _) => null);
 
 class AuthenticationSection extends ConsumerWidget {
   const AuthenticationSection({super.key});
@@ -56,10 +57,10 @@ class AuthenticationSection extends ConsumerWidget {
                 icon: Icons.person_add_alt_1,
                 label: 'Add account',
                 onPressed: () async {
-                  final host = await _promptHost(context);
-                  if (host == null || host.isEmpty) return;
+                  final typed = await _promptHost(context);
+                  if (typed == null || typed.isEmpty) return;
                   if (context.mounted) {
-                    await AuthDialog.show(context, host);
+                    await AuthDialog.show(context, accountHost(typed) ?? typed);
                   }
                   ref.invalidate(_profilesProvider);
                 },
@@ -193,23 +194,7 @@ class _ProfileRow extends StatelessWidget {
             },
           ),
           SizedBox(width: spacing.xs),
-          AppButton.secondary(
-            label: 'Test',
-            compact: true,
-            onPressed: () async {
-              final result = await refreshKey
-                  .read(credentialTesterProvider)
-                  .test(profile);
-              if (context.mounted) {
-                final feedback = refreshKey.read(actionFeedbackProvider);
-                if (result.ok) {
-                  feedback.showActionSuccess(result.message);
-                } else {
-                  feedback.showActionFailure(result.message);
-                }
-              }
-            },
-          ),
+          _TestButton(profile),
           SizedBox(width: spacing.xs),
           AppButton.secondary(
             label: 'Edit',
@@ -276,6 +261,45 @@ class _ProfileRow extends StatelessWidget {
       AuthSystemDefault() => 'System default',
     };
   }
+}
+
+/// Asks the host whether it takes an account. Off while it waits for the
+/// answer.
+class _TestButton extends ConsumerStatefulWidget {
+  const _TestButton(this.profile);
+  final AuthProfile profile;
+
+  @override
+  ConsumerState<_TestButton> createState() => _TestButtonState();
+}
+
+class _TestButtonState extends ConsumerState<_TestButton> {
+  bool _testing = false;
+
+  Future<void> _test() async {
+    setState(() => _testing = true);
+    final result = await ref
+        .read(credentialTesterProvider)
+        .test(widget.profile);
+    if (!mounted) return;
+    setState(() => _testing = false);
+    final feedback = ref.read(actionFeedbackProvider);
+    switch (result.ok) {
+      case true:
+        feedback.showActionSuccess(result.message);
+      case false:
+        feedback.showActionFailure(result.message);
+      case null:
+        feedback.showActionFailure(result.message, label: 'Account not tested');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AppButton.secondary(
+    label: 'Test',
+    compact: true,
+    onPressed: _testing ? null : _test,
+  );
 }
 
 /// Manage the emails associated with an account: list + remove, add by hand,
@@ -368,7 +392,7 @@ class _EmailsDialogState extends ConsumerState<_EmailsDialog> {
     final typography = AppTypography.of(context);
     final canRefresh =
         githubApiToken(widget.profile.spec) != null &&
-        widget.profile.host == 'github.com';
+        sameHost(widget.profile.host, 'github.com');
     return AppDialog(
       title: 'Emails for ${widget.profile.username}',
       subtitle:

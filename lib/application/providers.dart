@@ -380,9 +380,22 @@ final busyProvider = StateNotifierProvider<BusyNotifier, BusyState>((ref) {
   );
 });
 
+final authStorageProvider = Provider(
+  (ref) => platformAuthStorage(windows: Platform.isWindows),
+);
+
+/// Goes up when a saved account is added, renewed or deleted.
+final savedAccountsChangeProvider = StateProvider<int>((_) => 0);
+
 final authProfileStoreProvider = Provider<AuthProfileStore>((ref) {
-  final storage = platformAuthStorage(windows: Platform.isWindows);
-  return SecureAuthProfileStore(storage: storage.secrets, index: storage.index);
+  final storage = ref.watch(authStorageProvider);
+  return SecureAuthProfileStore(
+    storage: storage.secrets,
+    index: storage.index,
+    onChange: () {
+      if (ref.mounted) ref.read(savedAccountsChangeProvider.notifier).state++;
+    },
+  );
 });
 
 final repoIdentityReaderProvider = Provider<RepoIdentityReader>((ref) {
@@ -508,9 +521,22 @@ final submodulesProvider = FutureProvider.autoDispose
       },
     );
 
+/// The account the GitHub pages of a repository use. Git can use another one:
+/// see [repoGitProfileProvider].
 final repoActiveProfileProvider = FutureProvider.autoDispose
     .family<AuthProfile?, RepoLocation>((ref, repo) async {
-      ref.watch(appSettingsProvider.select((s) => s.authRepoBindings));
+      ref
+        ..watch(appSettingsProvider.select((s) => s.authRepoBindings))
+        ..watch(savedAccountsChangeProvider);
+      return ref.read(authResolverProvider).resolveForGitHub(repo);
+    });
+
+/// The account git uses for the origin of a repository, as the menus name it.
+final repoGitProfileProvider = FutureProvider.autoDispose
+    .family<AuthProfile?, RepoLocation>((ref, repo) async {
+      ref
+        ..watch(appSettingsProvider.select((s) => s.authRepoBindings))
+        ..watch(savedAccountsChangeProvider);
       appLog.i('auth: resolveForRepo(${repo.displayName}) starting');
       final profile = await ref.read(authResolverProvider).resolveForRepo(repo);
       appLog.i(

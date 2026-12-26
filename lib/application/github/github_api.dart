@@ -80,7 +80,8 @@ abstract interface class GitHubApi {
     Future<void>? cancelled,
   });
 
-  /// Check-run summary for the commit [headSha] (a PR's head).
+  /// Summary of the check runs and commit statuses of the commit [headSha] (a
+  /// PR's head).
   Future<CheckSummary> prChecks(
     RepoSlug slug,
     String headSha, {

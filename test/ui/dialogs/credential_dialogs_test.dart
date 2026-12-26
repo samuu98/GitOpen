@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -5,6 +7,7 @@ import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_profile_store.dart';
 import 'package:gitopen/application/auth/auth_resolver.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
+import 'package:gitopen/application/auth/credential_tester.dart';
 import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/auth/remote_auth.dart';
 import 'package:gitopen/application/git/auth_failure_classifier.dart';
@@ -16,6 +19,7 @@ import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/persistence/settings_repository.dart';
 import 'package:gitopen/ui/dialogs/account_switcher_dialog.dart';
+import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/auth_dialog.dart';
 import 'package:gitopen/ui/dialogs/remote_dialog.dart';
 import 'package:gitopen/ui/git/git_action_bridges.dart';
@@ -39,14 +43,17 @@ const _account = AuthProfile(
 void main() {
   late _Store store;
   late ProviderContainer container;
+  late Completer<CredentialTestResult> accountTest;
 
   Future<void> pump(WidgetTester tester, Widget child) async {
     store = _Store();
+    accountTest = Completer();
     final db = newInMemoryDb();
     container = ProviderContainer(
       overrides: [
         authProfileStoreProvider.overrideWithValue(store),
         remoteUrlReaderProvider.overrideWithValue(_Remotes()),
+        credentialTesterProvider.overrideWithValue(_Tester(accountTest.future)),
         appSettingsProvider.overrideWith(
           (ref) => AppSettingsNotifier(SettingsRepository(db)),
         ),
@@ -154,7 +161,7 @@ void main() {
     expect(await choose('gitlab.com'), _account);
     expect(bindings(), isEmpty);
     expect(await choose('github.com'), _account);
-    expect(bindings(), {'repo': 'p'});
+    expect(bindings(), {'repo|token': 'p'});
   });
 
   testWidgets('an unavailable store is reported when saving a token', (
@@ -189,6 +196,60 @@ void main() {
     await tester.tap(find.text('SSH Key'));
     await tester.pumpAndSettle();
     expect(find.text('Save'), findsOneWidget);
+  });
+
+  for (final typed in ['GitHub.com', 'https://github.com']) {
+    testWidgets('an account added for $typed can sign in to GitHub', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await pump(tester, const AuthenticationSection());
+      await tester.tap(find.text('Add account'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), typed);
+      await tester.tap(find.text('Next'));
+      await tester.pumpAndSettle();
+      expect(find.text('Add credential for github.com'), findsOneWidget);
+      expect(find.text('GitHub Login'), findsOneWidget);
+    });
+  }
+
+  testWidgets('Test is off while it waits, and says what it cannot tell', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await pump(tester, const AuthenticationSection());
+    AppButton button() =>
+        tester.widget<AppButton>(find.widgetWithText(AppButton, 'Test'));
+
+    await tester.tap(find.text('Test'));
+    await tester.pump();
+    expect(button().onPressed, isNull);
+
+    accountTest.complete((ok: null, message: 'Not GitHub.'));
+    await tester.pumpAndSettle();
+    expect(button().onPressed, isNotNull);
+    final told = container.read(operationsProvider).first;
+    expect(told.label, 'Account not tested');
+    expect(told.errorMessage, 'Not GitHub.');
+  });
+
+  testWidgets('a list that cannot be read is told at once', (tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await pump(tester, const AuthenticationSection());
+    store.failure = Exception('no secret service');
+    await container
+        .read(appSettingsProvider.notifier)
+        .setAuthBinding('repo', 'p');
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('no secret service'), findsOneWidget);
   });
 
   testWidgets('account settings report an unavailable store', (tester) async {
@@ -255,6 +316,14 @@ class _Store implements AuthProfileStore {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Tester implements CredentialTester {
+  _Tester(this.result);
+  final Future<CredentialTestResult> result;
+
+  @override
+  Future<CredentialTestResult> test(AuthProfile profile) => result;
 }
 
 class _Remotes implements RemoteUrlReader {

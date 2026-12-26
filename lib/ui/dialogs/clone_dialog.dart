@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
+import 'package:gitopen/application/auth/auth_resolver.dart';
 import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/git/git_progress.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
@@ -430,7 +431,8 @@ class _State extends ConsumerState<CloneDialog> {
     final host = remoteHost(url);
     if (host == null) return const [];
     try {
-      return await ref.read(authProfileStoreProvider).forHost(host);
+      final saved = await ref.read(authProfileStoreProvider).forHost(host);
+      return accountsForUrl(url, saved);
     } on Object catch (error) {
       ref.read(loggerProvider).w('clone: saved accounts unavailable: $error');
       return const [];

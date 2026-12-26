@@ -69,9 +69,14 @@ final class RemoteAuth {
     );
   }
 
-  /// These destinations with [account] used for its own host.
+  /// These destinations with [account] used for its own host. A key is for SSH
+  /// only, and nothing else takes its place.
   RemoteAuth withAccount(AuthProfile account) => RemoteAuth({
     for (final MapEntry(key: url, value: current) in accounts.entries)
-      url: sameHost(account.host, remoteHost(url) ?? '') ? account : current,
+      url:
+          sameHost(account.host, remoteHost(url) ?? '') &&
+              (account.spec is AuthSsh ? isSsh(url) : current?.spec is! AuthSsh)
+          ? account
+          : current,
   });
 }

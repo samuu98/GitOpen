@@ -302,6 +302,7 @@ Future<void> _runRemoteWrite(
 ) async {
   // The row can be gone when git is done.
   final accounts = ref.read(authResolverProvider);
+  final container = ProviderScope.containerOf(ref.context, listen: false);
   final feedback = ref.read(actionFeedbackProvider);
   final run = await ref
       .read(actionRunnerProvider)
@@ -315,6 +316,9 @@ Future<void> _runRemoteWrite(
   if (run.status
       case ActionRunStatus.succeeded || ActionRunStatus.refreshFailed) {
     accounts.clearCache(repo.id.value);
+    container
+      ..invalidate(githubSlugProvider(repo))
+      ..invalidate(repoGitProfileProvider(repo));
   } else if (run.value case GitFailure<void>(:final message)) {
     feedback.showActionFailure(message);
   }

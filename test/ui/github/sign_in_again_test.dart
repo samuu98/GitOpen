@@ -108,7 +108,7 @@ void main() {
       isEmpty,
     );
     expect(container.read(appSettingsProvider).authRepoBindings, {
-      'here': 'new',
+      'here|token': 'new',
     });
     expect(told().single, startsWith(said));
   }
