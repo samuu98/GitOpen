@@ -97,8 +97,7 @@ final class GitCliStashSafetyOperations implements StashSafetyOperations {
         return GitFailure(
           GitErrorKind.other,
           added.isEmpty
-              ? 'No local backup was created; the target stash was left '
-                    'untouched.'
+              ? 'Nothing was stashed. The target stash was left untouched.'
               : 'More than one local backup was created at once; your edits '
                     'are in the newest stashes.',
         );

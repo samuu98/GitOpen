@@ -358,7 +358,12 @@ final class GitCliSyncWriter {
     final stashes = StashList(_runner);
     final name =
         'Before pulling ${start.branch} (${start.fetched.split('/').last})';
+    final before = await stashes.tip(dir);
     await _runner.run(dir, ['stash', 'push', '-m', name]);
+    final after = await stashes.tip(dir);
+    if (after == null || after == before) {
+      return const GitFailure(GitErrorKind.other, 'Nothing was stashed.');
+    }
     final added = (await stashes.read(
       dir,
     )).where((entry) => entry.message.endsWith(name));

@@ -384,7 +384,7 @@ void main() {
 
   group('search', () {
     void filters() {
-      for (final prefix in ['author:', 'touches:']) {
+      for (final prefix in ['author:', 'touches:', 'after:', 'before:']) {
         expect(find.textContaining(prefix), findsWidgets, reason: prefix);
       }
     }
@@ -394,6 +394,19 @@ void main() {
       filters();
       await app.press(LogicalKeyboardKey.escape);
       expect(find.textContaining('touches:'), findsNothing);
+    });
+
+    inWindow('explains an invalid date and applies the corrected search', (
+      app,
+    ) async {
+      await app.tester.enterText(search, 'before:2026-02-30');
+      await app.press(LogicalKeyboardKey.enter);
+      await app.waitFor(find.textContaining(RegExp('No commits|needs a date')));
+      expect(find.textContaining('before:2026-12-26'), findsOne);
+      await app.tester.enterText(search, 'before:2000-01-01');
+      await app.press(LogicalKeyboardKey.enter);
+      await app.waitFor(find.text('No commits match the search'));
+      expect(find.textContaining('needs a date'), findsNothing);
     });
 
     inWindow('explains unsupported filters and leaves plain messages alone', (

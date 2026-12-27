@@ -406,10 +406,12 @@ void main() {
     );
     expect(find.text('Merged into main'), findsOneWidget);
     expect(
-      find.text('Not merged; the server has its commits (origin/pushed)'),
+      find.text(
+        'Not merged into main; the server has its commits (origin/pushed)',
+      ),
       findsOneWidget,
     );
-    expect(find.text('Not merged; high has its commits'), findsOneWidget);
+    expect(find.text('Not merged into main; high has its commits'), findsOne);
     expect(find.text('Only here: 1 commit would go'), findsOneWidget);
     expect(find.byIcon(Icons.check_box), findsOneWidget);
     expect(find.text('Delete 1 of 5 branches?'), findsOneWidget);

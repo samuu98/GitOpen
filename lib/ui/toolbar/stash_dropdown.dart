@@ -10,6 +10,7 @@ import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/diff/diff_result.dart';
 import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/bottom_panel/diff_syntax.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
@@ -158,14 +159,48 @@ class StashActions {
   }
 
   Future<void> stashSave(RepoLocation repo) async {
-    final status = ref.read(workingCopyStatusProvider(repo)).value;
-    final hasStaged =
-        status?.any(
-          (entry) => entry.indexState != WorkingFileState.unmodified,
-        ) ??
-        false;
+    final feedback = ref.read(actionFeedbackProvider);
+    final RepoStatus status;
+    try {
+      status = await ref.read(repoStatusProvider(repo).future);
+    } on GitReadException catch (error) {
+      feedback.showActionFailure('Stash check failed: ${error.message}');
+      return;
+    }
+    if (!context.mounted) return;
+    var changed = 0;
+    var staged = 0;
+    var added = 0;
+    for (final entry in status.entries) {
+      if (entry.workingTreeState == WorkingFileState.untracked) {
+        added += status.untrackedFolders[entry.path]?.length ?? 1;
+      } else if (entry.workingTreeState != WorkingFileState.ignored) {
+        changed++;
+        if (entry.indexState != WorkingFileState.unmodified) staged++;
+      }
+    }
     var message = '';
     var stagedOnly = false;
+    var includeNew = added > 0;
+
+    String files(int count, String kind) =>
+        '$count $kind ${count == 1 ? 'file' : 'files'}';
+    String summary() {
+      final saving = [
+        if (stagedOnly)
+          files(staged, 'staged')
+        else if (changed > 0)
+          files(changed, 'changed'),
+        if (includeNew) files(added, 'new'),
+      ];
+      final what = saving.isEmpty
+          ? 'Nothing to stash.'
+          : 'Set aside ${saving.join(' and ')}.';
+      if (added == 0 || includeNew) return what;
+      final verb = added == 1 ? 'stays' : 'stay';
+      return '$what ${files(added, 'new')} $verb here.';
+    }
+
     void submit(BuildContext ctx) => Navigator.pop(
       ctx,
       (message: message.trim(), stagedOnly: stagedOnly),
@@ -179,7 +214,15 @@ class StashActions {
           width: 420,
           content: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              Text(
+                summary(),
+                style: AppTypography.of(ctx).body.copyWith(
+                  color: AppPalette.of(ctx).fg0,
+                ),
+              ),
+              SizedBox(height: AppSpacing.of(ctx).md),
               TextField(
                 autofocus: true,
                 onChanged: (value) => message = value,
@@ -189,12 +232,23 @@ class StashActions {
                   label: 'Message (optional)',
                 ),
               ),
+              if (added > 0)
+                CheckboxListTile(
+                  title: const Text('Include new files'),
+                  value: includeNew,
+                  onChanged: (value) => setDialogState(() {
+                    includeNew = value ?? false;
+                    if (includeNew) stagedOnly = false;
+                  }),
+                ),
               CheckboxListTile(
                 title: const Text('Staged changes only'),
                 value: stagedOnly,
-                onChanged: hasStaged
-                    ? (value) =>
-                          setDialogState(() => stagedOnly = value ?? false)
+                onChanged: staged > 0
+                    ? (value) => setDialogState(() {
+                        stagedOnly = value ?? false;
+                        if (stagedOnly) includeNew = false;
+                      })
                     : null,
               ),
             ],
@@ -214,7 +268,6 @@ class StashActions {
     );
     if (!context.mounted || choice == null) return;
     if (choice.stagedOnly) {
-      final feedback = ref.read(actionFeedbackProvider);
       final service = ref.read(gitActionsServiceProvider);
       final run = await ref
           .read(actionRunnerProvider)
@@ -237,7 +290,7 @@ class StashActions {
     }
     await ref
         .read(gitActionsControllerProvider)
-        .stashSave(repo, choice.message);
+        .stashSave(repo, choice.message, includeUntracked: includeNew);
   }
 
   Future<void> _stashSelectedFile(

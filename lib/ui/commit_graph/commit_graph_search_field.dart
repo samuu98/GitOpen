@@ -18,8 +18,9 @@ import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:intl/intl.dart';
 
 const commitFilterHint =
-    'author:name finds a person, touches:text finds the lines added or '
-    'removed';
+    'author:name finds a person. touches:text finds lines added or removed. '
+    'after:2026-12-26 includes that day. before:today excludes today. '
+    'You can also use yesterday, 7d, 2w or 3m.';
 
 final _focusProvider = Provider<FocusNode>((ref) {
   final node = FocusNode(debugLabel: 'commit search');

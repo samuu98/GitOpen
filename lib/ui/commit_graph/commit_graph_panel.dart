@@ -880,6 +880,13 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
                         _follow(now, searchActive ? null : drawn);
                     final future = _future;
                     if (data.nodes.isEmpty) {
+                      if (search.invalidDate case final field?) {
+                        return AppEmptyState(
+                          icon: Icons.search,
+                          title: '$field: needs a date',
+                          message: 'Try $field:2026-12-26 or $field:7d.',
+                        );
+                      }
                       if (search.unknownFilter case final name?) {
                         return AppEmptyState(
                           icon: Icons.search,

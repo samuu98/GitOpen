@@ -17,6 +17,7 @@ import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/line_icon.dart';
 import 'package:gitopen/ui/common/progress_button.dart';
+import 'package:gitopen/ui/common/relative_time.dart';
 import 'package:gitopen/ui/common/shortcut_label.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/dialogs/push_branch_dialog.dart';
@@ -348,14 +349,25 @@ class SyncActions {
         ? ''
         : ':\n${target.urls.map(redactSecrets).join('\n')}';
     final where = destination == branch ? remote : '"$destination" on $remote';
+    final DateTime? fetched;
+    try {
+      fetched = await ref.read(lastFetchProvider(repo).future);
+    } on Exception {
+      return (remote, 'This sends "$branch" to $where$address');
+    }
     const most = 100;
     final int? count;
     var cut = false;
+    var known = true;
     try {
       final others = expected == null
           ? await git.getRemoteBranches(repo)
           : const <Branch>[];
       cut = others is CutBranches;
+      known =
+          fetched != null ||
+          expected != null ||
+          others.any((other) => other.name.startsWith('$remote/'));
       count = expected != null
           ? ahead
           : (await git
@@ -379,7 +391,21 @@ class SyncActions {
     if (count == null) {
       return (remote, 'This sends "$branch" to $where$address');
     }
+    // A clone reads the server without leaving the date of a fetch.
+    final age = fetched == null ? null : relativeTime(fetched, DateTime.now());
     if (expected == null) {
+      if (!known) {
+        return (
+          remote,
+          '$remote has never been fetched here. '
+              'This sends "$branch" to $where$address',
+        );
+      }
+      final when = switch (age) {
+        null => 'when this repository was cloned',
+        'now' => 'at the last fetch',
+        _ => 'at the last fetch, $age',
+      };
       final commits = count == most
           ? 'more than ${most - 1} commits'
           : commitsInWords(count);
@@ -389,16 +415,21 @@ class SyncActions {
           : '';
       return (
         remote,
-        '$remote does not have "$destination" yet. This sends "$branch" with '
-            '$commits that are not there$address$doubt',
+        '$remote did not have "$destination" $when. '
+            'This sends "$branch" with $commits$address$doubt',
       );
     }
+    final from = switch (age) {
+      null => ', not fetched since it was cloned',
+      'now' => '',
+      _ => ', counted from the last fetch, $age',
+    };
     return (
       remote,
       count == 0
-          ? '$remote has every commit of "$branch" already$address'
+          ? '$remote has every commit of "$branch" already$from$address'
           : 'This sends ${commitsInWords(count)} of "$branch" to '
-                '$where$address',
+                '$where$from$address',
     );
   }
 

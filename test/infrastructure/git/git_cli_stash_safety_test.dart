@@ -16,6 +16,25 @@ Future<ProcessResult> git(String cwd, List<String> args) =>
     Process.run('git', args, workingDirectory: cwd);
 
 void main() {
+  test('a missing local edit leaves the target stash alone', () async {
+    final fixture = await RepoFixture.withLinearHistory(1);
+    addTearDown(fixture.dispose);
+    final repo = RepoLocation(RepoId.newId(), fixture.path, 'repo');
+    await File(p.join(repo.path, 'file_0.txt')).writeAsString('target');
+    await git(repo.path, ['stash', 'push', '-m', 'target']);
+    final target = await stashAt(repo.path);
+    final result = await GitCliStashSafetyOperations().applyPreservingLocal(
+      repo,
+      target,
+      pop: true,
+    );
+    expect(
+      (result as GitFailure<StashRestoreResult>).message,
+      contains('Nothing was stashed'),
+    );
+    expect((await stashAt(repo.path)).sha, target.sha);
+  });
+
   test(
     'overlap saves local edits and keeps both on a restore conflict',
     () async {
