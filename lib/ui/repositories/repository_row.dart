@@ -202,12 +202,22 @@ class RepositoryRow extends StatelessWidget {
       color: palette.fg0,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
+    // Without an upstream there is nothing to count from.
+    final showZeros =
+        glance.upstream != null &&
+        !glance.isUpstreamGone &&
+        !glance.isDetached &&
+        glance.headSha != null;
     Widget number(int count) => SizedBox(
       width: columns.count,
-      child: count == 0
+      child: count == 0 && !showZeros
           ? null
           : ExcludeSemantics(
-              child: Text('$count', textAlign: TextAlign.right, style: strong),
+              child: Text(
+                '$count',
+                textAlign: TextAlign.right,
+                style: count == 0 ? quiet.style : strong,
+              ),
             ),
     );
     return Row(

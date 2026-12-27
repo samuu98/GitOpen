@@ -139,6 +139,25 @@ void main() {
       'delta': RepoUnreadable(delta, RepoTrouble.missing, ''),
     };
 
+    inWindow('changed files with a current upstream show both zeros', (
+      tester,
+    ) async {
+      final app = await openList(tester, {
+        '': [atlas],
+      }, FakeGlanceReader({
+        'atlas': RepoSeen(
+          atlas,
+          branch: 'main',
+          headSha: _sha,
+          upstream: 'origin/main',
+          changed: 1,
+        ),
+      }));
+      expect(inRow('atlas', find.text('0')), findsNWidgets(2));
+      expect(inRow('atlas', find.text('Nothing waiting')), findsNothing);
+      await app.close();
+    });
+
     inWindow('says what waits in each, as each answers', (tester) async {
       final reader = FakeGlanceReader(glances());
       final app = await openList(tester, list, reader);

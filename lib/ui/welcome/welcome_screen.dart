@@ -169,9 +169,9 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen> {
       } else {
         await container.read(workspaceReadyProvider(ws.location).future);
       }
-      ops
-        ..tell(opId, label: 'Opened ${ws.location.displayName}')
-        ..finishSuccess(opId);
+      ops.tell(opId, label: 'Opened ${ws.location.displayName}');
+      if (!initialize) ops.hush(opId);
+      ops.finishSuccess(opId);
       if (awaited()) active.state = ws.location.id;
     } on Object catch (error) {
       if (mounted && folderMissing(error) && awaited()) {

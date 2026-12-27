@@ -152,7 +152,7 @@ void main() {
     expect(app.container.read(commitActionProvider), isEmpty);
 
     await app.press(LogicalKeyboardKey.enter, control: true);
-    await app.waitFor(message);
+    await app.waitFor(find.text('Amend the last commit'));
     expect(await subjects(), 'Half a thought\nSomething else\n');
   });
 

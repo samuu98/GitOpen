@@ -59,6 +59,7 @@ class _ShellState extends ConsumerState<Shell> {
   /// Keeps the bar and the rail when the first repository opens and the scope
   /// of its refresh comes around them: the selector would stay dead.
   final GlobalKey _frame = GlobalKey();
+  final _freeFoot = ValueNotifier<Rect?>(null);
 
   /// Around the page, to know what in it can have the focus.
   final FocusNode _page = FocusNode(
@@ -81,6 +82,7 @@ class _ShellState extends ConsumerState<Shell> {
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_onAnyKey);
     _page.dispose();
+    _freeFoot.dispose();
     super.dispose();
   }
 
@@ -280,7 +282,7 @@ class _ShellState extends ConsumerState<Shell> {
             ],
           ),
         ),
-        StatusBar(repo: repo),
+        StatusBar(repo: repo, onFreeSpace: (space) => _freeFoot.value = space),
       ],
     );
 
@@ -335,7 +337,10 @@ class _ShellState extends ConsumerState<Shell> {
                     visible: shellBody == ShellBody.repo,
                     child: frame,
                   ),
-                const ToastOverlay(),
+                ValueListenableBuilder(
+                  valueListenable: _freeFoot,
+                  builder: (_, space, _) => ToastOverlay(freeSpace: space),
+                ),
                 const BlockingOverlay(),
               ],
             ),

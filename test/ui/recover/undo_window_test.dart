@@ -103,6 +103,11 @@ void main() {
     await until(tester, () => git(['rev-parse', 'main']) != before, 'commit');
     final made = git(['rev-parse', 'main']);
     await app.waitFor(find.text('Commit "Second tide"'));
+    final notice = tester.getCenter(find.text('Commit "Second tide"'));
+    expect(tester.getRect(find.byType(StatusBar)).contains(notice), isTrue);
+    for (final label in ['Undo', 'Git commands']) {
+      expect(tester.getCenter(find.text(label)).dy, closeTo(notice.dy, 1));
+    }
 
     // Left to the text field that has the focus.
     File(p.join(dir, 'tide.txt')).writeAsStringSync('Third tide\n');
@@ -151,6 +156,8 @@ void main() {
       'commit', (tester) async {
     File(p.join(dir, 'tide.txt')).writeAsStringSync('Second tide\n');
     git(['add', '-A']);
+    // Something is left after the commit, and the message stays with it.
+    File(p.join(dir, 'later.txt')).writeAsStringSync('Later\n');
     final before = git(['rev-parse', 'main']);
     await open(tester);
     app.container.read(mainViewProvider.notifier).state = MainView.changes;
@@ -168,11 +175,8 @@ void main() {
       () => !app.container.read(busyProvider).isBusy,
       'the end of the refresh',
     );
-    // A clean repository has no list of changes, but still the message.
-    expect(
-      tester.widget<EditableText>(box).focusNode.hasPrimaryFocus,
-      isTrue,
-    );
+    // The keys are back on the files: the person goes to the next message.
+    await app.tap(box);
     await tester.pump(const Duration(seconds: 1));
 
     // Typed with the keyboard: enterText would take the focus again.

@@ -225,13 +225,22 @@ class _SidebarState extends ConsumerState<Sidebar> {
       for (final stack in stacks)
         [
           for (final name in stack.branches)
-            BranchTreeNode(name: name, fullPath: name, branch: byName[name]),
+            if (!byName[name]!.isCurrent)
+              BranchTreeNode(name: name, fullPath: name, branch: byName[name]),
         ],
     ];
     final otherNodes = BranchTree.build(
-      data.branches.where((b) => !stacked.contains(b.name)),
+      data.branches.where((b) => b.isCurrent || !stacked.contains(b.name)),
     );
-    final localNodes = [...stackNodes.expand((nodes) => nodes), ...otherNodes];
+    final current = [
+      if (otherNodes.firstOrNull?.branch?.isCurrent ?? false)
+        otherNodes.removeAt(0),
+    ];
+    final localNodes = [
+      ...current,
+      ...stackNodes.expand((nodes) => nodes),
+      ...otherNodes,
+    ];
 
     final counts = {
       DrawerSection.local: data.branches.length,
@@ -308,6 +317,17 @@ class _SidebarState extends ConsumerState<Sidebar> {
             ],
             sliver: SliverMainAxisGroup(
               slivers: [
+                if (current.isNotEmpty)
+                  BranchTreeView(
+                    nodes: current,
+                    repo: repo,
+                    filter: filter,
+                    firstBranchFocus: firstOf(DrawerSection.local),
+                    parents: parents,
+                    marks: marks,
+                    section: localNodes,
+                    selection: _localSelection,
+                  ),
                 for (final (i, stack) in stacks.indexed) ...[
                   SliverToBoxAdapter(child: _StackHeader(stack.trunk)),
                   BranchTreeView(
@@ -325,7 +345,9 @@ class _SidebarState extends ConsumerState<Sidebar> {
                   nodes: otherNodes,
                   repo: repo,
                   filter: filter,
-                  firstBranchFocus: firstOf(DrawerSection.local),
+                  firstBranchFocus: current.isEmpty
+                      ? firstOf(DrawerSection.local)
+                      : null,
                   parents: parents,
                   marks: marks,
                   section: localNodes,

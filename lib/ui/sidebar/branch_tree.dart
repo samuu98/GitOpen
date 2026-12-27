@@ -30,7 +30,12 @@ class BranchTree {
     final lookup = <String, BranchTreeNode>{};
     final prefix = stripPrefix.isEmpty ? '' : '$stripPrefix/';
 
+    BranchTreeNode? current;
     for (final b in branches) {
+      if (b.isCurrent && !b.isRemote) {
+        current = BranchTreeNode(name: b.name, fullPath: b.name, branch: b);
+        continue;
+      }
       final stripped = prefix.isNotEmpty && b.name.startsWith(prefix);
       // What the user sees: the name minus the stripped remote segment.
       final display = stripped ? b.name.substring(prefix.length) : b.name;
@@ -62,6 +67,7 @@ class BranchTree {
       }
     }
     _sortRecursive(roots);
+    if (current != null) roots.insert(0, current);
     return roots;
   }
 

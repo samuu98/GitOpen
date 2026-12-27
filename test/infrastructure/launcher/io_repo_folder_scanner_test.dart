@@ -95,6 +95,28 @@ void main() {
     expect(visits, [(0, root.path), (0, folder), (1, repo)]);
   });
 
+  test('skips bare repositories regardless of their name', () async {
+    for (final name in ['mirror', 'ordinary.git']) {
+      final path = p.join(root.path, name);
+      Directory(p.join(path, 'objects', 'da', '.git'))
+          .createSync(recursive: true);
+      Directory(p.join(path, 'refs')).createSync();
+      if (name == 'mirror') File(p.join(path, 'HEAD')).createSync();
+    }
+    final visited = <String>[];
+    final repos = await const IoRepoFolderScanner().findRepositories(
+      root.path,
+      onProgress: (_, path) => visited.add(path),
+    );
+    expect(repos, [p.join(root.path, 'ordinary.git', 'objects', 'da')]);
+    final bare = p.join(root.path, 'mirror');
+    expect(visited.where((path) => p.isWithin(bare, path)), isEmpty);
+    expect(
+      await const IoRepoFolderScanner().findRepositories(bare),
+      isEmpty,
+    );
+  });
+
   test('skips hidden directories and node_modules', () async {
     Directory(p.join(root.path, '.hidden', 'r', '.git'))
         .createSync(recursive: true);

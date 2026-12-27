@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
+import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/diff/diff_result.dart';
@@ -373,6 +374,7 @@ class _StashListDialogState extends ConsumerState<_StashListDialog> {
   /// Why the stashes could not be read again.
   String? _error;
   String? _restoreError;
+  bool _conflict = false;
 
   Stash? get _selectedStash {
     if (_stashes.isEmpty) return null;
@@ -408,7 +410,25 @@ class _StashListDialogState extends ConsumerState<_StashListDialog> {
     final result = await ref
         .read(gitActionsControllerProvider)
         .stashApply(context, widget.repo, stash);
-    if (mounted) setState(() => _restoreError = result.message);
+    if (!mounted || !isOnScreen(context, widget.repo)) return;
+    final conflict = result.outcome == ActionOutcome.conflict ||
+        (result.outcome == ActionOutcome.failed &&
+            (ref.read(repoStatusProvider(widget.repo)).value?.hasConflicts ??
+                false));
+    if (!conflict && _selectedStash != stash) return;
+    setState(() {
+      _conflict = conflict;
+      _restoreError = conflict
+          ? 'Applying the stash left files in conflict.'
+          : result.message;
+    });
+  }
+
+  void _solve() {
+    if (!closeUnlessOnScreen(context, widget.repo)) return;
+    ref.read(branchDrawerRequestProvider.notifier).state = false;
+    showView(ref, MainView.changes);
+    Navigator.pop(context);
   }
 
   Future<void> _pop() async {
@@ -492,7 +512,7 @@ class _StashListDialogState extends ConsumerState<_StashListDialog> {
                           stashes: _stashes,
                           selected: _selected,
                           onSelected: (i) => setState(() {
-                            _restoreError = null;
+                            if (!_conflict) _restoreError = null;
                             _selected = i;
                           }),
                         ),
@@ -512,24 +532,37 @@ class _StashListDialogState extends ConsumerState<_StashListDialog> {
               ],
             ),
       actions: [
-        AppButton.secondary(
-          label: 'Apply',
-          icon: Icons.file_download_outlined,
-          onPressed: stash == null || pending ? null : _apply,
-        ),
-        AppButton.secondary(
-          label: 'Pop',
-          icon: Icons.eject_outlined,
-          onPressed: stash == null || pending ? null : _pop,
-        ),
-        AppButton.danger(
-          label: 'Drop',
-          icon: Icons.delete_outline,
-          onPressed: stash == null || pending ? null : _drop,
-        ),
-        AppButton.secondary(
-          label: 'Close',
-          onPressed: () => Navigator.pop(context),
+        Row(
+          children: [
+            if (!_conflict)
+              AppButton.danger(
+                label: 'Drop',
+                quiet: true,
+                icon: Icons.delete_outline,
+                onPressed: stash == null || pending ? null : _drop,
+              ),
+            const Spacer(),
+            AppButton.secondary(
+              label: 'Close',
+              onPressed: () => Navigator.pop(context),
+            ),
+            SizedBox(width: AppSpacing.of(context).sm),
+            if (_conflict)
+              AppButton.primary(label: 'Solve conflicts', onPressed: _solve)
+            else ...[
+              AppButton.secondary(
+                label: 'Pop',
+                icon: Icons.eject_outlined,
+                onPressed: stash == null || pending ? null : _pop,
+              ),
+              SizedBox(width: AppSpacing.of(context).sm),
+              AppButton.primary(
+                label: 'Apply',
+                icon: Icons.file_download_outlined,
+                onPressed: stash == null || pending ? null : _apply,
+              ),
+            ],
+          ],
         ),
       ],
     );

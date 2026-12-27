@@ -118,7 +118,7 @@ class _KeybindingRow extends ConsumerWidget {
     final typography = AppTypography.of(context);
     final keysLabel = keySet == null ? 'None' : shortcutLabel(keySet!);
     return Container(
-      padding: EdgeInsets.symmetric(vertical: spacing.sm),
+      padding: EdgeInsets.symmetric(vertical: spacing.xxs),
       decoration: isLast
           ? null
           : BoxDecoration(

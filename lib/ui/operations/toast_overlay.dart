@@ -10,6 +10,7 @@ import 'package:gitopen/application/workspaces/other_repo_name.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
+import 'package:gitopen/ui/common/repository_path.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/git/undo_actions.dart';
 import 'package:gitopen/ui/operations/activity_panel.dart';
@@ -19,7 +20,9 @@ import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 class ToastOverlay extends ConsumerStatefulWidget {
-  const ToastOverlay({super.key});
+  const ToastOverlay({this.freeSpace, super.key});
+
+  final Rect? freeSpace;
 
   @override
   ConsumerState<ToastOverlay> createState() => _ToastOverlayState();
@@ -85,17 +88,41 @@ class _ToastOverlayState extends ConsumerState<ToastOverlay> {
 
     if (visible.isEmpty) return const SizedBox.shrink();
 
+    final spacing = AppSpacing.of(context);
+    final space = widget.freeSpace;
+    final docked =
+        space != null && space.width >= _ToastItem.width + 2 * spacing.sm
+        ? visible
+              .where((op) => op.status == OperationStatus.success)
+              .firstOrNull
+        : null;
+    Widget item(RunningOperation op) => _ToastItem(
+      op: op,
+      onDismiss: () => setState(() => _dismissed.add(op.id)),
+    );
     return Positioned(
       left: 0,
       right: 0,
-      bottom: footHeight + AppSpacing.of(context).xl,
+      bottom: docked != null ? 0 : footHeight + spacing.xl,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           for (final op in visible)
-            _ToastItem(
-              op: op,
-              onDismiss: () => setState(() => _dismissed.add(op.id)),
+            if (op != docked) item(op),
+          if (docked != null && space != null)
+            LayoutBuilder(
+              builder: (_, room) => Padding(
+                padding: EdgeInsets.only(
+                  left: ((room.maxWidth - _ToastItem.width) / 2).clamp(
+                    space.left + spacing.sm,
+                    space.right - spacing.sm - _ToastItem.width,
+                  ),
+                ),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: item(docked),
+                ),
+              ),
             ),
         ],
       ),
@@ -105,6 +132,7 @@ class _ToastOverlayState extends ConsumerState<ToastOverlay> {
 
 class _ToastItem extends ConsumerWidget {
   const _ToastItem({required this.op, required this.onDismiss});
+  static const double width = 420;
   final RunningOperation op;
   final VoidCallback onDismiss;
 
@@ -122,12 +150,20 @@ class _ToastItem extends ConsumerWidget {
     final small = typography.caption.copyWith(color: palette.fg2);
     final isError = op.status == OperationStatus.failed;
     final isRunning = op.status == OperationStatus.running;
+    final success = op.status == OperationStatus.success;
+    final commands = _TextAction(
+      label: 'Git commands',
+      about: op.label,
+      compact: success,
+      style: typography.caption,
+      onTap: () => showActivityEntry(ref, op.id),
+    );
     final other = isError && op.repo != null ? _otherRepo(ref, op.repo!) : null;
     return Theme(
       data: theme.copyWith(extensions: [...theme.extensions.values, palette]),
       child: Container(
         margin: EdgeInsets.only(top: spacing.sm),
-        constraints: const BoxConstraints(maxWidth: 420, minWidth: 280),
+        constraints: const BoxConstraints(maxWidth: width, minWidth: 280),
         child: Material(
           color: ground,
           borderRadius: AppRadii.of(context).panelRadius,
@@ -135,7 +171,9 @@ class _ToastItem extends ConsumerWidget {
           child: InkWell(
             onTap: () => showView(ref, MainView.activity),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+              padding: success
+                  ? const EdgeInsets.fromLTRB(16, 4, 8, 4)
+                  : const EdgeInsets.fromLTRB(16, 8, 8, 8),
               child: Semantics(
                 liveRegion: true,
                 child: Column(
@@ -164,6 +202,8 @@ class _ToastItem extends ConsumerWidget {
                         Expanded(
                           child: Text(
                             op.title,
+                            maxLines: success ? 1 : null,
+                            overflow: success ? TextOverflow.ellipsis : null,
                             style: typography.body.copyWith(color: palette.fg0),
                           ),
                         ),
@@ -175,12 +215,12 @@ class _ToastItem extends ConsumerWidget {
                                 .read(operationsProvider.notifier)
                                 .cancel(op.id),
                           ),
-                        if (op.canUndo &&
-                            op.status == OperationStatus.success) ...[
+                        if (op.canUndo && success) ...[
                           SizedBox(width: spacing.sm),
                           _TextAction(
                             label: op.isUndo ? 'Redo' : 'Undo',
                             about: UndoActions.actionOf(op),
+                            compact: true,
                             style: typography.bodyStrong,
                             onTap: () {
                               onDismiss();
@@ -189,6 +229,10 @@ class _ToastItem extends ConsumerWidget {
                               );
                             },
                           ),
+                          SizedBox(width: spacing.sm),
+                        ],
+                        if (success && op.commands.isNotEmpty) ...[
+                          commands,
                           SizedBox(width: spacing.sm),
                         ],
                         AppIconButton(
@@ -204,7 +248,17 @@ class _ToastItem extends ConsumerWidget {
                       if (op.phase.isNotEmpty)
                         Padding(
                           padding: EdgeInsets.only(top: spacing.xxs),
-                          child: Text(op.phase, style: small),
+                          child: switch (op.phase.split('\n')) {
+                            [final count, final path]
+                                when op.kind == OpKind.other => Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(count, style: small),
+                                RepositoryPath(path, style: small),
+                              ],
+                            ),
+                            _ => Text(op.phase, style: small),
+                          },
                         ),
                     ],
                     if (isError && op.errorMessage != null)
@@ -234,13 +288,8 @@ class _ToastItem extends ConsumerWidget {
                           showView(ref, MainView.graph);
                         },
                       ),
-                    if (!isRunning && op.commands.isNotEmpty)
-                      _TextAction(
-                        label: 'Git commands',
-                        about: op.label,
-                        style: typography.caption,
-                        onTap: () => showActivityEntry(ref, op.id),
-                      ),
+                    if (!success && !isRunning && op.commands.isNotEmpty)
+                      commands,
                     if (isError && op.onRetry != null)
                       Align(
                         alignment: Alignment.centerRight,
@@ -280,12 +329,14 @@ String? _otherRepo(WidgetRef ref, RepoLocation repo) {
 /// An underlined word of a toast that does something about [about].
 class _TextAction extends StatelessWidget {
   const _TextAction({
+    required this.compact,
     required this.label,
     required this.about,
     required this.style,
     required this.onTap,
   });
   final String label;
+  final bool compact;
   final String about;
   final TextStyle style;
   final VoidCallback onTap;
@@ -297,8 +348,9 @@ class _TextAction extends StatelessWidget {
     return AppInteractiveSurface(
       onTap: onTap,
       semanticLabel: '$label: $about',
-      alignment: null,
-      padding: EdgeInsets.symmetric(vertical: spacing.xs),
+      alignment: compact ? Alignment.center : null,
+      height: compact ? spacing.compactControlHeight : null,
+      padding: compact ? null : EdgeInsets.symmetric(vertical: spacing.xs),
       child: (context, visual) => Text(
         label,
         style: style.copyWith(

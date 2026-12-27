@@ -57,6 +57,8 @@ class _CommitGraphSearchFieldState
     extends ConsumerState<CommitGraphSearchField> {
   final TextEditingController _text = TextEditingController();
   final _hint = OverlayPortalController();
+  // An empty Tooltip drops its wrappers. Keep the editor and its focus.
+  final _editor = GlobalKey();
 
   /// Runs while the last keystrokes are not in the provider yet, so that
   /// typing doesn't fire a `git log` per character.
@@ -176,7 +178,9 @@ class _CommitGraphSearchFieldState
       },
       child: Focus(
         canRequestFocus: false,
-        onFocusChange: (focused) => focused ? _hint.show() : _hint.hide(),
+        onFocusChange: (focused) {
+          setState(() => focused ? _hint.show() : _hint.hide());
+        },
         child: OverlayPortal.overlayChildLayoutBuilder(
           controller: _hint,
           overlayChildBuilder: (context, field) {
@@ -220,10 +224,12 @@ class _CommitGraphSearchFieldState
             );
           },
           child: Tooltip(
-            message:
-                '${withShortcut('Search the messages', binding)}\n'
-                '$commitFilterHint',
+            message: _hint.isShowing
+                ? ''
+                : '${withShortcut('Search the messages', binding)}\n'
+                      '$commitFilterHint',
             child: SearchBox(
+              key: _editor,
               controller: _text,
               focusNode: ref.watch(_focusProvider),
               enabled: repo != null,

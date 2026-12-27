@@ -120,6 +120,12 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
   /// The height of the opened commit while its edge is dragged.
   double? _draggedHeight;
 
+  /// The opened commit when its row has no room for the whole title.
+  CommitSha? _cutTitle;
+  /// The last opened commit that was measured, and the height that shows it
+  /// all.
+  (CommitSha, double)? _fitted;
+
   List<CommitNode> _nodes = const [];
   (Object, double)? _searchWidth;
   final Map<CommitSha, int> _found = {};
@@ -938,7 +944,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
                         !async.isLoading) {
                       _closeLost(opened);
                     }
-                    final height = opened == null ? 0.0 : _openHeight();
+                    final height = opened == null ? 0.0 : _openHeight(opened);
                     final current = _current;
                     return FocusTraversalGroup(
                       child: Focus(
@@ -1279,6 +1285,12 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       focused: focused,
       showFocus: showFocus,
       isOpen: isOpen,
+      onTitleFit: !isOpen || sha == stopSha
+          ? null
+          : (fits) {
+              if (!mounted || (_cutTitle == sha) == !fits) return;
+              setState(() => _cutTitle = fits ? null : sha);
+            },
       // Over a preview, a click only puts it away.
       onTap: () {
         if (_future == null) _click(() => _toggle(sha, still: true));
@@ -1326,17 +1338,34 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
         if (ref.read(opened) == sha) ref.read(opened.notifier).state = null;
       });
 
-  double _openHeight() => math.max(
-    OpenedCommit.minHeight,
-    _draggedHeight ??
-        ref.watch(appSettingsProvider.select((s) => s.openedCommitHeight)),
-  );
+  double _openHeight(CommitSha sha) {
+    final limit = math.max<double>(
+      OpenedCommit.minHeight,
+      _draggedHeight ??
+          ref.watch(
+            appSettingsProvider.select<double>((s) => s.openedCommitHeight),
+          ),
+    );
+    // Until this one is read, the height of the last: the rows move less.
+    if (_fitted case (final measured, final height)) {
+      return math.min(
+        limit,
+        measured == sha ? height : math.max(OpenedCommit.minHeight, height),
+      );
+    }
+    return limit;
+  }
 
   Widget _opened(CommitInfo commit) => OpenedCommit(
     key: ValueKey(commit.sha),
     repo: widget.repo,
     commit: commit,
     passingBy: _skimming,
+    titleCut: _cutTitle == commit.sha,
+    onFit: (height) {
+      final fit = (commit.sha, height.roundToDouble());
+      if (mounted && _fitted != fit) setState(() => _fitted = fit);
+    },
     onResize: (height, {required done}) {
       final wanted = math.max(OpenedCommit.minHeight, height);
       setState(() => _draggedHeight = done ? null : wanted);

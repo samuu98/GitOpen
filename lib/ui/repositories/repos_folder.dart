@@ -89,7 +89,7 @@ class ReposFolder {
       ops.updateProgress(id, null, 'Looking for repositories…');
       paths = await find(() => stopped, (found, folder) {
         if (stopped) return;
-        ops.updateProgress(id, null, '$found found, reading $folder');
+        ops.updateProgress(id, null, '$found found\nReading $folder');
       });
     } on Object catch (error) {
       return fail(error);
@@ -102,7 +102,7 @@ class ReposFolder {
       ops.updateProgress(
         id,
         i / paths.length,
-        '${i + 1} of ${paths.length}, $path',
+        '${i + 1} of ${paths.length}\nOpening $path',
       );
       try {
         final workspace = await manager.open(path);
@@ -129,6 +129,7 @@ class ReposFolder {
             ? 'Opened ${_count(opened)}'
             : 'Opened $opened of ${_count(paths.length)}',
       )
+      ..hush(id)
       ..finishSuccess(id);
   }
 

@@ -32,6 +32,7 @@ class CommitRow extends StatelessWidget {
     this.focused,
     this.showFocus = false,
     this.isOpen,
+    this.onTitleFit,
     this.isPreview = false,
     this.isStop = false,
   });
@@ -55,6 +56,7 @@ class CommitRow extends StatelessWidget {
 
   /// Whether the commit is open under its row, where rows open.
   final bool? isOpen;
+  final ValueChanged<bool>? onTitleFit;
 
   /// The commit does not exist yet.
   final bool isPreview;
@@ -113,7 +115,7 @@ class CommitRow extends StatelessWidget {
     ).where((c) => c.email.toLowerCase() != authorEmail).toList();
     final summary = node.commit.summary;
     final mark = grep;
-    final message = Text.rich(
+    final title = Text.rich(
       mark == null || mark.isEmpty
           ? TextSpan(text: summary)
           : TextSpan(
@@ -123,6 +125,25 @@ class CommitRow extends StatelessWidget {
       maxLines: 1,
       style: typography.message.copyWith(color: palette.fg0),
     );
+    final message = onTitleFit == null
+        ? title
+        : LayoutBuilder(
+            builder: (context, room) {
+              final painter = TextPainter(
+                text: TextSpan(style: title.style, children: [title.textSpan!]),
+                textDirection: Directionality.of(context),
+                textScaler: MediaQuery.textScalerOf(context),
+                maxLines: 1,
+                ellipsis: '…',
+              )..layout(maxWidth: room.maxWidth);
+              final fits = !painter.didExceedMaxLines;
+              painter.dispose();
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (context.mounted) onTitleFit!(fits);
+              });
+              return title;
+            },
+          );
 
     return AppAnimatedRow(
       selected: isSelected,

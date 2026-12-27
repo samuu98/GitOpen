@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/commit_search_provider.dart';
@@ -54,6 +55,14 @@ void main() {
       expect(map().openIndex, isNotNull);
       await search('', 200);
       expect(map().controller.offset, before);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: tester.getCenter(field));
+      await tester.pump(const Duration(seconds: 1));
+      expect(
+        find.textContaining(commitFilterHint, findRichText: true),
+        findsOneWidget,
+      );
+      await mouse.removePointer();
       await search('c199', 1);
       expect(find.byType(CommitRow).hitTestable(), findsOneWidget);
       expect(map().controller.offset, 0);

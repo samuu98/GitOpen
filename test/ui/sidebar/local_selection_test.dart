@@ -172,7 +172,10 @@ void main() {
     await show(tester);
     await tester.tap(find.text('api'));
     await clickWith(tester, LogicalKeyboardKey.shiftLeft, ['fixes']);
-    expect(selected(tester), {'api', 'api-page', 'fixes'});
+    expect(selected(tester), {'api', 'fixes'});
+    await tester.tap(find.text('api-page'));
+    await clickWith(tester, LogicalKeyboardKey.shiftLeft, ['fixes']);
+    expect(selected(tester), {'api-page', 'api', 'fixes'});
   });
 
   testWidgets('a click or Esc in one group clears the other', (tester) async {

@@ -45,6 +45,15 @@ final class IoRepoFolderScanner implements RepoFolderScanner {
     } on FileSystemException {
       return; // unreadable (permissions, race) — skip this branch
     }
+    // A bare repository has no working tree. Its name need not end in .git.
+    bool hasDirectory(String name) => entries.whereType<Directory>().any(
+      (entry) => p.basename(entry.path) == name,
+    );
+    if (entries.whereType<File>().any((e) => p.basename(e.path) == 'HEAD') &&
+        hasDirectory('objects') &&
+        hasDirectory('refs')) {
+      return;
+    }
     for (final entity in entries) {
       if (isStopped()) return;
       if (entity is! Directory) continue;
