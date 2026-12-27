@@ -27,6 +27,7 @@ void main() {
             'html_url': 'https://github.com/o/r/pull/7',
             'updated_at': '2026-06-11T10:00:00Z',
             'user': {'login': 'ada'},
+            'base': {'ref': 'release'},
             'head': {'ref': 'feat/x', 'sha': 'a' * 40},
           },
         ]),
@@ -43,6 +44,7 @@ void main() {
     expect(pr.author, 'ada');
     expect(pr.isDraft, isTrue);
     expect(pr.headRef, 'feat/x');
+    expect(pr.baseRef, 'release');
     expect(pr.headSha, 'a' * 40);
     expect(pr.updatedAt.isUtc, isTrue);
   });

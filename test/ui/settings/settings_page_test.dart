@@ -11,6 +11,7 @@ import 'package:gitopen/ui/settings/settings_page.dart';
 import 'package:gitopen/ui/settings/settings_widgets.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
+import '../../_helpers/auth_profiles.dart';
 import '../../_helpers/fake_settings_store.dart';
 
 void main() {
@@ -24,6 +25,7 @@ void main() {
             (_) => AppSettingsNotifier(FakeSettingsStore()),
           ),
           appVersionProvider.overrideWith((ref) async => '1.0.0'),
+          authProfileStoreProvider.overrideWithValue(FakeProfiles([])),
         ],
         child: MaterialApp(
           theme: ThemeData(extensions: [AppPalette.light()]),
@@ -45,8 +47,21 @@ void main() {
     await pump(tester);
     double top() => tester.getTopLeft(find.byType(SettingsPageHeader)).dy;
     final general = top();
-    await open(tester, 'GitHub');
+    await open(tester, 'About');
     expect(top(), general);
+    expect(find.textContaining('1.0.0'), findsOneWidget);
+    expect(find.text('Check now'), findsOneWidget);
+    expect(find.text('View licences'), findsOneWidget);
+    expect(find.text('Updates'), findsOneWidget);
+  });
+
+  testWidgets('Authentication has GitHub sign-in and accounts', (tester) async {
+    await pump(tester);
+    await open(tester, 'Authentication');
+    expect(find.text('Add account'), findsOneWidget);
+    expect(find.text('Sign in with GitHub'), findsOneWidget);
+    expect(find.text('Client ID'), findsOneWidget);
+    expect(find.text('GitHub'), findsNothing);
   });
 
   testWidgets('shortcuts are written as in the rest of the app', (

@@ -210,6 +210,20 @@ class _ShellState extends ConsumerState<Shell> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(operationsProvider, (before, now) {
+      final switcher = ref.read(repoPopoverProvider);
+      if (!switcher.isShowing && !ref.read(branchDrawerOpenProvider)) return;
+      bool error(RunningOperation op) =>
+          !op.quiet && op.status == OperationStatus.failed;
+      final previous = before?.where(error).map((op) => op.id).toSet();
+      if (!now.where(error).any((op) => previous?.contains(op.id) != true)) {
+        return;
+      }
+      switcher.hide();
+      if (!ref.read(appSettingsProvider).branchDrawerPinned) {
+        ref.read(branchDrawerRequestProvider.notifier).state = false;
+      }
+    });
     final activeId = ref.watch(activeWorkspaceIdProvider);
     final workspaces = ref.watch(workspaceManagerProvider);
     final repo = activeId == null
@@ -318,9 +332,7 @@ class _ShellState extends ConsumerState<Shell> {
                 else
                   RepoAutoRefreshScope(
                     repo: repo,
-                    visible:
-                        shellBody == ShellBody.repo &&
-                        view != MainView.repositories,
+                    visible: shellBody == ShellBody.repo,
                     child: frame,
                   ),
                 const ToastOverlay(),

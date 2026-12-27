@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:gitopen/domain/refs/remote.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -15,6 +16,43 @@ class BranchPickerDialog extends StatefulWidget {
     this.confirmLabel = 'OK',
     super.key,
   });
+  factory BranchPickerDialog.remote({
+    required List<Remote> remotes,
+    required String branch,
+    required String title,
+    required String confirmLabel,
+    String? upstream,
+    Key? key,
+  }) {
+    final matches = <String>[];
+    final others = <String>[];
+    String? current;
+    for (final remote in remotes) {
+      for (final b in remote.branches) {
+        if (b.fullName == upstream) current = b.name;
+        if (b.name == '${remote.name}/$branch') {
+          matches.add(b.name);
+        } else {
+          others.add(b.name);
+        }
+      }
+    }
+    final choices = [...matches, ...others];
+    return BranchPickerDialog(
+      key: key,
+      title: title,
+      branches: choices,
+      initial: matches.firstOrNull,
+      currentUpstream: current,
+      confirmLabel: confirmLabel,
+      message: choices.isNotEmpty
+          ? null
+          : remotes.isEmpty
+          ? 'Add a remote, then push this branch.'
+          : 'Push this branch first, or fetch the remote branches.',
+    );
+  }
+
   final String title;
   final List<String> branches;
   final String? message;

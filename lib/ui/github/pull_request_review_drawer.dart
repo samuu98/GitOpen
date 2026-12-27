@@ -236,7 +236,7 @@ class _PullRequestReviewDrawerState
         token: widget.token,
         pullRequest: widget.number,
         reviewData: true,
-        successMessage: 'Review submitted.',
+        successMessage: 'Reviewed #${widget.number}',
         action: () => drafts.sendReview(request, queued, token: widget.token),
       );
     } on Object {
@@ -258,7 +258,7 @@ class _PullRequestReviewDrawerState
         token: widget.token,
         pullRequest: widget.number,
         reviewData: true,
-        successMessage: 'Comment added.',
+        successMessage: 'Commented on #${widget.number}',
         action: () => drafts.sendComment(token: widget.token),
       );
     } on Object catch (e) {

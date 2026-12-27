@@ -240,7 +240,7 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
           .copyWith(
             label: folder == null
                 ? null
-                : '${op.label} · ${redactSecrets(folder)}',
+                : '${op.label}: ${redactSecrets(folder)}',
             status: OperationStatus.failed,
             finishedAt: DateTime.now(),
             onRetry: onRetry,

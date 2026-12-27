@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/ui/common/app_mark.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/settings/sections/updates_section.dart';
 import 'package:gitopen/ui/settings/settings_widgets.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -27,7 +28,6 @@ class AboutSection extends ConsumerWidget {
         children: [
           const SettingsPageHeader(
             title: 'About',
-            description: 'Build information and credits.',
           ),
           SettingsCard(
             padding: EdgeInsets.all(spacing.lg),
@@ -56,27 +56,37 @@ class AboutSection extends ConsumerWidget {
                       SizedBox(height: spacing.md),
                       _Meta(label: 'Version', value: version),
                       SizedBox(height: spacing.xxs),
-                      const _Meta(label: 'License', value: 'MIT'),
-                      SizedBox(height: spacing.xxs),
                       const _Meta(label: 'Fork', value: 'zN3utr4l'),
-                      SizedBox(height: spacing.xxs),
-                      const _Meta(
-                        label: 'Fonts',
-                        value:
-                            'Overpass, Overpass Mono (SIL Open Font '
-                            'License 1.1)',
-                      ),
-                      SizedBox(height: spacing.md),
-                      AppButton.secondary(
-                        onPressed: () => showLicensePage(
-                          context: context,
-                          applicationName: 'GitOpen',
-                          applicationVersion: version,
-                        ),
-                        label: 'View licenses',
-                      ),
                     ],
                   ),
+                ),
+              ],
+            ),
+          ),
+          const SettingsGap(),
+          const UpdatesSection(),
+          const SettingsGap(),
+          const SettingsSectionTitle('Licences'),
+          SettingsCard(
+            padding: EdgeInsets.all(spacing.lg),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const _Meta(label: 'GitOpen', value: 'MIT'),
+                SizedBox(height: spacing.xxs),
+                const _Meta(
+                  label: 'Fonts',
+                  value:
+                      'Overpass and Overpass Mono (SIL Open Font License 1.1)',
+                ),
+                SizedBox(height: spacing.md),
+                AppButton.secondary(
+                  onPressed: () => showLicensePage(
+                    context: context,
+                    applicationName: 'GitOpen',
+                    applicationVersion: version,
+                  ),
+                  label: 'View licences',
                 ),
               ],
             ),

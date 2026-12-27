@@ -13,6 +13,7 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
 import 'package:gitopen/application/settings/settings_open_provider.dart';
 import 'package:gitopen/domain/refs/branch.dart';
+import 'package:gitopen/domain/refs/remote.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
@@ -32,6 +33,7 @@ import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/operations/sync_operations.dart';
 import 'package:gitopen/ui/settings/settings_page.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
+import 'package:gitopen/ui/toolbar/branch_picker_dialog.dart';
 import 'package:gitopen/ui/toolbar/repo_action.dart';
 import 'package:gitopen/ui/toolbar/toolbar_buttons.dart';
 import 'package:gitopen/ui/working_copy/staging.dart';
@@ -151,7 +153,9 @@ class GitToolbar extends ConsumerWidget {
                 ? 'Pull'
                 : 'Pull, ${commitsInWords(behind)} to pull',
             tooltip: withShortcut(
-              'Pull ${status?.upstream ?? 'the remote branch'} $how',
+              status?.upstream == null
+                  ? 'Choose a branch to pull $how'
+                  : 'Pull ${status!.upstream} $how',
               keys['pull'],
             ),
             onTap: off
@@ -309,20 +313,75 @@ class SyncActions {
     );
   }
 
-  Future<bool> _confirmPull(
+  Future<({PullSource? from})?> _confirmPull(
     RepoLocation repo,
     DefaultPullStrategy? way,
-    PullSource? from,
+    PullSource? initial,
   ) async {
-    final status = ref.read(repoStatusProvider(repo)).value;
+    var from = initial;
+    final RepoStatus status;
+    try {
+      status = await ref.read(repoStatusProvider(repo).future);
+    } on Object catch (error) {
+      if (context.mounted) {
+        ref.read(actionFeedbackProvider).showActionFailure(
+          errorSentence(error),
+          repo: repo,
+        );
+      }
+      return null;
+    }
+    if (!context.mounted || !isOnScreen(context, repo)) return null;
+    final branch = from?.branch ?? status.currentBranch;
+    if (branch == null) {
+      ref.read(actionFeedbackProvider).showActionFailure(
+        'Switch to a branch before pulling.',
+        repo: repo,
+      );
+      return null;
+    }
+    if (from == null && status.upstream == null) {
+      final List<Remote> remotes;
+      try {
+        remotes = await ref.read(gitReadOperationsProvider).getRemotes(repo);
+      } on Object catch (error) {
+        if (context.mounted) {
+          ref.read(actionFeedbackProvider).showActionFailure(
+            errorSentence(error),
+            repo: repo,
+          );
+        }
+        return null;
+      }
+      if (!context.mounted || !isOnScreen(context, repo)) return null;
+      final selected = await showDialog<String>(
+        context: context,
+        builder: (_) => BranchPickerDialog.remote(
+          title: 'Choose a branch to pull into $branch',
+          branch: branch,
+          remotes: remotes,
+          confirmLabel: 'Choose branch',
+        ),
+      );
+      if (selected == null || !context.mounted || !isOnScreen(context, repo)) {
+        return null;
+      }
+      final remote = remoteNameForBranch(selected, remotes.map((r) => r.name));
+      if (remote == null) return null;
+      from = (
+        branch: branch,
+        remote: remote,
+        ref: 'refs/heads/${selected.substring(remote.length + 1)}',
+      );
+    }
     final source = from == null
-        ? status?.upstream ?? 'the remote branch'
+        ? status.upstream!
         : '${from.remote}/${from.ref.replaceFirst('refs/heads/', '')}';
     if (!await _confirm(
-      'Pull from $source?',
+      'Pull $source into $branch?',
       switch (way ?? ref.read(appSettingsProvider).defaultPullStrategy) {
         DefaultPullStrategy.merge
-            when source == status?.upstream && _fastForwards(status) =>
+            when source == status.upstream && _fastForwards(status) =>
           'This moves the current branch forward to the latest changes from '
               '$source: it has no commits of its own to merge.',
         DefaultPullStrategy.merge =>
@@ -337,13 +396,13 @@ class SyncActions {
       },
       'Pull',
     )) {
-      return false;
+      return null;
     }
-    if (!context.mounted || !isOnScreen(context, repo)) return false;
+    if (!context.mounted || !isOnScreen(context, repo)) return null;
     if (way != null) {
       await ref.read(appSettingsProvider.notifier).setDefaultPullStrategy(way);
     }
-    return true;
+    return (from: from);
   }
 
   Future<void> push(RepoLocation repo) async {

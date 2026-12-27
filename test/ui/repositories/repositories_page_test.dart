@@ -148,6 +148,7 @@ void main() {
       expect(find.text('Reading, 4 of 5 done'), findsOneWidget);
       expect(inRow('atlas', find.text(r'D:\work\atlas')), findsOneWidget);
       expect(inRow('atlas', find.text('Nothing waiting')), findsOneWidget);
+      expect(inRow('atlas', find.text('Not fetched yet')), findsOneWidget);
       expect(inRow('atlas', find.text('0')), findsNothing);
       for (final text in ['feature/lamp', '3', '2', '14']) {
         expect(inRow('beacon', find.text(text)), findsOneWidget, reason: text);
@@ -161,11 +162,14 @@ void main() {
         findsOneWidget,
       );
       expect(inRow('delta', find.text('The folder is gone')), findsOneWidget);
+      for (final action in ['Find the folder…', 'Remove from the list']) {
+        expect(inRow('delta', find.text(action)), findsOneWidget);
+      }
       expect(inRow('ember', find.text('Reading…')), findsOneWidget);
       expect(
         find.bySemanticsLabel(
           'beacon, feature/lamp, 3 files changed, 2 commits to push, '
-          '14 commits to pull',
+          '14 commits to pull, Not fetched yet',
         ),
         findsOneWidget,
       );
@@ -373,6 +377,8 @@ void main() {
       }),
       size: const Size(800, 500),
     );
+    final path = find.textContaining(RegExp(r'^D:.*….*charts$'));
+    expect(inRow(repo.displayName, path), findsOneWidget);
     // An overflow fails the test by itself.
     expect(inRow(repo.displayName, find.text('3411')), findsOneWidget);
     await app.close();
@@ -478,6 +484,7 @@ void main() {
       final app = await openReal(tester);
       await app.press(LogicalKeyboardKey.keyT, control: true, shift: true);
       await app.waitFor(inRow('one', find.text('Nothing waiting')));
+      await app.waitFor(inRow('two', find.text('No remote')));
       await tester.tap(find.text('Fetch all'));
       await app.waitFor(inRow('one', find.text('1')));
       await app.waitFor(inRow('two', find.text('No remote')));

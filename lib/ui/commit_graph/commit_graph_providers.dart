@@ -55,6 +55,7 @@ class GraphData {
     this.maxLane, {
     required this.hasMore,
     this.search = CommitSearch.none,
+    this.query,
     this.headSha,
     this.isDetached = false,
   });
@@ -65,6 +66,7 @@ class GraphData {
   /// Whether the last page came back full — i.e. older commits likely remain.
   final bool hasMore;
   final CommitSearch search;
+  final GraphQuery? query;
 
   /// The tip of the current branch.
   final CommitSha? headSha;
@@ -73,6 +75,35 @@ class GraphData {
   /// commit, and may come later than the graph.
   final bool isDetached;
 }
+
+/// How many more hits a count reads: a word in every commit of a long history
+/// would keep git and the window busy for a number nobody uses.
+const searchCountLimit = 2000;
+
+/// Only a full first page needs a separate count. Null when there are more hits
+/// than [searchCountLimit] after it.
+final searchCountProvider = FutureProvider.autoDispose
+    .family<int?, (RepoLocation, GraphQuery)>((ref, key) async {
+      final (repo, query) = key;
+      final done = Completer<int?>();
+      var count = graphPageSize;
+      final read = ref.watch(gitReadOperationsProvider)
+          .getCommits(repo, query.commits(
+            skip: graphPageSize,
+            take: searchCountLimit,
+          ))
+          .timeout(graphReadTimeout)
+          .listen(
+            (_) => count++,
+            onError: done.completeError,
+            onDone: () => done.complete(
+              count < graphPageSize + searchCountLimit ? count : null,
+            ),
+            cancelOnError: true,
+          );
+      ref.onDispose(read.cancel);
+      return done.future;
+    }, retry: (_, _) => null);
 
 final commitGraphDataProvider = FutureProvider.autoDispose
     .family<GraphData, RepoLocation>(_readGraph);
@@ -129,11 +160,12 @@ Future<GraphData> _readGraph(Ref ref, RepoLocation repo) async {
       search: search,
     );
   }
+  final query = GraphQuery(tips.toList(), search);
   try {
     await pages.load(
       git,
       repo,
-      GraphQuery(tips.toList(), search),
+      query,
       // The list may still have to follow a new search.
       search == last.search || (!search.isEmpty && search == last.data?.search)
           ? pages.rowsInUse ?? limit
@@ -249,6 +281,7 @@ Future<GraphData> _readGraph(Ref ref, RepoLocation repo) async {
     refsBySha,
     pages.maxLane,
     hasMore: pages.hasMore,
+    query: query,
     search: search,
     headSha: current?.tipSha,
     isDetached: current == null && branches.isNotEmpty,

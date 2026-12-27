@@ -23,10 +23,11 @@ final class IoRepoFolderScanner implements RepoFolderScanner {
   Future<List<String>> findRepositories(
     String parentPath, {
     bool Function()? isStopped,
+    void Function(int found, String folder)? onProgress,
   }) async {
     final parent = Directory(parentPath);
     final repos = <String>[];
-    await _scan(parent, repos, isStopped ?? () => false);
+    await _scan(parent, repos, isStopped ?? () => false, onProgress);
     repos.sort();
     return repos;
   }
@@ -35,7 +36,9 @@ final class IoRepoFolderScanner implements RepoFolderScanner {
     Directory dir,
     List<String> out,
     bool Function() isStopped,
+    void Function(int found, String folder)? onProgress,
   ) async {
+    if (onProgress != null && !isStopped()) onProgress(out.length, dir.path);
     final List<FileSystemEntity> entries;
     try {
       entries = await dir.list(followLinks: false).toList();
@@ -53,9 +56,12 @@ final class IoRepoFolderScanner implements RepoFolderScanner {
       final type = await FileSystemEntity.type(gitPath);
       if (type != FileSystemEntityType.notFound) {
         out.add(entity.path);
+        if (onProgress != null && !isStopped()) {
+          onProgress(out.length, entity.path);
+        }
         continue; // a repo: don't descend into it (skip submodules etc.)
       }
-      await _scan(entity, out, isStopped); // a plain folder: look deeper
+      await _scan(entity, out, isStopped, onProgress);
     }
   }
 }

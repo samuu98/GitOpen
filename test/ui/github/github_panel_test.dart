@@ -155,6 +155,7 @@ final class _FakeApi implements GitHubApi {
         author: 'ada',
         isDraft: detailDraft && !markedReady,
         headRef: 'feat/widget',
+        baseRef: 'main',
         headSha: 'a' * 40,
         htmlUrl: 'https://github.com/o/r/pull/12',
         updatedAt: DateTime.utc(2026, 6, 11),
@@ -979,6 +980,7 @@ void main() {
 
   testWidgets('selecting a PR shows detail and changed files', (tester) async {
     await _pump(tester, repo: repo, api: _FakeApi(), profile: profile);
+    expect(find.text('feat/widget into main'), findsOneWidget);
 
     await tester.tap(find.text('Improve the widget'));
     await tester.pumpAndSettle();

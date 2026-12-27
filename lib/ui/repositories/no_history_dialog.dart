@@ -69,6 +69,7 @@ class _NoHistoryDialogState extends ConsumerState<_NoHistoryDialog> {
 
   /// Until the search for repositories in the folder ends.
   bool _searching = true;
+  String? _progress;
   bool _stopped = false;
   List<String> _found = const [];
 
@@ -89,7 +90,14 @@ class _NoHistoryDialogState extends ConsumerState<_NoHistoryDialog> {
     try {
       found = await ref
           .read(repoFolderScannerProvider)
-          .findRepositories(widget.path, isStopped: () => _stopped);
+          .findRepositories(
+            widget.path,
+            isStopped: () => _stopped,
+            onProgress: (found, folder) {
+              if (_stopped) return;
+              setState(() => _progress = '$found found, reading $folder');
+            },
+          );
     } on Object {
       // The other choices do not depend on it.
     }
@@ -102,8 +110,8 @@ class _NoHistoryDialogState extends ConsumerState<_NoHistoryDialog> {
 
   String get _searchText => _searching
       ? _stopped
-            ? 'Stopping…'
-            : 'Looking for repositories in it…'
+          ? 'Stopping…'
+          : _progress ?? 'Looking for repositories in it…'
       : switch (_found.length) {
           0 when _stopped => 'The search was stopped.',
           0 => 'There are no repositories in it.',

@@ -239,43 +239,46 @@ class _IdentityFormState extends ConsumerState<_IdentityForm> {
     final spacing = AppSpacing.of(context);
     return SettingsCard(
       padding: EdgeInsets.all(spacing.lg),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (widget.repo == null)
+      child: FocusTraversalGroup(
+        policy: WidgetOrderTraversalPolicy(),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (widget.repo == null)
+              _Field(
+                label: 'Label',
+                controller: _label,
+                hint: 'e.g. Work',
+                onChanged: () => setState(() {}),
+              ),
             _Field(
-              label: 'Label',
-              controller: _label,
-              hint: 'e.g. Work',
+              label: 'Name',
+              autofocus: widget.repo != null,
+              readOnly: _saving,
+              controller: _name,
+              hint: 'Full Name',
               onChanged: () => setState(() {}),
             ),
-          _Field(
-            label: 'Name',
-            autofocus: widget.repo != null,
-            readOnly: _saving,
-            controller: _name,
-            hint: 'Full Name',
-            onChanged: () => setState(() {}),
-          ),
-          _Field(
-            label: 'Email',
-            readOnly: _saving,
-            controller: _email,
-            hint: 'name@example.com',
-            onChanged: () => setState(() {}),
-          ),
-          SizedBox(height: spacing.sm),
-          Align(
-            alignment: Alignment.centerRight,
-            child: AppButton.primary(
-              icon: widget.repo == null ? Icons.add : Icons.check,
-              label: widget.repo == null
-                  ? 'Save profile'
-                  : 'Save for this repository',
-              onPressed: _canSave() ? _save : null,
+            _Field(
+              label: 'Email',
+              readOnly: _saving,
+              controller: _email,
+              hint: 'name@example.com',
+              onChanged: () => setState(() {}),
             ),
-          ),
-        ],
+            SizedBox(height: spacing.sm),
+            Align(
+              alignment: Alignment.centerRight,
+              child: AppButton.primary(
+                icon: widget.repo == null ? Icons.add : Icons.check,
+                label: widget.repo == null
+                    ? 'Save profile'
+                    : 'Save for this repository',
+                onPressed: _canSave() ? _save : null,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

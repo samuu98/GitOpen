@@ -238,6 +238,7 @@ class SyncBar {
         repoStatusProvider.overrideWith(
           (ref, repo) => RepoStatus(
             currentBranch: 'main',
+            upstream: 'origin/main',
             isDetached: false,
             isBare: false,
             entries: const [],

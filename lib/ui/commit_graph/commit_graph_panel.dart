@@ -121,6 +121,7 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
   double? _draggedHeight;
 
   List<CommitNode> _nodes = const [];
+  (Object, double)? _searchWidth;
   final Map<CommitSha, int> _found = {};
 
   /// Read by the relative times only: a tick redraws them and not the rows.
@@ -865,6 +866,9 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
               ),
             ),
           StackPushBand(repo: repo),
+          if (searchActive && search.invalidDate == null &&
+              graph.asData?.value.search == search)
+            _SearchCount(repo: repo, data: graph.requireValue),
           Expanded(
             child: _withPreview(
               SkeletonHandoff(
@@ -907,6 +911,9 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
                       _found.clear();
                     }
                     final refsBySha = _withStacks(data.refsBySha);
+                    final subjectWidth = searchActive
+                        ? _measureResults(refsBySha)
+                        : CommitRow.maxSubjectWidth;
                     // Paint the destination now. Consuming the request and
                     // handing over focus must wait until after layout.
                     final target = firstResult && searchActive
@@ -990,6 +997,8 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
                               return _row(
                                 node,
                                 layout,
+                                grep: now.search.grep,
+                                subjectWidth: subjectWidth,
                                 refs: refsBySha[sha.value] ?? const [],
                                 bisect: bisectAsync.value,
                                 isPreview:
@@ -1172,11 +1181,54 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     );
   }
 
+  /// Keep the author column aligned across results, even while scrolling.
+  double _measureResults(Map<String, List<RefDecoration>> refs) {
+    final scaler = MediaQuery.textScalerOf(context);
+    final type = AppTypography.of(context);
+    final key = (_nodes, refs, scaler, type);
+    if (_searchWidth case (final previous, final width) when previous == key) {
+      return width;
+    }
+    final painter = TextPainter(
+      textDirection: Directionality.of(context),
+      textScaler: scaler,
+      maxLines: 1,
+    );
+    var width = 0.0;
+    for (final node in _nodes) {
+      final signs = refs[node.commit.sha.value] ?? const <RefDecoration>[];
+      final names = [
+        for (final sign in signs) ...[sign.name, ...sign.syncedRemotes],
+      ].take(2);
+      painter
+        ..text = TextSpan(
+          children: [
+            for (final name in names) TextSpan(text: name, style: type.sign),
+            TextSpan(text: node.commit.summary, style: type.message),
+          ],
+        )
+        ..layout();
+      // Leave space for the sign ends, tick and gap before the title.
+      final row =
+          painter.width.ceilToDouble() + names.length * scaler.scale(40);
+      width = math.max(width, row);
+      if (width >= CommitRow.maxSubjectWidth) {
+        width = CommitRow.maxSubjectWidth;
+        break;
+      }
+    }
+    painter.dispose();
+    _searchWidth = (key, width);
+    return width;
+  }
+
   /// A row, the same one as before while nothing in it changes: a preview
   /// moves nearly all of them, and builds only the few it adds.
   Widget _row(
     CommitNode node,
     GraphLayout layout, {
+    required String? grep,
+    required double subjectWidth,
     required List<RefDecoration> refs,
     required BisectState? bisect,
     required bool isPreview,
@@ -1191,6 +1243,8 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       node.lane,
       node.color,
       layout,
+      grep,
+      subjectWidth,
       refs,
       bisect,
       isPreview,
@@ -1206,6 +1260,8 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
     }
     final row = CommitRow(
       node: node,
+      grep: grep,
+      subjectWidth: subjectWidth,
       layout: layout,
       now: _now,
       refs: refs,
@@ -1842,6 +1898,36 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
           ],
         );
       },
+    );
+  }
+}
+
+class _SearchCount extends ConsumerWidget {
+  const _SearchCount({required this.repo, required this.data});
+  final RepoLocation repo;
+  final GraphData data;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final total = ref.watch(commitCountProvider(repo)).asData?.value;
+    final counted = data.hasMore && data.query != null
+        ? ref.watch(searchCountProvider((repo, data.query!)))
+        : null;
+    final hits = counted == null ? data.nodes.length : counted.asData?.value;
+    final least = counted != null && counted.hasValue
+        ? graphPageSize + searchCountLimit
+        : data.nodes.length;
+    final count = hits == null ? 'At least $least' : '$hits';
+    return Padding(
+      padding: AppSpacing.of(context).panel,
+      child: Text(
+        total == null || total < (hits ?? data.nodes.length)
+            ? '$count matching ${hits == 1 ? 'commit' : 'commits'}'
+            : '$count of $total ${total == 1 ? 'commit' : 'commits'}',
+        style: AppTypography.of(context).body.copyWith(
+          color: AppPalette.of(context).fg2,
+        ),
+      ),
     );
   }
 }

@@ -208,6 +208,20 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
             openSettingsSection(ref, SettingsSectionId.keybindings),
       ),
       PaletteCommand(
+        label: 'Authentication and GitHub',
+        category: 'Settings',
+        icon: Icons.key_outlined,
+        run: (ctx, ref) async =>
+            openSettingsSection(ref, SettingsSectionId.authentication),
+      ),
+      PaletteCommand(
+        label: 'About and updates',
+        category: 'Settings',
+        icon: Icons.info_outline,
+        run: (ctx, ref) async =>
+            openSettingsSection(ref, SettingsSectionId.about),
+      ),
+      PaletteCommand(
         label: 'Open settings',
         category: 'App',
         icon: Icons.settings,
@@ -413,12 +427,6 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
       Icons.alt_route,
       'toggleBranches',
       toggleBranchDrawer,
-    ),
-    PaletteCommand(
-      label: 'Recover lost work',
-      category: 'View',
-      icon: Icons.settings_backup_restore,
-      run: (ctx, ref) async => showView(ref, MainView.recover),
     ),
     view(
       'Stashes',

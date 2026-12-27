@@ -8,9 +8,7 @@ import 'package:gitopen/ui/settings/sections/about_section.dart';
 import 'package:gitopen/ui/settings/sections/authentication_section.dart';
 import 'package:gitopen/ui/settings/sections/general_section.dart';
 import 'package:gitopen/ui/settings/sections/git_identity_section.dart';
-import 'package:gitopen/ui/settings/sections/github_section.dart';
 import 'package:gitopen/ui/settings/sections/keybindings_section.dart';
-import 'package:gitopen/ui/settings/sections/updates_section.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -19,8 +17,6 @@ enum SettingsSectionId {
   gitIdentity,
   authentication,
   keybindings,
-  github,
-  updates,
   about,
 }
 
@@ -48,10 +44,9 @@ class SettingsPage extends ConsumerWidget {
       [
         SettingsSectionId.gitIdentity,
         SettingsSectionId.authentication,
-        SettingsSectionId.github,
       ],
     ),
-    (_NavGroup('System'), [SettingsSectionId.updates, SettingsSectionId.about]),
+    (_NavGroup('System'), [SettingsSectionId.about]),
   ];
 
   @override
@@ -73,8 +68,11 @@ class SettingsPage extends ConsumerWidget {
             child: ColoredBox(
               color: palette.bg1,
               child: Align(
-                alignment: Alignment.topCenter,
-                child: _renderSection(selected),
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 768,
+                  child: _renderSection(selected),
+                ),
               ),
             ),
           ),
@@ -89,8 +87,6 @@ class SettingsPage extends ConsumerWidget {
       SettingsSectionId.gitIdentity => const GitIdentitySection(),
       SettingsSectionId.authentication => const AuthenticationSection(),
       SettingsSectionId.keybindings => const KeybindingsSection(),
-      SettingsSectionId.github => const GitHubSection(),
-      SettingsSectionId.updates => const UpdatesSection(),
       SettingsSectionId.about => const AboutSection(),
     };
   }
@@ -263,8 +259,6 @@ class _NavItem extends StatelessWidget {
         'Authentication',
       ),
       SettingsSectionId.keybindings => (Icons.keyboard_outlined, 'Keybindings'),
-      SettingsSectionId.github => (Icons.code, 'GitHub'),
-      SettingsSectionId.updates => (Icons.system_update, 'Updates'),
       SettingsSectionId.about => (Icons.info_outline, 'About'),
     };
   }

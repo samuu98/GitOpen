@@ -218,7 +218,7 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
                   onClose: _close,
                   onReopen: () => _update(
                     const UpdatePullRequestRequest(state: 'open'),
-                    successMessage: 'Pull request reopened.',
+                    successMessage: 'Reopened #${widget.number}',
                   ),
                   onReady: detail.isDraft ? () => _ready(detail) : null,
                   onMerge: () => _merge(detail),
@@ -268,7 +268,7 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
               ? null
               : () => _update(
                   UpdatePullRequestRequest(base: base),
-                  successMessage: 'Pull request now goes into $base.',
+                  successMessage: '#${detail.number} now goes into $base.',
                 ),
         ),
       ],
@@ -349,7 +349,7 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
     if (!confirmed || !mounted) return;
     await _update(
       const UpdatePullRequestRequest(state: 'closed'),
-      successMessage: 'Pull request closed.',
+      successMessage: 'Closed #${widget.number}',
     );
   }
 
@@ -366,7 +366,10 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
       ),
     );
     if (edited == null || !mounted) return;
-    await _runMutation(() async {}, successMessage: 'Pull request updated.');
+    await _runMutation(
+      () async {},
+      successMessage: 'Updated #${edited.number} ${edited.title}',
+    );
   }
 
   Future<void> _update(
@@ -394,7 +397,7 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
             detail.number,
             token: widget.token,
           );
-    }, successMessage: 'Pull request marked ready.');
+    }, successMessage: 'Marked #${detail.number} ready for review');
   }
 
   Future<void> _showChecks(PullRequestDetail detail, CheckSummary summary) {
@@ -531,7 +534,7 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
               token: widget.token,
             );
       },
-      successMessage: 'Pull request merged.',
+      successMessage: 'Merged #${detail.number} ${detail.title}',
       merge: true,
     );
   }

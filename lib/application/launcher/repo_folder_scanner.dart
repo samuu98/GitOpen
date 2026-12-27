@@ -8,5 +8,6 @@ abstract interface class RepoFolderScanner {
   Future<List<String>> findRepositories(
     String parentPath, {
     bool Function()? isStopped,
+    void Function(int found, String folder)? onProgress,
   });
 }

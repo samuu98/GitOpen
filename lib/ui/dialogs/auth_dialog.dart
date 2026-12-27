@@ -26,6 +26,7 @@ class AuthDialog extends ConsumerStatefulWidget {
     super.key,
     this.editing,
     this.again = false,
+    this.githubLogin = false,
   });
   final String host;
 
@@ -36,16 +37,23 @@ class AuthDialog extends ConsumerStatefulWidget {
   /// Signs in again as [editing]. Someone else, or somebody the host does not
   /// name, gets a new profile: other repositories use that one.
   final bool again;
+  final bool githubLogin;
 
   static Future<AuthProfile?> show(
     BuildContext context,
     String host, {
     AuthProfile? editing,
     bool again = false,
+    bool githubLogin = false,
   }) {
     return showDialog<AuthProfile>(
       context: context,
-      builder: (_) => AuthDialog(host: host, editing: editing, again: again),
+      builder: (_) => AuthDialog(
+        host: host,
+        editing: editing,
+        again: again,
+        githubLogin: githubLogin,
+      ),
     );
   }
 
@@ -74,6 +82,7 @@ class _AuthDialogState extends ConsumerState<AuthDialog>
     super.initState();
     _tabs = TabController(
       length: _isGitHub ? 3 : 2,
+      initialIndex: _isGitHub && widget.githubLogin ? 2 : 0,
       vsync: this,
     )..addListener(() => setState(() {}));
     final existing = widget.editing;

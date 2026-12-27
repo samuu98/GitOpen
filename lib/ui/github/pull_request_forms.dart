@@ -161,21 +161,20 @@ class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog>
           mainAxisSize: MainAxisSize.min,
           children: [
             TextField(
-              key: const Key('create-pr-title'),
-              controller: _title,
+              key: const Key('create-pr-head'),
+              controller: _head,
               readOnly: _isSending,
+              onChanged: (_) => setState(() {
+                if (!_isBaseChosen) _base.text = _baseOfHead;
+                // The title was of the branch proposed.
+                if (_title.text == widget.title) _title.clear();
+              }),
               style: _fieldStyle(context),
-              decoration: appInputDecoration(context, label: 'Title'),
-            ),
-            const _Gap(),
-            TextField(
-              key: const Key('create-pr-body'),
-              controller: _body,
-              readOnly: _isSending,
-              style: _fieldStyle(context),
-              minLines: 2,
-              maxLines: 5,
-              decoration: appInputDecoration(context, label: 'Body'),
+              decoration: appInputDecoration(
+                context,
+                label: 'Head branch',
+                hint: 'Enter the branch with your changes',
+              ),
             ),
             const _Gap(),
             TextField(
@@ -199,23 +198,6 @@ class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog>
                   ),
                 ),
               ),
-            const _Gap(),
-            TextField(
-              key: const Key('create-pr-head'),
-              controller: _head,
-              readOnly: _isSending,
-              onChanged: (_) => setState(() {
-                if (!_isBaseChosen) _base.text = _baseOfHead;
-                // The title was of the branch proposed.
-                if (_title.text == widget.title) _title.clear();
-              }),
-              style: _fieldStyle(context),
-              decoration: appInputDecoration(
-                context,
-                label: 'Head branch',
-                hint: 'Enter the branch with your changes',
-              ),
-            ),
             if (_head.text.trim().isNotEmpty && _base.text.trim().isNotEmpty)
               Align(
                 alignment: Alignment.centerLeft,
@@ -234,6 +216,24 @@ class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog>
                   ),
                 ),
               ),
+            const _Gap(),
+            TextField(
+              key: const Key('create-pr-title'),
+              controller: _title,
+              readOnly: _isSending,
+              style: _fieldStyle(context),
+              decoration: appInputDecoration(context, label: 'Title'),
+            ),
+            const _Gap(),
+            TextField(
+              key: const Key('create-pr-body'),
+              controller: _body,
+              readOnly: _isSending,
+              style: _fieldStyle(context),
+              minLines: 2,
+              maxLines: 5,
+              decoration: appInputDecoration(context, label: 'Body'),
+            ),
             const _Gap(),
             AppCheckRow(
               label: 'Draft',
