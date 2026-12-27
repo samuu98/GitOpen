@@ -5,6 +5,47 @@ All notable changes to GitOpen are documented here. The format is based on
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each release maps to a
 `v*` Git tag — the same tags the in-app updater checks.
 
+## [1.17.0] — 2026-12-27
+
+### Added
+- **Know what a push will meet.** Rewording, amending or rebasing a commit that
+  is already on a server says so first. When the server refuses a push, the
+  message offers the pull, or the force push with its question.
+- **Pull with unfinished work.** Git refuses to pull over files you changed:
+  now one button puts them aside, pulls, and brings them back.
+- **A branch rewritten on the server** is named before a pull mixes the old
+  commits with the new ones. You choose a rebase, a merge or nothing.
+- **Branches that exist only on this computer** are marked.
+- **The checks of a pull request**, with the names of those that failed.
+- **More keys:** push, pull, fetch, stash, new branch, amend and go to the
+  message. `?` shows the list, and each one can be changed in Settings.
+- **Folders in Changes** can be taken, given back or ignored from their menu.
+- **Hide or show a folder of branches**, and hide a branch together with its
+  copy on the server.
+- **Git LFS files** show their real size, and a change of line endings only is
+  said in words.
+
+### Changed
+- **What you do all day answers at once.** Going to a commit, a branch, a search
+  result or a file has no movement any more.
+- **When a merge or a rebase succeeds, the graph settles** on the commits that
+  Git made. A menu or a card that you close while it opens turns back from where
+  it is. With reduced motion everything stays still.
+- **Menus show the four choices that fit**, then **More**. The row a menu is
+  about stays marked.
+- **One strong button at a time.** Push steps back when another action is waiting
+  for you.
+- **Files saved in another program** show in Changes while the window stays open.
+- **Search says what it understands**, and names a word that is not a filter.
+- **Recover to a new place** stays in Activity.
+
+### Fixed
+- File history compared versions made on two branches as if one followed the
+  other. Each one is now compared with its own parent.
+- Lines taken before a file changed again now say they are older than the file.
+- The number of changed files is the same everywhere.
+- An operation that has finished no longer keeps the window from closing.
+
 ## [1.16.0] — 2026-12-26
 
 GitOpen has a new look. The history is drawn as a line map: thick coloured
