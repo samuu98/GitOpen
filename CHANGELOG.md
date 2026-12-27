@@ -24,6 +24,8 @@ All notable changes to GitOpen are documented here. The format is based on
   copy on the server.
 - **Git LFS files** show their real size, and a change of line endings only is
   said in words.
+- **A way to check the installers:** `gh attestation verify <file> --repo
+  samuu98/GitOpen` tells whether a file was built by this repository.
 
 ### Changed
 - **What you do all day answers at once.** Going to a commit, a branch, a search

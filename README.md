@@ -26,7 +26,8 @@ Grab the latest build from the
 no admin required).
 > The installer is not code-signed yet, so Windows SmartScreen may warn on first
 > run — click **More info → Run anyway**. GitOpen can update itself afterwards from
-> **Settings → Updates**.
+> **Settings → Updates**. From 1.17.0 on, `gh attestation verify <file> --repo
+> samuu98/GitOpen` tells whether a file was built by this repository.
 
 **Linux (Debian/Ubuntu)** — download `gitopen_<version>_amd64.deb` and install it:
 
