@@ -149,8 +149,9 @@ class _Row extends ConsumerWidget {
     final radii = AppRadii.of(context);
     final typography = AppTypography.of(context);
     final caption = typography.caption.copyWith(color: palette.fg2);
-    final other = switch (op.repo) {
-      final repo? => ref.watch(otherRepoNameProvider(repo)),
+    final repository = switch (op.repo) {
+      final repo? => ref.watch(otherRepoNameProvider(repo)) ??
+          (op.status == OperationStatus.failed ? repo.displayName : null),
       null => null,
     };
     // The start of an operation that stopped at a conflict and still waits.
@@ -190,8 +191,8 @@ class _Row extends ConsumerWidget {
                       TextSpan(
                         text: op.title,
                         children: [
-                          if (other != null)
-                            TextSpan(text: '   $other', style: caption),
+                          if (repository != null)
+                            TextSpan(text: '   $repository', style: caption),
                         ],
                       ),
                       style: typography.body.copyWith(color: palette.fg0),

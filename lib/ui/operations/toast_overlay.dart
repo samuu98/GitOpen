@@ -18,9 +18,6 @@ import 'package:gitopen/ui/status_bar/status_bar.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
-// Both success and failure toasts auto-fade after this window.
-const _autoDismiss = Duration(seconds: 10);
-
 class ToastOverlay extends ConsumerStatefulWidget {
   const ToastOverlay({super.key});
 
@@ -72,7 +69,7 @@ class _ToastOverlayState extends ConsumerState<ToastOverlay> {
             return true;
           }
           if (o.finishedAt == null) return false;
-          return now.difference(o.finishedAt!) < _autoDismiss;
+          return now.difference(o.finishedAt!) < noticeDuration;
         })
         .take(3)
         .toList();
@@ -82,7 +79,7 @@ class _ToastOverlayState extends ConsumerState<ToastOverlay> {
     _expiry = ends.isEmpty
         ? null
         : Timer(
-            ends.first.add(_autoDismiss).difference(now),
+            ends.first.add(noticeDuration).difference(now),
             () => setState(() {}),
           );
 
@@ -218,11 +215,15 @@ class _ToastItem extends ConsumerWidget {
                           style: small.copyWith(color: palette.accentErr),
                         ),
                       ),
-                    if (other != null) ...[
+                    if (isError && op.repo != null)
                       Padding(
                         padding: EdgeInsets.symmetric(vertical: spacing.xs),
-                        child: Text('In $other', style: small),
+                        child: Text(
+                          'In ${other ?? op.repo!.displayName}',
+                          style: small,
+                        ),
                       ),
+                    if (other != null)
                       AppButton.secondary(
                         label: 'Open ${op.repo!.displayName}',
                         compact: true,
@@ -233,7 +234,6 @@ class _ToastItem extends ConsumerWidget {
                           showView(ref, MainView.graph);
                         },
                       ),
-                    ],
                     if (!isRunning && op.commands.isNotEmpty)
                       _TextAction(
                         label: 'Git commands',

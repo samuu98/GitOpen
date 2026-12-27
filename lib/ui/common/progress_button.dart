@@ -41,14 +41,22 @@ class ButtonWork {
 class ButtonFailure {
   const ButtonFailure({
     required this.title,
+    required this.repository,
+    required this.actionLabel,
+    required this.actionIcon,
+    required this.expires,
     required this.reason,
-    required this.onRetry,
+    required this.onAction,
     required this.onDismiss,
   });
 
   final String title;
+  final String repository;
+  final String actionLabel;
+  final IconData actionIcon;
+  final DateTime expires;
   final String reason;
-  final VoidCallback onRetry;
+  final VoidCallback onAction;
   final VoidCallback onDismiss;
 }
 
@@ -75,7 +83,7 @@ class ProgressButton extends StatefulWidget {
   /// Whether the last work ended well.
   final bool succeeded;
 
-  /// Shown under the button, which is back, until it is dismissed.
+  /// Shown under the button once it is back.
   final ButtonFailure? failure;
 
   @override
@@ -121,6 +129,7 @@ class _ProgressButtonState extends State<ProgressButton>
   /// Counts the works, so each one starts with an empty bar.
   int _run = 0;
   Timer? _done;
+  Timer? _expiry;
   FocusNode? _before;
 
   bool get _working => widget.work != null;
@@ -129,12 +138,28 @@ class _ProgressButtonState extends State<ProgressButton>
   @override
   void initState() {
     super.initState();
-    if (widget.failure != null) _card.show();
+    if (widget.failure != null) {
+      _card.show();
+      _expireFailure();
+    }
+  }
+
+  void _expireFailure() {
+    _expiry?.cancel();
+    if (widget.failure case final failure?) {
+      _expiry = Timer(
+        failure.expires.difference(DateTime.now()),
+        failure.onDismiss,
+      );
+    }
   }
 
   @override
   void didUpdateWidget(ProgressButton oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.failure?.expires != oldWidget.failure?.expires) {
+      _expireFailure();
+    }
     if (widget.failure != null && !_card.isShowing) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && widget.failure != null) _card.show();
@@ -212,6 +237,7 @@ class _ProgressButtonState extends State<ProgressButton>
   @override
   void dispose() {
     _done?.cancel();
+    _expiry?.cancel();
     _cover.dispose();
     _rest.dispose();
     _status.dispose();
@@ -506,6 +532,12 @@ class _FailureCard extends StatelessWidget {
                 ),
               ],
             ),
+            Text(
+              'In ${failure.repository}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: typography.caption.copyWith(color: palette.fg2),
+            ),
             Semantics(
               liveRegion: true,
               child: Text(
@@ -520,10 +552,10 @@ class _FailureCard extends StatelessWidget {
               child: Align(
                 alignment: Alignment.centerRight,
                 child: AppButton.secondary(
-                  label: 'Retry',
-                  icon: Icons.refresh,
+                  label: failure.actionLabel,
+                  icon: failure.actionIcon,
                   compact: true,
-                  onPressed: failure.onRetry,
+                  onPressed: failure.onAction,
                 ),
               ),
             ),

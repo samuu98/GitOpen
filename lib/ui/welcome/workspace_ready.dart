@@ -8,11 +8,17 @@ import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 /// Keeping this as one provider also gives open and clone the same Retry path.
 final workspaceReadyProvider = FutureProvider.autoDispose
     .family<void, RepoLocation>((ref, repo) async {
-      await Future.wait<Object>([
-        ref.watch(repoStatusProvider(repo).future),
-        ref.watch(sidebarDataProvider(repo).future),
-        ref.watch(commitGraphDataProvider(repo).future),
-      ]);
+      // Open awaits the future before the workspace can listen to its views.
+      final opening = ref.keepAlive();
+      try {
+        await Future.wait<Object>([
+          ref.watch(repoStatusProvider(repo).future),
+          ref.watch(sidebarDataProvider(repo).future),
+          ref.watch(commitGraphDataProvider(repo).future),
+        ]);
+      } finally {
+        opening.close();
+      }
     });
 
 /// Re-run each failed initial view as well as the aggregate readiness gate.

@@ -597,7 +597,7 @@ Future<void> openKnownRepository(
     }
     ops.finishSuccess(opId);
   } on Object catch (error) {
-    ops.finishFailure(opId, '$error');
+    ops.finishFailure(opId, '$error', folder: location.path);
   }
 }
 
@@ -631,7 +631,7 @@ Future<void> openRepository(WidgetRef ref) async {
       return;
     } on Object catch (error) {
       final ask = lacksHistory(error);
-      ops.finishFailure(opId, '$error', quiet: ask);
+      ops.finishFailure(opId, '$error', folder: path, quiet: ask);
       if (!ask || !window.mounted) return;
       final choice = await askFolderWithoutHistory(
         window,

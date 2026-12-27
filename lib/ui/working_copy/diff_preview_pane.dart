@@ -96,6 +96,7 @@ class HunkBlock extends StatelessWidget {
           HunkLines(
             lines: hunk.lines,
             language: language,
+            roomUnder: HunkLines.scrollbarRoom,
             gutterWidth: 34,
             prefixWidth: 12,
           ),

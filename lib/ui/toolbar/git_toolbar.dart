@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/auth/git_url.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
@@ -29,6 +30,7 @@ import 'package:gitopen/ui/merge_preview/open_preview.dart';
 import 'package:gitopen/ui/merge_preview/stack_update.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/operations/sync_operations.dart';
+import 'package:gitopen/ui/settings/settings_page.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/toolbar/repo_action.dart';
 import 'package:gitopen/ui/toolbar/toolbar_buttons.dart';
@@ -221,6 +223,13 @@ class _SyncProgress extends ConsumerWidget {
     };
     void dismiss() =>
         ref.read(syncOperationsProvider.notifier).dismiss(operation);
+    final refresh = operation.onRetry != null;
+    final authenticate = !refresh &&
+        const {
+          'Authentication required',
+          'Repository not visible to current account',
+          remoteAccessDenied,
+        }.contains(operation.errorMessage);
     return ProgressButton(
       succeeded: status == OperationStatus.success,
       work: switch (status) {
@@ -242,12 +251,24 @@ class _SyncProgress extends ConsumerWidget {
       failure: status == OperationStatus.failed && !settling
           ? ButtonFailure(
               // Git did its part when what can be tried again is not git.
-              title: operation.onRetry == null ? title : 'Views not updated',
+              title: refresh ? 'Views not updated' : title,
+              repository: operation.repo!.displayName,
+              actionLabel: refresh
+                  ? 'Refresh'
+                  : authenticate
+                  ? 'Authentication'
+                  : 'Retry',
+              actionIcon: authenticate ? Icons.person_outline : Icons.refresh,
+              expires: operation.finishedAt!.add(noticeDuration),
               reason: operation.errorMessage ?? 'Git did not say why.',
               onDismiss: dismiss,
-              onRetry: () {
+              onAction: () {
                 dismiss();
-                SyncActions(context, ref)._again(shown);
+                if (authenticate) {
+                  openSettingsSection(ref, SettingsSectionId.authentication);
+                } else {
+                  SyncActions(context, ref)._again(shown);
+                }
               },
             )
           : null,
@@ -280,6 +301,19 @@ class SyncActions {
     DefaultPullStrategy? way,
     PullSource? from,
   }) async {
+    await ref.read(gitActionsControllerProvider).pull(
+      context,
+      repo,
+      from: from,
+      confirm: () => _confirmPull(repo, way, from),
+    );
+  }
+
+  Future<bool> _confirmPull(
+    RepoLocation repo,
+    DefaultPullStrategy? way,
+    PullSource? from,
+  ) async {
     final status = ref.read(repoStatusProvider(repo)).value;
     final source = from == null
         ? status?.upstream ?? 'the remote branch'
@@ -303,16 +337,13 @@ class SyncActions {
       },
       'Pull',
     )) {
-      return;
+      return false;
     }
-    if (!context.mounted) return;
+    if (!context.mounted || !isOnScreen(context, repo)) return false;
     if (way != null) {
       await ref.read(appSettingsProvider.notifier).setDefaultPullStrategy(way);
-      if (!context.mounted) return;
     }
-    await ref
-        .read(gitActionsControllerProvider)
-        .pull(context, repo, from: from);
+    return true;
   }
 
   Future<void> push(RepoLocation repo) async {
@@ -561,7 +592,10 @@ class SyncActions {
         if (!context.mounted) return;
         switch (resolved) {
           case GitFailure(:final message):
-            ref.read(actionFeedbackProvider).showActionFailure(message);
+            ref.read(actionFeedbackProvider).showActionFailure(
+              message,
+              repo: repo,
+            );
           case GitSuccess(value: final target):
             if (!await confirmForcePush(context, target) || !context.mounted) {
               return;

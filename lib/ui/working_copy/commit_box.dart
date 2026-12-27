@@ -100,6 +100,7 @@ void askToCommit(WidgetRef ref, RepoLocation repo, {bool thenPush = false}) {
         .showActionFailure(
           'Solve the files in conflict before committing.',
           label: 'Commit',
+          repo: repo,
         );
   } else {
     final trigger = thenPush
@@ -289,6 +290,7 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
                 ? 'Write a message before committing.'
                 : 'Nothing taken yet: take a line or a file before committing.',
             label: 'Commit',
+            repo: widget.repo,
           );
       return;
     }

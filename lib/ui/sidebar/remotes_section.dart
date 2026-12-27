@@ -14,6 +14,7 @@ import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/dialogs/remote_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
 import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/sidebar/branch_tree.dart';
@@ -244,7 +245,7 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
         );
         if (result == null || !context.mounted) return;
         await _runRemoteWrite(
-          ref,
+          context,
           repo,
           'remote-url:${remote.name}',
           () => write.setRemoteUrl(repo, remote.name, result.url),
@@ -254,7 +255,7 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
         final result = await RemoteDialog.showRename(context, remote.name);
         if (result == null || !context.mounted) return;
         await _runRemoteWrite(
-          ref,
+          context,
           repo,
           'remote-rename:${remote.name}',
           () => write.renameRemote(repo, remote.name, result.name),
@@ -264,7 +265,7 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
         final confirmed = await _confirmRemove();
         if (!confirmed || !context.mounted) return;
         await _runRemoteWrite(
-          ref,
+          context,
           repo,
           'remote-remove:${remote.name}',
           () => write.removeRemote(repo, remote.name),
@@ -323,33 +324,44 @@ class _RemoteGroupState extends ConsumerState<RemoteGroup> {
   }
 }
 
-Future<void> addRemote(
+Future<bool> addRemote(
   BuildContext context,
-  WidgetRef ref,
-  RepoLocation repo,
-) async {
-  final result = await RemoteDialog.showAdd(context);
-  if (result == null || !context.mounted) return;
-  final write = ref.read(gitWriteOperationsProvider);
-  await _runRemoteWrite(
-    ref,
+  WidgetRef? ref,
+  RepoLocation repo, {
+  bool forPush = false,
+}) async {
+  final result = await RemoteDialog.showAdd(
+    context,
+    reason: forPush
+        ? 'Add a remote so GitOpen knows where to push this branch.'
+        : null,
+  );
+  if (result == null || !context.mounted || !isOnScreen(context, repo)) {
+    return false;
+  }
+  final write = ProviderScope.containerOf(
+    ref?.context ?? context,
+    listen: false,
+  ).read(gitWriteOperationsProvider);
+  return _runRemoteWrite(
+    context,
     repo,
     'remote-add',
     () => write.addRemote(repo, result.name, result.url),
   );
 }
 
-Future<void> _runRemoteWrite(
-  WidgetRef ref,
+Future<bool> _runRemoteWrite(
+  BuildContext context,
   RepoLocation repo,
   String key,
   Future<GitResult<void>> Function() action,
 ) async {
   // The row can be gone when git is done.
-  final accounts = ref.read(authResolverProvider);
-  final container = ProviderScope.containerOf(ref.context, listen: false);
-  final feedback = ref.read(actionFeedbackProvider);
-  final run = await ref
+  final container = ProviderScope.containerOf(context, listen: false);
+  final accounts = container.read(authResolverProvider);
+  final feedback = container.read(actionFeedbackProvider);
+  final run = await container
       .read(actionRunnerProvider)
       .runAndRefresh(
         key: key,
@@ -364,7 +376,10 @@ Future<void> _runRemoteWrite(
     container
       ..invalidate(githubSlugProvider(repo))
       ..invalidate(repoGitProfileProvider(repo));
-  } else if (run.value case GitFailure<void>(:final message)) {
-    feedback.showActionFailure(message);
+    return true;
   }
+  if (run.value case GitFailure<void>(:final message)) {
+    feedback.showActionFailure(message, repo: repo);
+  }
+  return false;
 }

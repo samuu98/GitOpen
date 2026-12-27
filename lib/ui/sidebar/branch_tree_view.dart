@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/branch_visibility_provider.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git/branch_preview.dart';
 import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/application/main_view_provider.dart';
@@ -16,14 +17,15 @@ import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/divergence_badge.dart';
-import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/branch_rename_dialog.dart';
 import 'package:gitopen/ui/dialogs/compare_refs_dialog.dart';
 import 'package:gitopen/ui/dialogs/delete_branch_dialog.dart';
 import 'package:gitopen/ui/dialogs/interactive_rebase_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
 import 'package:gitopen/ui/merge_preview/open_preview.dart';
 import 'package:gitopen/ui/merge_preview/stack_update.dart';
+import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/sidebar/branch_tree.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -544,57 +546,56 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
         await _deleteBranches(toDelete);
 
       case 'upstream':
-        final upstream = await _promptText(
-          context,
-          'Set upstream',
-          label: 'Upstream ref (e.g. origin/main)',
-          confirmLabel: 'Set upstream',
-        );
-        if (upstream == null || upstream.trim().isEmpty) return;
-        if (!context.mounted) return;
-        await actions.setUpstream(widget.repo, branchName, upstream.trim());
-    }
-  }
-
-  /// Shows a simple single-TextField dialog and returns the entered text,
-  /// or null if the user cancelled.
-  Future<String?> _promptText(
-    BuildContext context,
-    String title, {
-    required String label,
-    required String confirmLabel,
-    String? initial,
-  }) async {
-    final ctl = TextEditingController(text: initial);
-    final result = await showDialog<String>(
-      context: context,
-      builder: (ctx) {
-        final palette = AppPalette.of(ctx);
-        return AppDialog(
-          title: title,
-          width: 420,
-          content: TextField(
-            controller: ctl,
-            autofocus: true,
-            style: TextStyle(color: palette.fg0, fontSize: 13),
-            decoration: appInputDecoration(ctx, label: label),
-            onSubmitted: (_) => Navigator.pop(ctx, ctl.text),
+        final repo = widget.repo;
+        final SidebarData data;
+        try {
+          data = await ref.read(sidebarDataProvider(repo).future);
+        } on Object catch (error) {
+          if (context.mounted) {
+            ref.read(actionFeedbackProvider).showActionFailure(
+              errorSentence(error),
+              repo: repo,
+            );
+          }
+          return;
+        }
+        if (!context.mounted || !isOnScreen(context, repo)) return;
+        final matches = <String>[];
+        final others = <String>[];
+        String? current;
+        for (final remote in data.remotes) {
+          for (final b in remote.branches) {
+            if (b.fullName == branch.upstreamFullName) current = b.name;
+            if (b.name == '${remote.name}/$branchName') {
+              matches.add(b.name);
+            } else {
+              others.add(b.name);
+            }
+          }
+        }
+        final choices = [...matches, ...others];
+        final upstream = await showDialog<String>(
+          context: context,
+          builder: (_) => BranchPickerDialog(
+            title: 'Set upstream for "$branchName"',
+            branches: choices,
+            initial: matches.firstOrNull,
+            currentUpstream: current,
+            confirmLabel: 'Set upstream',
+            message: choices.isNotEmpty
+                ? null
+                : data.remotes.isEmpty
+                ? 'Add a remote, then push this branch.'
+                : 'Push this branch first, or fetch the remote branches.',
           ),
-          actions: [
-            AppButton.secondary(
-              label: 'Cancel',
-              onPressed: () => Navigator.pop(ctx),
-            ),
-            AppButton.primary(
-              label: confirmLabel,
-              onPressed: () => Navigator.pop(ctx, ctl.text),
-            ),
-          ],
         );
-      },
-    );
-    ctl.dispose();
-    return result;
+        if (upstream == null ||
+            !context.mounted ||
+            !isOnScreen(context, repo)) {
+          return;
+        }
+        await actions.setUpstream(repo, branchName, upstream);
+    }
   }
 
   Widget _renderNode(

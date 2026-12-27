@@ -9,7 +9,7 @@ import 'package:gitopen/ui/theme/app_palette.dart';
 final publishedOnProvider = FutureProvider.autoDispose
     .family<String?, (RepoLocation, CommitSha)>((ref, key) {
       final (repo, sha) = key;
-      ref.watch(remoteBranchesProvider(repo));
+      ref.watch(remoteBranchesProvider(repo).future).ignore();
       return ref.watch(gitReadOperationsProvider).publishedOn(repo, sha);
     }, retry: (_, _) => null);
 
@@ -26,7 +26,7 @@ class PublishedWarning extends StatelessWidget {
     final words = switch (publication) {
       _ when publication.hasError => 'Could not check the server branches.',
       _ when remote != null =>
-        'Pushing again will need a force push. This commit is on $remote.',
+        'This commit is on $remote. Replacing it there may need a force push.',
       _ => null,
     };
     if (words == null) return const SizedBox.shrink();

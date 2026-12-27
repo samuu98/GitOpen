@@ -10,13 +10,16 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings_notifier.dart';
 import 'package:gitopen/application/settings/settings_store.dart';
 import 'package:gitopen/domain/refs/branch.dart';
+import 'package:gitopen/domain/refs/remote.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
+import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/sidebar/branch_tree.dart';
 import 'package:gitopen/ui/sidebar/branch_tree_view.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/ui/toolbar/branch_picker_dialog.dart';
 
 import '../../_helpers/restore_points.dart';
 
@@ -77,6 +80,23 @@ class _Write implements GitWriteOperations {
 Widget _host(List<Branch> branches) => ProviderScope(
   overrides: [
     branchesProvider(_repo).overrideWith((ref) async => branches),
+    sidebarDataProvider(_repo).overrideWith(
+      (ref) async => SidebarData(
+        branches,
+        [],
+        [
+          if (branches.any((b) => b.isRemote))
+            Remote(
+              name: 'origin',
+              url: 'server',
+              branches: branches.where((b) => b.isRemote).toList(),
+            ),
+        ],
+        [],
+        [],
+        [],
+      ),
+    ),
     branchDeletionFlowProvider.overrideWithValue(
       BranchDeletionFlow(
         inspector: _Inspector(),
@@ -196,7 +216,7 @@ void main() {
     expect(find.text('Delete all branches in feat/…'), findsOneWidget);
     await tester.tap(find.text('Delete all branches in feat/…'));
     await tester.pumpAndSettle();
-    expect(find.text('Delete branch?'), findsOneWidget);
+    expect(find.text('Delete branch "feat/widget"?'), findsOneWidget);
     expect(find.text('feat/widget'), findsOneWidget);
   });
 
@@ -248,6 +268,64 @@ void main() {
     expect(find.text('develop'), findsOneWidget);
     final tick = tester.widget<Icon>(find.byIcon(Icons.check));
     expect(tick.semanticLabel, 'Current branch');
+  });
+
+  Future<void> upstream(WidgetTester tester, List<Branch> branches) async {
+    ignoreMenuOverflow();
+    await tester.pumpWidget(_host(branches));
+    await tester.tap(find.text('develop').last, buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Set upstream…'));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('Set upstream selects the match and marks the old upstream', (
+    tester,
+  ) async {
+    const tracking = Branch(
+      name: 'develop',
+      fullName: 'refs/heads/develop',
+      upstreamFullName: 'refs/remotes/origin/feature',
+      isRemote: false,
+      isCurrent: false,
+      ahead: 0,
+      behind: 0,
+    );
+    const match = Branch(
+      name: 'origin/develop',
+      fullName: 'refs/remotes/origin/develop',
+      isRemote: true,
+      isCurrent: false,
+      ahead: 0,
+      behind: 0,
+    );
+    await upstream(tester, [tracking, _remote, match]);
+    final picker = tester.widget<BranchPickerDialog>(
+      find.byType(BranchPickerDialog),
+    );
+    expect(picker.branches, [match.name, _remote.name]);
+    expect(find.text('Current upstream'), findsOneWidget);
+    final confirm = find.widgetWithText(AppButton, 'Set upstream');
+    expect(tester.widget<AppButton>(confirm).onPressed, isNotNull);
+    await tester.enterText(find.byType(TextField), 'feature');
+    await tester.pump();
+    expect(tester.widget<AppButton>(confirm).onPressed, isNull);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Set upstream explains how to get a remote branch', (
+    tester,
+  ) async {
+    await upstream(tester, [_local]);
+    expect(find.textContaining('Add a remote'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('develop'));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('local branch context menu offers Checkout and Rename', (

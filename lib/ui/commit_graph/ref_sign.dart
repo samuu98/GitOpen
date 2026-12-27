@@ -285,6 +285,18 @@ class MoreSigns extends StatelessWidget {
 
   final int count;
 
+  /// The complete count, including the padding and focus border.
+  static double width(BuildContext context, int count) {
+    final painter = TextPainter(
+      text: TextSpan(text: '+$count', style: AppTypography.of(context).sign),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout();
+    final width = painter.width.ceilToDouble();
+    painter.dispose();
+    return width + 2 * AppSpacing.of(context).sm + 3;
+  }
+
   /// Every name on the commit, for the tooltip.
   final List<String> names;
 
@@ -308,16 +320,15 @@ class MoreSigns extends StatelessWidget {
       borderRadius: AppRadii.of(context).signRadius,
       baseColor: palette.bg3,
       hoverColor: palette.bg4,
-      child: (context, visual) => Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            '+$count',
-            style: AppTypography.of(
-              context,
-            ).sign.copyWith(color: visual.foreground),
-          ),
-        ],
+      child: (context, visual) => FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          '+$count',
+          maxLines: 1,
+          style: AppTypography.of(
+            context,
+          ).sign.copyWith(color: visual.foreground),
+        ),
       ),
     );
   }
