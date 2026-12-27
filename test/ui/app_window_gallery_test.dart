@@ -164,6 +164,7 @@ Future<void> _activity(AppWindow app, DemoRepo? repo) async {
 Future<void> _branchMenu(AppWindow app, String branch, String item) async {
   await _drawer(app, null);
   await app.rightClick(find.text(branch));
+  await app.tap(find.text('More'));
   await app.tap(find.text(item));
 }
 
@@ -176,6 +177,7 @@ Future<void> _interactiveRebase(AppWindow app, DemoRepo? repo) async {
   await app.tester.ensureVisible(commit);
   await app.settle();
   await app.rightClick(commit);
+  await app.tap(find.text('More'));
   await app.tap(find.text('Interactive rebase from here…'));
   await app.waitFor(find.text('Interactive rebase'));
 }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:gitopen/application/git/branch_preview.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/ui/commit_graph/graph_lines_painter.dart';
@@ -114,15 +115,7 @@ class RefSign extends StatelessWidget {
             color: ink,
           ),
         ],
-        Flexible(
-          child: Text(
-            server ?? decoration.name,
-            maxLines: 1,
-            softWrap: false,
-            overflow: TextOverflow.ellipsis,
-            style: style,
-          ),
-        ),
+        Flexible(child: _SignName(server ?? decoration.name, style)),
         if (stack != null && stack.isBehind)
           Text(' ↓${stack.missing ?? ''}', style: style),
       ],
@@ -196,6 +189,63 @@ class RefSign extends StatelessWidget {
   }
 }
 
+/// Reuse the full name laid out by the first pass of SignsAndMessage to
+/// find the two cuts. No separate text measurement on the scrolling path.
+class _SignName extends StatefulWidget {
+  const _SignName(this.name, this.style);
+
+  final String name;
+  final TextStyle style;
+
+  @override
+  State<_SignName> createState() => _SignNameState();
+}
+
+class _SignNameState extends State<_SignName> {
+  final _label = GlobalKey();
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final name = widget.name;
+      var shown = name;
+      final full = _label.currentContext?.findRenderObject();
+      if (full is RenderParagraph &&
+          full.hasSize &&
+          full.size.width > constraints.maxWidth &&
+          full.text.toPlainText() == name) {
+        final em = MediaQuery.textScalerOf(
+          context,
+        ).scale(widget.style.fontSize!);
+        final half = (constraints.maxWidth - em).clamp(0, double.infinity) / 2;
+        final end = full.size.width - half;
+        final left = full.getPositionForOffset(Offset(half, 0));
+        final right = full.getPositionForOffset(Offset(end, 0));
+        var prefix = name.substring(0, left.offset);
+        var suffix = name.substring(right.offset);
+        // A caret rounds to the nearest edge. Keep only whole glyphs
+        // inside each half, or a second ellipsis can hide the ending.
+        if (full.getOffsetForCaret(left, Rect.zero).dx > half) {
+          prefix = prefix.characters.skipLast(1).toString();
+        }
+        if (full.getOffsetForCaret(right, Rect.zero).dx < end) {
+          suffix = suffix.characters.skip(1).toString();
+        }
+        shown = '$prefix…$suffix';
+      }
+      return Text(
+        shown,
+        key: _label,
+        semanticsLabel: shown == name ? null : name,
+        maxLines: 1,
+        softWrap: false,
+        overflow: TextOverflow.ellipsis,
+        style: widget.style,
+      );
+    },
+  );
+}
+
 /// The edge of a sign that is not there yet, dashed like the ring of a stop
 /// that is not there yet.
 class _DashedEdge extends CustomPainter {
@@ -235,6 +285,18 @@ class MoreSigns extends StatelessWidget {
 
   final int count;
 
+  /// The complete count, including the padding and focus border.
+  static double width(BuildContext context, int count) {
+    final painter = TextPainter(
+      text: TextSpan(text: '+$count', style: AppTypography.of(context).sign),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout();
+    final width = painter.width.ceilToDouble();
+    painter.dispose();
+    return width + 2 * AppSpacing.of(context).sm + 3;
+  }
+
   /// Every name on the commit, for the tooltip.
   final List<String> names;
 
@@ -251,20 +313,22 @@ class MoreSigns extends StatelessWidget {
       semanticLabel: '$count more: show all branches and tags of this commit',
       alignment: null,
       height: spacing.graph.signHeight,
+      hitPadding: EdgeInsets.symmetric(
+        vertical: (spacing.graph.rowHeight - spacing.graph.signHeight) / 2,
+      ),
       padding: EdgeInsets.fromLTRB(spacing.sm, 1, spacing.sm, 0),
       borderRadius: AppRadii.of(context).signRadius,
       baseColor: palette.bg3,
       hoverColor: palette.bg4,
-      child: (context, visual) => Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            '+$count',
-            style: AppTypography.of(
-              context,
-            ).sign.copyWith(color: visual.foreground),
-          ),
-        ],
+      child: (context, visual) => FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          '+$count',
+          maxLines: 1,
+          style: AppTypography.of(
+            context,
+          ).sign.copyWith(color: visual.foreground),
+        ),
       ),
     );
   }

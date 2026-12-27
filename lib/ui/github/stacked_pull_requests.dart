@@ -3,7 +3,6 @@ import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
-import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 
 /// What a branch stands on, and the name that has on the server when it is
@@ -66,27 +65,31 @@ final serverStacksProvider = Provider.autoDispose
 typedef PullRequestProposal = ({String? head, String base, String title});
 
 /// The current branch into the one it stands on, or into the default one of
-/// the server. Nothing is proposed for a branch the server does not have.
+/// the server. A local branch has no remote commits to suggest a title from.
 final pullRequestProposalProvider = FutureProvider.autoDispose
     .family<PullRequestProposal, RepoLocation>((ref, repo) async {
       final git = ref.watch(gitReadOperationsProvider);
       final (:heads, trunks: _, :names) = ref.watch(serverStacksProvider(repo));
-      final current = ref.watch(
-        repoStatusProvider(repo).select((s) => s.value?.currentBranch),
-      );
+      final (current, branches, origin) = await (
+        ref.watch(repoStatusProvider(repo).selectAsync((s) => s.currentBranch)),
+        ref.watch(branchesProvider(repo).future),
+        git.getDefaultBranch(repo, 'origin'),
+      ).wait;
       final there = {
-        for (final branch
-            in ref.watch(branchesProvider(repo)).value ?? const <Branch>[])
+        for (final branch in branches)
           if (branch.isRemote) branch.name,
       };
       final base =
-          await git.getDefaultBranch(repo, 'origin') ??
+          origin ??
           (!there.contains('origin/main') && there.contains('origin/master')
               ? 'master'
               : 'main');
-      final head = names[current];
-      if (head == null || head == base) {
+      final head = names[current] ?? current;
+      if (head == null || head.isEmpty || current == base || head == base) {
         return (head: null, base: base, title: '');
+      }
+      if (!there.contains('origin/$head')) {
+        return (head: head, base: base, title: '');
       }
       final into = heads[head]?.base ?? base;
       final commits = there.contains('origin/$into')

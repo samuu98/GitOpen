@@ -12,6 +12,7 @@ import 'package:gitopen/ui/commit_graph/graph_lines_painter.dart';
 import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
 import 'package:gitopen/ui/commit_graph/ref_sign.dart';
+import 'package:gitopen/ui/commit_graph/signs_and_message.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -226,9 +227,25 @@ void main() {
       );
       expect(positions.at(0, 0), place(0, 0), reason: 'nothing jumps');
       expect(_painter(tester).landing.value, 0);
-      await tester.pump(const Duration(milliseconds: 230));
+      await tester.pump(const Duration(milliseconds: 340));
+      expect(_painter(tester).landing.value, 0);
+      await tester.pump(const Duration(milliseconds: 60));
       expect(_painter(tester).landing.value, inExclusiveRange(0, 1));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(_painter(tester).landing.value, 1);
+    });
+
+    testWidgets('enabling reduced motion finishes a landing immediately', (
+      tester,
+    ) async {
+      final nodes = _pair(lane: 1);
+      final commits = {nodes.first.commit.sha};
+      final landed = GraphGhosts(nodes, commits, landed: true);
+      await tester.pumpWidget(_app(nodes, ghosts: GraphGhosts(nodes, commits)));
+      await tester.pumpWidget(_app(nodes, ghosts: landed));
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(_painter(tester).landing.value, 0);
+      await tester.pumpWidget(_app(nodes, ghosts: landed, reduceMotion: true));
       expect(_painter(tester).landing.value, 1);
     });
 
@@ -281,7 +298,67 @@ void main() {
     });
   }
 
-  testWidgets('long names shorten before the message', (tester) async {
+  testWidgets('a long subject leaves room for both names', (tester) async {
+    tester.view.physicalSize = const Size(1920, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const name = 'feature/keep-the-end';
+    await tester.pumpWidget(
+      _app(
+        [_node('a', lane: 0, summary: 'A very long subject ' * 30)],
+        refs: const [
+          RefDecoration(
+            name: name,
+            syncedRemotes: ['origin/$name'],
+            isRemote: false,
+            isTag: false,
+            isCurrent: false,
+          ),
+        ],
+      ),
+    );
+    for (final label in [name, 'origin/$name']) {
+      final text = tester.renderObject<RenderBox>(find.text(label));
+      expect(text.size.width, text.getMaxIntrinsicWidth(double.infinity));
+    }
+  });
+
+  testWidgets('a pinned drawer leaves the message and a whole count', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(440, 600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const subject = 'Keep the reading position when the list reloads';
+    await tester.pumpWidget(
+      _app(
+        [_node('a', lane: 0, summary: subject)],
+        textScale: 1.3,
+        refs: [
+          for (var i = 0; i < 13; i++)
+            RefDecoration(
+              name: 'feature/alerts-$i',
+              isRemote: false,
+              isTag: false,
+              isCurrent: i == 0,
+            ),
+        ],
+      ),
+    );
+    final room = tester.getSize(find.byType(SignsAndMessage)).width;
+    expect(
+      tester.getSize(find.text(subject)).width,
+      greaterThanOrEqualTo(room * .4),
+    );
+    final left = 13 - find.byType(RefSign).evaluate().length;
+    final count = tester.renderObject<RenderBox>(find.text('+$left'));
+    expect(count.size.width, count.getMaxIntrinsicWidth(double.infinity));
+    await tester.tap(find.text('+$left'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('feature/alerts-2'), findsWidgets);
+  });
+
+  testWidgets('long signs share 45% and keep the ends', (tester) async {
     tester.view.physicalSize = const Size(1000, 700);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -310,12 +387,15 @@ void main() {
     final message = tester.renderObject<RenderBox>(
       find.textContaining('Keep the reading'),
     );
-    expect(
-      message.size.width,
-      message.getMaxIntrinsicWidth(double.infinity),
-    );
+    final room = tester.getSize(find.byType(SignsAndMessage)).width;
+    expect(message.size.width, closeTo(room * .55, 20));
     final signs = find.byType(RefSign);
     expect(signs, findsNWidgets(2));
+    final shortened = find.textContaining(RegExp(r'….*branch$'));
+    expect(shortened, findsNWidgets(2));
+    for (final text in tester.renderObjectList<RenderBox>(shortened)) {
+      expect(text.size.width, text.getMaxIntrinsicWidth(double.infinity));
+    }
     for (final sign in signs.evaluate()) {
       expect(sign.size!.width, greaterThanOrEqualTo(56));
     }
@@ -359,12 +439,11 @@ void main() {
         ),
       );
       expect(find.byIcon(Icons.check), tick ? findsOneWidget : findsNothing);
-      final server = tester.renderObject<RenderBox>(find.text('origin/main'));
-      expect(
-        server.size.width,
-        lessThan(server.getMaxIntrinsicWidth(double.infinity)),
-        reason: 'there is not room for all',
-      );
+      if (tick) {
+        expect(find.text('+2'), findsOneWidget);
+      } else {
+        expect(find.textContaining(RegExp(r'^o.*in$')), findsOne);
+      }
       final name = tester.renderObject<RenderBox>(find.text('main'));
       expect(
         name.size.width,

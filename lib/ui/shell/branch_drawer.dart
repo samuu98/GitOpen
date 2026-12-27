@@ -71,6 +71,14 @@ class _BranchDrawerState extends ConsumerState<BranchDrawer>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_slide.isAnimating && AppMotion.of(context).fast == Duration.zero) {
+      _slide.value = ref.read(branchDrawerOpenProvider) ? 1 : 0;
+    }
+  }
+
+  @override
   void dispose() {
     _slide.dispose();
     _panelFocus.dispose();
@@ -82,7 +90,7 @@ class _BranchDrawerState extends ConsumerState<BranchDrawer>
     final motion = AppMotion.of(context);
     if (!open) {
       unawaited(
-        _slide.animateBack(0, duration: motion.normal, curve: motion.curve),
+        _slide.animateBack(0, duration: motion.fast, curve: motion.curve),
       );
       _giveFocusBack();
       return;
@@ -93,7 +101,9 @@ class _BranchDrawerState extends ConsumerState<BranchDrawer>
     _before = FocusManager.instance.primaryFocus;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       // The section asked for takes the focus itself.
-      if (mounted && ref.read(drawerSectionRequestProvider) == null) {
+      if (mounted &&
+          ref.read(branchDrawerOpenProvider) &&
+          ref.read(drawerSectionRequestProvider) == null) {
         _filterFocus.requestFocus();
       }
     });

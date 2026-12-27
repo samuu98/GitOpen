@@ -32,15 +32,21 @@ class _DiffHorizontalScrollState extends State<DiffHorizontalScroll> {
         return Scrollbar(
           controller: _controller,
           thumbVisibility: true,
-          child: SingleChildScrollView(
-            controller: _controller,
-            scrollDirection: Axis.horizontal,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(minWidth: constraints.maxWidth),
-              child: _View(
-                controller: _controller,
-                width: constraints.maxWidth,
-                child: widget.child,
+          thickness: 8,
+          child: ScrollConfiguration(
+            behavior: ScrollConfiguration.of(context).copyWith(
+              scrollbars: false,
+            ),
+            child: SingleChildScrollView(
+              controller: _controller,
+              scrollDirection: Axis.horizontal,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minWidth: constraints.maxWidth),
+                child: _View(
+                  controller: _controller,
+                  width: constraints.maxWidth,
+                  child: widget.child,
+                ),
               ),
             ),
           ),

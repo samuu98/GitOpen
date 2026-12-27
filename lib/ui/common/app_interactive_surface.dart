@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -29,11 +31,13 @@ class AppInteractiveSurface extends StatefulWidget {
     this.semanticLabel,
     this.tooltip,
     this.selected = false,
+    this.instantSelection = false,
     this.autofocus = false,
     this.onSecondaryTapDown,
     this.height,
     this.width,
     this.padding,
+    this.hitPadding = EdgeInsets.zero,
     this.borderRadius,
     this.baseColor,
     this.hoverColor,
@@ -57,14 +61,16 @@ class AppInteractiveSurface extends StatefulWidget {
   final String? semanticLabel;
   final String? tooltip;
   final bool selected;
+  final bool instantSelection;
   final bool autofocus;
 
   /// Opens the menu of the surface: a right click, and the menu key or
   /// Shift+F10 while the surface or something in it has the focus.
-  final GestureTapDownCallback? onSecondaryTapDown;
+  final FutureOr<void> Function(TapDownDetails)? onSecondaryTapDown;
   final double? height;
   final double? width;
   final EdgeInsetsGeometry? padding;
+  final EdgeInsets hitPadding;
   final BorderRadius? borderRadius;
   final Color? baseColor;
   final Color? hoverColor;
@@ -177,8 +183,11 @@ class _AppInteractiveSurfaceState extends State<AppInteractiveSurface> {
   void didUpdateWidget(AppInteractiveSurface oldWidget) {
     super.didUpdateWidget(oldWidget);
     _turned =
+        widget.instantSelection && widget.selected != oldWidget.selected ||
+        widget.baseColor != oldWidget.baseColor &&
+            widget.foregroundColor != oldWidget.foregroundColor ||
         _enabled !=
-        (oldWidget.onTap != null || oldWidget.onSecondaryTapDown != null);
+            (oldWidget.onTap != null || oldWidget.onSecondaryTapDown != null);
   }
 
   @override
@@ -194,12 +203,26 @@ class _AppInteractiveSurfaceState extends State<AppInteractiveSurface> {
     node.requestFocus();
   }
 
+  bool _menuOpen = false;
+
+  Future<void> _showMenu(TapDownDetails details) async {
+    if (_menuOpen) return;
+    setState(() => _menuOpen = true);
+    try {
+      await widget.onSecondaryTapDown!(details);
+    } finally {
+      if (mounted) setState(() => _menuOpen = false);
+    }
+  }
+
   void _openMenu() {
     final box = context.findRenderObject()! as RenderBox;
-    widget.onSecondaryTapDown!(
-      TapDownDetails(
-        globalPosition: box.localToGlobal(
-          Offset(AppSpacing.of(context).xl, box.size.height),
+    unawaited(
+      _showMenu(
+        TapDownDetails(
+          globalPosition: box.localToGlobal(
+            Offset(AppSpacing.of(context).xl, box.size.height),
+          ),
         ),
       ),
     );
@@ -215,7 +238,7 @@ class _AppInteractiveSurfaceState extends State<AppInteractiveSurface> {
       if (widget.selected) WidgetState.selected,
       if (_hovered) WidgetState.hovered,
       if (_pressed) WidgetState.pressed,
-      if (_focused) WidgetState.focused,
+      if (_focused || _menuOpen) WidgetState.focused,
       ...widget.visualStates,
     };
     final visual = AppInteractiveSurface.resolve(
@@ -229,6 +252,12 @@ class _AppInteractiveSurfaceState extends State<AppInteractiveSurface> {
       focusColor: widget.focusColor,
     );
     final radius = widget.borderRadius ?? AppRadii.of(context).controlRadius;
+    final border = Border.all(
+      color: visual.border,
+      width: states.contains(WidgetState.focused) && enabled
+          ? 1.5
+          : widget.borderWidth,
+    );
     final surface = Semantics(
       button: true,
       enabled: enabled,
@@ -277,31 +306,37 @@ class _AppInteractiveSurfaceState extends State<AppInteractiveSurface> {
                 onSecondaryTapDown: hasMenu
                     ? (details) {
                         if (widget.focusOnTap) _takeFocus();
-                        widget.onSecondaryTapDown!(details);
+                        unawaited(_showMenu(details));
                       }
                     : null,
-                child: AnimatedContainer(
-                  duration: _turned
-                      ? Duration.zero
-                      : AppMotion.of(context).fast,
-                  curve: AppMotion.of(context).curve,
-                  height: widget.height,
-                  width: widget.width,
-                  padding: widget.padding,
-                  alignment: widget.alignment,
-                  decoration: BoxDecoration(
-                    color: widget.marked && widget.selected
-                        ? Colors.transparent
-                        : visual.background,
-                    borderRadius: radius,
-                    border: Border.all(
-                      color: visual.border,
-                      width: states.contains(WidgetState.focused) && enabled
-                          ? 1.5
-                          : widget.borderWidth,
+                child: Padding(
+                  padding: widget.hitPadding,
+                  child: AnimatedContainer(
+                    duration: _turned
+                        ? Duration.zero
+                        : AppMotion.of(context).fast,
+                    curve: AppMotion.of(context).curve,
+                    height: widget.height,
+                    width: widget.width,
+                    // A menu ring must not move the row under the pointer.
+                    padding: hasMenu
+                        ? EdgeInsets.all(widget.borderWidth).add(
+                            widget.padding ?? EdgeInsets.zero,
+                          )
+                        : widget.padding,
+                    alignment: widget.alignment,
+                    decoration: BoxDecoration(
+                      color: widget.marked && widget.selected
+                          ? Colors.transparent
+                          : visual.background,
+                      borderRadius: radius,
+                      border: hasMenu ? null : border,
                     ),
+                    foregroundDecoration: hasMenu
+                        ? BoxDecoration(borderRadius: radius, border: border)
+                        : null,
+                    child: widget.child(context, visual),
                   ),
-                  child: widget.child(context, visual),
                 ),
               ),
             ),

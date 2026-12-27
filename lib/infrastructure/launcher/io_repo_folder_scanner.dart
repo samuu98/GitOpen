@@ -23,10 +23,11 @@ final class IoRepoFolderScanner implements RepoFolderScanner {
   Future<List<String>> findRepositories(
     String parentPath, {
     bool Function()? isStopped,
+    void Function(int found, String folder)? onProgress,
   }) async {
     final parent = Directory(parentPath);
     final repos = <String>[];
-    await _scan(parent, repos, isStopped ?? () => false);
+    await _scan(parent, repos, isStopped ?? () => false, onProgress);
     repos.sort();
     return repos;
   }
@@ -35,12 +36,23 @@ final class IoRepoFolderScanner implements RepoFolderScanner {
     Directory dir,
     List<String> out,
     bool Function() isStopped,
+    void Function(int found, String folder)? onProgress,
   ) async {
+    if (onProgress != null && !isStopped()) onProgress(out.length, dir.path);
     final List<FileSystemEntity> entries;
     try {
       entries = await dir.list(followLinks: false).toList();
     } on FileSystemException {
       return; // unreadable (permissions, race) — skip this branch
+    }
+    // A bare repository has no working tree. Its name need not end in .git.
+    bool hasDirectory(String name) => entries.whereType<Directory>().any(
+      (entry) => p.basename(entry.path) == name,
+    );
+    if (entries.whereType<File>().any((e) => p.basename(e.path) == 'HEAD') &&
+        hasDirectory('objects') &&
+        hasDirectory('refs')) {
+      return;
     }
     for (final entity in entries) {
       if (isStopped()) return;
@@ -53,9 +65,12 @@ final class IoRepoFolderScanner implements RepoFolderScanner {
       final type = await FileSystemEntity.type(gitPath);
       if (type != FileSystemEntityType.notFound) {
         out.add(entity.path);
+        if (onProgress != null && !isStopped()) {
+          onProgress(out.length, entity.path);
+        }
         continue; // a repo: don't descend into it (skip submodules etc.)
       }
-      await _scan(entity, out, isStopped); // a plain folder: look deeper
+      await _scan(entity, out, isStopped, onProgress);
     }
   }
 }

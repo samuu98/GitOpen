@@ -39,10 +39,12 @@ class ReposFolder {
           .pickFolder('Open folder of repositories');
       if (parent == null) return;
       final scanner = _ref.read(repoFolderScannerProvider);
-      await _run('Open the repositories in $parent', (isStopped) async {
+      final label = 'Open the repositories in $parent';
+      await _run(label, (isStopped, progress) async {
         final paths = await scanner.findRepositories(
           parent,
           isStopped: isStopped,
+          onProgress: progress,
         );
         if (paths.isEmpty && !isStopped()) {
           throw StateError('No git repositories found in $parent');
@@ -56,11 +58,14 @@ class ReposFolder {
 
   /// Opens the repositories at [paths], found already.
   Future<void> open(List<String> paths) =>
-      _run('Open ${_count(paths.length)}', (_) async => paths);
+      _run('Open ${_count(paths.length)}', (_, _) async => paths);
 
   Future<void> _run(
     String label,
-    Future<List<String>> Function(bool Function() isStopped) find,
+    Future<List<String>> Function(
+      bool Function() isStopped,
+      void Function(int, String) progress,
+    ) find,
   ) async {
     final ops = _ref.read(operationsProvider.notifier);
     final manager = _ref.read(workspaceManagerProvider.notifier);
@@ -82,7 +87,10 @@ class ReposFolder {
     final List<String> paths;
     try {
       ops.updateProgress(id, null, 'Looking for repositories…');
-      paths = await find(() => stopped);
+      paths = await find(() => stopped, (found, folder) {
+        if (stopped) return;
+        ops.updateProgress(id, null, '$found found\nReading $folder');
+      });
     } on Object catch (error) {
       return fail(error);
     }
@@ -91,7 +99,11 @@ class ReposFolder {
     var opened = 0;
     for (final (i, path) in paths.indexed) {
       if (stopped) break;
-      ops.updateProgress(id, i / paths.length, '${i + 1} of ${paths.length}');
+      ops.updateProgress(
+        id,
+        i / paths.length,
+        '${i + 1} of ${paths.length}\nOpening $path',
+      );
       try {
         final workspace = await manager.open(path);
         first ??= workspace.location.id;
@@ -117,6 +129,7 @@ class ReposFolder {
             ? 'Opened ${_count(opened)}'
             : 'Opened $opened of ${_count(paths.length)}',
       )
+      ..hush(id)
       ..finishSuccess(id);
   }
 

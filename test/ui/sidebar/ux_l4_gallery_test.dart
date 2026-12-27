@@ -77,6 +77,7 @@ void main() {
           appSettingsProvider.overrideWith(
             (ref) => AppSettingsNotifier(_SettingsStore()),
           ),
+          branchesProvider(_repo).overrideWith((ref) async => const []),
           branchDivergenceProvider(_repo).overrideWith(
             (ref) async => const <String, ({int ahead, int behind})>{},
           ),

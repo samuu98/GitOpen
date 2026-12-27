@@ -84,15 +84,24 @@ void main() {
         (LogicalKeyboardKey.home, 0),
         (LogicalKeyboardKey.arrowUp, 0),
       ]) {
-        await _press(tester, key);
+        await tester.sendKeyEvent(key);
+        await tester.pump();
         expect((history.selected, history.opened), (to, to));
+        expect(
+          find.byWidgetPredicate(
+            (w) => w is OpenedCommit && w.commit.summary == 'Commit $to',
+          ),
+          findsOneWidget,
+        );
         _expectInView(tester, history, to);
       }
-      await _press(tester, LogicalKeyboardKey.pageDown);
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+      await tester.pump();
       final page = history.opened!;
       expect(page, inInclusiveRange(8, 14));
       _expectInView(tester, history, page);
-      await _press(tester, LogicalKeyboardKey.pageUp);
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageUp);
+      await tester.pump();
       expect(history.opened, 0);
     });
 
@@ -147,6 +156,13 @@ void main() {
         await tester.pump(const Duration(milliseconds: 30));
       }
       expect(history.opened, 10);
+      expect(
+        find.byWidgetPredicate(
+          (w) => w is OpenedCommit && w.commit.summary == 'Commit 10',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Unsigned'), findsNothing);
       expect(history.git.asked.where((read) => read.startsWith('diff')), [
         'diff 1',
       ]);
@@ -274,15 +290,19 @@ void main() {
       await tester.pump(const Duration(milliseconds: 80));
       final open = history.topOf(4) - history.topOf(3) - _row;
       expect(open, inExclusiveRange(0, 240));
-      await history.click(6);
+      await history.click(3);
       expect(
         history.topOf(4) - history.topOf(3) - _row,
         moreOrLessEquals(open, epsilon: 0.01),
       );
       await tester.pump(const Duration(milliseconds: 40));
-      expect(history.topOf(4) - history.topOf(3) - _row, lessThan(open));
-      expect(history.topOf(7) - history.topOf(6) - _row, greaterThan(0));
-      await tester.pumpAndSettle();
+      final closing = history.topOf(4) - history.topOf(3) - _row;
+      expect(closing, inExclusiveRange(0, open));
+      await history.click(3);
+      expect(history.topOf(4) - history.topOf(3) - _row, closeTo(closing, .01));
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(history.topOf(4) - history.topOf(3) - _row, greaterThan(closing));
+      await history.click(6);
       expect(history.topOf(4) - history.topOf(3), _row);
       expect(history.topOf(7) - history.topOf(6), _row + 240);
     });
@@ -341,18 +361,24 @@ void main() {
       Future<void> reveal(int i) async {
         history.container.read(selectedCommitShaProvider.notifier).state =
             shaOf(i);
-        history.container.read(scrollRequestProvider.notifier).state = shaOf(i);
-        await tester.pumpAndSettle();
+        history.container
+            .read(scrollRequestProvider.notifier)
+            .show(historyRepo.id, shaOf(i));
+        await tester.pump();
       }
 
       await reveal(40);
       expect((history.selected, history.opened), (40, null));
       expect(history.list.contains(tester.getCenter(history.row(40))), isTrue);
       await history.click(40);
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 40));
+      await reveal(40);
+      _expectInView(tester, history, 40);
+      final gap = history.topOf(41) - history.topOf(40);
       await reveal(10);
       expect((history.selected, history.opened), (10, 10));
       _expectInView(tester, history, 10);
+      expect(history.topOf(11) - history.topOf(10), closeTo(gap, .01));
     });
 
     testWidgets('stops the git process of the commit it leaves', (

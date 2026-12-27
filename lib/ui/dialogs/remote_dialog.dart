@@ -18,16 +18,20 @@ class RemoteDialog extends StatefulWidget {
     super.key,
     this.initialName,
     this.initialUrl,
+    this.reason,
   });
   final RemoteDialogMode mode;
   final String? initialName;
   final String? initialUrl;
+  final String? reason;
 
-  static Future<RemoteDialogResult?> showAdd(BuildContext context) =>
-      showDialog<RemoteDialogResult>(
-        context: context,
-        builder: (_) => const RemoteDialog(mode: RemoteDialogMode.add),
-      );
+  static Future<RemoteDialogResult?> showAdd(
+    BuildContext context, {
+    String? reason,
+  }) => showDialog<RemoteDialogResult>(
+    context: context,
+    builder: (_) => RemoteDialog(mode: RemoteDialogMode.add, reason: reason),
+  );
 
   static Future<RemoteDialogResult?> showEditUrl(
     BuildContext context,
@@ -124,6 +128,7 @@ class _RemoteDialogState extends State<RemoteDialog> {
 
     return AppDialog(
       title: _title,
+      subtitle: widget.reason,
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,

@@ -78,13 +78,6 @@ String? safetyLine(RestorePoint? waiting, StoppedOperation stopped) {
   };
 }
 
-/// "one file left after this".
-String leftAfterThis(int files) => switch (files) {
-  0 => 'last file',
-  1 => 'one file left after this',
-  _ => '$files files left after this',
-};
-
 /// Whether a side has a file at a path in conflict.
 bool sideHasFile(UnmergedKind kind, {required bool ours}) => switch (kind) {
   UnmergedKind.bothModified || UnmergedKind.bothAdded => true,

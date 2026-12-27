@@ -253,6 +253,7 @@ void main() {
       ];
       final result = await _app().interactiveRebase(repo, start, plan);
       expect(result.outcome, ActionOutcome.success, reason: result.message);
+      expect(result.message, '4 commits rewritten.');
       expect(await messages(), ['theirs', 'c', 'a', 'fixup! a']);
       expect(await sha(dir, 'middle'), b);
       expect(exists(dir, 'b.txt'), isFalse);
@@ -678,7 +679,8 @@ void main() {
         entry(second, _pick),
       ]);
       await resolve();
-      await _app().rebaseContinue(repo);
+      final result = await _app().rebaseContinue(repo);
+      expect(result.message, '2 commits rewritten.');
       expect(await sha(dir, 'main'), isNot(second));
       final undone = await GitCliRestorePoints().restore(
         repo,

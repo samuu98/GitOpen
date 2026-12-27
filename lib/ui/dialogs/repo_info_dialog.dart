@@ -16,7 +16,7 @@ import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-/// Read-only panel for the active repo: local path, origin URL, and the
+/// Read-only panel for the active repo: local path, remote URLs, and the
 /// effective git identity, each with copy / open-folder / open-in-browser.
 class RepoInfoDialog extends ConsumerWidget {
   const RepoInfoDialog({required this.repo, super.key});
@@ -46,11 +46,6 @@ class RepoInfoDialog extends ConsumerWidget {
           final identity = (i.userName == null && i.userEmail == null)
               ? null
               : '${i.userName ?? '?'} <${i.userEmail ?? '?'}>';
-          final originUrl = switch (i.originUrl) {
-            final url? => redactSecrets(url),
-            null => null,
-          };
-          final webUrl = originUrl == null ? null : remoteWebUrl(originUrl);
           return Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -81,23 +76,15 @@ class RepoInfoDialog extends ConsumerWidget {
                   ),
                 ],
               ),
-              _InfoRow(
-                label: 'Remote (origin)',
-                value: originUrl ?? 'No remote',
-                muted: originUrl == null,
-                actions: [
-                  if (originUrl != null) _CopyButton(value: originUrl),
-                  if (webUrl != null)
-                    _ActionButton(
-                      icon: Icons.open_in_new,
-                      tooltip: 'Open in browser',
-                      onTap: () => launchUrl(
-                        Uri.parse(webUrl),
-                        mode: LaunchMode.externalApplication,
-                      ),
-                    ),
-                ],
-              ),
+              if (i.remotes.isEmpty)
+                const _InfoRow(
+                  label: 'Remote',
+                  value: 'No remote',
+                  muted: true,
+                  actions: [],
+                ),
+              for (final remote in i.remotes.entries)
+                _remote(remote.key, redactSecrets(remote.value)),
               _InfoRow(
                 label: 'Git user',
                 value: identity ?? 'Not set',
@@ -133,6 +120,26 @@ class RepoInfoDialog extends ConsumerWidget {
       ],
     );
   }
+}
+
+_InfoRow _remote(String name, String url) {
+  final webUrl = remoteWebUrl(url);
+  return _InfoRow(
+    label: 'Remote ($name)',
+    value: url,
+    actions: [
+      _CopyButton(value: url),
+      if (webUrl != null)
+        _ActionButton(
+          icon: Icons.open_in_new,
+          tooltip: 'Open in browser',
+          onTap: () => launchUrl(
+            Uri.parse(webUrl),
+            mode: LaunchMode.externalApplication,
+          ),
+        ),
+    ],
+  );
 }
 
 void _snack(BuildContext context, String message, {bool failed = false}) {
@@ -184,10 +191,10 @@ class _InfoRow extends StatelessWidget {
               style: typography.meta.copyWith(color: palette.fg2),
             ),
           ),
+          SizedBox(width: spacing.sm),
           Expanded(
             child: Text(
               value,
-              overflow: TextOverflow.ellipsis,
               style: typography.body.copyWith(
                 color: muted ? palette.fg2 : palette.fg0,
               ),

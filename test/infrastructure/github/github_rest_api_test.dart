@@ -27,6 +27,7 @@ void main() {
             'html_url': 'https://github.com/o/r/pull/7',
             'updated_at': '2026-06-11T10:00:00Z',
             'user': {'login': 'ada'},
+            'base': {'ref': 'release'},
             'head': {'ref': 'feat/x', 'sha': 'a' * 40},
           },
         ]),
@@ -43,6 +44,7 @@ void main() {
     expect(pr.author, 'ada');
     expect(pr.isDraft, isTrue);
     expect(pr.headRef, 'feat/x');
+    expect(pr.baseRef, 'release');
     expect(pr.headSha, 'a' * 40);
     expect(pr.updatedAt.isUtc, isTrue);
   });
@@ -58,6 +60,14 @@ void main() {
               'id': 99,
               'name': 'CI',
               'head_branch': 'main',
+              'head_sha': '1234567890abcdef',
+              'pull_requests': [
+                {'number': 37},
+                {'number': -1},
+                {'number': 'x'},
+              ],
+              'event': 'pull_request',
+              'run_started_at': '2026-06-11T10:01:00Z',
               'status': 'completed',
               'conclusion': 'success',
               'html_url': 'https://github.com/o/r/actions/runs/99',
@@ -78,8 +88,40 @@ void main() {
     expect(run.id, 99);
     expect(run.isCompleted, isTrue);
     expect(run.conclusion, 'success');
-    expect(run.duration, const Duration(minutes: 3, seconds: 30));
+    expect(run.duration, const Duration(minutes: 2, seconds: 30));
+    expect(run.headSha, '1234567890abcdef');
+    expect(run.pullRequests, [37]);
+    expect(run.event, 'pull_request');
   });
+
+  for (final conclusion in ['skipped', 'cancelled']) {
+    test('$conclusion runs and jobs have no duration', () async {
+      final start = DateTime.utc(2026);
+      final end = start.add(const Duration(minutes: 5));
+      final job = WorkflowJob(
+        id: 2,
+        name: 'Test',
+        status: 'completed',
+        htmlUrl: '',
+        steps: const [],
+        conclusion: conclusion,
+        startedAt: start,
+        completedAt: end,
+      );
+      final run = WorkflowRunInfo(
+        id: 3,
+        name: 'CI',
+        headBranch: 'main',
+        status: 'completed',
+        conclusion: conclusion,
+        htmlUrl: '',
+        createdAt: start,
+        updatedAt: end,
+      );
+      expect(job.duration, isNull);
+      expect(run.duration, isNull);
+    });
+  }
 
   group('Actions management', () {
     test('listWorkflowJobs parses jobs and their steps', () async {
@@ -201,6 +243,40 @@ void main() {
     };
     const passed = {'status': 'COMPLETED', 'conclusion': 'SUCCESS'};
 
+    test('only Actions job links of this repository lead to a log', () async {
+      const path = 'https://github.com/o/r/actions/runs/19/job/';
+      final client = MockClient((request) async {
+        expect(request.body, contains('detailsUrl'));
+        expect(request.body, contains('targetUrl'));
+        return answer(
+          page([
+            for (final (name, url) in [
+              ('test', '${path}42?pr=3'),
+              ('foreign', 'https://github.com/a/b/actions/runs/19/job/42'),
+              ('external', 'https://example.org/o/r/actions/runs/19/job/42'),
+              ('bad', '${path}0'),
+              ('short', path),
+            ])
+              {
+                'name': name,
+                'status': 'COMPLETED',
+                'conclusion': 'FAILURE',
+                'detailsUrl': url,
+              },
+            {
+              'state': 'SUCCESS',
+              'context': 'deploy',
+              'targetUrl': 'https://ci.test',
+            },
+          ]),
+        );
+      });
+      final summary = await _api(client).prChecks(_slug, 'a', token: 't');
+      final deploy = summary.checks.singleWhere((c) => c.name == 'deploy');
+      expect(deploy.url.toString(), 'https://ci.test');
+      expect(summary.checks.map((c) => c.job).nonNulls, [(run: 19, id: 42)]);
+    });
+
     test('counts check runs and commit statuses in one request', () async {
       final asked = <Map<String, dynamic>>[];
       final client = MockClient((request) async {
@@ -231,17 +307,31 @@ void main() {
       ]);
     });
 
+    test('an unknown conclusion is neither a pass nor a failure', () async {
+      final client = MockClient(
+        (_) async => answer(
+          page([
+            passed,
+            {'status': 'COMPLETED', 'conclusion': 'UNKNOWN'},
+          ]),
+        ),
+      );
+      final checks = await _api(client).prChecks(_slug, 'a', token: 't');
+      expect(checks.state, CheckState.none);
+    });
+
     test('a failed status is seen next to a passed check run', () async {
       final client = MockClient(
         (_) async => answer(
           page([
             passed,
-            {'state': 'FAILURE'},
+            {'state': 'FAILURE', 'context': 'deploy'},
           ]),
         ),
       );
       final checks = await _api(client).prChecks(_slug, 'a', token: 't');
       expect(checks.state, CheckState.failure);
+      expect(checks.failedNames, ['deploy']);
     });
 
     test('only the last run of a check run again counts', () async {
@@ -262,17 +352,24 @@ void main() {
         MockClient((_) async => answer(page(nodes))),
       ).prChecks(_slug, 'a', token: 't');
 
-      const green = CheckSummary(total: 1, succeeded: 1, failed: 0, pending: 0);
-      expect(await checks([failed, again]), green);
-      expect(await checks([again, failed]), green);
+      for (final order in [
+        [failed, again],
+        [again, failed],
+      ]) {
+        final green = await checks(order);
+        expect(green.total, 1);
+        expect(green.checks.single.state, CheckState.success);
+        expect(green.state, CheckState.success);
+      }
+      final queued = await checks([run(null, null), failed]);
+      expect(queued.total, 1);
+      expect(queued.state, CheckState.pending);
+      final both = await checks([other, again]);
       expect(
-        await checks([run(null, null), failed]),
-        const CheckSummary(total: 1, succeeded: 0, failed: 0, pending: 1),
+        (both.total, both.succeeded, both.failed, both.pending),
+        (2, 1, 1, 0),
       );
-      expect(
-        await checks([other, again]),
-        const CheckSummary(total: 2, succeeded: 1, failed: 1, pending: 0),
-      );
+      expect(both.failedNames, ['build']);
     });
 
     test('reads every page', () async {
@@ -462,15 +559,33 @@ void main() {
     });
 
     test('getPullRequest tells a merged one from a closed one', () async {
+      final flag = _api(
+        MockClient(
+          (_) async => http.Response(
+            jsonEncode({..._detailJson(), 'state': 'closed', 'merged': true}),
+            200,
+          ),
+        ),
+      );
+      final merged = await flag.getPullRequest(_slug, 7, token: 't');
+      expect(merged.isMerged, isTrue);
+      expect(merged.mergedAt, isNull);
       final client = MockClient(
         (_) async => http.Response(
-          jsonEncode({..._detailJson(), 'state': 'closed', 'merged': true}),
+          jsonEncode({
+            ..._detailJson(),
+            'state': 'closed',
+            'merged_at': '2026-06-11T10:00:00Z',
+            'merged_by': {'login': 'robin'},
+          }),
           200,
         ),
       );
       final detail = await _api(client).getPullRequest(_slug, 7, token: 't');
       expect(detail.isOpen, isFalse);
       expect(detail.isMerged, isTrue);
+      expect(detail.mergedBy, 'robin');
+      expect(detail.mergedAt, DateTime.utc(2026, 6, 11, 10));
     });
 
     test('listPullRequestFiles parses file patches', () async {

@@ -35,7 +35,9 @@ class GraphMap extends StatefulWidget {
     this.openHeight = 0,
     this.openBuilder,
     this.keepRowStill = false,
-    this.instant = false,
+    this.requestRow,
+    this.restoring = false,
+    this.branch,
     this.ghosts,
     this.origins = const {},
     this.conflict,
@@ -69,8 +71,10 @@ class GraphMap extends StatefulWidget {
   /// under it.
   final bool keepRowStill;
 
-  /// Opens and closes with no movement, for keys held down.
-  final bool instant;
+  /// An external reveal, including the first result of a search.
+  final int? requestRow;
+  final String? branch;
+  final bool restoring;
 
   /// The commits among [nodes] that are a preview, or were one until now.
   final GraphGhosts? ghosts;
@@ -129,20 +133,50 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _follow();
+    if (_landing.isAnimating && AppMotion.of(context).fast == Duration.zero) {
+      _landing.value = 1;
+      if (widget.ghosts?.leaving ?? false) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _finishLeaving());
+      }
+    }
+  }
+
+  void _finishLeaving() {
+    if (mounted && (widget.ghosts?.leaving ?? false) && _landing.isCompleted) {
+      widget.onGhostsGone?.call();
+    }
   }
 
   @override
   void didUpdateWidget(GraphMap oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _follow();
+    final previous = oldWidget.openIndex;
+    final next = widget.openIndex;
+    final navigating =
+        oldWidget.ghosts != null && widget.ghosts == null ||
+        widget.restoring ||
+        widget.requestRow != null ||
+        previous != null &&
+            next != null &&
+            oldWidget.nodes[previous].commit.sha !=
+                widget.nodes[next].commit.sha ||
+        oldWidget.branch != widget.branch &&
+            widget.ghosts == null &&
+            oldWidget.ghosts == null;
+    _follow(navigating: navigating);
+    if (_landing.isAnimating &&
+        !(widget.ghosts?.leaving ?? false) &&
+        !(widget.ghosts?.landed ?? false)) {
+      _landing.value = 1;
+    }
     final motion = AppMotion.of(context);
     if ((widget.ghosts?.leaving ?? false) &&
         !(oldWidget.ghosts?.leaving ?? false)) {
-      _landing.value = motion.normal == Duration.zero ? 1 : 0;
+      _landing.value = motion.fast == Duration.zero ? 1 : 0;
       unawaited(
         _landing
-            .animateTo(1, duration: motion.normal, curve: motion.curve)
-            .then((_) => widget.onGhostsGone?.call()),
+            .animateTo(1, duration: motion.fast, curve: motion.curve)
+            .then((_) => _finishLeaving()),
       );
     }
     if ((widget.ghosts?.landed ?? false) &&
@@ -152,14 +186,14 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
         _landing.animateTo(
           1,
           duration: motion.rearrange,
-          curve: motion.rearrangeCurve,
+          curve: motion.closeDashes,
         ),
       );
     }
   }
 
   /// Moves the map to the current commits, density, window and open row.
-  void _follow() {
+  void _follow({bool navigating = false}) {
     final motion = AppMotion.of(context);
     final spacing = AppSpacing.of(context);
     final metrics = spacing.graph;
@@ -186,10 +220,11 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
             ),
           ),
       ],
-      still: widget.keepRowStill,
-      duration: widget.instant ? Duration.zero : motion.normal,
+      still: widget.keepRowStill && widget.requestRow == null,
+      duration: navigating ? Duration.zero : motion.normal,
       curve: motion.curve,
     );
+    placeRequest();
     if (positions == null) {
       _positions = GraphPositions(
         vsync: this,
@@ -206,10 +241,12 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
           rows: _gaps.rows,
           oldRows: oldRows,
           newRows: _rowsInView(),
-          duration: motion.rearrange,
+          duration: navigating ? Duration.zero : motion.rearrange,
           curve: motion.rearrangeCurve,
           origins: widget.origins,
-          arriving: widget.ghosts?.commits ?? const {},
+          arriving: widget.ghosts?.landed ?? false
+              ? const {}
+              : widget.ghosts?.commits ?? const {},
         );
     }
     _metrics = metrics;
@@ -242,11 +279,14 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
         Size(box.size.width, _metrics.rowHeight);
   }
 
-  /// Scrolls [row] to the middle of the window, or just into view when it is
-  /// [near] and the list should move as little as possible.
-  void show(int row, {bool near = false, bool instant = false}) {
-    if (!widget.controller.hasClients) return;
-    final motion = AppMotion.of(context);
+  /// Align a request before the first layout, also on a newly attached list.
+  void placeRequest() {
+    final row = widget.requestRow;
+    if (row == null || !widget.controller.hasClients || _height == 0) return;
+    widget.controller.position.correctPixels(_target(row, near: row == 0));
+  }
+
+  double _target(int row, {required bool near}) {
     final end = math.max<double>(0, rows.extentOf(_count) - _height);
     final top = rows.offsetOf(row);
     final block = _gaps.all
@@ -254,12 +294,21 @@ class GraphMapState extends State<GraphMap> with TickerProviderStateMixin {
         .fold(rows.rowHeight, (sum, gap) => sum + gap.height);
     final double target;
     if (near) {
-      if (top >= _offset && top + block <= _offset + _height) return;
+      if (top >= _offset && top + block <= _offset + _height) return _offset;
       target = top < _offset ? top - rows.inset : top + block - _height;
     } else {
       target = math.min(top, top - (_height - block) / 2);
     }
-    final offset = target.clamp(0.0, end);
+    return target.clamp(0.0, end);
+  }
+
+  /// Scrolls [row] to the middle of the window, or just into view when it is
+  /// [near] and the list should move as little as possible.
+  void show(int row, {bool near = false, bool instant = false}) {
+    if (!widget.controller.hasClients) return;
+    final motion = AppMotion.of(context);
+    final offset = _target(row, near: near);
+    if (offset == _offset) return;
     if (instant || motion.normal == Duration.zero) {
       widget.controller.jumpTo(offset);
       return;

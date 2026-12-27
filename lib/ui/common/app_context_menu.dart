@@ -21,6 +21,7 @@ class AppMenuItem<T> extends AppContextMenuEntry<T> {
     this.danger = false,
     this.enabled = true,
     this.selected = false,
+    this.shortcut,
     this.content,
   });
   final T value;
@@ -31,13 +32,56 @@ class AppMenuItem<T> extends AppContextMenuEntry<T> {
 
   /// The current choice: marked, and where the keyboard starts.
   final bool selected;
+  final String? shortcut;
 
   /// Drawn in place of [label], which stays what is typed and read aloud.
   final Widget? content;
 }
 
 class AppMenuDivider<T> extends AppContextMenuEntry<T> {
-  const AppMenuDivider();
+  const AppMenuDivider({this.more = false});
+
+  final bool more;
+}
+
+/// Keeps the first four relevant actions in reach. Other actions retain
+/// their groups, with destructive choices in a separate last group.
+List<AppContextMenuEntry<T>> prioritizeMenu<T>(
+  List<AppContextMenuEntry<T>> entries,
+  List<T> preferred,
+) {
+  final items = entries.whereType<AppMenuItem<T>>().toList();
+  final first = <AppMenuItem<T>>{
+    for (final value in preferred)
+      for (final item in items)
+        if (!item.danger && item.value == value) item,
+    ...items.where((item) => !item.danger),
+  }.take(4).toList();
+  final result = <AppContextMenuEntry<T>>[...first];
+  // "More" in place of a single choice would save nothing.
+  if (items.length > 5) result.add(const AppMenuDivider(more: true));
+  var divide = false;
+  for (final entry in entries) {
+    if (entry is AppMenuDivider<T>) {
+      divide = true;
+    } else if (entry is AppMenuItem<T> &&
+        !entry.danger &&
+        !first.contains(entry)) {
+      if (divide && result.last is AppMenuItem<T>) {
+        result.add(const AppMenuDivider());
+      }
+      result.add(entry);
+      divide = false;
+    }
+  }
+  final danger = items.where((item) => item.danger);
+  if (danger.isNotEmpty) {
+    if (result.isNotEmpty && result.last is AppMenuItem<T>) {
+      result.add(const AppMenuDivider());
+    }
+    result.addAll(danger);
+  }
+  return result;
 }
 
 /// The one menu of the app: context menus, the menus of buttons and the lists
@@ -141,7 +185,7 @@ class _MenuRoute<T> extends PopupRoute<T> {
   Animation<double> createAnimation() => _growth = CurvedAnimation(
     parent: super.createAnimation(),
     curve: curve,
-    reverseCurve: Curves.easeIn,
+    reverseCurve: curve.flipped,
   );
 
   @override
@@ -284,6 +328,20 @@ class _MenuState<T> extends State<_Menu<T>> {
   late final List<FocusNode> _nodes = [
     for (final item in _items) FocusNode(debugLabel: 'menu ${item.label}'),
   ];
+  final _more = FocusNode(debugLabel: 'menu More');
+  bool _expanded = false;
+
+  int get _fold => _expanded
+      ? -1
+      : widget.entries.indexWhere(
+          (entry) => entry is AppMenuDivider<T> && entry.more,
+        );
+
+  void _reveal(int index) {
+    if (_fold >= 0) setState(() => _expanded = true);
+    _nodes[index].requestFocus();
+  }
+
   String _typed = '';
   Duration _typedAt = Duration.zero;
 
@@ -291,11 +349,15 @@ class _MenuState<T> extends State<_Menu<T>> {
   void initState() {
     super.initState();
     final current = _items.indexWhere((item) => item.selected);
-    if (current >= 0) _nodes[current].requestFocus();
+    if (current >= 0) {
+      _expanded = true;
+      _nodes[current].requestFocus();
+    }
   }
 
   @override
   void dispose() {
+    _more.dispose();
     for (final node in _nodes) {
       node.dispose();
     }
@@ -319,8 +381,13 @@ class _MenuState<T> extends State<_Menu<T>> {
             event.logicalKey == LogicalKeyboardKey.space)) {
       return KeyEventResult.handled;
     }
-    final at = _at;
-    final last = _items.length - 1;
+    final fold = _fold;
+    final at = _more.hasFocus ? fold : _at;
+    final last = fold < 0 ? _items.length - 1 : fold;
+    if (_more.hasFocus && event.logicalKey == LogicalKeyboardKey.arrowRight) {
+      _reveal(fold);
+      return KeyEventResult.handled;
+    }
     final to = switch (event.logicalKey) {
       LogicalKeyboardKey.arrowDown => at == last ? 0 : at + 1,
       LogicalKeyboardKey.arrowUp => at <= 0 ? last : at - 1,
@@ -329,7 +396,7 @@ class _MenuState<T> extends State<_Menu<T>> {
       _ => null,
     };
     if (to != null) {
-      _nodes[to].requestFocus();
+      (to == fold ? _more : _nodes[to]).requestFocus();
       return KeyEventResult.handled;
     }
     return _type(event, at);
@@ -356,7 +423,11 @@ class _MenuState<T> extends State<_Menu<T>> {
     for (var i = 0; i < _items.length; i++) {
       final index = (from + i) % _items.length;
       if (_items[index].label.toLowerCase().startsWith(_typed)) {
-        _nodes[index].requestFocus();
+        if (_fold >= 0 && index >= _fold) {
+          _reveal(index);
+        } else {
+          _nodes[index].requestFocus();
+        }
         break;
       }
     }
@@ -366,6 +437,8 @@ class _MenuState<T> extends State<_Menu<T>> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final fold = _fold;
+    final visible = fold < 0 ? widget.entries : widget.entries.take(fold);
     var next = 0;
     return Semantics(
       scopesRoute: true,
@@ -388,7 +461,7 @@ class _MenuState<T> extends State<_Menu<T>> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      for (final entry in widget.entries)
+                      for (final entry in visible)
                         if (entry is AppMenuItem<T>)
                           _MenuEntry(
                             item: entry,
@@ -401,6 +474,16 @@ class _MenuState<T> extends State<_Menu<T>> {
                             thickness: 1,
                             color: palette.border,
                           ),
+                      if (fold >= 0)
+                        _MenuEntry(
+                          item: const AppMenuItem(
+                            value: null,
+                            label: 'More',
+                            icon: Icons.expand_more,
+                          ),
+                          focusNode: _more,
+                          onChosen: () => _reveal(fold),
+                        ),
                     ],
                   ),
                 ),
@@ -614,6 +697,7 @@ class GrowUnder extends StatelessWidget {
     required this.opener,
     required this.gap,
     required this.child,
+    required this.onHidden,
     super.key,
     this.toLeft = false,
   });
@@ -621,7 +705,8 @@ class GrowUnder extends StatelessWidget {
   final OverlayChildLayoutInfo opener;
   final double gap;
   final bool toLeft;
-  final Widget child;
+  final Widget? child;
+  final VoidCallback onHidden;
 
   @override
   Widget build(BuildContext context) {
@@ -635,8 +720,19 @@ class GrowUnder extends StatelessWidget {
           left: toLeft ? null : box.left,
           right: toLeft ? opener.overlaySize.width - box.right : null,
           top: box.bottom + gap,
-          child: GrowIn(
-            from: toLeft ? Alignment.topRight : Alignment.topLeft,
+          child: ReversibleSurface(
+            onHidden: onHidden,
+            builder: (context, t, child) {
+              final (:opacity, :scale) = _grown(t);
+              return Opacity(
+                opacity: opacity,
+                child: Transform.scale(
+                  alignment: toLeft ? Alignment.topRight : Alignment.topLeft,
+                  scale: scale,
+                  child: child,
+                ),
+              );
+            },
             child: child,
           ),
         ),
@@ -645,28 +741,34 @@ class GrowUnder extends StatelessWidget {
   }
 }
 
-/// Grows [child] from its corner [from] when it appears, as a menu does.
-class GrowIn extends StatefulWidget {
-  const GrowIn({required this.from, required this.child, super.key});
+/// Keeps one surface alive through dismissal, even if it reopens halfway.
+class ReversibleSurface extends StatefulWidget {
+  const ReversibleSurface({
+    required this.child,
+    required this.builder,
+    this.onHidden,
+    super.key,
+  });
 
-  final Alignment from;
-  final Widget child;
+  final Widget? child;
+  final ValueWidgetBuilder<double> builder;
+  final VoidCallback? onHidden;
 
   @override
-  State<GrowIn> createState() => _GrowInState();
+  State<ReversibleSurface> createState() => _ReversibleSurfaceState();
 }
 
-class _GrowInState extends State<GrowIn> with SingleTickerProviderStateMixin {
-  late final AnimationController _growth = AnimationController(vsync: this);
-  bool _started = false;
+class _ReversibleSurfaceState extends State<ReversibleSurface>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _growth;
+  Widget? _last;
+  bool? _shown;
+  FocusNode? _returnTo;
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_started) return;
-    _started = true;
-    final motion = AppMotion.of(context);
-    _growth.animateTo(1, duration: motion.normal, curve: motion.curve).ignore();
+  void initState() {
+    super.initState();
+    _growth = AnimationController(vsync: this);
   }
 
   @override
@@ -676,12 +778,60 @@ class _GrowInState extends State<GrowIn> with SingleTickerProviderStateMixin {
   }
 
   @override
-  Widget build(BuildContext context) => FadeTransition(
-    opacity: _growth.drive(Animatable.fromCallback((t) => _grown(t).opacity)),
-    child: ScaleTransition(
-      alignment: widget.from,
-      scale: _growth.drive(Animatable.fromCallback((t) => _grown(t).scale)),
-      child: RepaintBoundary(child: widget.child),
-    ),
-  );
+  Widget build(BuildContext context) {
+    final motion = AppMotion.of(context);
+    final show = widget.child != null;
+    if (show) _last = widget.child;
+    if (_shown != show ||
+        motion.normal == Duration.zero && _growth.isAnimating) {
+      _shown = show;
+      if (show) {
+        // A reversal keeps the same child, so autofocus will not run again.
+        if (_returnTo case final node?) {
+          _returnTo = null;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted &&
+                widget.child != null &&
+                (node.context?.mounted ?? false)) {
+              node.requestFocus();
+            }
+          });
+        }
+        _growth
+            .animateTo(1, duration: motion.normal, curve: motion.curve)
+            .ignore();
+      } else if (_last != null || widget.onHidden != null) {
+        final focus = FocusManager.instance.primaryFocus;
+        if (focus?.context
+                ?.findAncestorStateOfType<_ReversibleSurfaceState>() ==
+            this) {
+          _returnTo = focus;
+        }
+        _growth.animateBack(0, duration: motion.fast, curve: motion.curve).then(
+          (_) {
+            if (!mounted || widget.child != null) return;
+            setState(() => _last = null);
+            widget.onHidden?.call();
+          },
+        ).ignore();
+      }
+    }
+    if (_last == null || !show && _growth.isDismissed) {
+      _returnTo = null;
+      return const SizedBox.shrink();
+    }
+    return IgnorePointer(
+      ignoring: !show,
+      child: ExcludeFocus(
+        excluding: !show,
+        child: ValueListenableBuilder(
+          valueListenable: _growth,
+          builder: (context, t, child) => !show && t == 0
+              ? const SizedBox.shrink()
+              : widget.builder(context, t, child),
+          child: RepaintBoundary(child: _last),
+        ),
+      ),
+    );
+  }
 }

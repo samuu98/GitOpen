@@ -48,7 +48,14 @@ class _SheetLinesState extends State<SheetLines>
   /// Made when a line is first taken or brought back while it is on screen.
   AnimationController? _fade;
   late List<bool> _taken = _takenNow();
-  late List<bool> _before = _taken;
+  List<double> _before = const [];
+
+  double _level(int i) {
+    final end = _taken[i] ? 1.0 : 0.0;
+    final fade = _fade;
+    if (fade == null || !fade.isAnimating) return end;
+    return _before[i] + (end - _before[i]) * fade.value;
+  }
 
   /// The row under the pointer, and where that is on the screen.
   int? _hovered;
@@ -71,15 +78,26 @@ class _SheetLinesState extends State<SheetLines>
     super.didUpdateWidget(oldWidget);
     final now = _takenNow();
     if (listEquals(now, _taken)) return;
-    _before = _taken;
-    _taken = now;
-    final duration = AppMotion.of(context).fast;
-    if (duration == Duration.zero || _before.length != now.length) {
-      _before = now;
+    final motion = AppMotion.of(context);
+    if (motion.fast == Duration.zero || _taken.length != now.length) {
+      _fade?.value = 1;
+      _taken = now;
+      _before = const [];
       return;
     }
-    final fade = _fade ??= AnimationController(vsync: this);
-    unawaited((fade..duration = duration).forward(from: 0));
+    _before = List.generate(now.length, _level);
+    _taken = now;
+    final fade = (_fade ??= AnimationController(vsync: this))..value = 0;
+    unawaited(fade.animateTo(1, duration: motion.fast, curve: motion.curve));
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if ((_fade?.isAnimating ?? false) &&
+        AppMotion.of(context).fast == Duration.zero) {
+      _fade?.value = 1;
+    }
   }
 
   @override
@@ -198,7 +216,7 @@ class _Marks extends CustomPainter {
   final List<bool> taken;
 
   /// What was taken before that, to fade from.
-  final List<bool> before;
+  final List<double> before;
   final List<Color?> marks;
   final Color paper;
   final TextDirection direction;
@@ -213,10 +231,8 @@ class _Marks extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    for (final (i, isTaken) in taken.indexed) {
-      final now = isTaken ? 1.0 : 0.0;
-      final was = before[i] ? 1.0 : 0.0;
-      final part = was == now ? now : was + (now - was) * fade!.value;
+    for (var i = 0; i < taken.length; i++) {
+      final part = state._level(i);
       if (part > 0) {
         // The paper over the line costs less than an opacity.
         canvas.drawRect(

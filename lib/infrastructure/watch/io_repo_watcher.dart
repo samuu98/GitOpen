@@ -7,6 +7,7 @@ import 'package:gitopen/application/watch/repo_change.dart';
 import 'package:gitopen/application/watch/repo_watcher.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/logging/app_logger.dart';
+import 'package:gitopen/infrastructure/watch/working_tree_watch.dart';
 import 'package:path/path.dart' as p;
 
 /// [RepoWatcher] over `dart:io` [Directory.watch].
@@ -32,6 +33,7 @@ class IoRepoWatcher implements RepoWatcher {
   Stream<RepoChange> changes(RepoLocation repo) {
     final controller = StreamController<RepoChange>();
     _GitDirWatch? watch;
+    WorkingTreeWatch? tree;
     controller
       ..onListen = () {
         final gitDir = _resolveGitDir(repo.path);
@@ -44,8 +46,16 @@ class IoRepoWatcher implements RepoWatcher {
           controller,
           recursive: _recursive,
         )..start();
+        if (!controller.isClosed) {
+          tree = WorkingTreeWatch(repo.path, recursive: _recursive)
+            ..start(() {
+              if (!controller.isClosed) controller.add(RepoChange.workingTree);
+            });
+        }
       }
-      ..onCancel = () => watch?.stop();
+      ..onCancel = () async {
+        await Future.wait([?watch?.stop(), ?tree?.stop()]);
+      };
     return controller.stream;
   }
 

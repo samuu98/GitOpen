@@ -27,6 +27,7 @@ final class RepoSeen extends RepoGlance {
     this.ahead = 0,
     this.behind = 0,
     this.lastFetch,
+    this.hasRemote,
     this.operation = InProgressOp.none,
     this.step,
   });
@@ -47,6 +48,9 @@ final class RepoSeen extends RepoGlance {
 
   /// Null when there was none, or when the newest one failed.
   final DateTime? lastFetch;
+
+  /// Null if not checked.
+  final bool? hasRemote;
   final InProgressOp operation;
   final OperationStep? step;
 

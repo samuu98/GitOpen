@@ -16,6 +16,7 @@ import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/git_progress_parser.dart';
 import 'package:gitopen/infrastructure/git/git_result_runner.dart';
 import 'package:gitopen/infrastructure/git/scripted_rebase.dart';
+import 'package:gitopen/infrastructure/git/stash_list.dart';
 import 'package:gitopen/infrastructure/git/worktree_snapshot.dart';
 import 'package:gitopen/infrastructure/logging/app_logger.dart';
 import 'package:path/path.dart' as p;
@@ -61,77 +62,98 @@ final class GitCliSyncWriter {
     auth: auth,
   );
 
-  Future<GitResult<PullStart>> preparePull(RepoLocation r) =>
-      _git.guard(() async {
-        final head = await _reader.head(r.path);
-        final ref = head.branch;
-        if (ref == null || !ref.startsWith(_heads)) {
-          return const GitFailure(
-            GitErrorKind.other,
-            'You are not on a branch, so there is nothing to pull into.',
-          );
-        }
-        final branch = ref.substring(_heads.length);
-        final config = await _config(r.path);
-        final sources = config['branch.$branch.merge'] ?? const [];
-        if (sources.length != 1) {
-          return GitFailure(
-            GitErrorKind.other,
-            sources.isEmpty
-                ? '"$branch" does not follow a branch on a server. Set its '
-                      'upstream first.'
-                : '"$branch" follows several branches. Pull it from a '
-                      'terminal.',
-          );
-        }
-        final remote =
-            config['branch.$branch.remote']?.last ?? _defaultRemote(config);
-        final source = sources.single;
-        final tracking = remote == '.'
-            ? source
-            : _trackingRef(config, remote, source);
-        String? forkPoint;
-        if (tracking != null && head.sha != null) {
-          // Fails when nothing is known, like `git pull --rebase` ignores.
-          final result = await _git.capture(r.path, [
-            'merge-base',
-            '--fork-point',
-            tracking,
-            head.sha!,
-          ]);
-          if (result.exitCode == 0) {
-            forkPoint = (result.stdout as String).trim();
-          }
-        }
-        final recurse = config['submodule.recurse']?.last.toLowerCase();
-        final id =
-            '${DateTime.now().microsecondsSinceEpoch}-'
-            '${_random.nextInt(1 << 32).toRadixString(16)}';
-        return GitSuccess(
-          PullStart(
-            branch: branch,
-            head: head.sha,
-            remote: remote,
-            source: source,
-            fetched: 'refs/gitopen/pull/$id',
-            forkPoint: forkPoint,
-            submoduleUrls:
-                const {null, 'false', 'no', 'off', '0', ''}.contains(recurse)
-                ? const []
-                : {
-                    ..._urls([
-                      await _submoduleSettings(r, r'^remote\..*\.url$'),
-                    ]),
-                    // Git fetches one another branch has too.
-                    for (final MapEntry(:key, :value) in config.entries)
-                      if (key.startsWith('submodule.') &&
-                          key.endsWith('.url') &&
-                          remoteHost(value.last) != null)
-                        value.last,
-                  }.toList(),
-          ),
-        );
-      });
+  Future<GitResult<PullStart>> preparePull(
+    RepoLocation r, {
+    PullSource? from,
+  }) => _git.guard(() async {
+    final head = await _reader.head(r.path);
+    final ref = head.branch;
+    if (ref == null || !ref.startsWith(_heads)) {
+      return const GitFailure(
+        GitErrorKind.other,
+        'You are not on a branch, so there is nothing to pull into.',
+      );
+    }
+    final branch = ref.substring(_heads.length);
+    if (from != null && from.branch != branch) {
+      return GitFailure(
+        GitErrorKind.other,
+        'Switch to "${from.branch}" to pull into that branch.',
+      );
+    }
+    final config = await _config(r.path);
+    final sources = from == null
+        ? config['branch.$branch.merge'] ?? const []
+        : [from.ref];
+    if (sources.length != 1) {
+      return GitFailure(
+        GitErrorKind.other,
+        sources.isEmpty
+            ? '"$branch" does not follow a branch on a server. Set its '
+                  'upstream first.'
+            : '"$branch" follows several branches. Pull it from a '
+                  'terminal.',
+      );
+    }
+    final remote =
+        from?.remote ??
+        config['branch.$branch.remote']?.last ??
+        _defaultRemote(config);
+    final source = sources.single;
+    final tracking = remote == '.'
+        ? source
+        : _trackingRef(config, remote, source);
+    String? forkPoint;
+    String? previousTip;
+    if (tracking != null && head.sha != null) {
+      final tip = await _git.capture(r.path, [
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        '$tracking^{commit}',
+      ]);
+      if (tip.exitCode == 0) previousTip = (tip.stdout as String).trim();
+      // Fails when nothing is known, like `git pull --rebase` ignores.
+      final result = await _git.capture(r.path, [
+        'merge-base',
+        '--fork-point',
+        tracking,
+        head.sha!,
+      ]);
+      if (result.exitCode == 0) {
+        forkPoint = (result.stdout as String).trim();
+      }
+    }
+    final recurse = config['submodule.recurse']?.last.toLowerCase();
+    final id =
+        '${DateTime.now().microsecondsSinceEpoch}-'
+        '${_random.nextInt(1 << 32).toRadixString(16)}';
+    return GitSuccess(
+      PullStart(
+        branch: branch,
+        head: head.sha,
+        remote: remote,
+        source: source,
+        fetched: 'refs/gitopen/pull/$id',
+        forkPoint: forkPoint,
+        previousTip: previousTip,
+        submoduleUrls:
+            const {null, 'false', 'no', 'off', '0', ''}.contains(recurse)
+            ? const []
+            : {
+                ..._urls([
+                  await _submoduleSettings(r, r'^remote\..*\.url$'),
+                ]),
+                // Git fetches one another branch has too.
+                for (final MapEntry(:key, :value) in config.entries)
+                  if (key.startsWith('submodule.') &&
+                      key.endsWith('.url') &&
+                      remoteHost(value.last) != null)
+                    value.last,
+              }.toList(),
+      ),
+    );
+  });
 
   /// Fetches what a pull fetches, and the pulled branch once more into the
   /// private ref: any other fetch can replace `FETCH_HEAD`.
@@ -184,6 +206,46 @@ final class GitCliSyncWriter {
     return GitSuccess(done ? null : sha);
   });
 
+  Future<GitResult<int?>> rewrittenIncoming(RepoLocation r, PullStart start) =>
+      _git.guard(() async {
+        final head = start.head;
+        final tips = {?start.previousTip, ?start.forkPoint};
+        if (head == null ||
+            start.remote == '.' ||
+            tips.isEmpty ||
+            !start.source.startsWith(_heads)) {
+          return const GitSuccess(null);
+        }
+        if (await _moved<int?>(r, start) case final failure?) return failure;
+        for (final tip in tips) {
+          // What the branch holds of that tip: a merge brings back nothing
+          // else.
+          final held = await _git.capture(r.path, ['merge-base', head, tip]);
+          if (held.exitCode != 0 ||
+              await isAncestor(
+                _git,
+                r,
+                (held.stdout as String).trim(),
+                start.fetched,
+              )) {
+            continue;
+          }
+          final shallow = await _runner.run(r.path, [
+            'rev-parse',
+            '--is-shallow-repository',
+          ]);
+          if (shallow.trim() != 'false') break;
+          final count = await _runner.run(r.path, [
+            'rev-list',
+            '--count',
+            '$head..${start.fetched}',
+            '--',
+          ]);
+          return GitSuccess(int.tryParse(count.trim()));
+        }
+        return const GitSuccess(null);
+      });
+
   /// Whether the server dropped the commit the branch was started from.
   Future<bool> _rewritten(RepoLocation r, PullStart start, String sha) async =>
       start.forkPoint != null &&
@@ -195,6 +257,7 @@ final class GitCliSyncWriter {
     String sha,
     PullStrategy strategy, {
     AuthSpec? auth,
+    bool stash = false,
   }) => _git.guard(() async {
     if (await _moved<PullStopped?>(r, start) case final failure?) {
       return failure;
@@ -203,6 +266,13 @@ final class GitCliSyncWriter {
     final ignored = await _ignoredInTheWay(r, start.head, sha, strategy);
     if (ignored.isNotEmpty) {
       return ignoredFilesFailure(ignored, 'Move them away and pull again.');
+    }
+    if (stash) {
+      return _stashAndPull(
+        r,
+        start,
+        () => integratePull(r, start, sha, strategy, auth: auth),
+      );
     }
     final List<String> args;
     // A branch without commits has nothing to replay.
@@ -220,9 +290,26 @@ final class GitCliSyncWriter {
           'submodule.recurse git does not rebase those. Pull with a merge.',
         );
       }
-      args = rewritten
-          ? ['rebase', '--onto', sha, start.forkPoint!]
-          : ['rebase', sha];
+      if (rewritten) {
+        // Give git both tips in a private reflog. --onto with the old tip
+        // alone compares patches against the wrong side of the rewrite.
+        final upstream = '${start.fetched}-upstream';
+        await _runner.run(r.path, [
+          'update-ref',
+          '--create-reflog',
+          upstream,
+          start.forkPoint!,
+        ]);
+        await _runner.run(r.path, [
+          'update-ref',
+          upstream,
+          sha,
+          start.forkPoint!,
+        ]);
+        args = ['rebase', '--fork-point', upstream];
+      } else {
+        args = ['rebase', sha];
+      }
     } else {
       args = [
         'merge',
@@ -253,8 +340,111 @@ final class GitCliSyncWriter {
         return GitSuccess(PullStopped(unmerged));
       }
     }
-    throw GitProcessException(args, result.exitCode, result.stderr as String);
+    final error = result.stderr as String;
+    if (error.contains('cannot rebase:') &&
+        (error.contains('unstaged changes') ||
+            error.contains('uncommitted changes'))) {
+      return GitFailure(GitErrorKind.dirtyWorkingTree, error);
+    }
+    throw GitProcessException(args, result.exitCode, error);
   });
+
+  Future<GitResult<PullStopped?>> _stashAndPull(
+    RepoLocation repo,
+    PullStart start,
+    Future<GitResult<PullStopped?>> Function() integrate,
+  ) async {
+    final dir = repo.path;
+    final stashes = StashList(_runner);
+    final name =
+        'Before pulling ${start.branch} (${start.fetched.split('/').last})';
+    final before = await stashes.tip(dir);
+    await _runner.run(dir, ['stash', 'push', '-m', name]);
+    final after = await stashes.tip(dir);
+    if (after == null || after == before) {
+      return const GitFailure(GitErrorKind.other, 'Nothing was stashed.');
+    }
+    final added = (await stashes.read(
+      dir,
+    )).where((entry) => entry.message.endsWith(name));
+    if (added.length != 1) {
+      return GitFailure(
+        GitErrorKind.other,
+        'Could not identify "$name" in Stashes. '
+        'Check your changes before pulling again.',
+      );
+    }
+    final saved = added.single.sha;
+    final kept = 'Your work is still in Stashes under "$name".';
+    final result = await integrate();
+    switch (result) {
+      case GitFailure(:final kind, :final message, :final rawOutput):
+        // Nothing was pulled, so the work goes back where it was.
+        if (await openIntegration(repo) == null &&
+            await _bringBack(repo, saved)) {
+          return GitFailure(kind, message, rawOutput);
+        }
+        return GitFailure(kind, '$message\n$kept');
+      case GitSuccess(value: final stop?):
+        return GitSuccess(
+          PullStopped(
+            stop.conflicts,
+            stashNotice:
+                'Pull stopped. Resolve the conflicts in Changes. $kept',
+          ),
+        );
+      case GitSuccess():
+        break;
+    }
+    final applied = await _git.capture(dir, [
+      'stash',
+      'apply',
+      '--index',
+      saved,
+    ]);
+    if (applied.exitCode != 0) {
+      final conflicts = await _git.listUnmergedPaths(repo);
+      final files = conflicts.isEmpty
+          ? ''
+          : '\nResolve conflicts in Changes for ${conflicts.join(', ')}.';
+      return GitSuccess(
+        PullStopped(
+          conflicts,
+          stashNotice:
+              'Pulled, but could not bring back all your changes. $kept$files',
+        ),
+      );
+    }
+    try {
+      await stashes.drop(dir, saved);
+    } on GitProcessException catch (error) {
+      return GitSuccess(
+        PullStopped(
+          const [],
+          stashNotice:
+              'Pulled and restored your work. '
+              'Could not remove "$name" from Stashes. ${error.stderr}',
+        ),
+      );
+    }
+    return const GitSuccess(null);
+  }
+
+  Future<bool> _bringBack(RepoLocation repo, String saved) async {
+    final applied = await _git.capture(repo.path, [
+      'stash',
+      'apply',
+      '--index',
+      saved,
+    ]);
+    if (applied.exitCode != 0) return false;
+    try {
+      await StashList(_runner).drop(repo.path, saved);
+      return true;
+    } on GitProcessException {
+      return false;
+    }
+  }
 
   /// The option `git pull` gives its merge. A branch without commits can only
   /// move forward, whatever the settings say.
@@ -539,9 +729,7 @@ final class GitCliSyncWriter {
     final cloned =
         FileSystemEntity.typeSync(p.join(folder, '.git')) !=
         FileSystemEntityType.notFound;
-    final own = cloned
-        ? await _config(folder)
-        : const <String, List<String>>{};
+    final own = cloned ? await _config(folder) : const <String, List<String>>{};
     SubmoduleWork? work;
     // These two do not leave the commits the submodule is at.
     if (cloned &&
@@ -740,8 +928,16 @@ final class GitCliSyncWriter {
     ], "$sha\t\t$kind'$name'$from\n");
   }
 
-  Future<void> finishPull(RepoLocation r, PullStart start) =>
-      _git.capture(r.path, ['update-ref', '-d', start.fetched]);
+  Future<void> finishPull(RepoLocation r, PullStart start) async {
+    await _git.capture(r.path, ['update-ref', '-d', start.fetched]);
+    if (start.forkPoint != null) {
+      await _git.capture(r.path, [
+        'update-ref',
+        '-d',
+        '${start.fetched}-upstream',
+      ]);
+    }
+  }
 
   Stream<GitProgress> push(
     RepoLocation r, {
@@ -816,6 +1012,7 @@ final class GitCliSyncWriter {
   Future<GitResult<ForcePushTarget>> resolveForcePush(
     RepoLocation r, {
     String? branch,
+    String? to,
   }) => _git.guard(() async {
     GitFailure<ForcePushTarget> refuse(String reason) =>
         GitFailure(GitErrorKind.other, reason);
@@ -839,10 +1036,12 @@ final class GitCliSyncWriter {
     final name = source.substring(_heads.length);
     final config = await _config(r.path);
     final upstreamRemote = _upstreamRemote(config, name);
-    final remote = _pushRemote(config, name);
+    final remote = to ?? _pushRemote(config, name);
     final upstream = config['branch.$name.merge']?.last;
     final String ref;
-    if (config['remote.$remote.push'] case final specs?) {
+    if (to != null) {
+      ref = source;
+    } else if (config['remote.$remote.push'] case final specs?) {
       // Git answers only for refspecs that name both ends in full.
       final answer = (await _runner.run(r.path, [
         'for-each-ref',
@@ -909,6 +1108,7 @@ final class GitCliSyncWriter {
         tracking: expected == null ? null : tracking,
         expected: expected,
         named: branch != null,
+        explicitRemote: to != null,
       ),
     );
   });
@@ -918,7 +1118,11 @@ final class GitCliSyncWriter {
     ForcePushTarget target,
   ) => _git.guard(() async {
     final named = target.named ? target.branch : null;
-    switch (await resolveForcePush(r, branch: named)) {
+    switch (await resolveForcePush(
+      r,
+      branch: named,
+      to: target.explicitRemote ? target.remote : null,
+    )) {
       case GitFailure(:final kind, :final message, :final rawOutput):
         return GitFailure(kind, message, rawOutput);
       case GitSuccess(:final value) when value != target:

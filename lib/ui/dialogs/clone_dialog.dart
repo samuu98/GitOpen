@@ -13,6 +13,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_check_row.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
+import 'package:gitopen/ui/common/app_select.dart';
 import 'package:gitopen/ui/common/progress_button.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -46,6 +47,11 @@ class _State extends ConsumerState<CloneDialog> {
   bool _named = false;
   bool _openAfter = true;
   bool _busy = false;
+  List<AuthProfile> _accounts = const [];
+  AuthProfile? _account;
+  Future<void>? _loadingAccounts;
+  ({String? host, bool ssh, String? user})? _address;
+  int _lookup = 0;
 
   /// Where the clone is, for its button. Null at rest.
   ButtonWork? _work;
@@ -137,10 +143,44 @@ class _State extends ConsumerState<CloneDialog> {
               ),
               onChanged: (url) => setState(() {
                 if (!_named) _nameCtl.text = repositoryNameOf(url);
+                final address = (
+                  host: remoteHost(url),
+                  ssh: isSsh(url),
+                  user: Uri.tryParse(url.trim())?.userInfo.split(':').first,
+                );
+                if (_address != address) {
+                  _address = address;
+                  _accounts = const [];
+                  _account = null;
+                  _loadingAccounts = _loadAccounts(url.trim());
+                }
               }),
             ),
             if (_isMissing(_urlCtl))
               const AppDialogError('Enter the address of the repository.'),
+            if (_accounts.length > 1) ...[
+              SizedBox(height: spacing.md),
+              Text('Account', style: body.copyWith(color: palette.fg2)),
+              SizedBox(height: spacing.xs),
+              IgnorePointer(
+                ignoring: isSettled,
+                child: AppSelect<String>(
+                  label: 'Account',
+                  value: _account?.id ?? '',
+                  options: {
+                    for (final account in _accounts)
+                      account.id: '${account.username} on ${account.host}',
+                    '': 'None',
+                  },
+                  onChanged: (id) {
+                    if (_busy || _cloned != null) return;
+                    setState(() {
+                      _account = _accounts.where((p) => p.id == id).firstOrNull;
+                    });
+                  },
+                ),
+              ),
+            ],
             SizedBox(height: spacing.md),
             Row(
               children: [
@@ -326,13 +366,13 @@ class _State extends ConsumerState<CloneDialog> {
     final write = ref.read(gitWriteOperationsProvider);
     final errorText = ref.read(gitErrorTextProvider);
     try {
-      final profiles = await _savedAccounts(url);
+      await _loadingAccounts;
       if (!_cancelled) {
         _subscription = write
             .clone(
-              url,
+              _chosen == null ? url : splitUrlCredential(url).url,
               dest,
-              auth: profiles.length == 1 ? profiles.single.spec : null,
+              auth: _account?.spec,
             )
             .listen(
               (ev) {
@@ -361,7 +401,7 @@ class _State extends ConsumerState<CloneDialog> {
         return;
       }
       _cloned = dest;
-      if (_openAfter && mounted && !await _open(dest)) {
+      if ((_openAfter || _chosen != null) && mounted && !await _open(dest)) {
         if (_cancelled) _close();
         return;
       }
@@ -381,7 +421,10 @@ class _State extends ConsumerState<CloneDialog> {
     }
   }
 
-  /// Opens the clone in [folder]. False when it was cancelled or the dialog
+  /// Only a choice between accounts is bound to the repository.
+  AuthProfile? get _chosen => _accounts.length > 1 ? _account : null;
+
+  /// Registers the clone in [folder]. False when it was cancelled or the dialog
   /// went meanwhile.
   Future<bool> _open(String folder) async {
     final manager = ref.read(workspaceManagerProvider.notifier);
@@ -389,8 +432,19 @@ class _State extends ConsumerState<CloneDialog> {
     final organizer = ref.read(repoOrganizerProvider.notifier);
     setState(() => _work = _opening);
     final ws = await manager.open(folder);
+    if (!mounted || _cancelled) return false;
+    if (_chosen case final chosen?) {
+      final settings = ref.read(appSettingsProvider.notifier);
+      await settings.loaded;
+      if (!mounted || _cancelled) return false;
+      await settings.setAuthBinding(
+        accountBindingKey(ws.location.id.value, chosen.spec),
+        chosen.id,
+      );
+    }
     await organizer.refresh();
     if (!mounted || _cancelled) return false;
+    if (!_openAfter) return true;
     _readyRepo = ws.location;
     await ref.read(workspaceReadyProvider(ws.location).future);
     if (!mounted || _cancelled) return false;
@@ -426,6 +480,23 @@ class _State extends ConsumerState<CloneDialog> {
     }
   }
 
+  Future<void> _loadAccounts(String url) async {
+    final lookup = ++_lookup;
+    final accounts = await _savedAccounts(url);
+    if (!mounted || lookup != _lookup) return;
+    final user = _address?.user;
+    setState(() {
+      _accounts = accounts;
+      _account = accounts
+              .where(
+                (p) => p.username == user ||
+                    Uri.encodeComponent(p.username) == user,
+              )
+              .firstOrNull ??
+          accounts.firstOrNull;
+    });
+  }
+
   /// Unreadable saved accounts must not stop a clone that may not need one.
   Future<List<AuthProfile>> _savedAccounts(String url) async {
     final host = remoteHost(url);
@@ -434,7 +505,9 @@ class _State extends ConsumerState<CloneDialog> {
       final saved = await ref.read(authProfileStoreProvider).forHost(host);
       return accountsForUrl(url, saved);
     } on Object catch (error) {
-      ref.read(loggerProvider).w('clone: saved accounts unavailable: $error');
+      if (mounted) {
+        ref.read(loggerProvider).w('clone: saved accounts unavailable: $error');
+      }
       return const [];
     }
   }

@@ -14,7 +14,9 @@ import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/dialogs/account_switcher_dialog.dart';
 import 'package:gitopen/ui/dialogs/repo_info_dialog.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
+import 'package:gitopen/ui/settings/settings_page.dart';
 import 'package:gitopen/ui/toolbar/repo_action.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -87,6 +89,15 @@ List<RepoActionEntry> repositoryActions(
     icon: Icons.info_outline,
     label: 'Repository details…',
     value: (context, ref) => RepoInfoDialog.show(context, repo: repo),
+  ),
+  AppMenuItem(
+    icon: Icons.fingerprint,
+    label: 'Name and email for this repository…',
+    value: (context, ref) async {
+      if (isOnScreen(context, repo)) {
+        openSettingsSection(ref, SettingsSectionId.gitIdentity);
+      }
+    },
   ),
   AppMenuItem(
     icon: Icons.account_circle_outlined,

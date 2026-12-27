@@ -70,6 +70,39 @@ final class GitCliLogReader {
     CommitQuery query,
     Completer<void> stop,
   ) async* {
+    final after = query.after;
+    final before = query.before;
+    if (before != null && before.millisecondsSinceEpoch <= 0) return;
+    if (after == null || after.millisecondsSinceEpoch <= 0) {
+      yield* _log(repo, query, stop);
+      return;
+    }
+    var started = false;
+    try {
+      await for (final commit in _log(repo, query, stop, since: after)) {
+        started = true;
+        yield commit;
+      }
+    } on GitProcessException catch (error) {
+      // Git 2.30–2.36 cannot filter without pruning the walk. Page only
+      // after filtering, so an older child cannot hide a newer parent.
+      if (started || !error.stderr.contains('--since-as-filter')) rethrow;
+      if (stop.isCompleted) return;
+      var matches = _log(repo, query, stop, page: false)
+          .where((commit) => !commit.committer.when.isBefore(after))
+          .skip(query.skip ?? 0);
+      if (query.take case final take?) matches = matches.take(take);
+      yield* matches;
+    }
+  }
+
+  Stream<CommitInfo> _log(
+    RepoLocation repo,
+    CommitQuery query,
+    Completer<void> stop, {
+    DateTime? since,
+    bool page = true,
+  }) async* {
     // NOTE: format intentionally omits the commit body (%b).  For very large
     // repos the body dominates `git log` output (multi-paragraph merges,
     // generated changelogs, etc.) and was causing the graph load to blow up
@@ -90,8 +123,15 @@ final class GitCliLogReader {
       '--date-order',
       '--format=${commitLogFormat(verifySignature: query.verifySignature)}',
     ];
-    if (query.skip != null) args.add('--skip=${query.skip}');
-    if (query.take != null) args.add('--max-count=${query.take}');
+    if (page && query.skip != null) args.add('--skip=${query.skip}');
+    if (page && query.take != null) args.add('--max-count=${query.take}');
+    if (since != null) {
+      args.add('--since-as-filter=@${since.millisecondsSinceEpoch ~/ 1000}');
+    }
+    if (query.before case final before?) {
+      // Git includes the second passed to --until.
+      args.add('--until=@${before.millisecondsSinceEpoch ~/ 1000 - 1}');
+    }
 
     // Search filters.  Appended only when set so that an empty query produces
     // byte-identical args to the pre-search behaviour.  When BOTH grep and

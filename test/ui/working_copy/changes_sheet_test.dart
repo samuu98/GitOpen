@@ -15,6 +15,7 @@ import 'package:gitopen/ui/common/diff_horizontal_scroll.dart';
 import 'package:gitopen/ui/common/diff_prefs.dart';
 import 'package:gitopen/ui/common/diff_strips.dart';
 import 'package:gitopen/ui/common/hold_button.dart';
+import 'package:gitopen/ui/working_copy/sheet_file.dart';
 import 'package:gitopen/ui/working_copy/sheet_lines.dart';
 import 'package:gitopen/ui/working_copy/staging.dart';
 
@@ -82,6 +83,23 @@ void main() {
     );
     expect(find.text('2 lines taken'), findsOneWidget);
     expect(window.failures, isEmpty);
+    await window.close();
+  });
+
+  testWidgets('a commit returns the arrow keys to the remaining lines', (
+    tester,
+  ) async {
+    final repo = await twoFiles(tester);
+    final window = await _open(tester, repo);
+    await tester.tap(_line('plus'));
+    await tester.pump();
+    await _settle(window, repo);
+    await tester.enterText(window.messageField, 'Add a line');
+    await window.press(LogicalKeyboardKey.enter, control: true);
+    await window.until(() => window.message.isEmpty, 'the commit');
+    await window.untilShown(find.text('Nothing taken yet'));
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'changes');
+    expect(await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown), isTrue);
     await window.close();
   });
 
@@ -271,6 +289,10 @@ void main() {
     String? confirm,
   }) async {
     await window.tester.tap(row, buttons: kSecondaryButton);
+    if (item == 'Delete file' || item == 'Ignore this folder') {
+      await window.untilShown(find.text('More'));
+      await window.tester.tap(find.text('More'));
+    }
     await window.untilShown(find.text(item));
     await window.tester.pump(const Duration(milliseconds: 400));
     await window.tester.tap(find.text(item));
@@ -533,6 +555,9 @@ void main() {
     await tester.tap(row, buttons: kSecondaryButton);
     await window.untilShown(find.text('Ignore this file'));
     await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Ignore all *.log'), findsNothing);
+    await tester.tap(find.text('More'));
+    await tester.pumpAndSettle();
     expect(find.text('Ignore all *.log'), findsOneWidget);
     expect(find.text('Ignore this folder'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
@@ -585,6 +610,38 @@ void main() {
     await window.close();
   });
 
+  testWidgets('typing on lines names the filter and offers Clear', (
+    tester,
+  ) async {
+    final window = await _open(tester, await twoFiles(tester));
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyQ, character: 'q');
+    await tester.pump();
+    expect(find.textContaining('No file has'), findsOneWidget);
+    expect(find.text('Filter'), findsOneWidget);
+    await tester.tap(find.text('Clear'));
+    await tester.pumpAndSettle();
+    expect(find.text('TWO'), findsOneWidget);
+    expect(find.text('Filter'), findsNothing);
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'changes');
+    await window.close();
+  });
+
+  testWidgets('Escape clears filtering in the field and back on the lines', (
+    tester,
+  ) async {
+    final window = await _open(tester, await twoFiles(tester));
+    for (final leave in [false, true]) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyB, character: 'b');
+      await tester.pumpAndSettle();
+      expect(find.text('TWO'), findsNothing);
+      if (leave) await window.press(LogicalKeyboardKey.arrowDown);
+      await window.press(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('TWO'), findsOneWidget, reason: 'left field: $leave');
+    }
+    await window.close();
+  });
+
   testWidgets('the filter leaves the files it finds, and takes only them', (
     tester,
   ) async {
@@ -606,14 +663,54 @@ void main() {
     await window.close();
   });
 
+  testWidgets('over 400 changes fold until opened, including on refresh', (
+    tester,
+  ) async {
+    final repo = await throwawayRepo(tester, {'start': 'start\n'});
+    write(repo.path, 'a.txt', 'first\n${'more\n' * 400}');
+    write(repo.path, 'b.txt', 'second\n${'more\n' * 399}');
+    final window = await _open(tester, repo, first: 'Show 401 lines');
+    await window.untilShown(find.text('second'));
+    expect(find.text('first'), findsNothing);
+    expect(find.text('Take file'), findsNWidgets(2));
+    await tester.tap(find.text('Show 401 lines'));
+    await window.untilShown(find.text('first'));
+    write(repo.path, 'a.txt', 'edited\n${'more\n' * 401}');
+    await window.reload(repo);
+    await window.untilShown(find.text('edited'));
+    expect(find.text('Show 402 lines'), findsNothing);
+    await window.close();
+  });
+
+  for (final action in ['Take file', 'Take all']) {
+    testWidgets('$action includes all the lines of a folded file', (
+      tester,
+    ) async {
+      final repo = await throwawayRepo(tester, {'start': 'start\n'});
+      final lines = 'line\n' * 6000;
+      write(repo.path, 'a.txt', lines);
+      write(repo.path, 'b.txt', 'second\n');
+      final window = await _open(tester, repo, first: 'Show 6,000 lines');
+      await window.untilShown(find.text('second'));
+      await tester.tap(find.text(action).first);
+      await _settle(window, repo);
+      expect(await window.git(repo, ['show', ':a.txt']), lines);
+      expect(
+        await window.git(repo, ['diff', '--cached', '--name-only']),
+        action == 'Take all' ? 'a.txt\nb.txt\n' : 'a.txt\n',
+      );
+      await window.close();
+    });
+  }
+
   testWidgets('a very long file is shown in full when asked', (tester) async {
     String lines(String end) =>
         [for (var i = 0; i < 10100; i++) '$i$end\n'].join();
     final repo = await throwawayRepo(tester, {'long.txt': lines('')});
     write(repo.path, 'long.txt', lines(' more'));
-    final window = await _open(tester, repo, first: 'Load full diff');
+    final window = await _open(tester, repo, first: 'Show 20,200 lines');
     expect(find.text('0 more'), findsNothing);
-    await tester.tap(find.text('Load full diff'));
+    await tester.tap(find.text('Show 20,200 lines'));
     await tester.pump();
     await window.untilShown(find.textContaining('20200 lines changed'));
     expect(find.text('Load full diff'), findsNothing);
@@ -656,13 +753,20 @@ void main() {
 
   testWidgets('a clean repository says so and can still amend', (tester) async {
     final repo = await throwawayRepo(tester, {'a.txt': 'a\n'});
-    final window = await _open(tester, repo, first: 'Working tree clean');
-    await tester.tap(find.text('Amend'));
+    final window = await _open(
+      tester,
+      repo,
+      first: 'There are no changes to commit.',
+    );
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('Commit'), findsNothing);
+    await window.untilShown(find.text('Start'));
+    await tester.tap(find.text('Amend the last commit'));
     await window.untilShown(find.textContaining('it keeps “Start”'));
     await tester.enterText(window.messageField, 'Begin');
     await tester.pump();
     window.container.read(triggerCommitProvider.notifier).state++;
-    await window.until(() => window.message.isEmpty, 'the commit');
+    await window.untilShown(find.text('Amend the last commit'));
     expect(await window.git(repo, ['log', '--format=%s']), 'Begin\n');
     await window.close();
   });
@@ -767,7 +871,7 @@ void main() {
         'the line is another' => find.text('mine').evaluate().isNotEmpty,
         'the file is as it was' => find.text('TEN').evaluate().isEmpty,
         'nothing is changed any more' =>
-          find.text('Working tree clean').evaluate().isNotEmpty,
+          find.text('There are no changes to commit.').evaluate().isNotEmpty,
         _ => find.text('5 lines taken').evaluate().isNotEmpty,
       },
       now,
@@ -897,6 +1001,33 @@ void main() {
     await window.close();
   });
 
+  testWidgets('Take folder respects the file filter', (tester) async {
+    final repo = await throwawayRepo(tester, {'a.txt': 'a\n'});
+    write(repo.path, 'lib/one.txt', 'first\n');
+    write(repo.path, 'lib/two.txt', 'second\n');
+    final window = await _open(tester, repo, first: 'second');
+    await tester.runAsync(
+      () => window.container
+          .read(appSettingsProvider.notifier)
+          .setFileListsAsTree(true),
+    );
+    await tester.tap(find.byTooltip('Filter changed files'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'two.txt');
+    await tester.pumpAndSettle();
+    expect(find.text('first'), findsNothing);
+    await tester.tap(find.byType(SheetFolder), buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Take folder'));
+    await tester.pumpAndSettle();
+    await _settle(window, repo);
+    expect(
+      await window.git(repo, ['diff', '--cached', '--name-only']),
+      'lib/two.txt\n',
+    );
+    await window.close();
+  });
+
   testWidgets('as a tree, folders with one child are one, and close', (
     tester,
   ) async {
@@ -920,6 +1051,14 @@ void main() {
     await tester.tap(find.text('lib/ui/deep'));
     await tester.pump();
     expect(find.text('second'), findsOneWidget);
+    final folder = find.byType(SheetFolder);
+    await tester.tap(folder, buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    expect(find.text('Ignore this folder'), findsOneWidget);
+    expect(tester.widget<SheetFolder>(folder).current, isTrue);
+    await tester.tap(find.text('Ignore this folder'));
+    await window.untilShown(find.textContaining('.gitignore'));
+    expect(read(repo.path, '.gitignore').trim(), '/lib/ui/deep/');
     await window.close();
   });
 

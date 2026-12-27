@@ -121,6 +121,45 @@ void main() {
       expect(_shas(await history.read()), hasLength(5));
     });
 
+    test('hiding the last pair also hides the remote HEAD alias', () async {
+      final repo = await _repo(5, sides: 0);
+      await repo.git(['update-ref', 'refs/remotes/origin/main', 'main']);
+      await repo.git([
+        'symbolic-ref',
+        'refs/remotes/origin/HEAD',
+        'refs/remotes/origin/main',
+      ]);
+      final history = _History(repo);
+      expect(_shas(await history.read()), hasLength(5));
+      final visibility =
+          history.container.read(hiddenRefsProvider(repo.location.id).notifier)
+            ..toggle('refs/heads/main')
+            ..toggle('refs/remotes/origin/main');
+      expect(_shas(await history.read()), isEmpty);
+      expect(
+        await history.container.read(commitCountProvider(repo.location).future),
+        0,
+      );
+      visibility.toggle('refs/heads/main');
+      final restored = await history.read();
+      expect(_shas(restored), hasLength(5));
+      expect(restored.refsBySha.values.single.single.syncedRemotes, isEmpty);
+    });
+
+    test('hiding the last branch does not fall back to all refs', () async {
+      final repo = await _repo(5, sides: 0);
+      final history = _History(repo);
+      await history.read();
+      history.container
+          .read(hiddenRefsProvider(repo.location.id).notifier)
+          .toggle('refs/heads/main');
+      expect(_shas(await history.read()), isEmpty);
+      expect(
+        await history.container.read(commitCountProvider(repo.location).future),
+        0,
+      );
+    });
+
     test('a branch hidden in one repository shows in another', () async {
       final repo = await _repo(5, sides: 0);
       await repo.git(['checkout', '-q', '-b', 'side']);

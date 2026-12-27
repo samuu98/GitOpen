@@ -15,9 +15,9 @@ class MomentPanel extends StatelessWidget {
   const MomentPanel({
     required this.versions,
     required this.index,
-    required this.announced,
     required this.text,
     required this.before,
+    required this.parent,
     required this.comparing,
     required this.onCompare,
     required this.onBringBack,
@@ -28,13 +28,11 @@ class MomentPanel extends StatelessWidget {
   final List<FileVersion> versions;
   final int index;
 
-  /// The version a screen reader is told: the one the cursor stopped on.
-  final int announced;
-
   /// The texts of this version and of the one before, when they are texts and
   /// are read.
   final VersionText? text;
   final VersionText? before;
+  final FileVersion? parent;
   final bool comparing;
   final VoidCallback? onCompare;
   final VoidCallback? onBringBack;
@@ -59,8 +57,8 @@ class MomentPanel extends StatelessWidget {
             container: true,
             liveRegion: true,
             label: [
-              describeVersion(versions, announced),
-              if (announced == index) ?note,
+              describeVersion(versions, index),
+              ?note,
             ].join('. '),
             child: ExcludeSemantics(
               child: Column(
@@ -122,8 +120,7 @@ class MomentPanel extends StatelessWidget {
             onTap: onCompare,
           ),
           SizedBox(height: spacing.lg),
-          // Not on the way: they compare two texts.
-          for (final fact in announced == index ? _facts() : const <String>[])
+          for (final fact in _facts())
             Padding(
               padding: EdgeInsets.only(bottom: spacing.xs),
               child: Text(fact, style: quiet),
@@ -137,6 +134,7 @@ class MomentPanel extends StatelessWidget {
     final version = versions[index];
     final text = this.text;
     final before = this.before;
+    final parent = this.parent;
     String lines(int count) => count == 1 ? '1 line' : '$count lines';
     var arrived = 0;
     var left = 0;
@@ -160,9 +158,9 @@ class MomentPanel extends StatelessWidget {
           if (arrived > 0) '${lines(arrived)} added',
           if (left > 0) '${lines(left)} removed',
         ].join(', '),
-      if (index > 0 && version.blob != null)
-        if (version.blob == versions[index - 1].blob) ...[
-          if (version.kind != versions[index - 1].kind)
+      if (parent != null && version.blob != null)
+        if (version.blob == parent.blob) ...[
+          if (version.kind != parent.kind)
             version.kind == FileVersionKind.executable
                 ? 'Same content, now executable.'
                 : 'Same content, no longer executable.'

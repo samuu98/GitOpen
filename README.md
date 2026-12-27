@@ -10,6 +10,9 @@ GitOpen runs the system `git` CLI for every operation. It draws the history as a
 line map, shows a merge or a rebase before it happens, and can undo it. Targets
 **Windows** and **Linux**.
 
+**[Try it on its page](https://zn3utr4l.github.io/GitOpen/)**: drag a branch onto
+another and see the merge before it happens.
+
 Maintained at [samuu98/GitOpen](https://github.com/samuu98/GitOpen) by
 [s.porta](https://github.com/samuu98) and
 [zN3utr4l](https://github.com/zN3utr4l) under the MIT license.
@@ -23,7 +26,8 @@ Grab the latest build from the
 no admin required).
 > The installer is not code-signed yet, so Windows SmartScreen may warn on first
 > run — click **More info → Run anyway**. GitOpen can update itself afterwards from
-> **Settings → Updates**.
+> **Settings → Updates**. From 1.17.0 on, `gh attestation verify <file> --repo
+> samuu98/GitOpen` tells whether a file was built by this repository.
 
 **Linux (Debian/Ubuntu)** — download `gitopen_<version>_amd64.deb` and install it:
 

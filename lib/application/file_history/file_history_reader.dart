@@ -18,6 +18,7 @@ final class FileVersion extends Equatable {
     required this.authorEmail,
     required this.when,
     this.blob,
+    this.parentBlob,
     this.kind = FileVersionKind.file,
     this.previousPath,
   });
@@ -34,6 +35,9 @@ final class FileVersion extends Equatable {
   /// The object that holds the content, or null when the commit removed the
   /// file.
   final String? blob;
+
+  /// The old object in Git's raw diff, from parent one for a merge.
+  final String? parentBlob;
   final FileVersionKind kind;
 
   final String summary;
@@ -48,6 +52,7 @@ final class FileVersion extends Equatable {
     previousPath,
     change,
     blob,
+    parentBlob,
     kind,
     summary,
     authorName,

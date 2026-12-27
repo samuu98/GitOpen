@@ -124,6 +124,25 @@ void main() {
     expect((glance.ahead, glance.behind), (1, 0));
   });
 
+  test(
+    'counts the files in a new folder once and leaves ignored files out',
+    () async {
+      create('new');
+      Directory(
+        p.join(pathOf('new'), 'src', 'sub'),
+      ).createSync(recursive: true);
+      write('new', 'src/one', 'a');
+      write('new', 'src/sub/two', 'b');
+      write('new', 'src/out.tmp', 'ignored');
+      write('new', '.git/info/exclude', '*.tmp\n');
+      expect((await seen('new')).changed, 2);
+
+      // Both a staged deletion and an untracked replacement at the same path.
+      git('new', ['rm', '--cached', 'a.txt']);
+      expect((await seen('new')).changed, 3);
+    },
+  );
+
   test('tells no upstream from one that is gone', () async {
     create('alone');
     git('alone', ['switch', '-q', '-c', 'side']);

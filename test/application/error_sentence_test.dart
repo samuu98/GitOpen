@@ -39,6 +39,10 @@ void main() {
       ('Error: from a hook', 'Error: from a hook'),
       ('Merge failed: conflict in a.txt', 'Merge failed: conflict in a.txt'),
       (Exception(), 'Something went wrong.'),
+      (
+        '${TimeoutException(null, const Duration(seconds: 30))}',
+        'It took too long.',
+      ),
       ('', 'Something went wrong.'),
     ]) {
       expect(errorSentence(error), startsWith(sentence), reason: '$error');
@@ -52,7 +56,14 @@ void main() {
       'Please make sure you have the correct access rights\n'
       'and the repository exists.\n';
   const unable = "fatal: unable to access 'https://a.dev/x/': ";
+  const ownership =
+      "fatal: detected dubious ownership in repository at 'D:/Team's work'";
   for (final MapEntry(key: sentence, value: all) in {
+    "D:/Team's work belongs to another user of this computer, so git leaves "
+        'it alone. If you trust it, run the command shown in Activity.': [
+      "$ownership\r\n'D:/Team's work' is owned by:\r\nother",
+      'remote: $ownership\n$unread',
+    ],
     'There is no repository at this address.': [
       "fatal: 'D:/none.git' does not appear to be a git repository\n$unread",
       "Cloning into 'x'...\nfatal: repository 'D:/none' does not exist\n",
@@ -97,6 +108,8 @@ void main() {
       "fatal: could not create work tree dir 'x': Permission denied",
       'hook: Could not resolve host: npm.dev\nerror: failed to push some refs',
       'warning: Connection timed out in notes.txt',
+      "hook: detected dubious ownership in repository at 'x'",
+      "fatal: detected dubious ownership in repository at ''",
     ]) {
       expect(errorSentence(said), said);
     }
@@ -130,6 +143,18 @@ void main() {
     operations.tell(listed, error: said);
     expect(operations.state.first.errorMessage, sentence);
     expect(operations.state.first.stderrTail, hasLength(1));
+  });
+
+  test('the original advice can be read in Activity', () {
+    final ops = OperationsNotifier(InMemoryActivityLog());
+    addTearDown(ops.dispose);
+    const said = "fatal: detected dubious ownership in repository at '/team'\n"
+        "'/team' is owned by:\nother\n"
+        'git config --global --add safe.directory /team';
+    ops.finishFailure(ops.start(OpKind.push, 'Pushing'), said);
+    final op = ops.state.single;
+    expect(op.errorMessage, contains('/team belongs to another user'));
+    expect(op.stderrTail.join('\n'), said);
   });
 
   test('an operation keeps the sentence', () async {

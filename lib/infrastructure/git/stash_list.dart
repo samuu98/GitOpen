@@ -10,6 +10,17 @@ final class StashList {
   const StashList(this._runner);
   final GitProcessRunner _runner;
 
+  /// A successful push can leave this ref unchanged, even when it is absent.
+  Future<String?> tip(String dir) async {
+    const args = ['rev-parse', '--verify', '--quiet', 'refs/stash'];
+    final result = await _runner.capture(dir, args);
+    if (result.exitCode == 1) return null;
+    if (result.exitCode != 0) {
+      throw GitProcessException(args, result.exitCode, result.stderr as String);
+    }
+    return (result.stdout as String).trim();
+  }
+
   Future<List<StashEntry>> read(String dir) async => [
     for (final line in const LineSplitter().convert(
       await _runner.run(dir, ['stash', 'list', '--format=%H %gs']),

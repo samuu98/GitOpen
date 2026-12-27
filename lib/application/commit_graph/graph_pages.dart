@@ -78,6 +78,17 @@ final class GraphQuery {
   final List<String> tips;
   final CommitSearch search;
 
+  CommitQuery commits({int? skip, int? take}) => CommitQuery(
+    skip: skip,
+    take: take,
+    refs: tips.isEmpty ? null : tips,
+    grep: search.grep,
+    author: search.author,
+    touchingContent: search.touchingContent,
+    after: search.after,
+    before: search.before,
+  );
+
   @override
   bool operator ==(Object other) =>
       other is GraphQuery &&
@@ -248,7 +259,16 @@ final class GraphPages {
     required int count,
     CommitSha? until,
   }) async {
-    final GraphQuery(:tips, :search) = from.query!;
+    final query = from.query!;
+    if (query.search.invalidDate != null) {
+      _pages = (
+        query: from.query,
+        nodes: const [],
+        end: from.end,
+        hasMore: false,
+      );
+      return;
+    }
     final skip = from.nodes.length;
     final stop = _stop = Completer<void>();
     var found = false;
@@ -256,13 +276,9 @@ final class GraphPages {
     final commits = await collectGraphCommits(
       git.getCommits(
         repo,
-        CommitQuery(
+        query.commits(
           skip: skip == 0 ? null : skip,
           take: until == null ? count - skip : null,
-          refs: tips.isEmpty ? null : tips,
-          grep: search.grep,
-          author: search.author,
-          touchingContent: search.touchingContent,
         ),
       ),
       graphReadTimeout,
@@ -280,7 +296,7 @@ final class GraphPages {
     //
     // A search leaves out the commits in between, so its lines would lead
     // nowhere and take a lane each: every hit is a stop on one lane instead.
-    final page = search.isEmpty && commits.isNotEmpty
+    final page = query.search.isEmpty && commits.isNotEmpty
         ? await compute(_layOut, (from.end, commits))
         : (
             nodes: [

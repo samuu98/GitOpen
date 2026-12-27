@@ -12,9 +12,11 @@ import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/auth_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
+import 'package:gitopen/ui/settings/sections/github_section.dart';
 import 'package:gitopen/ui/settings/settings_widgets.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/ui/toolbar/toolbar_prompt.dart';
 
 final _profilesProvider = FutureProvider.autoDispose<List<AuthProfile>>((
   ref,
@@ -23,7 +25,8 @@ final _profilesProvider = FutureProvider.autoDispose<List<AuthProfile>>((
   // change indirectly mutates settings; the store itself is the source
   // of truth for the profile list.
   ref.watch(appSettingsProvider.select((s) => s.authRepoBindings));
-  return ref.read(authProfileStoreProvider).list();
+  final accounts = await ref.read(authProfileStoreProvider).list();
+  return [...accounts]..sort((a, b) => a.host.compareTo(b.host));
 }, retry: (_, _) => null);
 
 class AuthenticationSection extends ConsumerWidget {
@@ -45,24 +48,28 @@ class AuthenticationSection extends ConsumerWidget {
         children: [
           const SettingsPageHeader(
             title: 'Authentication',
-            description:
-                'Saved credentials for git hosts. Used automatically when '
-                'fetching or pushing.',
+            description: 'Git uses these accounts when you fetch or push.',
           ),
           Row(
             children: [
               const SettingsSectionTitle('Saved accounts'),
-              const Spacer(),
+              SizedBox(width: spacing.md),
               AppButton.primary(
                 icon: Icons.person_add_alt_1,
                 label: 'Add account',
                 onPressed: () async {
-                  final typed = await _promptHost(context);
+                  final typed = await appPromptText(
+                    context,
+                    'Add account for host',
+                    label: 'Host',
+                    hint: 'github.com',
+                    confirmLabel: 'Next',
+                  );
                   if (typed == null || typed.isEmpty) return;
                   if (context.mounted) {
                     await AuthDialog.show(context, accountHost(typed) ?? typed);
                   }
-                  ref.invalidate(_profilesProvider);
+                  if (context.mounted) ref.invalidate(_profilesProvider);
                 },
               ),
             ],
@@ -93,44 +100,10 @@ class AuthenticationSection extends ConsumerWidget {
                     ),
                   ),
           ),
+          const SettingsGap(),
+          GitHubSection(onSaved: () => ref.invalidate(_profilesProvider)),
         ],
       ),
-    );
-  }
-
-  Future<String?> _promptHost(BuildContext context) async {
-    final typography = AppTypography.of(context);
-    final ctl = TextEditingController();
-    return showDialog<String>(
-      context: context,
-      builder: (ctx) {
-        final palette = AppPalette.of(ctx);
-        return AppDialog(
-          title: 'Add account for host',
-          width: AppDialog.narrow,
-          content: TextField(
-            controller: ctl,
-            autofocus: true,
-            style: typography.body.copyWith(color: palette.fg0),
-            decoration: appInputDecoration(
-              ctx,
-              label: 'Host',
-              hint: 'github.com',
-            ),
-            onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
-          ),
-          actions: [
-            AppButton.secondary(
-              label: 'Cancel',
-              onPressed: () => Navigator.pop(ctx),
-            ),
-            AppButton.primary(
-              label: 'Next',
-              onPressed: () => Navigator.pop(ctx, ctl.text.trim()),
-            ),
-          ],
-        );
-      },
     );
   }
 }
@@ -150,9 +123,10 @@ class _ProfileRow extends StatelessWidget {
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
     final typography = AppTypography.of(context);
-    final emailSuffix = profile.emails.isEmpty
+    final count = profile.emails.length;
+    final emailSuffix = count == 0
         ? ''
-        : ', ${profile.emails.length} email(s)';
+        : ', $count email${count == 1 ? '' : 's'}';
     return Container(
       padding: EdgeInsets.symmetric(vertical: spacing.md),
       decoration: isLast
@@ -160,92 +134,114 @@ class _ProfileRow extends StatelessWidget {
           : BoxDecoration(
               border: Border(bottom: BorderSide(color: palette.border)),
             ),
-      child: Row(
+      child: Wrap(
+        spacing: spacing.lg,
+        runSpacing: spacing.sm,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          Icon(
-            Icons.account_circle_outlined,
-            size: spacing.xl,
-            color: palette.fg2,
-          ),
-          SizedBox(width: spacing.md),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  profile.username,
-                  style: typography.bodyStrong.copyWith(color: palette.fg0),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.account_circle_outlined,
+                size: spacing.xl,
+                color: palette.fg2,
+              ),
+              SizedBox(width: spacing.md),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      profile.host,
+                      style: typography.bodyStrong.copyWith(
+                        color: palette.fg0,
+                      ),
+                    ),
+                    SizedBox(height: spacing.xxs),
+                    Text(
+                      '${profile.username}, '
+                      '${_kindLabel(profile.spec)}$emailSuffix',
+                      style: typography.meta.copyWith(color: palette.fg2),
+                    ),
+                  ],
                 ),
-                SizedBox(height: spacing.xxs),
-                Text(
-                  '${profile.host}, ${_kindLabel(profile.spec)}$emailSuffix',
-                  style: typography.meta.copyWith(color: palette.fg2),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
-          AppButton.secondary(
-            label: 'Emails…',
-            compact: true,
-            onPressed: () async {
-              await _EmailsDialog.show(context, profile);
-              refreshKey.invalidate(_profilesProvider);
-            },
-          ),
-          SizedBox(width: spacing.xs),
-          _TestButton(profile),
-          SizedBox(width: spacing.xs),
-          AppButton.secondary(
-            label: 'Edit',
-            compact: true,
-            onPressed: () async {
-              await AuthDialog.show(context, profile.host, editing: profile);
-              refreshKey.invalidate(_profilesProvider);
-            },
-          ),
-          SizedBox(width: spacing.xs),
-          AppButton.danger(
-            label: 'Delete',
-            compact: true,
-            onPressed: () async {
-              final ok = await ConfirmDialog.show(
-                context,
-                title: 'Delete account?',
-                body:
-                    'Saved account ${profile.username} (${profile.host}) '
-                    'will be deleted.',
-                confirmLabel: 'Delete',
-                dangerous: true,
-              );
-              if (!ok) return;
-              try {
-                await refreshKey
-                    .read(authProfileStoreProvider)
-                    .delete(profile.id);
-              } on Object catch (e) {
-                if (context.mounted) {
-                  refreshKey
-                      .read(actionFeedbackProvider)
-                      .showActionFailure(
-                        'Could not delete the account: ${errorSentence(e)}',
-                      );
-                }
-                return;
-              }
-              final notifier = refreshKey.read(appSettingsProvider.notifier);
-              final current = refreshKey
-                  .read(appSettingsProvider)
-                  .authRepoBindings
-                  .entries
-                  .where((e) => e.value == profile.id)
-                  .map((e) => e.key)
-                  .toList();
-              for (final repoId in current) {
-                await notifier.setAuthBinding(repoId, null);
-              }
-              refreshKey.invalidate(_profilesProvider);
-            },
+          Wrap(
+            spacing: spacing.xs,
+            runSpacing: spacing.xs,
+            children: [
+              AppButton.secondary(
+                label: 'Emails…',
+                compact: true,
+                onPressed: () async {
+                  await _EmailsDialog.show(context, profile);
+                  refreshKey.invalidate(_profilesProvider);
+                },
+              ),
+              _TestButton(profile),
+              AppButton.secondary(
+                label: 'Edit',
+                compact: true,
+                onPressed: () async {
+                  await AuthDialog.show(
+                    context,
+                    profile.host,
+                    editing: profile,
+                  );
+                  refreshKey.invalidate(_profilesProvider);
+                },
+              ),
+              AppButton.danger(
+                quiet: true,
+                label: 'Delete',
+                compact: true,
+                onPressed: () async {
+                  final ok = await ConfirmDialog.show(
+                    context,
+                    title: 'Delete account?',
+                    body:
+                        'Saved account ${profile.username} (${profile.host}) '
+                        'will be deleted.',
+                    confirmLabel: 'Delete',
+                    dangerous: true,
+                  );
+                  if (!ok) return;
+                  try {
+                    await refreshKey
+                        .read(authProfileStoreProvider)
+                        .delete(profile.id);
+                  } on Object catch (e) {
+                    if (context.mounted) {
+                      refreshKey
+                          .read(actionFeedbackProvider)
+                          .showActionFailure(
+                            'Could not delete the account: '
+                            '${errorSentence(e)}',
+                          );
+                    }
+                    return;
+                  }
+                  final notifier = refreshKey.read(
+                    appSettingsProvider.notifier,
+                  );
+                  final current = refreshKey
+                      .read(appSettingsProvider)
+                      .authRepoBindings
+                      .entries
+                      .where((e) => e.value == profile.id)
+                      .map((e) => e.key)
+                      .toList();
+                  for (final repoId in current) {
+                    await notifier.setAuthBinding(repoId, null);
+                  }
+                  refreshKey.invalidate(_profilesProvider);
+                },
+              ),
+            ],
           ),
         ],
       ),

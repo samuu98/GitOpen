@@ -26,6 +26,13 @@ class GitIgnoreFile {
       final text = file.existsSync()
           ? latin1.decode(await file.readAsBytes())
           : '';
+      if (text.startsWith('\xff\xfe') || text.startsWith('\xfe\xff')) {
+        return const GitFailure(
+          GitErrorKind.invalidArgument,
+          '$ignoreFileName is saved as UTF-16, which git does not read. '
+          'Save it as UTF-8 first.',
+        );
+      }
       final last = text.lastIndexOf('\n');
       final end = last > 0 && text[last - 1] == '\r' ? '\r\n' : '\n';
       final gap = text.isEmpty || last == text.length - 1 ? '' : end;

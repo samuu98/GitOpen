@@ -1,11 +1,32 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/domain/commits/gpg_signature_status.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_cli_read_operations.dart';
+import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import '../../_helpers/flake_capture.dart';
 import '../../_helpers/repo_fixture.dart';
+
+class _OldGit extends GitProcessRunner {
+  bool triedFilter = false;
+
+  @override
+  Future<Process> start(
+    String workingDir,
+    List<String> args, {
+    Map<String, String> environment = const {},
+    GitProcessStarter? startProcess,
+  }) async {
+    if (args.any((arg) => arg.startsWith('--since-as-filter='))) {
+      triedFilter = true;
+      throw GitProcessException(args, 128, 'unknown option --since-as-filter');
+    }
+    return super.start(workingDir, args, environment: environment);
+  }
+}
 
 void main() {
   RepoLocation loc(RepoFixture f) =>
@@ -109,6 +130,49 @@ void main() {
   });
 
   group('GitCliReadOperations.getCommits search', () {
+    test('dates include the first midnight, even past older commits', () async {
+      final f = await RepoFixture.empty();
+      addTearDown(f.dispose);
+      final start = DateTime(2026, 12, 26);
+      final end = DateTime(2026, 12, 27);
+      const second = Duration(seconds: 1);
+      for (final (subject, date) in [
+        ('fix first', start),
+        ('fix early', start.subtract(second)),
+        ('other', start),
+        ('fix last', end.subtract(second)),
+        ('fix late', end),
+      ]) {
+        final result = await Process.run(
+          'git',
+          ['commit', '--allow-empty', '-m', subject],
+          workingDirectory: f.path,
+          environment: {'GIT_COMMITTER_DATE': date.toUtc().toIso8601String()},
+        );
+        expect(result.exitCode, 0, reason: '${result.stderr}');
+      }
+      final old = _OldGit();
+      for (final runner in [GitProcessRunner(), old]) {
+        final git = GitCliReadOperations(runner: runner);
+        Future<List<String>> page([int? skip]) => git
+            .getCommits(
+              loc(f),
+              CommitQuery(
+                after: start,
+                before: end,
+                grep: 'fix',
+                skip: skip,
+                take: skip == null ? null : 1,
+              ),
+            )
+            .map((commit) => commit.summary)
+            .toList();
+        expect(await page(), ['fix last', 'fix first']);
+        expect(await page(1), ['fix first']);
+      }
+      expect(old.triedFilter, isTrue);
+    });
+
     test('empty query returns all commits (search is additive)', () async {
       final f = await RepoFixture.withSearchableHistory();
       try {

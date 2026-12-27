@@ -149,8 +149,9 @@ class _Row extends ConsumerWidget {
     final radii = AppRadii.of(context);
     final typography = AppTypography.of(context);
     final caption = typography.caption.copyWith(color: palette.fg2);
-    final other = switch (op.repo) {
-      final repo? => ref.watch(otherRepoNameProvider(repo)),
+    final repository = switch (op.repo) {
+      final repo? => ref.watch(otherRepoNameProvider(repo)) ??
+          repo.displayName,
       null => null,
     };
     // The start of an operation that stopped at a conflict and still waits.
@@ -185,18 +186,19 @@ class _Row extends ConsumerWidget {
                 children: [
                   Icon(icon, size: 14, color: color),
                   SizedBox(width: spacing.sm),
-                  Expanded(
+                  Flexible(
                     child: Text.rich(
                       TextSpan(
                         text: op.title,
                         children: [
-                          if (other != null)
-                            TextSpan(text: '   $other', style: caption),
+                          if (repository != null)
+                            TextSpan(text: ' in $repository', style: caption),
                         ],
                       ),
                       style: typography.body.copyWith(color: palette.fg0),
                     ),
                   ),
+                  SizedBox(width: spacing.md),
                   if (op.undone) ...[
                     Text(op.isUndo ? 'Done again' : 'Undone', style: caption),
                     SizedBox(width: spacing.md),
@@ -230,6 +232,25 @@ class _Row extends ConsumerWidget {
             ),
           ),
         ),
+        if (op.status == OperationStatus.running && op.phase.isNotEmpty ||
+            op.status == OperationStatus.failed)
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              spacing.md + 22,
+              0,
+              spacing.md,
+              spacing.xs,
+            ),
+            child: Text(
+              op.status == OperationStatus.running
+                  ? op.phase
+                  : op.errorMessage ?? op.stderrTail.lastOrNull ??
+                        'Git did not say why.',
+              style: op.status == OperationStatus.running
+                  ? caption
+                  : caption.copyWith(color: palette.accentErr),
+            ),
+          ),
         if (expanded)
           Padding(
             padding: EdgeInsets.fromLTRB(
@@ -241,6 +262,21 @@ class _Row extends ConsumerWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (op.canUndo) ...[
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: AppButton.secondary(
+                      label: 'Recover to a new place…',
+                      compact: true,
+                      onPressed: () => unawaited(
+                        ref
+                            .read(undoActionsProvider)
+                            .recover(op.repo!, op.point!),
+                      ),
+                    ),
+                  ),
+                  SizedBox(height: spacing.sm),
+                ],
                 if (op.commands.isNotEmpty)
                   _Commands(op: op)
                 else if (op.stderrTail.isEmpty && op.errorMessage == null)
@@ -257,13 +293,6 @@ class _Row extends ConsumerWidget {
                       op.stderrTail.join('\n'),
                       style: typography.monoSmall.copyWith(color: palette.fg2),
                     ),
-                  ),
-                ],
-                if (op.errorMessage case final message?) ...[
-                  SizedBox(height: spacing.xs),
-                  Text(
-                    message,
-                    style: caption.copyWith(color: palette.accentErr),
                   ),
                 ],
               ],

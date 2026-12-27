@@ -23,11 +23,14 @@ Widget _host() {
 }
 
 void main() {
-  testWidgets('command palette filters commands and shows an empty state',
-      (tester) async {
+  testWidgets('command palette filters commands and shows an empty state', (
+    tester,
+  ) async {
     await tester.pumpWidget(_host());
     await tester.tap(find.text('open'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    final dialog = ModalRoute.of(tester.element(find.byType(CommandPalette)));
+    expect(dialog!.animation!.isCompleted, isTrue);
 
     // With no active repo, only the always-available command is listed.
     expect(find.text('Open settings'), findsOneWidget);

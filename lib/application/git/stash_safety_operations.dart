@@ -14,8 +14,9 @@ abstract interface class StashSafetyOperations {
 }
 
 final class StashRestoreResult {
-  const StashRestoreResult({this.hasConflict = false, this.localStash});
+  const StashRestoreResult({this.conflicts = const [], this.localStash});
 
-  final bool hasConflict;
+  final List<String> conflicts;
+  bool get hasConflict => conflicts.isNotEmpty;
   final String? localStash;
 }

@@ -10,6 +10,7 @@ import 'package:gitopen/ui/commit_graph/stack_mark.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/common/expanding_search.dart';
+import 'package:gitopen/ui/common/shortcut_label.dart';
 import 'package:gitopen/ui/dialogs/add_worktree_dialog.dart';
 import 'package:gitopen/ui/dialogs/branch_create_dialog.dart';
 import 'package:gitopen/ui/dialogs/tag_create_dialog.dart';
@@ -198,6 +199,7 @@ class _SidebarState extends ConsumerState<Sidebar> {
       all.worktrees,
       remotesCut: all.remotesCut,
     ).matching(filter);
+    final keys = ref.watch(appSettingsProvider.select((s) => s.keybindings));
     final pinnedSet = ref.watch(
       appSettingsProvider.select(
         (s) => s.pinnedBranches[repo.id.value] ?? const <String>[],
@@ -218,6 +220,11 @@ class _SidebarState extends ConsumerState<Sidebar> {
         for (final stack in parents.stacks)
           if (stack.branches.every(byName.containsKey)) stack,
     ];
+    // The current branch comes first, with its whole stack when it is in one.
+    final own = stacks.indexWhere(
+      (stack) => stack.branches.any((name) => byName[name]!.isCurrent),
+    );
+    if (own > 0) stacks.insert(0, stacks.removeAt(own));
     final stacked = {for (final stack in stacks) ...stack.branches};
     final stackNodes = [
       for (final stack in stacks)
@@ -229,7 +236,15 @@ class _SidebarState extends ConsumerState<Sidebar> {
     final otherNodes = BranchTree.build(
       data.branches.where((b) => !stacked.contains(b.name)),
     );
-    final localNodes = [...stackNodes.expand((nodes) => nodes), ...otherNodes];
+    final current = [
+      if (otherNodes.firstOrNull?.branch?.isCurrent ?? false)
+        otherNodes.removeAt(0),
+    ];
+    final localNodes = [
+      ...current,
+      ...stackNodes.expand((nodes) => nodes),
+      ...otherNodes,
+    ];
 
     final counts = {
       DrawerSection.local: data.branches.length,
@@ -296,13 +311,27 @@ class _SidebarState extends ConsumerState<Sidebar> {
             actions: [
               AppIconButton(
                 icon: Icons.add,
-                tooltip: 'New branch from HEAD…',
+                tooltip: withShortcut(
+                  'New branch from HEAD…',
+                  keys['newBranch'],
+                ),
                 onPressed: () => BranchCreateDialog.show(context, repo),
               ),
               BranchDropdown(repo: repo),
             ],
             sliver: SliverMainAxisGroup(
               slivers: [
+                if (current.isNotEmpty)
+                  BranchTreeView(
+                    nodes: current,
+                    repo: repo,
+                    filter: filter,
+                    firstBranchFocus: firstOf(DrawerSection.local),
+                    parents: parents,
+                    marks: marks,
+                    section: localNodes,
+                    selection: _localSelection,
+                  ),
                 for (final (i, stack) in stacks.indexed) ...[
                   SliverToBoxAdapter(child: _StackHeader(stack.trunk)),
                   BranchTreeView(
@@ -320,7 +349,9 @@ class _SidebarState extends ConsumerState<Sidebar> {
                   nodes: otherNodes,
                   repo: repo,
                   filter: filter,
-                  firstBranchFocus: firstOf(DrawerSection.local),
+                  firstBranchFocus: current.isEmpty
+                      ? firstOf(DrawerSection.local)
+                      : null,
                   parents: parents,
                   marks: marks,
                   section: localNodes,
@@ -377,7 +408,7 @@ class _SidebarState extends ConsumerState<Sidebar> {
             actions: [
               AppIconButton(
                 icon: Icons.add,
-                tooltip: 'Stash changes…',
+                tooltip: withShortcut('Stash changes…', keys['stash']),
                 onPressed: () => StashActions(context, ref).stashSave(repo),
               ),
               StashDropdown(repo: repo),

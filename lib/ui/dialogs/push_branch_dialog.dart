@@ -5,6 +5,8 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_select.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
+import 'package:gitopen/ui/sidebar/remotes_section.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -18,8 +20,18 @@ class PushBranchDialog {
     final spacing = AppSpacing.of(context);
     final read = ref.read(gitReadOperationsProvider);
     final branches = await read.getLocalBranches(repo);
-    final remotes = await read.getRemotes(repo);
-    if (!context.mounted || branches.isEmpty || remotes.isEmpty) return null;
+    var remotes = await read.getRemotes(repo);
+    if (!context.mounted || !isOnScreen(context, repo)) return null;
+    if (remotes.isEmpty) {
+      if (!await addRemote(context, ref, repo, forPush: true)) return null;
+      remotes = await read.getRemotes(repo);
+    }
+    if (!context.mounted ||
+        !isOnScreen(context, repo) ||
+        branches.isEmpty ||
+        remotes.isEmpty) {
+      return null;
+    }
 
     final current = branches
         .where((b) => b.isCurrent)

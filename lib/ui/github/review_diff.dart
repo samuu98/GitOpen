@@ -46,6 +46,8 @@ class ReviewDiff extends ConsumerStatefulWidget {
     required this.token,
     required this.commitSha,
     required this.reveal,
+    this.reviewMode,
+    this.onReviewMode,
     super.key,
   });
 
@@ -64,6 +66,8 @@ class ReviewDiff extends ConsumerStatefulWidget {
   final String token;
   final String commitSha;
   final ThreadReveal? reveal;
+  final DiffViewMode? reviewMode;
+  final ValueChanged<DiffViewMode>? onReviewMode;
 
   @override
   ConsumerState<ReviewDiff> createState() => _ReviewDiffState();
@@ -429,9 +433,12 @@ class _ReviewDiffState extends ConsumerState<ReviewDiff> {
   // --- Layout ---------------------------------------------------------------
 
   /// Gives every thread and draft its place, and works out every height.
-  void _layOut(BuildContext context, Map<String, ReviewDraft> drafts) {
-    final mode = ref.watch(diffViewModeProvider);
-    final wordDiff = ref.watch(wordDiffEnabledProvider);
+  void _layOut(
+    BuildContext context,
+    Map<String, ReviewDraft> drafts,
+    DiffViewMode mode, {
+    required bool wordDiff,
+  }) {
     if (_rowsFor != (mode, wordDiff)) {
       _rowsFor = (mode, wordDiff);
       _rows = Map.identity();
@@ -552,7 +559,26 @@ class _ReviewDiffState extends ConsumerState<ReviewDiff> {
     final drafts = ref.watch(
       reviewDraftsProvider(widget.pull).select((s) => s.drafts),
     );
-    _layOut(context, drafts);
+    final mode = ref.watch(diffViewModeProvider);
+    final wordDiff = ref.watch(wordDiffEnabledProvider);
+    return LayoutBuilder(
+      builder: (context, room) {
+        // A split cell also has a 40 px gutter and 21 px of padding and rule.
+        final narrow =
+            widget.onReviewMode != null &&
+            room.maxWidth < 2 * (61 + 45 * DiffMetrics.of(context).cell) + 1;
+        _layOut(
+          context,
+          drafts,
+          widget.reviewMode ?? (narrow ? DiffViewMode.unified : mode),
+          wordDiff: wordDiff,
+        );
+        return _view(context);
+      },
+    );
+  }
+
+  Widget _view(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -721,7 +747,10 @@ class _ReviewDiffState extends ConsumerState<ReviewDiff> {
               ),
           ],
           const WordDiffToggle(),
-          const SplitDiffToggle(),
+          SplitDiffToggle(
+            mode: _rowsFor!.$1,
+            onChanged: widget.onReviewMode,
+          ),
         ],
       ),
     );

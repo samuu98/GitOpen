@@ -79,6 +79,44 @@ final class FutureGraph {
 
   /// The commit each new one is made from.
   final Map<CommitSha, CommitSha> origins;
+
+  /// Pairs the new tip and its ancestors with the complete predicted chain.
+  /// A merge can have a custom message, but both parents must match in order.
+  Map<CommitSha, CommitSha> landing(GraphData actual, {CommitSha? head}) {
+    final predicted = {
+      for (final node in data.nodes)
+        if (ghosts.commits.contains(node.commit.sha))
+          node.commit.sha: node.commit,
+    };
+    final real = {
+      for (final node in actual.nodes) node.commit.sha: node.commit,
+    };
+    final result = <CommitSha, CommitSha>{};
+    var expected = predicted[data.headSha];
+    var commit = real[head ?? actual.headSha];
+    while (expected != null) {
+      final parents = expected.parentShas;
+      if (commit == null ||
+          result.containsKey(commit.sha) ||
+          commit.parentShas.length != parents.length ||
+          parents.isEmpty ||
+          parents.length > 2 ||
+          (parents.length == 1 &&
+              (commit.summary != expected.summary ||
+                  commit.author != expected.author ||
+                  commit.sha == origins[expected.sha])) ||
+          (parents.length == 2 && commit.parentShas.last != parents.last)) {
+        return const {};
+      }
+      result[commit.sha] = expected.sha;
+      expected = predicted[parents.first];
+      if (expected == null && commit.parentShas.first != parents.first) {
+        return const {};
+      }
+      commit = real[commit.parentShas.first];
+    }
+    return result.length == ghosts.commits.length ? result : const {};
+  }
 }
 
 /// Rows below the ones on screen that a preview still draws. The rest of a

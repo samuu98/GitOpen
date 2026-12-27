@@ -108,7 +108,7 @@ class SheetLayout {
                 file.path,
                 0,
                 file: file,
-                closed: _place.closed.contains(file.path),
+                closed: _place.closed(file),
               ),
           ];
     var at = 0.0;
@@ -131,7 +131,7 @@ class SheetLayout {
               node.name,
               depth,
               file: file,
-              closed: _place.closed.contains(file.path),
+              closed: _place.closed(file),
             ),
           );
           continue;
@@ -324,7 +324,9 @@ class SheetLayout {
   }
 
   double heightOf(SheetStop stop) => stop.block == null
-      ? header
+      ? stop.item.file == null
+            ? folder
+            : header
       : stop.line == null
       ? blockHeader
       : line;

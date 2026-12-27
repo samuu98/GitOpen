@@ -687,11 +687,11 @@ final gitIdentityServiceProvider = Provider<GitIdentityService>((ref) {
   return GitIdentityService(runner: ref.watch(gitProcessRunnerProvider));
 });
 
-/// Local path + origin URL + effective git identity for a repo — what the
+/// Local path, remote URLs and effective git identity for a repo — what the
 /// title-bar Repository info panel shows. Read on demand when the panel opens.
 typedef RepoInfo = ({
   String path,
-  String? originUrl,
+  Map<String, String> remotes,
   String? userName,
   String? userEmail,
 });
@@ -701,13 +701,16 @@ final repoInfoProvider = FutureProvider.autoDispose
       ref,
       repo,
     ) async {
-      final remoteReader = ref.watch(remoteUrlReaderProvider);
+      final git = ref.watch(gitReadOperationsProvider);
       final identityService = ref.watch(gitIdentityServiceProvider);
-      final originUrl = await remoteReader.remoteUrl(repo, 'origin');
+      final remotes = await git.getRemotes(
+        repo,
+        branches: Future.value(const []),
+      );
       final id = await identityService.readEffective(repo);
       return (
         path: repo.path,
-        originUrl: originUrl,
+        remotes: {for (final remote in remotes) remote.name: remote.url},
         userName: id.name,
         userEmail: id.email,
       );
@@ -779,20 +782,29 @@ final commitCountProvider = FutureProvider.family<int, RepoLocation>((
   final tips = await ref.watch(
     branchesProvider(repo).selectAsync(
       (branches) => [
-        for (final b in branches)
-          if (!hidden.contains(b.fullName)) '${b.fullName} ${b.tipSha?.value}',
+        for (final b in visibleBranches(branches, hidden))
+          '${b.fullName} ${b.tipSha?.value}',
       ].join('\n'),
     ),
   );
-  return ref
-      .watch(repoOverviewReaderProvider)
-      .countCommits(
-        repo,
-        refs: [
-          for (final tip in tips.split('\n'))
-            if (tip.isNotEmpty) tip.split(' ').first,
-        ],
-      );
+  final overview = ref.watch(repoOverviewReaderProvider);
+  if (tips.isEmpty && hidden.isNotEmpty) {
+    final git = ref.watch(gitReadOperationsProvider);
+    final branches = await ref.watch(branchesProvider(repo).future);
+    final refs = [
+      for (final tag in await git.getTags(repo)) tag.targetSha.value,
+      if (!branches.any((b) => b.isCurrent))
+        ?(await git.getStatus(repo)).headSha?.value,
+    ];
+    return refs.isEmpty ? 0 : overview.countCommits(repo, refs: refs);
+  }
+  return overview.countCommits(
+    repo,
+    refs: [
+      for (final tip in tips.split('\n'))
+        if (tip.isNotEmpty) tip.split(' ').first,
+    ],
+  );
 });
 
 /// Read again after the branches, which every fetch reloads.

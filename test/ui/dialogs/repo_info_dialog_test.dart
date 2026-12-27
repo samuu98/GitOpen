@@ -10,7 +10,7 @@ import 'package:gitopen/ui/dialogs/repo_info_dialog.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 void main() {
-  testWidgets('shows path, origin and identity; copy puts path on clipboard',
+  testWidgets('shows path, remotes and identity, copying only safe URLs',
       (tester) async {
     const repo = RepoLocation(RepoId('r'), r'C:\repos\demo', 'demo');
     final container = ProviderContainer(
@@ -18,7 +18,10 @@ void main() {
         repoInfoProvider(repo).overrideWith(
           (ref) async => (
             path: r'C:\repos\demo',
-            originUrl: 'https://user:token@github.com/o/r.git',
+            remotes: {
+              'origin': 'https://user:token@github.com/o/r.git',
+              'backup': 'https://example.org/o/r?token=hidden',
+            },
             userName: 'Tester',
             userEmail: 't@e.com',
           ),
@@ -69,6 +72,11 @@ void main() {
 
     expect(find.text(r'C:\repos\demo'), findsOneWidget);
     expect(find.text('https://github.com/o/r.git'), findsOneWidget);
+    expect(find.text('Remote (backup)'), findsOneWidget);
+    expect(
+      find.text('https://example.org/o/r?token=<redacted>'),
+      findsOneWidget,
+    );
     expect(find.text('Tester <t@e.com>'), findsOneWidget);
 
     await tester.tap(find.byIcon(Icons.copy_outlined).first);
@@ -80,6 +88,12 @@ void main() {
     expect(
       (copied.last.arguments as Map)['text'],
       'https://github.com/o/r.git',
+    );
+    await tester.tap(find.byIcon(Icons.copy_outlined).at(2));
+    await tester.pump();
+    expect(
+      (copied.last.arguments as Map)['text'],
+      'https://example.org/o/r?token=<redacted>',
     );
   });
 }

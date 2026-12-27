@@ -49,6 +49,13 @@ void main() {
     expect(at.readAsBytesSync(), [0xE9, 0x0A, 0x2A, 0x2E, 0xC3, 0xA9, 0x0A]);
   });
 
+  test('a file in UTF-16 stays as it is', () async {
+    final bytes = [0xFF, 0xFE, 0x61, 0x00];
+    final at = File('${repo.path}/.gitignore')..writeAsBytesSync(bytes);
+    expect(await file.add(repo, '*.log'), isA<GitFailure<void>>());
+    expect(at.readAsBytesSync(), bytes);
+  });
+
   test('says why it cannot be written', () async {
     Directory('${repo.path}/.gitignore').createSync();
     expect(await file.add(repo, '*.log'), isA<GitFailure<void>>());

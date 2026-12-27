@@ -5,6 +5,92 @@ All notable changes to GitOpen are documented here. The format is based on
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each release maps to a
 `v*` Git tag — the same tags the in-app updater checks.
 
+## [1.17.0] — 2026-12-27
+
+### Added
+- **Know what a push will meet.** Rewording, amending or rebasing a commit that
+  is already on a server says so first. When the server refuses a push, the
+  message offers the pull, or the force push with its question.
+- **Pull with unfinished work.** Git refuses to pull over files you changed:
+  now one button puts them aside, pulls, and brings them back.
+- **A branch rewritten on the server** is named before a pull mixes the old
+  commits with the new ones. You choose a rebase, a merge or nothing.
+- **Branches that exist only on this computer** are marked.
+- **From a failed check to the line that failed.** A pull request puts its failed
+  checks first, and each one opens the log of its job at the first error, with a
+  search and **Copy all**.
+- **More keys:** push, pull, fetch, stash, new branch, amend and go to the
+  message. `?` shows the list, and each one can be changed in Settings.
+- **Folders in Changes** can be taken, given back or ignored from their menu.
+- **Hide or show a folder of branches**, and hide a branch together with its
+  copy on the server.
+- **A repository whose folder was moved** can be found again or removed from the
+  list, wherever you open it.
+- **Search by date** with `after:` and `before:`, and count what was found.
+- **Git LFS files** show their real size, and a change of line endings only is
+  said in words.
+- **Push and create:** a pull request for a branch that is not on GitHub yet
+  pushes it first, after its question.
+- **Choose the account of a clone** when more than one fits the address.
+- **A way to check the installers:** `gh attestation verify <file> --repo
+  samuu98/GitOpen` tells whether a file was built by this repository.
+
+### Changed
+- **What you do all day answers at once.** Going to a commit, a branch, a search
+  result or a file has no movement any more.
+- **When a merge or a rebase succeeds, the graph settles** on the commits that
+  Git made. A menu or a card that you close while it opens turns back from where
+  it is. With reduced motion everything stays still.
+- **Menus show the four choices that fit**, then **More**. The row a menu is
+  about stays marked.
+- **One strong button at a time.** Push steps back when another action is waiting
+  for you.
+- **Files saved in another program** show in Changes while the window stays open.
+- **Search says what it understands**, and names a word that is not a filter.
+- **Recover to a new place** stays in Activity.
+- **The questions before a push, a pull and a merge name both ends**: what goes,
+  from where and to where. Pull and push ask for a branch or a remote when none
+  is set, instead of failing.
+- **Very long files start folded** in Changes and in a commit, with a button that
+  says how many lines there are.
+- **Conflicts count themselves:** which file of how many, and which conflict of
+  how many in it.
+- **With nothing to commit,** Changes shows the last commits and **Amend the last
+  commit**.
+- **A stash says what it leaves out,** and takes new files unless you say no.
+- **Deleting a branch asks once,** and says which commits would be lost.
+- **Settings has fewer pages:** updates are in About, the GitHub sign-in is in
+  Authentication.
+- **Successful actions say so on one line** over the status bar, out of the way
+  of your code. Failures still say everything.
+- **A small commit opens small,** and its title is not written twice.
+- **The current branch comes first** in the list of branches.
+- **Apply leads the stash window.** When a stash meets a conflict, you can solve
+  it from there.
+- **A review keeps the choice** between one column and two, even in a narrow
+  window.
+- **Repository details list every remote,** and Force push comes last in its
+  menu.
+- **Merging a pull request** shows what goes where, and what is still open: failed
+  checks, requested changes, conflicts.
+
+### Fixed
+- File history compared versions made on two branches as if one followed the
+  other. Each one is now compared with its own parent.
+- Lines taken before a file changed again now say they are older than the file.
+- The number of changed files is the same everywhere.
+- An operation that has finished no longer keeps the window from closing.
+- An empty stash no longer reports success.
+- Lines copied from a difference or from a conflict keep their line breaks.
+- An operation that takes too long says so, instead of a general sentence.
+- A conflict solved by hand counts as solved in the status bar.
+- Opening all the repositories of a folder leaves out the bare ones, which have
+  no files to show.
+- On Linux, stopping an operation no longer fails when another program ends at
+  the same moment.
+- Git refusing a folder of another user is said in plain words.
+- Long branch names no longer push the commit messages out of the graph.
+
 ## [1.16.0] — 2026-12-26
 
 GitOpen has a new look. The history is drawn as a line map: thick coloured

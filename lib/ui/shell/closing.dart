@@ -249,6 +249,7 @@ class _ClosingQuestionState extends ConsumerState<ClosingQuestion> {
                 ),
                 actions: [
                   AppButton.danger(
+                    quiet: true,
                     label: 'Close anyway',
                     onPressed: closing.closeAnyway,
                   ),

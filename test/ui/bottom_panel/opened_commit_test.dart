@@ -64,6 +64,45 @@ void main() {
     return history;
   }
 
+  testWidgets('a small patch fits its card without repeating file or title', (
+    tester,
+  ) async {
+    final history = await open(
+      tester,
+      git: HistoryGit(files: [fileDiffFixture('wind.dart')]),
+    );
+    expect(find.byType(ChangedFiles), findsNothing);
+    expect(find.textContaining('wind.dart'), findsOneWidget);
+    expect(find.text('Commit 1'), findsOneWidget);
+    expect(tester.getSize(history.panel).height, lessThan(240));
+    expect(_diff(tester).maxScrollExtent, 0);
+    expect(history.topOf(2), tester.getBottomLeft(history.panel).dy);
+  });
+
+  testWidgets('the title returns when the row cuts it', (tester) async {
+    final first = historyCommit(1);
+    final title = 'Read the direction of the wind ' * 8;
+    final commit = CommitInfo(
+      sha: first.sha,
+      parentShas: first.parentShas,
+      author: first.author,
+      committer: first.committer,
+      summary: title.trim(),
+      message: title.trim(),
+    );
+    final history = await HistoryPanel.pump(
+      tester,
+      data: Future.value(historyOf([commit])),
+      git: HistoryGit(commit: commit),
+    );
+    await tester.tap(find.text(commit.summary));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: history.panel, matching: find.text(commit.summary)),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('starts on the changed files, with nothing asked of the diff', (
     tester,
   ) async {
@@ -92,7 +131,7 @@ void main() {
   ) async {
     await open(tester);
     await tester.tap(_inFiles('units.dart'));
-    await tester.pumpAndSettle();
+    await tester.pump();
     expect(_marked(tester), 'lib/units.dart');
     final header = find.byKey(const ValueKey('collapse-lib/units.dart'));
     expect(
@@ -222,6 +261,7 @@ void main() {
     expect(text('Committed by Sam  sam@x.io  2026-02-01'), findsOneWidget);
     expect(find.text(GpgSignatureStatus.good.label), findsOneWidget);
 
+    expect(find.text('Commit 1'), findsNWidgets(2));
     // The whole message can be read.
     final body = tester.widget<Text>(find.textContaining('Body line 29.'));
     expect(body.maxLines, isNull);

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/diff/diff_cap.dart';
+import 'package:gitopen/application/diff/file_summary.dart';
 import 'package:gitopen/application/diff/image_preview.dart';
 import 'package:gitopen/application/file_history/file_history_reader.dart';
 import 'package:gitopen/domain/diff/diff_result.dart';
@@ -70,6 +71,7 @@ class _ComparePaneState extends ConsumerState<ComparePane> {
                 message: 'The file on disk is the same as this version.',
               );
             }
+            final summary = fileSummary(diff);
             final shown = _full
                 ? diff
                 : capDiffResult(DiffResult(files: [diff])).files.single;
@@ -82,9 +84,14 @@ class _ComparePaneState extends ConsumerState<ComparePane> {
                   DiffHeader(
                     path: widget.path,
                     fileDiff: shown,
-                    showOptions: !diff.isBinary,
+                    showOptions: !diff.isBinary && summary == null,
                   ),
-                  if (diff.isBinary && isImagePath(widget.path))
+                  if (summary != null)
+                    AppEmptyState(
+                      icon: Icons.insert_drive_file_outlined,
+                      title: summary,
+                    )
+                  else if (diff.isBinary && isImagePath(widget.path))
                     ImageDiffView(
                       repo: widget.repo,
                       oldPath: widget.version.path,
@@ -103,9 +110,10 @@ class _ComparePaneState extends ConsumerState<ComparePane> {
                       title: 'Same text',
                       message: 'Only the permissions of the file changed.',
                     ),
-                  for (final hunk in shown.hunks)
-                    HunkBlock(hunk: hunk, language: language),
-                  if (shown.truncated)
+                  if (summary == null)
+                    for (final hunk in shown.hunks)
+                      HunkBlock(hunk: hunk, language: language),
+                  if (summary == null && shown.truncated)
                     TruncatedDiffBanner(
                       onLoadFull: () => setState(() => _full = true),
                     ),

@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/diff/file_summary.dart';
 import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git/conflict_text.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
@@ -144,6 +146,7 @@ class _ConflictFileViewState extends ConsumerState<ConflictFileView> {
     final before = now();
     const same = ListEquality<int>();
     if (before != null && same.equals(bytes, before.bytes)) {
+      before.markChangedOnDisk(changed: false);
       setState(() {
         _draft = before;
         _onDisk = null;
@@ -153,6 +156,7 @@ class _ConflictFileViewState extends ConsumerState<ConflictFileView> {
       return;
     }
     if (before != null && before.hasTyped) {
+      before.markChangedOnDisk(changed: true);
       setState(() {
         _draft = before;
         _onDisk = (bytes: bytes);
@@ -341,20 +345,32 @@ class _ConflictFileViewState extends ConsumerState<ConflictFileView> {
   }
 
   String get _position {
-    final left = leftAfterThis(_filesLeft);
+    // The list holds only the files that are left.
+    final left = math.max(1, widget.files.length);
+    final at = math.max(0, widget.files.indexOf(_path)) + 1;
+    final file = switch (widget.stopped) {
+      StoppedOperation(:final resolved) =>
+        'File ${resolved.length + at} of ${resolved.length + left}',
+      // Git does not say how many files a stash had in conflict.
+      null => left == 1 ? 'Last file' : '$left files left',
+    };
     return switch (_draft) {
-      null => '${left[0].toUpperCase()}${left.substring(1)}',
+      null => file,
       final draft =>
-        'Conflict ${draft.current + 1} of ${draft.conflicts.length}, $left',
+        '$file, conflict ${draft.current + 1} of ${draft.conflicts.length}',
     };
   }
 
   String? get _explanation {
     final sides = (ours: widget.ours.side, theirs: widget.theirs.side);
-    if (_draft != null) {
-      return _kind == UnmergedKind.bothModified
-          ? null
-          : explainConflict(widget.entry, sides);
+    if (_draft case final draft?) {
+      final segment = draft.conflicts[draft.current];
+      final endings = lineEndingChange(
+        draft.sideOf(segment, Choice.ours).block.lines,
+        draft.sideOf(segment, Choice.theirs).block.lines,
+      );
+      if (_kind == UnmergedKind.bothModified) return endings;
+      return [explainConflict(widget.entry, sides), ?endings].join(' ');
     }
     final ours = SideContent.of(widget.entry, ours: true);
     final isText = ours == SideContent.file || ours == SideContent.executable;
@@ -450,7 +466,7 @@ class _ConflictFileViewState extends ConsumerState<ConflictFileView> {
               // The user saw it: it may be written over.
               _draft!
                 ..bytes = bytes
-                ..onChanged?.call();
+                ..markChangedOnDisk(changed: false);
               _onDisk = null;
             }),
           ),
@@ -512,7 +528,7 @@ class _ConflictFileViewState extends ConsumerState<ConflictFileView> {
                     stacked: stacked,
                   ),
                   ..._notices(),
-                  if (stacked) body else Expanded(child: body),
+                  if (stacked) body else Flexible(child: body),
                   ConflictFooter(
                     stacked: stacked,
                     label: _goLabel,

@@ -1,5 +1,6 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show Row;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/providers.dart';
@@ -57,6 +58,8 @@ void main() {
   /// Opens the menu, and waits for what git says of the commit.
   Future<void> menuOf(AppWindow app, String summary) async {
     await app.tester.tap(_row(summary), buttons: kSecondaryButton);
+    await app.waitFor(find.text('More'));
+    await app.tap(find.text('More'));
     await app.waitFor(_entry('Reset (soft)', enabled: true));
   }
 
@@ -72,6 +75,11 @@ void main() {
     // Git has no time to answer here.
     await app.settle();
     expect(find.text('Copy SHA'), findsOneWidget);
+    expect(tester.widget<CommitRow>(row).showFocus, isTrue);
+    expect(find.byType(AppContextMenuRow), findsNWidgets(5));
+    expect(find.text('Reset (hard)'), findsNothing);
+    await tester.tap(find.text('More'));
+    await app.settle();
     const undo = 'Undo last commit (soft reset)';
     for (final label in ['Reset (hard)', 'Reword message…', undo]) {
       expect(_entry(label, enabled: false), findsOneWidget);
@@ -161,6 +169,48 @@ void main() {
     await app.waitFor(inDialog('Add milk'));
     expect(inDialog('Add tea'), findsOneWidget);
     expect(inDialog('goes on top of “Start”'), findsOneWidget);
+    await app.close();
+  });
+
+  testWidgets('rewording a commit that is on a server says so', (
+    tester,
+  ) async {
+    final (app, path) = await open(tester);
+    await tester.runAsync(
+      () => sandbox.git(path, [
+        'update-ref',
+        'refs/remotes/origin/main',
+        'HEAD~1',
+      ]),
+    );
+    await menuOf(app, 'Add milk');
+    await app.waitFor(_entry('Reword message…', enabled: true));
+    await app.tap(find.text('Reword message…'));
+    await app.waitFor(find.textContaining('is on origin/main'));
+    await app.tap(find.text('Cancel'));
+    await menuOf(app, 'Add tea');
+    await app.tap(find.text('Reword message…'));
+    await app.waitFor(find.text('Commit message'));
+    await app.settle();
+    expect(find.textContaining('force push'), findsNothing);
+    await app.close();
+  });
+
+  testWidgets('a finished interactive rebase offers Undo next to its count', (
+    tester,
+  ) async {
+    final (app, _) = await open(tester);
+    await menuOf(app, 'Add milk');
+    await app.tap(find.text('Interactive rebase from here…'));
+    await app.tap(find.byTooltip('Move down'));
+    await app.tap(find.text('Start rebase'));
+    final count = find.text('2 commits rewritten.');
+    await app.waitFor(count, brief: true);
+    final row = find.ancestor(of: count, matching: find.byType(Row)).first;
+    expect(
+      find.descendant(of: row, matching: find.text('Undo')),
+      findsOneWidget,
+    );
     await app.close();
   });
 

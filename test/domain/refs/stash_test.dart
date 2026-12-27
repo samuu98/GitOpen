@@ -20,6 +20,19 @@ void main() {
       );
     }
 
+    test('only Git branch prefixes move behind the stash subject', () {
+      expect(
+        build(message: 'On a/b: Save: one').displayName,
+        'Save: one — a/b — stash@{0}',
+      );
+      expect(
+        build(message: 'WIP on main: abcd123 Title').displayName,
+        'Title — WIP on main — stash@{0}',
+      );
+      expect(build(message: 'Note: one').displayName, 'Note: one — stash@{0}');
+      expect(build(message: '').displayName, 'stash@{0}');
+    });
+
     test('assigns all fields from constructor', () {
       final stash = build();
       expect(stash.index, 0);

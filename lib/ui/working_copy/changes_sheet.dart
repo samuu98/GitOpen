@@ -30,7 +30,6 @@ import 'package:gitopen/ui/working_copy/working_copy_providers.dart';
 /// Lines that were just taken, with the place of those on screen.
 typedef TakenRows = ({
   SheetFile file,
-  List<SheetLine> lines,
   List<({SheetLine? line, Rect rect})> rows,
 });
 
@@ -75,6 +74,7 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
   final GlobalKey _viewport = GlobalKey();
 
   bool _asked = false;
+  SheetStop? _menuStop;
   final ValueNotifier<int> _drawn = ValueNotifier(0);
 
   @override
@@ -124,6 +124,11 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
   // Layout -----------------------------------------------------------------
 
   List<SheetFile> get _shown => _found(_files);
+
+  void _clearFilter() {
+    setState(_filter.clear);
+    _focus.requestFocus();
+  }
 
   /// Those of [files] that the filter leaves.
   List<SheetFile> _found(List<SheetFile> files) {
@@ -197,6 +202,7 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
     if (cursor == null || keys.isAltPressed) return KeyEventResult.ignored;
     final shift = keys.isShiftPressed;
     void menu({bool oneSide = false}) {
+      _reveal(cursor);
       final rect = _rectOf(cursor);
       final box = context.findRenderObject()! as RenderBox;
       final at = box.localToGlobal(rect.bottomLeft + const Offset(48, 0));
@@ -271,6 +277,8 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
       case LogicalKeyboardKey.escape when _taking.marked != null:
         _taking.unmark();
         _redraw();
+      case LogicalKeyboardKey.escape when _filter.text.isNotEmpty:
+        _clearFilter();
       case _ when isMenu:
         menu();
       default:
@@ -316,8 +324,18 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
   // Taking -----------------------------------------------------------------
 
   void _setOpen(SheetItem item, {required bool open}) {
-    final closed = item.file == null ? _place.closedFolders : _place.closed;
-    open ? closed.remove(item.path) : closed.add(item.path);
+    final file = item.file;
+    if (file == null) {
+      final closed = _place.closedFolders;
+      open ? closed.remove(item.path) : closed.add(item.path);
+    } else {
+      _place.folded[item.path] = !open;
+      if (open && (file.truncated || !file.isRead && file.startsFolded)) {
+        ref
+            .read(shownInFullProvider(widget.repo).notifier)
+            .update((paths) => {...paths, item.path});
+      }
+    }
     _redraw();
   }
 
@@ -368,7 +386,6 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
     if (onTaken == null || item == null) return;
     onTaken((
       file: file,
-      lines: lines?.toList() ?? file.changes,
       rows: _inView(
         lines == null
             ? [(item: item, block: null, line: null)]
@@ -381,9 +398,19 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
   }
 
   Future<void> _menu(SheetStop stop, Offset at, {required bool oneSide}) async {
-    if (stop.item.file == null) return;
+    if (_menuStop != null) return;
+    _menuStop = stop;
     _moveCursor(stop);
-    await _menus.open(context, stop, at, oneSide: oneSide);
+    try {
+      if (stop.item.file == null) {
+        await _menus.openFolder(context, stop.item.path, at, _shown);
+      } else {
+        await _menus.open(context, stop, at, oneSide: oneSide);
+      }
+    } finally {
+      _menuStop = null;
+      if (mounted) _redraw();
+    }
   }
 
   Future<void> _sheetMenu(BuildContext anchor, {required bool tight}) async {
@@ -391,11 +418,10 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
     final chosen = await _menus.openSheet(anchor, shown, tight: tight);
     if (!mounted) return;
     switch (chosen) {
-      case SheetChoice.close:
-        _place.closed.addAll(shown.map((f) => f.path));
-        _redraw();
-      case SheetChoice.open:
-        _place.closed.clear();
+      case SheetChoice.close || SheetChoice.open:
+        for (final file in shown) {
+          _place.folded[file.path] = chosen == SheetChoice.close;
+        }
         _redraw();
       case _:
     }
@@ -415,9 +441,21 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final count = ref.watch(
-      shownFilesProvider(widget.repo).select((files) => files.length),
+    // Only a successful commit removes the draft.
+    ref.listen(
+      commitDraftsProvider.select(
+        (drafts) => drafts.containsKey(widget.repo.id.value),
+      ),
+      (hadDraft, hasDraft) {
+        if (hadDraft == true &&
+            !hasDraft &&
+            ModalRoute.isCurrentOf(context) == true) {
+          _focus.requestFocus();
+        }
+      },
     );
+    final count =
+        ref.watch(repoStatusProvider(widget.repo)).value?.changedFileCount ?? 0;
     return ExpandingSearch(
       title: '$count ${count == 1 ? 'file' : 'files'} changed',
       hint: 'Filter changed files',
@@ -426,7 +464,9 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
       onChanged: (_) => setState(() {
         if (_scroll!.hasClients) _scroll!.jumpTo(0);
       }),
-      onSubmitted: _focus.requestFocus,
+      onSubmitted: () {
+        if (_layout.items.isNotEmpty) _focus.requestFocus();
+      },
       builder: (context, search) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -483,9 +523,12 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
       return AppEmptyState(
         icon: Icons.search,
         title: 'No file has "${_filter.text.trim()}" in its name',
+        actionIcon: Icons.clear,
+        actionLabel: 'Clear',
+        onAction: _clearFilter,
       );
     }
-    final cursor = _focus.hasFocus ? _layout.cursor : null;
+    final cursor = _menuStop ?? (_focus.hasFocus ? _layout.cursor : null);
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
@@ -505,7 +548,7 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
                 index: i,
                 width: constraints.maxWidth,
                 staging: staging,
-                cursor: identical(cursor?.item, _layout.items[i])
+                cursor: cursor?.item.path == _layout.items[i].path
                     ? cursor
                     : null,
                 selection: _selection,

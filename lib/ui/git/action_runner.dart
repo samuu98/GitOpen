@@ -298,6 +298,7 @@ class ActionRunner {
           .read(actionFeedbackProvider)
           .showActionSuccess(
             record.action ?? successMessage,
+            repo: repo,
             operation: listed,
           );
     }

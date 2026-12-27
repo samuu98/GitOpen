@@ -20,17 +20,23 @@ final class VersionContents {
     this._versions, {
     required this.onRead,
     this.keptBytes = 48 * 1024 * 1024,
-  });
+  }) {
+    final seen = <String, int>{};
+    for (final (i, version) in _versions.indexed) {
+      _parents.add(seen[version.parentBlob]);
+      if (version.blob case final blob?) seen[blob] = i;
+    }
+  }
 
   static const _ahead = 32;
   static const _behind = 8;
 
-  /// A read that takes this long and is not needed any more is stopped; one
-  /// just begun ends sooner than git starts again.
-  static const _slow = Duration(milliseconds: 200);
-
   final BlobReader _reader;
   final List<FileVersion> _versions;
+  final _parents = <int?>[];
+
+  /// A version with the parent content, possibly far away on another branch.
+  int? parentOf(int index) => _parents[index];
 
   /// Told the index of a version once it is read, or could not be.
   final void Function(int index) onRead;
@@ -44,7 +50,7 @@ final class VersionContents {
   List<int> _wanted = const [];
   int _cursor = 0;
   String? _reading;
-  final Stopwatch _since = Stopwatch();
+  bool _stopping = false;
   bool _closed = false;
 
   /// The content of the version at [index]: missing where the file was not
@@ -66,22 +72,33 @@ final class VersionContents {
     final after = forward ? _ahead : _behind;
     final before = forward ? _behind : _ahead;
     _wanted = [
-      for (final i in [
+      for (final i in {
         index,
         // What the marks of this version are against.
+        ?parentOf(index),
         index - 1,
         for (var step = 1; step <= math.max(after, before); step++) ...[
           if (step <= after) index + step,
           if (step <= before && step > 1) index - step,
         ],
-      ])
+      })
         if (i >= 0 && i < _versions.length) i,
     ];
     final reading = _reading;
-    if (reading != null &&
-        _since.elapsed > _slow &&
-        !_wanted.any((i) => _versions[i].blob == reading)) {
-      _reader.stop();
+    if (reading != null && !_stopping) {
+      // The text and its comparison take priority over a read ahead.
+      final needed = _wanted
+          .take(parentOf(index) == null ? 1 : 2)
+          .where(
+            (i) => this[i] == null && errorAt(i) == null,
+          )
+          .firstOrNull;
+      if (needed != null
+          ? _versions[needed].blob != reading
+          : !_wanted.any((i) => _versions[i].blob == reading)) {
+        _stopping = true;
+        _reader.stop();
+      }
     }
     _next();
   }
@@ -97,7 +114,7 @@ final class VersionContents {
     for (final index in _wanted) {
       final blob = _versions[index].blob;
       if (this[index] != null || _errors.containsKey(blob)) continue;
-      final needed = (index - _cursor).abs() <= 1;
+      final needed = index == _cursor || index == parentOf(_cursor);
       if (!needed && !_makeRoom()) return;
       unawaited(_read(index, blob!));
       return;
@@ -106,9 +123,6 @@ final class VersionContents {
 
   Future<void> _read(int index, String blob) async {
     _reading = blob;
-    _since
-      ..reset()
-      ..start();
     FileContent? content;
     Object? error;
     try {
@@ -123,14 +137,22 @@ final class VersionContents {
     }
     _reading = null;
     if (_closed) return;
+    if (_stopping) {
+      // The cursor may already be back. Retry instead of caching a failure.
+      _stopping = false;
+      _next();
+      return;
+    }
+    // A rename or revert can put the same blob at a new cursor position.
+    final wanted = _wanted.where((i) => _versions[i].blob == blob).firstOrNull;
     if (content != null) {
       _kept[blob] = content;
       _size += content.bytes?.length ?? 0;
       _makeRoom();
-    } else if (_wanted.contains(index)) {
+    } else if (wanted != null) {
       _errors[blob] = error!;
     }
-    onRead(index);
+    if (wanted != null) onRead(wanted);
     _next();
   }
 

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:gitopen/application/settings/settings_open_provider.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
@@ -7,9 +8,7 @@ import 'package:gitopen/ui/settings/sections/about_section.dart';
 import 'package:gitopen/ui/settings/sections/authentication_section.dart';
 import 'package:gitopen/ui/settings/sections/general_section.dart';
 import 'package:gitopen/ui/settings/sections/git_identity_section.dart';
-import 'package:gitopen/ui/settings/sections/github_section.dart';
 import 'package:gitopen/ui/settings/sections/keybindings_section.dart';
-import 'package:gitopen/ui/settings/sections/updates_section.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -18,20 +17,22 @@ enum SettingsSectionId {
   gitIdentity,
   authentication,
   keybindings,
-  github,
-  updates,
   about,
 }
 
-class SettingsPage extends ConsumerStatefulWidget {
-  const SettingsPage({super.key});
+final _sectionProvider = StateProvider<SettingsSectionId>((ref) {
+  // A fresh visit through Settings starts on General.
+  ref.watch(settingsOpenProvider);
+  return SettingsSectionId.general;
+});
 
-  @override
-  ConsumerState<SettingsPage> createState() => _State();
+void openSettingsSection(WidgetRef ref, SettingsSectionId section) {
+  ref.read(settingsOpenProvider.notifier).state = true;
+  ref.read(_sectionProvider.notifier).state = section;
 }
 
-class _State extends ConsumerState<SettingsPage> {
-  SettingsSectionId _selected = SettingsSectionId.general;
+class SettingsPage extends ConsumerWidget {
+  const SettingsPage({super.key});
 
   static const _groups = <(_NavGroup, List<SettingsSectionId>)>[
     (
@@ -43,23 +44,23 @@ class _State extends ConsumerState<SettingsPage> {
       [
         SettingsSectionId.gitIdentity,
         SettingsSectionId.authentication,
-        SettingsSectionId.github,
       ],
     ),
-    (_NavGroup('System'), [SettingsSectionId.updates, SettingsSectionId.about]),
+    (_NavGroup('System'), [SettingsSectionId.about]),
   ];
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final selected = ref.watch(_sectionProvider);
     final palette = AppPalette.of(context);
     return ColoredBox(
       color: palette.bg1,
       child: Row(
         children: [
           _Sidebar(
-            selected: _selected,
+            selected: selected,
             groups: _groups,
-            onSelect: (s) => setState(() => _selected = s),
+            onSelect: (s) => ref.read(_sectionProvider.notifier).state = s,
             onClose: () =>
                 ref.read(settingsOpenProvider.notifier).state = false,
           ),
@@ -67,8 +68,11 @@ class _State extends ConsumerState<SettingsPage> {
             child: ColoredBox(
               color: palette.bg1,
               child: Align(
-                alignment: Alignment.topCenter,
-                child: _renderSection(_selected),
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 768,
+                  child: _renderSection(selected),
+                ),
               ),
             ),
           ),
@@ -83,8 +87,6 @@ class _State extends ConsumerState<SettingsPage> {
       SettingsSectionId.gitIdentity => const GitIdentitySection(),
       SettingsSectionId.authentication => const AuthenticationSection(),
       SettingsSectionId.keybindings => const KeybindingsSection(),
-      SettingsSectionId.github => const GitHubSection(),
-      SettingsSectionId.updates => const UpdatesSection(),
       SettingsSectionId.about => const AboutSection(),
     };
   }
@@ -257,8 +259,6 @@ class _NavItem extends StatelessWidget {
         'Authentication',
       ),
       SettingsSectionId.keybindings => (Icons.keyboard_outlined, 'Keybindings'),
-      SettingsSectionId.github => (Icons.code, 'GitHub'),
-      SettingsSectionId.updates => (Icons.system_update, 'Updates'),
       SettingsSectionId.about => (Icons.info_outline, 'About'),
     };
   }

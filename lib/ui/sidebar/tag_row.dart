@@ -43,7 +43,7 @@ class TagRow extends ConsumerWidget {
     return SidebarRowSurface(
       focusNode: focusNode,
       semanticLabel: 'Tag ${tag.name}',
-      onTap: pending ? null : () => revealCommit(ref, tag.targetSha),
+      onTap: pending ? null : () => revealCommit(ref, repo, tag.targetSha),
       // The checkout refreshes the sidebar through the runner; no extra
       // invalidation here.
       onDoubleTap: pending || checkingOut

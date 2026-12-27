@@ -7,6 +7,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/infrastructure/git/git_cli_branch_stacks.dart';
+import 'package:gitopen/infrastructure/git/git_cli_file_reader.dart';
 import 'package:gitopen/infrastructure/git/git_process_runner.dart';
 import 'package:gitopen/infrastructure/git/scripted_rebase.dart';
 import 'package:gitopen/infrastructure/git/worktree_snapshot.dart';
@@ -227,7 +228,30 @@ final class GitCliStatusReader {
       i++;
     }
 
+    final folders = <String, List<String>>{
+      for (final entry in entries)
+        if (entry.path.endsWith('/')) entry.path: [],
+    };
+    if (folders.isNotEmpty) {
+      final inside = await GitCliFileReader(_runner).untrackedFiles(
+        repo,
+        folders.keys.toList(),
+      );
+      for (final path in inside) {
+        for (
+          var end = path.indexOf('/');
+          end >= 0;
+          end = path.indexOf('/', end + 1)
+        ) {
+          if (folders[path.substring(0, end + 1)] case final files?) {
+            files.add(path);
+            break;
+          }
+        }
+      }
+    }
     return RepoStatus(
+      untrackedFolders: folders,
       currentBranch: branch,
       headSha: headSha,
       isDetached: detached,

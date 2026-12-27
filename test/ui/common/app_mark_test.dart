@@ -220,9 +220,9 @@ void main() {
   ) async {
     await tester.pumpWidget(_host(const AppMark()));
     expect(_drawn(tester), 0);
-    await tester.pump(const Duration(milliseconds: 450));
-    expect(_drawn(tester), closeTo(0.5, 0.01));
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 160));
+    expect(_drawn(tester), inExclusiveRange(0.5, 1));
+    await tester.pump(const Duration(milliseconds: 160));
     expect(_drawn(tester), 1);
 
     await tester.pumpWidget(_host(const AppMark(working: true)));

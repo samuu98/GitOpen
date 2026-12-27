@@ -1,9 +1,11 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:gitopen/application/file_history/line_transition.dart';
 import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/domain/diff/merge_conflict.dart';
 import 'package:gitopen/ui/common/code_lines.dart';
+import 'package:gitopen/ui/common/selectable_lines.dart';
 import 'package:gitopen/ui/conflicts/conflict_draft.dart';
 import 'package:gitopen/ui/conflicts/conflict_side_card.dart';
 import 'package:gitopen/ui/conflicts/result_editor.dart';
@@ -62,16 +64,24 @@ class _TextConflictViewState extends State<TextConflictView> {
           _ => null,
         };
 
-  Widget _code(CodeMetrics metrics, Choice? side, int rows) {
+  Widget _code(
+    CodeMetrics metrics,
+    Choice? side,
+    int rows,
+    bool Function(int index) changed,
+  ) {
     final (:block, :number) = _draft.sideOf(_segment, side);
     final before = _before;
-    final lines = [?before, ...block.lines];
+    final lines = [
+      for (final line in [?before, ...block.lines]) withoutEnding(line),
+    ];
     final offset = before == null ? 0 : 1;
     return SizedBox(
       height: rows * metrics.rowHeight,
-      child: SelectionArea(
+      child: SelectableLines(
+        key: ValueKey((_segment, side)),
+        lines: lines,
         child: CodeScroll(
-          key: ValueKey((_segment, side)),
           width: metrics.widthOf(
             math.max(block.cells, before == null ? 0 : cellsOf(before)),
           ),
@@ -81,11 +91,17 @@ class _TextConflictViewState extends State<TextConflictView> {
               itemCount: math.max(lines.length, offset + 1),
               itemBuilder: (context, i) => i >= lines.length
                   ? _nothing(metrics, side)
-                  : CodeRow(
-                      metrics: metrics,
-                      number: number == null ? null : number + i - offset,
-                      text: withoutEnding(lines[i]),
-                      added: i >= offset && side != null,
+                  : SelectableLine(
+                      index: i,
+                      child: CodeRow(
+                        metrics: metrics,
+                        number: number == null ? null : number + i - offset,
+                        text: lines[i],
+                        added:
+                            side != null && i >= offset && changed(i - offset),
+                        removed:
+                            side == null && i >= offset && changed(i - offset),
+                      ),
                     ),
             ),
           ],
@@ -113,6 +129,17 @@ class _TextConflictViewState extends State<TextConflictView> {
     final conflict = _draft.segments[_segment] as ConflictSegment;
     final choice = _draft.isTyped(_segment) ? null : _draft.choices[_segment];
     final hasBase = conflict.base != null;
+    final base = _draft.sideOf(_segment, null).block.lines;
+    final matches = {
+      if (hasBase)
+        for (final side in [Choice.ours, Choice.theirs])
+          side: matchLines(base, _draft.sideOf(_segment, side).block.lines),
+    };
+    final unchanged = hasBase
+        ? matches[Choice.ours]!.toSet().intersection(
+            matches[Choice.theirs]!.toSet(),
+          )
+        : const <int>{};
     final longest =
         [
               Choice.ours,
@@ -138,20 +165,26 @@ class _TextConflictViewState extends State<TextConflictView> {
         null => null,
         final toggle => () => toggle(side),
       },
-      child: _code(metrics, side, rows),
+      child: _code(
+        metrics,
+        side,
+        rows,
+        (i) => !hasBase || matches[side]![i] < 0,
+      ),
     );
     return ConflictCards(
       stacked: widget.stacked,
       cards: [
         card(widget.ours, Choice.ours, '1'),
-        if (hasBase) _base(conflict, _code(metrics, null, rows)),
+        if (hasBase)
+          _base(_code(metrics, null, rows, (i) => !unchanged.contains(i))),
         card(widget.theirs, Choice.theirs, '2'),
       ],
     );
   }
 
   /// What both sides changed, which git writes with `merge.conflictStyle`.
-  Widget _base(ConflictSegment conflict, Widget code) {
+  Widget _base(Widget code) {
     final spacing = AppSpacing.of(context);
     return Padding(
       padding: EdgeInsets.symmetric(vertical: spacing.md),
@@ -185,19 +218,18 @@ class _TextConflictViewState extends State<TextConflictView> {
   String get _words {
     if (_draft.isTyped(_segment)) {
       return _draft.block(_segment).lines.isEmpty
-          ? 'No line is kept here. Click a line to edit it'
-          : 'Written by you. Click a line to edit it';
+          ? 'No lines kept'
+          : 'Written by you';
     }
     final (ours, theirs) = (
       shortSideName(widget.ours.side.title),
       shortSideName(widget.theirs.side.title),
     );
     return switch (_draft.choices[_segment]) {
-      null => 'Keep a side above, or click a line to edit it',
-      Choice.ours => '$ours kept. Click a line to edit it',
-      Choice.theirs => '$theirs kept. Click a line to edit it',
-      Choice.both || Choice.bothReversed =>
-        'Both sides kept, in this order. Click a line to edit it',
+      null => 'Choose what to keep.',
+      Choice.ours => '$ours kept',
+      Choice.theirs => '$theirs kept',
+      Choice.both || Choice.bothReversed => 'Both sides kept',
     };
   }
 
@@ -212,6 +244,7 @@ class _TextConflictViewState extends State<TextConflictView> {
         border: Border.all(color: palette.borderStrong, width: 1.5),
       ),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
@@ -256,7 +289,7 @@ class _TextConflictViewState extends State<TextConflictView> {
               ],
             ),
           ),
-          Expanded(
+          Flexible(
             child: AbsorbPointer(
               absorbing: widget.onToggle == null,
               child: ResultEditor(
@@ -277,14 +310,18 @@ class _TextConflictViewState extends State<TextConflictView> {
     final metrics = CodeMetrics.of(context);
     final result = _result();
     return Column(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: AppSpacing.of(context).md,
       children: [
         _cards(metrics),
         if (widget.stacked)
-          SizedBox(height: 14 * metrics.rowHeight, child: result)
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: 14 * metrics.rowHeight),
+            child: result,
+          )
         else
-          Expanded(child: result),
+          Flexible(child: result),
       ],
     );
   }

@@ -341,7 +341,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Also remove the worktree'));
     await tester.pumpAndSettle();
-    expect(find.text('Delete commits that exist only here'), findsOneWidget);
+    expect(find.text('Hold to force delete'), findsOneWidget);
     await capture(tester, 'branch_delete_force_offer.png');
   });
 

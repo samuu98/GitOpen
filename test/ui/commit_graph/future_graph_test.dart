@@ -151,12 +151,16 @@ void main() {
       places(future.data, forecast: true, made: future.ghosts.commits),
       {'main': ('Merge side', true)},
     );
+
     await git(dir, ['switch', '-q', 'main']);
     await git(dir, ['merge', '-q', '--no-edit', 'side']);
-    expect(
-      shape(future.data, signs: false),
-      shape(await graph(), signs: false),
-    );
+    final merged = await graph();
+    expect(future.landing(merged), {merged.headSha: future.data.headSha});
+    expect(shape(future.data, signs: false), shape(merged, signs: false));
+
+    await git(dir, ['switch', '-q', '-c', 'another', 'main^1']);
+    await git(dir, ['merge', '-q', '--no-edit', 'old']);
+    expect(future.landing(await graph()), isEmpty);
   });
 
   test('a rebase leaves what others still lead to', () async {
@@ -178,10 +182,13 @@ void main() {
       {'side': ('side 3', true)},
     );
     await git(dir, ['rebase', '-q', 'main']);
+    final rebased = await graph();
+    expect(future.landing(now), isEmpty);
     expect(
-      shape(future.data, signs: false),
-      shape(await graph(), signs: false),
+      future.landing(rebased).values,
+      unorderedEquals(future.ghosts.commits),
     );
+    expect(shape(future.data, signs: false), shape(rebased, signs: false));
   });
 
   test('a rebase takes along the branches the settings say', () async {

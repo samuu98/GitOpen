@@ -13,6 +13,7 @@ import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/github/github_providers.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
+import 'package:gitopen/ui/working_copy/staging.dart';
 
 /// Reads again, whatever the settings, all that the window shows of [repo],
 /// which comes back on screen: nobody watched it meanwhile.
@@ -61,9 +62,11 @@ class RepoAutoRefreshScope extends ConsumerStatefulWidget {
   const RepoAutoRefreshScope({
     required this.repo,
     required this.child,
+    this.visible = true,
     super.key,
   });
   final RepoLocation repo;
+  final bool visible;
   final Widget child;
 
   @override
@@ -73,17 +76,16 @@ class RepoAutoRefreshScope extends ConsumerStatefulWidget {
 
 class _RepoAutoRefreshScopeState extends ConsumerState<RepoAutoRefreshScope> {
   StreamSubscription<RepoChange>? _sub;
+  Timer? _cooldown;
   final Set<RepoChange> _pending = {};
 
-  /// True while watcher events are waiting on an action's refresh, so a burst
-  /// of events joins it once instead of queueing one wait each.
-  bool _joining = false;
-  late final Debouncer _debouncer =
-      Debouncer(
-        const Duration(milliseconds: 400),
-        _flushWatcher,
-        maxWait: const Duration(seconds: 2),
-      );
+  /// A new subscription need not wait for the previous repository's action.
+  Future<void>? _joining;
+  late final Debouncer _debouncer = Debouncer(
+    const Duration(milliseconds: 400),
+    _flushWatcher,
+    maxWait: const Duration(seconds: 2),
+  );
   late final AppLifecycleListener _lifecycle;
 
   /// Last HEAD seen via [repoStatusProvider]; lets a focus refresh detect a
@@ -100,17 +102,19 @@ class _RepoAutoRefreshScopeState extends ConsumerState<RepoAutoRefreshScope> {
   @override
   void didUpdateWidget(RepoAutoRefreshScope oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.repo.id != widget.repo.id) {
+    if (oldWidget.repo != widget.repo) {
       _unsubscribe();
-      _pending.clear();
       _lastHeadSha = null;
+    } else if (!oldWidget.visible && widget.visible) {
+      // The same workspace may have changed behind Settings or All repos.
+      _pending.add(RepoChange.head);
+      _debouncer.trigger();
     }
   }
 
   @override
   void dispose() {
     _unsubscribe();
-    _debouncer.dispose();
     _lifecycle.dispose();
     super.dispose();
   }
@@ -120,8 +124,7 @@ class _RepoAutoRefreshScopeState extends ConsumerState<RepoAutoRefreshScope> {
       _unsubscribe();
       return;
     }
-    _sub ??=
-        ref.read(repoWatcherProvider).changes(widget.repo).listen((kind) {
+    _sub ??= ref.read(repoWatcherProvider).changes(widget.repo).listen((kind) {
       _pending.add(kind);
       _debouncer.trigger();
     });
@@ -130,6 +133,11 @@ class _RepoAutoRefreshScopeState extends ConsumerState<RepoAutoRefreshScope> {
   void _unsubscribe() {
     unawaited(_sub?.cancel());
     _sub = null;
+    _joining = null;
+    _pending.clear();
+    _debouncer.dispose();
+    _cooldown?.cancel();
+    _cooldown = null;
   }
 
   /// Invalidates the scopes the coalesced watcher events affect.
@@ -140,6 +148,8 @@ class _RepoAutoRefreshScopeState extends ConsumerState<RepoAutoRefreshScope> {
   /// refresh and then only cover what it did not.
   void _flushWatcher() {
     if (!mounted || _pending.isEmpty) return;
+    if (_cooldown != null || _joining != null) return;
+    if (ref.read(stagingProvider(widget.repo)).asked.isNotEmpty) return;
     final active = ref.read(actionRunnerProvider).activeRefresh(widget.repo);
     if (active != null) {
       unawaited(_joinActionRefresh(active));
@@ -147,28 +157,43 @@ class _RepoAutoRefreshScopeState extends ConsumerState<RepoAutoRefreshScope> {
     }
     final kinds = Set<RepoChange>.of(_pending);
     _pending.clear();
-    _invalidate(scopesForChange(kinds));
+    _refreshChanges(scopesForChange(kinds));
+  }
+
+  void _refreshChanges(Set<RepoRefreshScope> scopes) {
+    if (scopes.contains(RepoRefreshScope.worktree)) {
+      _cooldown = Timer(const Duration(seconds: 1), () {
+        _cooldown = null;
+        _flushWatcher();
+      });
+    }
+    _invalidate(scopes);
   }
 
   Future<void> _joinActionRefresh(
     ({Future<void> done, Set<RepoRefreshScope> covered}) active,
   ) async {
-    if (_joining) return;
-    _joining = true;
-    final repo = widget.repo.id;
+    _joining = active.done;
     await active.done;
-    _joining = false;
+    if (_joining != active.done) return;
+    _joining = null;
     if (!mounted || _pending.isEmpty) return;
-    // The user opened another repository meanwhile: nothing covers its events.
-    if (widget.repo.id != repo) return _flushWatcher();
+    if (ref.read(stagingProvider(widget.repo)).asked.isNotEmpty ||
+        ref.read(actionRunnerProvider).activeRefresh(widget.repo) != null) {
+      return _flushWatcher();
+    }
     final kinds = Set<RepoChange>.of(_pending);
     _pending.clear();
     final remaining = scopesForChange(kinds).difference(active.covered);
-    if (remaining.isNotEmpty) _invalidate(remaining);
+    // A save can arrive after the action has already read its status.
+    if (kinds.contains(RepoChange.workingTree)) {
+      remaining.add(RepoRefreshScope.worktree);
+    }
+    if (remaining.isNotEmpty) _refreshChanges(remaining);
   }
 
   void _onResume() {
-    if (ref.read(appSettingsProvider).autoRefresh) {
+    if (widget.visible && ref.read(appSettingsProvider).autoRefresh) {
       unawaited(_refreshFocus());
     }
   }
@@ -176,11 +201,15 @@ class _RepoAutoRefreshScopeState extends ConsumerState<RepoAutoRefreshScope> {
   /// Focus regain refreshes the working tree + in-progress state; if HEAD
   /// moved while away (a missed watcher event), also refreshes refs/graph.
   Future<void> _refreshFocus() async {
+    final repo = widget.repo;
     final before = _lastHeadSha;
     _invalidate(scopesForFocus(headMoved: false));
     try {
       final status = await ref.read(repoStatusProvider(widget.repo).future);
-      if (status.headSha != before) {
+      if (mounted &&
+          widget.repo == repo &&
+          widget.visible &&
+          status.headSha != before) {
         _invalidate(scopesForFocus(headMoved: true));
       }
     } on Object {
@@ -196,14 +225,22 @@ class _RepoAutoRefreshScopeState extends ConsumerState<RepoAutoRefreshScope> {
 
   @override
   Widget build(BuildContext context) {
-    final enabled =
-        ref.watch(appSettingsProvider.select((s) => s.autoRefresh));
+    final enabled = ref.watch(appSettingsProvider.select((s) => s.autoRefresh));
     // Keep _lastHeadSha current as status reloads, for the focus safety net.
-    ref.listen(repoStatusProvider(widget.repo), (_, next) {
-      final sha = next.value?.headSha;
-      if (sha != null) _lastHeadSha = sha;
-    });
-    _syncSubscription(enabled: enabled);
+    ref
+      ..listen(repoStatusProvider(widget.repo), (_, next) {
+        // A read starting now covers earlier saves, never later ones.
+        if (next.isLoading) _pending.remove(RepoChange.workingTree);
+        final sha = next.value?.headSha;
+        if (sha != null) _lastHeadSha = sha;
+      })
+      ..listen(
+        stagingProvider(widget.repo).select((s) => s.asked.isNotEmpty),
+        (_, busy) {
+          if (!busy && _pending.isNotEmpty) _debouncer.trigger();
+        },
+      );
+    _syncSubscription(enabled: enabled && widget.visible);
     return widget.child;
   }
 }

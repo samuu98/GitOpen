@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/branch_visibility_provider.dart';
+import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git/branch_preview.dart';
 import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/application/main_view_provider.dart';
@@ -16,14 +17,15 @@ import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/divergence_badge.dart';
-import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/branch_rename_dialog.dart';
 import 'package:gitopen/ui/dialogs/compare_refs_dialog.dart';
 import 'package:gitopen/ui/dialogs/delete_branch_dialog.dart';
 import 'package:gitopen/ui/dialogs/interactive_rebase_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
 import 'package:gitopen/ui/merge_preview/open_preview.dart';
 import 'package:gitopen/ui/merge_preview/stack_update.dart';
+import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/sidebar/branch_tree.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -34,6 +36,16 @@ import 'package:gitopen/ui/toolbar/branch_picker_dialog.dart';
 typedef BranchSelection = ({Set<String> names, String? anchor});
 
 const BranchSelection noBranchSelection = (names: {}, anchor: null);
+
+final _unpublished = FutureProvider.autoDispose
+    .family<Set<String>, RepoLocation>(
+      (ref, repo) async {
+        final git = ref.watch(gitReadOperationsProvider);
+        await ref.watch(branchesProvider(repo).future);
+        return git.unpublishedTips(repo);
+      },
+      retry: (_, _) => null,
+    );
 
 /// Renders a [BranchTreeNode] forest with collapsible folders, the
 /// current-branch marker, per-ref visibility toggles and the branch context
@@ -129,6 +141,7 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
     // Watch hidden refs + pinned branches so the tree re-renders on change.
     ref
       ..watch(hiddenRefsProvider(widget.repo.id))
+      ..watch(branchesProvider(widget.repo))
       ..watch(drawerToggledProvider);
     _pinned = ref.watch(
       appSettingsProvider.select(
@@ -235,7 +248,7 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
 
   void _activate(Branch branch) {
     _select(branch);
-    if (branch.tipSha != null) revealCommit(ref, branch.tipSha!);
+    if (branch.tipSha != null) revealCommit(ref, widget.repo, branch.tipSha!);
     final keyboard = HardwareKeyboard.instance;
     if (keyboard.isControlPressed ||
         keyboard.isMetaPressed ||
@@ -295,10 +308,28 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
 
       visit(n);
       if (branches.isEmpty) return;
+      final repo = widget.repo;
       final selected = await AppContextMenu.show<String>(
         context,
         globalPosition: globalPos,
         entries: [
+          const AppMenuItem(
+            value: 'hide',
+            label: 'Hide all in this folder',
+            icon: Icons.visibility_off_outlined,
+          ),
+          const AppMenuItem(
+            value: 'only',
+            label: 'Show only this folder',
+            icon: Icons.visibility_outlined,
+          ),
+          if (ref.read(hiddenRefsProvider(repo.id)).isNotEmpty)
+            const AppMenuItem(
+              value: 'all',
+              label: 'Show all branches',
+              icon: Icons.visibility_outlined,
+            ),
+          const AppMenuDivider(),
           AppMenuItem(
             value: 'delete_all',
             label: 'Delete all branches in ${n.fullPath}/…',
@@ -307,8 +338,24 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
           ),
         ],
       );
-      if (selected == 'delete_all' && context.mounted) {
+      if (!context.mounted || widget.repo != repo || selected == null) return;
+      if (selected == 'delete_all') {
         await _deleteBranches(branches);
+      } else if (selected == 'all') {
+        ref.read(hiddenRefsProvider(repo.id).notifier).showAll();
+      } else {
+        final all = ref.read(branchesProvider(repo)).value;
+        if (all == null) return;
+        final root = branches.first.isRemote ? 'refs/remotes' : 'refs/heads';
+        final prefix = '$root/${n.fullPath}/';
+        final members = all.where((b) => b.fullName.startsWith(prefix));
+        if (members.isEmpty) return;
+        final visibility = ref.read(hiddenRefsProvider(repo.id).notifier);
+        if (selected == 'hide') {
+          visibility.hide(members, all);
+        } else if (selected == 'only') {
+          visibility.showOnly(prefix, all);
+        }
       }
       return;
     }
@@ -392,7 +439,18 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
     final selected = await AppContextMenu.show<String>(
       context,
       globalPosition: globalPos,
-      entries: entries,
+      entries: prioritizeMenu(entries, [
+        if (!isCurrent) 'checkout',
+        'join',
+        if (isCurrent) ...[
+          'compare_with',
+          'stack_update',
+          'rename',
+        ] else ...[
+          'merge',
+          'compare_current',
+        ],
+      ]),
     );
 
     if (selected == null || !context.mounted) return;
@@ -488,57 +546,37 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
         await _deleteBranches(toDelete);
 
       case 'upstream':
-        final upstream = await _promptText(
-          context,
-          'Set upstream',
-          label: 'Upstream ref (e.g. origin/main)',
-          confirmLabel: 'Set upstream',
-        );
-        if (upstream == null || upstream.trim().isEmpty) return;
-        if (!context.mounted) return;
-        await actions.setUpstream(widget.repo, branchName, upstream.trim());
-    }
-  }
-
-  /// Shows a simple single-TextField dialog and returns the entered text,
-  /// or null if the user cancelled.
-  Future<String?> _promptText(
-    BuildContext context,
-    String title, {
-    required String label,
-    required String confirmLabel,
-    String? initial,
-  }) async {
-    final ctl = TextEditingController(text: initial);
-    final result = await showDialog<String>(
-      context: context,
-      builder: (ctx) {
-        final palette = AppPalette.of(ctx);
-        return AppDialog(
-          title: title,
-          width: 420,
-          content: TextField(
-            controller: ctl,
-            autofocus: true,
-            style: TextStyle(color: palette.fg0, fontSize: 13),
-            decoration: appInputDecoration(ctx, label: label),
-            onSubmitted: (_) => Navigator.pop(ctx, ctl.text),
+        final repo = widget.repo;
+        final SidebarData data;
+        try {
+          data = await ref.read(sidebarDataProvider(repo).future);
+        } on Object catch (error) {
+          if (context.mounted) {
+            ref.read(actionFeedbackProvider).showActionFailure(
+              errorSentence(error),
+              repo: repo,
+            );
+          }
+          return;
+        }
+        if (!context.mounted || !isOnScreen(context, repo)) return;
+        final upstream = await showDialog<String>(
+          context: context,
+          builder: (_) => BranchPickerDialog.remote(
+            title: 'Set upstream for "$branchName"',
+            remotes: data.remotes,
+            branch: branchName,
+            upstream: branch.upstreamFullName,
+            confirmLabel: 'Set upstream',
           ),
-          actions: [
-            AppButton.secondary(
-              label: 'Cancel',
-              onPressed: () => Navigator.pop(ctx),
-            ),
-            AppButton.primary(
-              label: confirmLabel,
-              onPressed: () => Navigator.pop(ctx, ctl.text),
-            ),
-          ],
         );
-      },
-    );
-    ctl.dispose();
-    return result;
+        if (upstream == null ||
+            !context.mounted ||
+            !isOnScreen(context, repo)) {
+          return;
+        }
+        await actions.setUpstream(repo, branchName, upstream);
+    }
   }
 
   Widget _renderNode(
@@ -645,6 +683,33 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
                       ).meta.copyWith(color: AppPalette.of(context).fg2),
                     ),
                   ),
+                if (branch != null &&
+                    !branch.isRemote &&
+                    branch.upstreamFullName == null &&
+                    branch.tipSha != null)
+                  Consumer(
+                    builder: (context, ref, _) {
+                      final tips = ref
+                          .watch(_unpublished(widget.repo))
+                          .asData
+                          ?.value;
+                      if (tips == null ||
+                          !tips.contains(branch.tipSha!.value)) {
+                        return const SizedBox.shrink();
+                      }
+                      const words = 'Only on this computer';
+                      return Tooltip(
+                        message: words,
+                        excludeFromSemantics: true,
+                        child: Icon(
+                          Icons.computer_outlined,
+                          semanticLabel: words,
+                          size: AppSpacing.of(context).compactIconSize,
+                          color: AppPalette.of(context).fg2,
+                        ),
+                      );
+                    },
+                  ),
                 // Ahead/behind badge for local branches with an upstream.
                 if (branch != null && !branch.isRemote)
                   Consumer(
@@ -689,9 +754,20 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
                     icon: isHidden ? Icons.visibility_off : Icons.visibility,
                     size: AppSpacing.of(context).compactControlHeight,
                     iconSize: AppSpacing.of(context).compactIconSize,
-                    onPressed: () => ref
-                        .read(hiddenRefsProvider(widget.repo.id).notifier)
-                        .toggle(fullName),
+                    onPressed: () {
+                      final visibility = ref.read(
+                        hiddenRefsProvider(widget.repo.id).notifier,
+                      );
+                      if (isHidden) {
+                        visibility.toggle(fullName);
+                      } else {
+                        visibility.hide(
+                          [branch!],
+                          ref.read(branchesProvider(widget.repo)).value ??
+                              const [],
+                        );
+                      }
+                    },
                   ),
               ],
             ),

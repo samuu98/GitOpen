@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/git/branch_deletion_flow.dart';
 import 'package:gitopen/application/git/branch_stack.dart';
 import 'package:gitopen/application/git/git_action_ports.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/git/lost_work.dart';
@@ -17,16 +19,42 @@ import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/operations/action_record.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
+import 'package:gitopen/application/settings/settings_open_provider.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/dialogs/checkout_changes_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_action_bridges.dart';
+import 'package:gitopen/ui/git/repo_on_screen.dart';
 import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/git/stack_push.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
+import 'package:gitopen/ui/sidebar/remotes_section.dart';
+import 'package:gitopen/ui/theme/app_palette.dart';
+
+Future<bool> confirmForcePush(BuildContext context, ForcePushTarget target) {
+  final replaced = target.expected?.substring(0, 7);
+  return ConfirmDialog.show(
+    context,
+    title: 'Force push?',
+    body:
+        'This replaces the branch "${target.destination}" on '
+        '"${target.remote}" '
+        '(${target.urls.map(redactSecrets).join(', ')}) with your '
+        'branch "${target.branch}" at '
+        '${target.sha.substring(0, 7)}.\n\n'
+        '${replaced == null ? 'The commit it replaces is not known '
+                  'here, so nothing is pushed if the server already '
+                  'has this branch.' : 'The server branch was last '
+                  'seen at $replaced. If it has commits your branch '
+                  'does not know, you are asked again.'}',
+    confirmLabel: 'Force push',
+    hold: true,
+  );
+}
 
 /// Exposes [GitActionsController] — the single UI entry point for git actions.
 final gitActionsControllerProvider = Provider<GitActionsController>(
@@ -48,15 +76,18 @@ class GitActionsController {
   GitActionsController(this._ref);
   final Ref _ref;
 
+  Future<bool> _hasRemote(RepoLocation repo) async {
+    try {
+      return await _ref.read(repoGlanceReaderProvider).hasRemote(repo);
+    } on Object {
+      // Let the operation report a repository that could not be read.
+      return true;
+    }
+  }
+
   /// `git fetch` with progress + auth-retry.
   Future<ActionResult> fetch(BuildContext context, RepoLocation repo) async {
-    var hasRemote = true;
-    try {
-      hasRemote = await _ref.read(repoGlanceReaderProvider).hasRemote(repo);
-    } on Object catch (_) {
-      // What is wrong with the repository is for the fetch to say.
-    }
-    if (!hasRemote) {
+    if (!await _hasRemote(repo)) {
       // The key is pressed to see what is new too.
       return _runLocal(
         repo,
@@ -82,7 +113,29 @@ class GitActionsController {
   }
 
   /// `git pull` using the user's configured default strategy.
-  Future<ActionResult> pull(BuildContext context, RepoLocation repo) {
+  Future<ActionResult> pull(
+    BuildContext context,
+    RepoLocation repo, {
+    PullSource? from,
+    Future<({PullSource? from})?> Function()? confirm,
+  }) async {
+    if (!await _hasRemote(repo)) {
+      _ref.read(actionFeedbackProvider).showActionSuccess(
+        'Nothing to pull. This repository has no remote.',
+      );
+      return const ActionResult(ActionOutcome.success);
+    }
+    if (!context.mounted || !isOnScreen(context, repo)) {
+      return const ActionResult(ActionOutcome.failed);
+    }
+    var source = from;
+    if (confirm != null) {
+      final chosen = await confirm();
+      if (chosen == null || !context.mounted || !isOnScreen(context, repo)) {
+        return const ActionResult(ActionOutcome.failed);
+      }
+      source = chosen.from;
+    }
     final settings = _ref.read(appSettingsProvider);
     final strategy = switch (settings.defaultPullStrategy) {
       DefaultPullStrategy.ffOnly => PullStrategy.ffOnly,
@@ -92,11 +145,72 @@ class GitActionsController {
     return _run(
       context,
       repo,
-      key: 'pull',
+      key: source == null
+          ? 'pull'
+          : 'pull:${source.branch}:${source.remote}:${source.ref}',
       scopes: _fullScopes,
       (prompt, progress) => _ref
           .read(gitActionsServiceProvider)
-          .pull(repo, strategy, prompt: prompt, progress: progress),
+          .pull(
+            repo,
+            strategy,
+            from: source,
+            prompt: prompt,
+            progress: progress,
+            askToStash: (paths) async {
+              if (!context.mounted || !isOnScreen(context, repo)) return false;
+              final choice = await CheckoutChangesDialog.show(
+                context,
+                repo.displayName,
+                changed: paths,
+                pulling: true,
+              );
+              return choice == CheckoutAction.stash &&
+                  context.mounted &&
+                  isOnScreen(context, repo);
+            },
+            chooseRewrite: (start, incoming) async {
+              if (!context.mounted || !isOnScreen(context, repo)) return null;
+              final name = start.source.replaceFirst('refs/heads/', '');
+              final choice = await showDialog<PullStrategy>(
+                context: context,
+                builder: (ctx) => AppDialog(
+                  title: '${start.remote}/$name was rewritten',
+                  content: Text(
+                    'Your branch still has commits that the server dropped '
+                    'or changed. '
+                    '${switch (incoming) {
+                      0 => 'Nothing new comes in. ',
+                      1 => '1 commit comes in. ',
+                      _ => '$incoming commits come in. ',
+                    }}'
+                    'A merge keeps the old versions too. A rebase puts only '
+                    'your own commits on top of the new ones.',
+                    style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
+                      color: AppPalette.of(ctx).fg0,
+                    ),
+                  ),
+                  actions: [
+                    AppButton.secondary(
+                      label: 'Cancel',
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                    AppButton.secondary(
+                      label: 'Merge',
+                      onPressed: () => Navigator.pop(ctx, PullStrategy.merge),
+                    ),
+                    AppButton.primary(
+                      label: 'Rebase',
+                      onPressed: () => Navigator.pop(ctx, PullStrategy.rebase),
+                    ),
+                  ],
+                ),
+              );
+              return context.mounted && isOnScreen(context, repo)
+                  ? choice
+                  : null;
+            },
+          ),
       busyLabel: 'Pulling…',
     );
   }
@@ -193,8 +307,79 @@ class GitActionsController {
     String? remote,
     String? branch,
     bool pushTags = false,
-  }) {
-    return _run(
+    Future<bool> Function(ForcePushTarget?, int?)? confirm,
+    Future<void> Function(PullSource)? onPull,
+  }) async {
+    ForcePushTarget? target;
+    if (!pushTags) {
+      final firstPush = remote == null && !await _hasRemote(repo);
+      if (firstPush) {
+        if (!context.mounted ||
+            !isOnScreen(context, repo) ||
+            !(ModalRoute.of(context)?.isCurrent ?? true) ||
+            !await addRemote(context, null, repo, forPush: true) ||
+            !context.mounted ||
+            !isOnScreen(context, repo)) {
+          return const ActionResult(ActionOutcome.failed);
+        }
+      }
+      final resolved = await _ref
+          .read(gitActionsServiceProvider)
+          .resolveForcePush(repo, branch: branch, to: remote);
+      if (resolved is GitSuccess<ForcePushTarget>) target = resolved.value;
+      int? ahead;
+      var behind = 0;
+      if (target != null && target.expected != null) {
+        try {
+          final counts = await _ref
+              .read(gitReadOperationsProvider)
+              .countDivergence(
+                repo,
+                CommitSha(target.expected!),
+                CommitSha(target.sha),
+              );
+          behind = counts.left;
+          ahead = counts.right;
+        } on GitReadException {
+          // Git will check the destination when it receives the push.
+        }
+      }
+      if (!context.mounted ||
+          !isOnScreen(context, repo) ||
+          !(ModalRoute.of(context)?.isCurrent ?? true)) {
+        return const ActionResult(ActionOutcome.failed);
+      }
+      if (behind > 0) {
+        await _recoverPush(context, repo, target!, onPull, behind: behind);
+        return const ActionResult(ActionOutcome.failed);
+      }
+      if (firstPush && resolved is GitFailure<ForcePushTarget>) {
+        _ref.read(actionFeedbackProvider).showActionFailure(
+          resolved.message,
+          repo: repo,
+        );
+        return const ActionResult(ActionOutcome.failed);
+      }
+      if (firstPush &&
+          confirm == null &&
+          target != null &&
+          _ref.read(appSettingsProvider).confirmPushPull &&
+          !await ConfirmDialog.show(
+            context,
+            title: 'Push to ${target.remote}?',
+            body: 'This sends "${target.branch}" to ${target.remote}.',
+            confirmLabel: 'Push',
+          )) {
+        return const ActionResult(ActionOutcome.failed);
+      }
+      if (confirm != null && !await confirm(target, ahead)) {
+        return const ActionResult(ActionOutcome.failed);
+      }
+      if (!context.mounted || !isOnScreen(context, repo)) {
+        return const ActionResult(ActionOutcome.failed);
+      }
+    }
+    final result = await _run(
       context,
       repo,
       key: 'push:${remote ?? ''}/${branch ?? ''}',
@@ -210,6 +395,104 @@ class GitActionsController {
             progress: progress,
           ),
     );
+    if (result.pushRejected &&
+        target != null &&
+        context.mounted &&
+        isOnScreen(context, repo)) {
+      await _recoverPush(context, repo, target, onPull);
+    }
+    return result;
+  }
+
+  Future<void> _recoverPush(
+    BuildContext context,
+    RepoLocation repo,
+    ForcePushTarget target,
+    Future<void> Function(PullSource)? onPull, {
+    int? behind,
+  }) async {
+    final name = '${target.remote}/${target.destination}';
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AppDialog(
+        title: behind == null
+            ? 'The server refused the push'
+            : 'The server will refuse this push',
+        content: Text(
+          '$name has ${behind == null
+              ? 'commits'
+              : behind == 1
+              ? '1 commit'
+              : '$behind commits'} '
+          'missing from "${target.branch}". '
+          'Pull to bring in changes from $name. '
+          'Force push can remove commits from $name.',
+          style: Theme.of(
+            ctx,
+          ).textTheme.bodyMedium?.copyWith(color: AppPalette.of(ctx).fg0),
+        ),
+        actions: [
+          AppButton.secondary(
+            label: 'Cancel',
+            onPressed: () => Navigator.pop(ctx),
+          ),
+          AppButton.secondary(
+            label: 'Force push',
+            onPressed: () => Navigator.pop(ctx, 'force'),
+          ),
+          AppButton.primary(
+            label: 'Pull',
+            onPressed: () => Navigator.pop(ctx, 'pull'),
+          ),
+        ],
+      ),
+    );
+    if (!context.mounted || !isOnScreen(context, repo)) return;
+    if (choice == 'pull') {
+      final from = (
+        branch: target.branch,
+        remote: target.remote,
+        ref: target.ref,
+      );
+      if (onPull != null) {
+        await onPull(from);
+      } else {
+        await pull(context, repo, from: from);
+      }
+    } else if (choice == 'force') {
+      var confirmedTarget = target;
+      if (behind == null) {
+        final fetched = await fetchRemote(context, repo, target.remote);
+        if (fetched.outcome != ActionOutcome.success) return;
+        final now = await _ref
+            .read(gitActionsServiceProvider)
+            .resolveForcePush(
+              repo,
+              branch: target.named ? target.branch : null,
+              to: target.explicitRemote ? target.remote : null,
+            );
+        if (now is! GitSuccess<ForcePushTarget> ||
+            now.value.branch != target.branch ||
+            now.value.sha != target.sha ||
+            now.value.remote != target.remote ||
+            now.value.ref != target.ref) {
+          _ref
+              .read(actionFeedbackProvider)
+              .showActionFailure(
+                'The push destination or branch changed. Try again.',
+              );
+          return;
+        }
+        confirmedTarget = now.value;
+      }
+      if (context.mounted &&
+          isOnScreen(context, repo) &&
+          await confirmForcePush(context, confirmedTarget) &&
+          context.mounted &&
+          isOnScreen(context, repo)) {
+        await forcePush(context, repo, confirmedTarget);
+      }
+    }
   }
 
   /// `git push <remote> <tag>` with progress + auth-retry.
@@ -850,7 +1133,9 @@ class GitActionsController {
     if (checked case GitFailure<List<String>>(:final message)) {
       final result = ActionResult(
         ActionOutcome.failed,
-        message: 'Stash check failed: $message',
+        message: message.trim().isEmpty
+            ? 'Git could not check the stash for overlapping edits.'
+            : 'Stash check failed: $message',
         severity: MessageSeverity.error,
       );
       _ref.read(actionFeedbackProvider).showActionFailure(result.message!);
@@ -862,6 +1147,7 @@ class GitActionsController {
         repo,
         key: 'stash-restore:${stash.index}',
         scopes: _stashScopes,
+        applyingStash: true,
         () => pop
             ? _ref.read(gitActionsServiceProvider).stashPop(repo, stash)
             : _ref.read(gitActionsServiceProvider).stashApply(repo, stash),
@@ -900,6 +1186,7 @@ class GitActionsController {
       repo,
       key: 'stash-restore:${stash.index}',
       scopes: _stashScopes,
+      applyingStash: true,
       () async {
         final result = await _ref
             .read(restorePointsProvider)
@@ -916,7 +1203,8 @@ class GitActionsController {
             ActionResult(
               ActionOutcome.conflict,
               message:
-                  'Local edits conflicted while restoring. Solve them. '
+                  'Resolve conflicts in Changes for '
+                  '${value.conflicts.join(', ')}. '
                   'Your local edits remain in '
                   '${value.localStash}. '
                   'The target stash was kept.',
@@ -927,7 +1215,9 @@ class GitActionsController {
           ),
           GitFailure<StashRestoreResult>(:final message) => ActionResult(
             ActionOutcome.failed,
-            message: 'Stash apply failed: $message',
+            message: message.trim().isEmpty
+                ? GitActionsService.stashRestoreFailure
+                : 'Stash apply failed: $message',
             severity: MessageSeverity.error,
           ),
         };
@@ -1094,11 +1384,13 @@ class GitActionsController {
     required Set<RefreshScope> scopes,
     String? busyLabel,
     String? title,
+    bool applyingStash = false,
     bool Function()? shownByCaller,
   }) async {
     return _finish(
       repo,
       shownByCaller: shownByCaller,
+      applyingStash: applyingStash,
       again: () => _runLocal(
         repo,
         op,
@@ -1106,6 +1398,7 @@ class GitActionsController {
         scopes: scopes,
         busyLabel: busyLabel,
         title: title,
+        applyingStash: applyingStash,
       ),
       await _ref
           .read(actionRunnerProvider)
@@ -1177,6 +1470,7 @@ class GitActionsController {
     RepoLocation repo,
     ActionRun<ActionResult> run, {
     required Future<ActionResult> Function() again,
+    bool applyingStash = false,
     bool Function()? shownByCaller,
   }) {
     final result = run.value;
@@ -1185,7 +1479,7 @@ class GitActionsController {
     final message = switch (result) {
       // These two show it by themselves.
       ActionResult(outcome: ActionOutcome.conflict, message: final text?)
-          when !isStale &&
+          when !isStale && !applyingStash &&
               !const {
                 MainView.changes,
                 MainView.graph,
@@ -1202,9 +1496,31 @@ class GitActionsController {
         final lock = message.contains('index.lock')
             ? service.leftLock(message)
             : null;
-        if (lock == null) {
-          if (!shown) feedback.showActionFailure(message, repo: repo);
-        } else {
+        if (lock == null && !shown) {
+          final solve = applyingStash &&
+              !isStale &&
+              (result.outcome == ActionOutcome.conflict ||
+                  (_ref.read(repoStatusProvider(repo)).value?.hasConflicts ??
+                      false));
+          if (solve) {
+            _ref.read(branchDrawerRequestProvider.notifier).state = false;
+          }
+          feedback.showActionFailure(
+            message,
+            repo: repo,
+            retryLabel: solve ? 'Solve conflicts' : 'Retry',
+            retry: !solve
+                ? null
+                : () {
+                    if (_ref.read(activeWorkspaceIdProvider) != repo.id) return;
+                    _ref.read(branchDrawerRequestProvider.notifier).state =
+                        false;
+                    _ref.read(settingsOpenProvider.notifier).state = false;
+                    _ref.read(mainViewProvider.notifier).state =
+                        MainView.changes;
+                  },
+          );
+        } else if (lock != null) {
           feedback.showActionFailure(
             '$message\nA command GitOpen stopped left it. Retry removes the '
             'lock file and runs the action again.',

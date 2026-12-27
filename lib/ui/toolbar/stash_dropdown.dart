@@ -5,11 +5,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
+import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/diff/diff_result.dart';
 import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/bottom_panel/diff_syntax.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
@@ -66,6 +68,7 @@ List<RepoActionEntry> stashActions(
   AppMenuItem(
     icon: Icons.save_outlined,
     label: 'Stash changes…',
+    shortcut: 'stash',
     value: (context, ref) => StashActions(context, ref).stashSave(repo),
   ),
   if (selected case (:final path, :final entry)
@@ -157,14 +160,53 @@ class StashActions {
   }
 
   Future<void> stashSave(RepoLocation repo) async {
-    final status = ref.read(workingCopyStatusProvider(repo)).value;
-    final hasStaged =
-        status?.any(
-          (entry) => entry.indexState != WorkingFileState.unmodified,
-        ) ??
-        false;
+    final feedback = ref.read(actionFeedbackProvider);
+    final RepoStatus status;
+    try {
+      status = await ref.read(repoStatusProvider(repo).future);
+    } on GitReadException catch (error) {
+      feedback.showActionFailure('Stash check failed: ${error.message}');
+      return;
+    }
+    if (!context.mounted) return;
+    var changed = 0;
+    var staged = 0;
+    var added = 0;
+    for (final entry in status.entries) {
+      if (entry.workingTreeState == WorkingFileState.untracked) {
+        added += status.untrackedFolders[entry.path]?.length ?? 1;
+      } else if (entry.workingTreeState != WorkingFileState.ignored) {
+        changed++;
+        if (entry.indexState != WorkingFileState.unmodified) staged++;
+      }
+    }
     var message = '';
     var stagedOnly = false;
+    var includeNew = added > 0;
+
+    String files(int count, String kind) =>
+        '$count $kind ${count == 1 ? 'file' : 'files'}';
+    String summary() {
+      final saving = [
+        if (stagedOnly)
+          files(staged, 'staged')
+        else if (changed > 0)
+          files(changed, 'changed'),
+        if (includeNew) files(added, 'new'),
+      ];
+      final what = saving.isEmpty
+          ? 'Nothing to stash.'
+          : 'Set aside ${saving.join(' and ')}.';
+      if (added == 0 || includeNew) return what;
+      final verb = added == 1 ? 'stays' : 'stay';
+      return '$what ${files(added, 'new')} $verb here.';
+    }
+
+    void submit(BuildContext ctx) => Navigator.pop(
+      ctx,
+      (message: message.trim(), stagedOnly: stagedOnly),
+    );
+
     final choice = await showDialog<({String message, bool stagedOnly})>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -173,21 +215,41 @@ class StashActions {
           width: 420,
           content: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              Text(
+                summary(),
+                style: AppTypography.of(ctx).body.copyWith(
+                  color: AppPalette.of(ctx).fg0,
+                ),
+              ),
+              SizedBox(height: AppSpacing.of(ctx).md),
               TextField(
                 autofocus: true,
                 onChanged: (value) => message = value,
+                onSubmitted: (_) => submit(ctx),
                 decoration: appInputDecoration(
                   ctx,
                   label: 'Message (optional)',
                 ),
               ),
+              if (added > 0)
+                CheckboxListTile(
+                  title: const Text('Include new files'),
+                  value: includeNew,
+                  onChanged: (value) => setDialogState(() {
+                    includeNew = value ?? false;
+                    if (includeNew) stagedOnly = false;
+                  }),
+                ),
               CheckboxListTile(
                 title: const Text('Staged changes only'),
                 value: stagedOnly,
-                onChanged: hasStaged
-                    ? (value) =>
-                          setDialogState(() => stagedOnly = value ?? false)
+                onChanged: staged > 0
+                    ? (value) => setDialogState(() {
+                        stagedOnly = value ?? false;
+                        if (stagedOnly) includeNew = false;
+                      })
                     : null,
               ),
             ],
@@ -199,10 +261,7 @@ class StashActions {
             ),
             AppButton.primary(
               label: 'Stash',
-              onPressed: () => Navigator.pop(
-                ctx,
-                (message: message.trim(), stagedOnly: stagedOnly),
-              ),
+              onPressed: () => submit(ctx),
             ),
           ],
         ),
@@ -210,7 +269,6 @@ class StashActions {
     );
     if (!context.mounted || choice == null) return;
     if (choice.stagedOnly) {
-      final feedback = ref.read(actionFeedbackProvider);
       final service = ref.read(gitActionsServiceProvider);
       final run = await ref
           .read(actionRunnerProvider)
@@ -233,7 +291,7 @@ class StashActions {
     }
     await ref
         .read(gitActionsControllerProvider)
-        .stashSave(repo, choice.message);
+        .stashSave(repo, choice.message, includeUntracked: includeNew);
   }
 
   Future<void> _stashSelectedFile(
@@ -315,6 +373,8 @@ class _StashListDialogState extends ConsumerState<_StashListDialog> {
 
   /// Why the stashes could not be read again.
   String? _error;
+  String? _restoreError;
+  bool _conflict = false;
 
   Stash? get _selectedStash {
     if (_stashes.isEmpty) return null;
@@ -347,17 +407,38 @@ class _StashListDialogState extends ConsumerState<_StashListDialog> {
   Future<void> _apply() async {
     final stash = _selectedStash;
     if (stash == null || !closeUnlessOnScreen(context, widget.repo)) return;
-    await ref
+    final result = await ref
         .read(gitActionsControllerProvider)
         .stashApply(context, widget.repo, stash);
+    if (!mounted || !isOnScreen(context, widget.repo)) return;
+    final conflict = result.outcome == ActionOutcome.conflict ||
+        (result.outcome == ActionOutcome.failed &&
+            (ref.read(repoStatusProvider(widget.repo)).value?.hasConflicts ??
+                false));
+    if (!conflict && _selectedStash != stash) return;
+    setState(() {
+      _conflict = conflict;
+      _restoreError = conflict
+          ? 'Applying the stash left files in conflict.'
+          : result.message;
+    });
+  }
+
+  void _solve() {
+    if (!closeUnlessOnScreen(context, widget.repo)) return;
+    ref.read(branchDrawerRequestProvider.notifier).state = false;
+    showView(ref, MainView.changes);
+    Navigator.pop(context);
   }
 
   Future<void> _pop() async {
     final stash = _selectedStash;
     if (stash == null || !closeUnlessOnScreen(context, widget.repo)) return;
-    await ref
+    final result = await ref
         .read(gitActionsControllerProvider)
         .stashPop(context, widget.repo, stash);
+    if (!mounted) return;
+    setState(() => _restoreError = result.message);
     await _refreshStashes();
   }
 
@@ -416,50 +497,72 @@ class _StashListDialogState extends ConsumerState<_StashListDialog> {
                 ),
               ),
             )
-          : SizedBox(
-              height: 430,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SizedBox(
-                    width: 240,
-                    child: _StashList(
-                      stashes: _stashes,
-                      selected: _selected,
-                      onSelected: (i) => setState(() => _selected = i),
-                    ),
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_restoreError case final error?) AppDialogError(error),
+                SizedBox(
+                  height: 430,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SizedBox(
+                        width: 240,
+                        child: _StashList(
+                          stashes: _stashes,
+                          selected: _selected,
+                          onSelected: (i) => setState(() {
+                            if (!_conflict) _restoreError = null;
+                            _selected = i;
+                          }),
+                        ),
+                      ),
+                      VerticalDivider(width: 17, color: palette.border),
+                      Expanded(
+                        child: stash == null
+                            ? const SizedBox.shrink()
+                            : _StashDiffPreview(
+                                repo: widget.repo,
+                                stash: stash,
+                              ),
+                      ),
+                    ],
                   ),
-                  VerticalDivider(width: 17, color: palette.border),
-                  Expanded(
-                    child: stash == null
-                        ? const SizedBox.shrink()
-                        : _StashDiffPreview(
-                            repo: widget.repo,
-                            stash: stash,
-                          ),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
       actions: [
-        AppButton.secondary(
-          label: 'Apply',
-          icon: Icons.file_download_outlined,
-          onPressed: stash == null || pending ? null : _apply,
-        ),
-        AppButton.secondary(
-          label: 'Pop',
-          icon: Icons.eject_outlined,
-          onPressed: stash == null || pending ? null : _pop,
-        ),
-        AppButton.danger(
-          label: 'Drop',
-          icon: Icons.delete_outline,
-          onPressed: stash == null || pending ? null : _drop,
-        ),
-        AppButton.secondary(
-          label: 'Close',
-          onPressed: () => Navigator.pop(context),
+        Row(
+          children: [
+            if (!_conflict)
+              AppButton.danger(
+                label: 'Drop',
+                quiet: true,
+                icon: Icons.delete_outline,
+                onPressed: stash == null || pending ? null : _drop,
+              ),
+            const Spacer(),
+            AppButton.secondary(
+              label: 'Close',
+              onPressed: () => Navigator.pop(context),
+            ),
+            SizedBox(width: AppSpacing.of(context).sm),
+            if (_conflict)
+              AppButton.primary(label: 'Solve conflicts', onPressed: _solve)
+            else ...[
+              AppButton.secondary(
+                label: 'Pop',
+                icon: Icons.eject_outlined,
+                onPressed: stash == null || pending ? null : _pop,
+              ),
+              SizedBox(width: AppSpacing.of(context).sm),
+              AppButton.primary(
+                label: 'Apply',
+                icon: Icons.file_download_outlined,
+                onPressed: stash == null || pending ? null : _apply,
+              ),
+            ],
+          ],
         ),
       ],
     );
@@ -491,27 +594,16 @@ class _StashList extends StatelessWidget {
             onTap: () => onSelected(i),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'stash@{${stash.index}}',
-                    style: AppTypography.of(context).mono.copyWith(
-                      color: palette.fg0,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    stash.message,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: palette.fg2,
-                      fontSize: 11.5,
-                    ),
-                  ),
-                ],
+              child: Tooltip(
+                message: stash.displayName,
+                child: Text(
+                  stash.displayName,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.of(
+                    context,
+                  ).body.copyWith(color: palette.fg0),
+                ),
               ),
             ),
           ),

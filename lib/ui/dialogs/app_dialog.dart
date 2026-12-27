@@ -156,7 +156,7 @@ class AppDialogError extends StatelessWidget {
 }
 
 /// Visual variants for [AppButton].
-enum AppButtonKind { primary, secondary, danger }
+enum AppButtonKind { primary, secondary, danger, warning }
 
 /// Button that adapts to the app palette and three semantic kinds.
 /// Use as the action in [AppDialog].
@@ -207,6 +207,7 @@ class AppButton extends StatelessWidget {
     required this.label,
     required this.onPressed,
     super.key,
+    bool quiet = false,
     this.semanticLabel,
     this.fill,
     this.icon,
@@ -215,7 +216,7 @@ class AppButton extends StatelessWidget {
     this.compact = false,
     this.tooltip,
     this.visualStates = const {},
-  }) : kind = AppButtonKind.danger;
+  }) : kind = quiet ? AppButtonKind.warning : AppButtonKind.danger;
   final String label;
   final VoidCallback? onPressed;
   final AppButtonKind kind;
@@ -242,6 +243,11 @@ class AppButton extends StatelessWidget {
         palette.onAccentCurrent,
         palette.accentCurrent,
       ),
+      AppButtonKind.warning => (
+        palette.bg3,
+        palette.accentErr,
+        palette.borderStrong,
+      ),
       AppButtonKind.danger => (
         palette.accentErr,
         palette.onAccentErr,
@@ -267,7 +273,8 @@ class AppButton extends StatelessWidget {
       padding: fill == null ? padding : null,
       alignment: null,
       baseColor: bg,
-      hoverColor: kind == AppButtonKind.secondary
+      hoverColor:
+          kind == AppButtonKind.secondary || kind == AppButtonKind.warning
           ? palette.bg4
           : Color.lerp(bg, palette.fg0, 0.12),
       foregroundColor: fg,
@@ -318,7 +325,11 @@ class AppButton extends StatelessWidget {
                   animation: fill,
                   alignment: Alignment.centerLeft,
                   onTransform: (held) => Matrix4.diagonal3Values(held, 1, 1),
-                  child: ColoredBox(color: Color.lerp(bg, palette.fg0, 0.4)!),
+                  child: ColoredBox(
+                    color: kind == AppButtonKind.warning
+                        ? palette.removedBg
+                        : Color.lerp(bg, palette.fg0, 0.4)!,
+                  ),
                 ),
               ),
             ),

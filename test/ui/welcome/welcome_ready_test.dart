@@ -114,7 +114,10 @@ void main() {
     graph.complete(GraphData([], {}, 0, hasMore: false));
     await tester.pump();
     expect(ops.state.single.status, OperationStatus.success);
+    expect(ops.state.single.quiet, isTrue);
     expect(container.read(activeWorkspaceIdProvider), const RepoId('repo'));
+    // Let Riverpod release the completed read without a mounted scope.
+    await tester.pump(Duration.zero);
   });
 }
 

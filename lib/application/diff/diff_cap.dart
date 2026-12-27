@@ -1,3 +1,4 @@
+import 'package:gitopen/application/diff/file_summary.dart';
 import 'package:gitopen/domain/diff/diff_hunk.dart';
 import 'package:gitopen/domain/diff/diff_result.dart';
 import 'package:gitopen/domain/diff/file_diff.dart';
@@ -35,6 +36,7 @@ DiffResult capDiffResult(DiffResult result, {int maxLines = kDiffLineCap}) {
       linesAdded: f.linesAdded,
       linesDeleted: f.linesDeleted,
       hunks: kept,
+      summary: fileSummary(f),
       truncated: true,
     );
   }).toList();

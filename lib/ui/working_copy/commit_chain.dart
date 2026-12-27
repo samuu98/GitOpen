@@ -8,9 +8,11 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_info.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/relative_time.dart';
+import 'package:gitopen/ui/git/published_warning.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -23,7 +25,12 @@ import 'package:gitopen/ui/working_copy/staging.dart';
 /// first, as far as they are read; the count has them all, and is null when
 /// there are more and nobody counted them. The words say why there are none, or
 /// what is special about them.
-typedef Unpushed = ({List<CommitInfo> commits, int? count, String? words});
+typedef Unpushed = ({
+  RepoStatus status,
+  List<CommitInfo> commits,
+  int? count,
+  String? words,
+});
 
 final unpushedProvider = FutureProvider.autoDispose
     .family<Unpushed, RepoLocation>((ref, repo) async {
@@ -31,7 +38,7 @@ final unpushedProvider = FutureProvider.autoDispose
       final git = ref.watch(gitReadOperationsProvider);
       final status = await ref.watch(repoStatusProvider(repo).future);
       Unpushed none(String words) =>
-          (commits: const [], count: 0, words: words);
+          (status: status, commits: const [], count: 0, words: words);
       if (status.headSha == null) return none('This will be the first commit');
       // What no branch of a server has.
       Future<Unpushed> local(List<Branch> remote, String words) async {
@@ -49,6 +56,7 @@ final unpushedProvider = FutureProvider.autoDispose
             )
             .toList();
         return (
+          status: status,
           commits: commits,
           count: commits.length < read ? commits.length : null,
           words: words,
@@ -70,17 +78,31 @@ final unpushedProvider = FutureProvider.autoDispose
               const CommitQuery(refSpec: '@{upstream}..HEAD', take: read),
             )
             .toList();
-        return (commits: commits, count: status.ahead, words: null);
+        return (
+          status: status,
+          commits: commits,
+          count: status.ahead,
+          words: null,
+        );
       }
-      // A branch that was never pushed has what its remote's main one has not.
       final remote = await ref.watch(remoteBranchesProvider(repo).future);
-      if (remote.isEmpty) return local(remote, 'No remote to push to yet');
+      final words = status.isUpstreamGone
+          ? 'The upstream of this branch is gone'
+          : 'No upstream';
+      if (remote.isEmpty) {
+        final configured = await ref.read(repoGlanceReaderProvider)
+            .hasRemote(repo);
+        return local(remote, configured ? words : 'No remote to push to yet');
+      }
+      final published = await ref.watch(
+        publishedOnProvider((repo, status.headSha!)).future,
+      );
+      if (published != null) {
+        return none('$words. This commit is already on $published.');
+      }
       final main = remote
           .where((b) => b.name.endsWith('/main') || b.name.endsWith('/master'))
           .firstOrNull;
-      final words = status.isUpstreamGone
-          ? 'The upstream of this branch is gone'
-          : 'This branch was never pushed';
       final from = main?.tipSha;
       if (from == null) return local(remote, words);
       final commits = await git
@@ -92,7 +114,7 @@ final unpushedProvider = FutureProvider.autoDispose
       final count = commits.length < read
           ? commits.length
           : (await git.countDivergence(repo, from, status.headSha!)).right;
-      return (commits: commits, count: count, words: words);
+      return (status: status, commits: commits, count: count, words: words);
     });
 
 /// What waits under the next commit: the last commits not pushed yet.
@@ -123,6 +145,14 @@ class _CommitChainState extends ConsumerState<CommitChain>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_enter.isAnimating && AppMotion.of(context).fast == Duration.zero) {
+      _enter.value = 1;
+    }
+  }
+
+  @override
   void dispose() {
     _enter.dispose();
     super.dispose();
@@ -134,20 +164,25 @@ class _CommitChainState extends ConsumerState<CommitChain>
     if (was == null || first == null) return;
     // Pushed, reset or switched: only a commit on top of the last one enters.
     final old = was.count;
-    if (first.sha == was.commits.firstOrNull?.sha ||
+    if (first.sha == was.status.headSha ||
+        first.parentShas.firstOrNull != was.status.headSha ||
+        first.sha != now.value!.status.headSha ||
+        was.status.currentBranch != now.value!.status.currentBranch ||
         old == null ||
         now.value!.count != old + 1) {
       return;
     }
     final motion = AppMotion.of(context);
-    _enter.duration = motion.rearrange;
-    if (motion.rearrange == Duration.zero) return;
-    _enter.forward(from: 0).ignore();
+    if (motion.rearrange == Duration.zero || _enter.isAnimating) return;
+    _enter.value = 0;
+    _enter
+        .animateTo(1, duration: motion.rearrange, curve: motion.rearrangeCurve)
+        .ignore();
   }
 
   void _open(CommitInfo commit) {
     ref.read(openedCommitProvider(widget.repo.id).notifier).state = commit.sha;
-    revealCommit(ref, commit.sha);
+    revealCommit(ref, widget.repo, commit.sha);
   }
 
   void _add(CommitInfo commit) => unawaited(askToAdd(ref, widget.repo, commit));
@@ -210,7 +245,7 @@ class _CommitChainState extends ConsumerState<CommitChain>
     commit: commit,
     onOpen: () => _open(commit),
     onAdd: () => _add(commit),
-    onMenu: (at) => unawaited(_showMenu(commit, at)),
+    onMenu: (at) => _showMenu(commit, at),
   );
 
   Widget _strip(BuildContext context, double width) {
@@ -242,7 +277,7 @@ class _CommitChainState extends ConsumerState<CommitChain>
                 for (final (i, commit) in shown.indexed)
                   Flexible(
                     child: i == 0
-                        ? _Entering(animation: _enter, child: _stop(commit))
+                        ? FadeTransition(opacity: _enter, child: _stop(commit))
                         : _stop(commit),
                   ),
                 if (shown.isEmpty && words != null) ...[
@@ -302,27 +337,6 @@ class _CommitChainState extends ConsumerState<CommitChain>
   }
 }
 
-/// Makes room for a stop from the side of the next commit.
-class _Entering extends StatelessWidget {
-  const _Entering({required this.animation, required this.child});
-  final Animation<double> animation;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => FadeTransition(
-    opacity: animation,
-    child: SizeTransition(
-      axis: Axis.horizontal,
-      alignment: Alignment.centerRight,
-      sizeFactor: CurvedAnimation(
-        parent: animation,
-        curve: AppMotion.of(context).rearrangeCurve,
-      ),
-      child: child,
-    ),
-  );
-}
-
 class _Dash extends StatelessWidget {
   const _Dash();
 
@@ -350,7 +364,7 @@ class ChainStop extends StatelessWidget {
   final CommitInfo commit;
   final VoidCallback onOpen;
   final VoidCallback onAdd;
-  final ValueChanged<Offset> onMenu;
+  final Future<void> Function(Offset) onMenu;
 
   @override
   Widget build(BuildContext context) {

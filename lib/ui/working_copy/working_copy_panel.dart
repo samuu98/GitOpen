@@ -4,12 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
-import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
+import 'package:gitopen/ui/common/measured_height.dart';
 import 'package:gitopen/ui/common/shortcut_label.dart';
 import 'package:gitopen/ui/common/skeleton.dart';
 import 'package:gitopen/ui/common/skeleton_handoff.dart';
-import 'package:gitopen/ui/shell/refresh_shown.dart';
+import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/working_copy/add_to_commit.dart';
@@ -19,6 +19,7 @@ import 'package:gitopen/ui/working_copy/commit_box.dart';
 import 'package:gitopen/ui/working_copy/commit_chain.dart';
 import 'package:gitopen/ui/working_copy/flight.dart';
 import 'package:gitopen/ui/working_copy/staging.dart';
+import 'package:gitopen/ui/working_copy/taken_lines.dart';
 
 /// Changes: every changed file on the left, the commit being built on the
 /// right with the ones that wait to be pushed under it.
@@ -32,6 +33,9 @@ class WorkingCopyPanel extends ConsumerStatefulWidget {
 
 class _WorkingCopyPanelState extends ConsumerState<WorkingCopyPanel> {
   final GlobalKey _landing = GlobalKey();
+  double _header = 0;
+  double _footer = 0;
+  double _chain = 70;
 
   @override
   void initState() {
@@ -59,6 +63,17 @@ class _WorkingCopyPanelState extends ConsumerState<WorkingCopyPanel> {
   @override
   Widget build(BuildContext context) {
     final repo = widget.repo;
+    final clean = ref.watch(
+      changesProvider(repo).select(
+        (c) => !c.hasError && (c.value?.isEmpty ?? false),
+      ),
+    ) && ref.watch(shownFilesProvider(repo).select((f) => f.isEmpty));
+    if (clean &&
+        !ref.watch(
+          commitDraftsProvider.select((d) => d[repo.id.value]?.amend ?? false),
+        )) {
+      return _clean(context);
+    }
     return ColoredBox(
       color: AppPalette.of(context).bg2,
       child: Column(
@@ -67,9 +82,13 @@ class _WorkingCopyPanelState extends ConsumerState<WorkingCopyPanel> {
             child: FlightLayer(
               key: ValueKey(repo.id),
               target: _landing,
-              builder: (context, inFlight, onTaken) => LayoutBuilder(
+              repo: repo,
+              builder: (context, onTaken) => LayoutBuilder(
                 builder: (context, constraints) {
-                  final gap = constraints.maxWidth < 900 ? 12.0 : _gap;
+                  final gap = constraints.maxWidth < 900 ? 8.0 : _gap;
+                  final showChain =
+                      constraints.maxHeight - 3 * gap - _chain >=
+                      _header + 1 + TakenLines.minimumHeight(context) + _footer;
                   final box = (constraints.maxWidth * .4).clamp(
                     math.min(_leastBoxWidth, constraints.maxWidth / 2),
                     _boxWidth,
@@ -80,7 +99,9 @@ class _WorkingCopyPanelState extends ConsumerState<WorkingCopyPanel> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Expanded(
-                          child: _Paper(child: _sheet(onTaken)),
+                          child: _Paper(
+                            child: clean ? _sentence(context) : _sheet(onTaken),
+                          ),
                         ),
                         SizedBox(width: gap),
                         SizedBox(
@@ -96,8 +117,11 @@ class _WorkingCopyPanelState extends ConsumerState<WorkingCopyPanel> {
                                     _Paper(
                                       child: CommitBox(
                                         repo: repo,
-                                        inFlight: inFlight,
                                         landing: _landing,
+                                        onHeader: (h) =>
+                                            setState(() => _header = h),
+                                        onFooter: (h) =>
+                                            setState(() => _footer = h),
                                       ),
                                     ),
                                     // Next to the commits it is about.
@@ -108,15 +132,20 @@ class _WorkingCopyPanelState extends ConsumerState<WorkingCopyPanel> {
                                   ],
                                 ),
                               ),
-                              SizedBox(height: gap),
-                              _Paper(
-                                child: Consumer(
-                                  builder: (context, ref, _) => CommitChain(
-                                    repo: repo,
-                                    level: _level(ref, inFlight),
+                              if (showChain) ...[
+                                SizedBox(height: gap),
+                                MeasuredHeight(
+                                  onHeight: (h) => setState(() => _chain = h),
+                                  child: _Paper(
+                                    child: Consumer(
+                                      builder: (context, ref, _) => CommitChain(
+                                        repo: repo,
+                                        level: _level(ref),
+                                      ),
+                                    ),
                                   ),
                                 ),
-                              ),
+                              ],
                             ],
                           ),
                         ),
@@ -129,6 +158,60 @@ class _WorkingCopyPanelState extends ConsumerState<WorkingCopyPanel> {
           ),
           const _KeyHints(),
         ],
+      ),
+    );
+  }
+
+  Widget _sentence(BuildContext context) => Center(
+    child: Text(
+      'There are no changes to commit.',
+      textAlign: TextAlign.center,
+      style: AppTypography.of(context).body.copyWith(
+        color: AppPalette.of(context).fg2,
+      ),
+    ),
+  );
+
+  Widget _clean(BuildContext context) {
+    final repo = widget.repo;
+    final palette = AppPalette.of(context);
+    final head = ref.watch(repoStatusProvider(repo)).value?.headSha;
+    final chain = ref.watch(unpushedProvider(repo));
+    final subject = head != null &&
+            (chain.hasValue || chain.hasError) &&
+            chain.value?.commits.firstOrNull?.sha != head
+        ? ref.watch(headSubjectProvider(repo)).value
+        : null;
+    return ColoredBox(
+      color: palette.bg2,
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(_gap),
+          child: SizedBox(
+            width: _boxWidth,
+            child: Column(
+              spacing: _gap,
+              children: [
+                _sentence(context),
+                if (subject != null && subject.isNotEmpty)
+                  Text(
+                    subject,
+                    textAlign: TextAlign.center,
+                    style: AppTypography.of(context).bodyStrong.copyWith(
+                      color: palette.fg0,
+                    ),
+                  ),
+                _Paper(child: CommitChain(repo: repo, level: 0)),
+                if (head != null)
+                  AppButton.secondary(
+                    compact: true,
+                    label: 'Amend the last commit',
+                    onPressed: () => focusCommitMessage(ref, repo, amend: true),
+                  ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -153,44 +236,15 @@ class _WorkingCopyPanelState extends ConsumerState<WorkingCopyPanel> {
     }
     return SkeletonHandoff(
       skeleton: const SkeletonList(rowHeight: 10),
-      child: !hasValue
-          ? null
-          : ref.watch(shownFilesProvider(repo).select((f) => f.isEmpty))
-          ? AppEmptyState(
-              icon: Icons.check_circle_outline,
-              title: 'Working tree clean',
-              message: 'There are no changes to commit.',
-              actionIcon: Icons.refresh,
-              actionLabel: 'Refresh',
-              onAction: () => refreshShown(ref, repo),
-            )
-          : ChangesSheet(repo: repo, onTaken: onTaken),
+      child: hasValue ? ChangesSheet(repo: repo, onTaken: onTaken) : null,
     );
   }
 
-  /// The share of the changed lines that is taken and has landed.
-  double _level(WidgetRef ref, Set<InFlight> inFlight) {
-    final repo = widget.repo;
-    double share(int taken, int all) => all == 0 ? 0 : math.max(0, taken) / all;
-    if (inFlight.isEmpty) {
-      return ref.watch(
-        takenShareProvider(repo).select((s) => share(s.taken, s.all)),
-      );
-    }
-    var (:all, :taken) = ref.watch(takenShareProvider(repo));
-    for (final (path, line) in inFlight) {
-      final file = line != null
-          ? null
-          : ref
-                .read(shownFilesProvider(repo))
-                .where((file) => file.path == path)
-                .firstOrNull;
-      taken -= file == null
-          ? 1
-          : ref.read(stagingProvider(repo)).shareOf(file).taken;
-    }
-    return share(taken, all);
-  }
+  double _level(WidgetRef ref) => ref.watch(
+    takenShareProvider(widget.repo).select(
+      (s) => s.all == 0 ? 0.0 : s.taken / s.all,
+    ),
+  );
 }
 
 /// A sheet of paper on the desk of the view.

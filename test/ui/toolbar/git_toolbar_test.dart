@@ -15,6 +15,7 @@ import 'package:gitopen/application/workspaces/workspace_manager.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
+import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/toolbar/git_toolbar.dart';
@@ -60,6 +61,7 @@ class _Write implements GitWriteOperations {
   Future<GitResult<ForcePushTarget>> resolveForcePush(
     RepoLocation r, {
     String? branch,
+    String? to,
   }) async => target;
 
   @override
@@ -72,7 +74,15 @@ class _Actions implements GitActionsController {
   int pulls = 0;
 
   @override
-  Future<ActionResult> pull(BuildContext context, RepoLocation repo) async {
+  Future<ActionResult> pull(
+    BuildContext context,
+    RepoLocation repo, {
+    PullSource? from,
+    Future<({PullSource? from})?> Function()? confirm,
+  }) async {
+    if (confirm != null && await confirm() == null) {
+      return const ActionResult(ActionOutcome.failed);
+    }
     pulls++;
     return const ActionResult(ActionOutcome.success);
   }
@@ -93,6 +103,16 @@ class _Actions implements GitActionsController {
 }
 
 void main() {
+  test('only force push follows the divider', () {
+    final entries = pushActions(_repo);
+    expect(entries, [
+      isA<AppMenuItem<Object>>().having((e) => e.danger, 'danger', false),
+      isA<AppMenuItem<Object>>().having((e) => e.danger, 'danger', false),
+      isA<AppMenuDivider<Object>>(),
+      isA<AppMenuItem<Object>>().having((e) => e.danger, 'danger', true),
+    ]);
+  });
+
   testWidgets('a force push confirms the exact target and pushes that one', (
     tester,
   ) async {
@@ -197,6 +217,16 @@ void main() {
           (ref) => AppSettingsNotifier(_Settings()),
         ),
         gitActionsControllerProvider.overrideWithValue(actions),
+        repoStatusProvider.overrideWith(
+          (_, _) => const RepoStatus(
+            currentBranch: 'main',
+            upstream: 'origin/main',
+            ahead: 1,
+            isDetached: false,
+            isBare: false,
+            entries: [],
+          ),
+        ),
       ],
     );
     addTearDown(container.dispose);
@@ -229,7 +259,7 @@ void main() {
       final before = kept();
       final pulls = actions.pulls;
       for (final answer in ['Cancel', 'Pull']) {
-        await tap(find.byTooltip('Fetch and ways to pull'));
+        await tap(find.byTooltip('Fetch (F5) and ways to pull'));
         await tap(find.text(label));
         for (final MapEntry(:key, value: words) in said.entries) {
           expect(
@@ -314,10 +344,11 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.byTooltip(tooltip), findsOneWidget);
+      expect(find.byTooltip('$tooltip (Ctrl+Shift+L)'), findsOneWidget);
+      expect(find.byTooltip('Push to origin (Ctrl+Shift+P)'), findsOneWidget);
       await tester.tap(find.text('Pull'));
       await tester.pumpAndSettle();
-      expect(find.text('Pull from fork/tide?'), findsOneWidget);
+      expect(find.text('Pull fork/tide into main?'), findsOneWidget);
       expect(find.textContaining(body), findsOneWidget, reason: tooltip);
     }
   });

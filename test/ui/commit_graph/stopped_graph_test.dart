@@ -298,6 +298,39 @@ void main() {
       expect(stop.landed, _sha(2));
     });
 
+    test('a different merge at the same base does not land', () {
+      final stop = drawn(_stop(2, merged: [3]));
+      final after = _graph([
+        _commit(1, [2, 4]),
+        _commit(2, [3]),
+        _commit(4, [3]),
+        _commit(3, []),
+      ], head: 1);
+      stop.follow(after, const AsyncData(null), loading: false, head: _sha(1));
+      expect(stop.landed, isNull);
+      expect(stop.ghosts!.leaving, isTrue);
+    });
+
+    test('a rebase that stops again has not landed', () {
+      final stop = drawn(
+        _stop(2, op: InProgressOp.rebase, summary: 'Commit 1'),
+      );
+      final after = _graph([
+        _commit(1, [2]),
+        _commit(2, [3]),
+        _commit(3, []),
+      ], isDetached: true);
+      stop.follow(
+        after,
+        AsyncData(
+          _stop(1, op: InProgressOp.rebase, files: 0, isDetached: true),
+        ),
+        loading: false,
+        head: _sha(1),
+      );
+      expect(stop.landed, isNull);
+    });
+
     test('a commit left out leaves', () {
       final stop = drawn(
         _stop(3, op: InProgressOp.rebase, isDetached: true),

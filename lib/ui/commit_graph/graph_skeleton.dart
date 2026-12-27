@@ -67,12 +67,16 @@ class GraphSkeleton extends StatelessWidget {
           padding: CommitRow.paddingOf(layout),
           child: Row(
             children: [
-              Expanded(
-                child: FractionallySizedBox(
-                  alignment: Alignment.centerLeft,
-                  widthFactor:
-                      SkeletonList.widths[i % SkeletonList.widths.length] * 0.8,
-                  child: const SkeletonBar(),
+              Flexible(
+                child: SizedBox(
+                  width: CommitRow.maxSubjectWidth,
+                  child: FractionallySizedBox(
+                    alignment: Alignment.centerLeft,
+                    widthFactor:
+                        SkeletonList.widths[i % SkeletonList.widths.length] *
+                        0.8,
+                    child: const SkeletonBar(),
+                  ),
                 ),
               ),
               cell(
@@ -96,7 +100,7 @@ class GraphSkeleton extends StatelessWidget {
               ),
               if (layout.showSha)
                 cell(CommitRow.shaWidth, const SkeletonBar(width: 52)),
-              cell(CommitRow.timeWidth, const SkeletonBar(width: 48)),
+              cell(CommitRow.timeWidth(context), const SkeletonBar(width: 48)),
             ],
           ),
         ),

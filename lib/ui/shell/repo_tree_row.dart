@@ -7,6 +7,7 @@ import 'package:gitopen/domain/repositories/folder.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
+import 'package:gitopen/ui/common/repository_path.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -124,12 +125,11 @@ class RepoRow extends StatelessWidget {
                       location.displayName,
                       overflow: TextOverflow.ellipsis,
                       style: AppTypography.of(context).body.copyWith(
-                        color: isActive ? palette.fg0 : palette.fg2,
+                        color: palette.fg0,
                       ),
                     ),
-                    Text(
+                    RepositoryPath(
                       location.path,
-                      overflow: TextOverflow.ellipsis,
                       style: AppTypography.of(
                         context,
                       ).caption.copyWith(color: palette.fg2),

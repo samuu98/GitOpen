@@ -118,6 +118,41 @@ void main() {
     await window.close();
   });
 
+  testWidgets('Enter confirms the ready Add card', (tester) async {
+    final window = await open(tester);
+    final repo = await start(tester, window);
+    await tester.tap(stop('Group samples'), buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add what is taken to this commit…'));
+    await window.untilShown(inCard('No conflicts expected'));
+    await window.press(LogicalKeyboardKey.enter);
+    await window.untilShown(find.text('Nothing taken yet'));
+    expect(card, findsNothing);
+    expect(
+      await window.git(repo, ['show', 'HEAD:a.txt']),
+      _nine.replaceFirst('2', 'two'),
+    );
+    await window.close();
+  });
+
+  testWidgets('Enter on Cancel leaves the taken lines alone', (tester) async {
+    final window = await open(tester);
+    final repo = await start(tester, window);
+    await tester.tap(stop('Group samples'), buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add what is taken to this commit…'));
+    await window.untilShown(inCard('No conflicts expected'));
+    final cancel = Focus.of(tester.element(inCard('Cancel')))..requestFocus();
+    await tester.pump();
+    expect(cancel.hasPrimaryFocus, isTrue);
+    await window.press(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(card, findsNothing);
+    expect(find.text('2 lines taken'), findsOneWidget);
+    expect(await window.git(repo, ['show', 'HEAD:a.txt']), _nine);
+    await window.close();
+  });
+
   testWidgets('Escape lets go of the lines', (tester) async {
     final window = await open(tester);
     await start(tester, window);

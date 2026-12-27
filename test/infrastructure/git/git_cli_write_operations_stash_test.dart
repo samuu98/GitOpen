@@ -19,6 +19,52 @@ import '../../_helpers/repo_fixture.dart';
 void main() {
   RepoLocation loc(RepoFixture f) => RepoLocation(RepoId.newId(), f.path, 't');
 
+  for (final pop in [false, true]) {
+    test('stash conflict names the files in Changes (pop $pop)', () async {
+      final f = await RepoFixture.withLinearHistory(1);
+      addTearDown(f.dispose);
+      final repo = loc(f);
+      final ops = GitCliWriteOperations();
+      write(f.path, 'file_0.txt', 'local\n');
+      await ops.stashSave(repo, 'work');
+      final stash = await stashAt(f.path);
+      await commit(f.path, {'file_0.txt': 'other\n'});
+      final result = pop
+          ? await ops.stashPop(repo, stash)
+          : await ops.stashApply(repo, stash);
+      expect((result as GitFailure<void>).message, contains('file_0.txt'));
+      expect(result.message, contains('Changes'));
+      expect((await stashAt(f.path)).sha, stash.sha);
+    });
+  }
+
+  test('a new file comes back and empty saves leave its stash alone', () async {
+    final f = await RepoFixture.withLinearHistory(1);
+    addTearDown(f.dispose);
+    final repo = loc(f);
+    final ops = GitCliWriteOperations();
+    write(f.path, 'new.txt', 'draft');
+    expect(
+      await ops.stashSave(repo, 'draft', includeUntracked: true),
+      isA<GitSuccess<void>>(),
+    );
+    expect(exists(f.path, 'new.txt'), isFalse);
+    final saved = await stashAt(f.path);
+    for (final result in [
+      await ops.stashSave(repo, 'all', includeUntracked: true),
+      await ops.stashSave(repo, 'staged', stagedOnly: true),
+      await ops.stashSave(repo, 'file', paths: ['file_0.txt']),
+    ]) {
+      expect(
+        (result as GitFailure<void>).message,
+        contains('Nothing was stashed'),
+      );
+      expect((await stashAt(f.path)).sha, saved.sha);
+    }
+    expect(await ops.stashPop(repo, saved), isA<GitSuccess<void>>());
+    expect(read(f.path, 'new.txt'), 'draft');
+  });
+
   test('stashSave + stashPop', () async {
     final f = await RepoFixture.withLinearHistory(1);
     try {

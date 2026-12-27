@@ -384,7 +384,7 @@ void main() {
     expect(find.text('two'), findsWidgets);
     expect(find.textContaining('/tmp/two'), findsOneWidget);
     expect(
-      find.textContaining('Only here: 3 commits would go'),
+      find.textContaining('3 commits are only here'),
       findsOneWidget,
     );
     expect(find.textContaining('build/, .env'), findsOneWidget);
@@ -406,11 +406,14 @@ void main() {
     );
     expect(find.text('Merged into main'), findsOneWidget);
     expect(
-      find.text('Not merged; the server has its commits (origin/pushed)'),
+      find.text('Not merged into main. Its commits are on origin/pushed'),
       findsOneWidget,
     );
-    expect(find.text('Not merged; high has its commits'), findsOneWidget);
-    expect(find.text('Only here: 1 commit would go'), findsOneWidget);
+    expect(
+      find.text('Not merged into main. Its commits are on high'),
+      findsOne,
+    );
+    expect(find.text('1 commit is only here'), findsOneWidget);
     expect(find.byIcon(Icons.check_box), findsOneWidget);
     expect(find.text('Delete 1 of 5 branches?'), findsOneWidget);
     await tester.tap(find.text('Delete 1 of 5 branches'));
@@ -436,14 +439,14 @@ void main() {
     final before = inspector.checks;
     await tester.tap(find.text('high'));
     await tester.pump();
-    expect(find.text('Only here: 2 commits would go'), findsOneWidget);
+    expect(find.text('2 commits are only here'), findsOneWidget);
     await tester.tap(find.text('low'));
     await tester.pump();
-    expect(find.text('Only here: 3 commits would go'), findsOneWidget);
+    expect(find.text('3 commits are only here'), findsOneWidget);
     // Its copy on the server goes as well.
     await tester.tap(find.text('origin/pushed'));
     await tester.pump();
-    expect(find.text('Only here: 1 commit would go'), findsOneWidget);
+    expect(find.text('1 commit is only here'), findsOneWidget);
     expect(find.text('Delete 4 of 5 branches?'), findsOneWidget);
     expect(inspector.checks, before);
   });
@@ -490,7 +493,7 @@ void main() {
       inspector: _Mixed(),
       branches: [_local('pushed', upstream: 'refs/remotes/origin/pushed')],
     );
-    expect(find.text('Delete branch?'), findsOneWidget);
+    expect(find.text('Delete branch "pushed"?'), findsOneWidget);
     await tester.tap(find.text('Delete'));
     await tester.pumpAndSettle();
     expect(write.deletes, ['pushed pushed']);
@@ -695,15 +698,12 @@ void main() {
   ) async {
     final write = _Write();
     await _openBatch(tester, write, inspector: _OneBranch(lost: 2));
-    expect(find.text('Only here: 2 commits would go'), findsOneWidget);
-    await tester.tap(find.text('Delete'));
+    expect(find.text('2 commits are only here'), findsOneWidget);
+    expect(find.textContaining('Recover lost work'), findsOneWidget);
+    await tester.tap(find.text('Hold to force delete'));
     await tester.pumpAndSettle();
-    expect(write.deletes, isEmpty, reason: 'Delete waits for force');
+    expect(write.deletes, isEmpty);
 
-    await tester.tap(find.text('Delete commits that exist only here'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Delete'));
-    await tester.pumpAndSettle();
     await holdToConfirm(tester, 'Force delete');
     await tester.pumpAndSettle();
     expect(write.deletes, ['feature shown']);

@@ -57,6 +57,7 @@ final class ActionResult {
     this.unapplied = const [],
     this.moved = const {},
     this.inTheWay,
+    this.pushRejected = false,
   });
 
   /// What happened.
@@ -87,6 +88,8 @@ final class ActionResult {
   /// named them. Null when it did not refuse for that.
   final List<String>? inTheWay;
 
+  final bool pushRejected;
+
   /// The same result, carrying [id] as its unfinished progress record.
   ActionResult withOperation(String? id) => ActionResult(
     outcome,
@@ -97,6 +100,7 @@ final class ActionResult {
     unapplied: unapplied,
     moved: moved,
     inTheWay: inTheWay,
+    pushRejected: pushRejected,
   );
 }
 
@@ -158,16 +162,21 @@ final class GitActionsService {
     );
   }
 
-  /// `git pull` with the caller-chosen [strategy]: a fetch with progress,
+  /// `git pull` with the [preferred] strategy: a fetch with progress,
   /// auth-retry and cancel, then an integration that cannot be cancelled.
   Future<ActionResult> pull(
     RepoLocation repo,
-    PullStrategy strategy, {
+    PullStrategy preferred, {
     required AuthPrompt prompt,
     required ProgressSink progress,
+    PullSource? from,
+    Future<PullStrategy?> Function(PullStart start, int incoming)?
+    chooseRewrite,
+    Future<bool> Function(List<String> paths)? askToStash,
   }) async {
+    var strategy = preferred;
     final PullStart start;
-    switch (await _write.preparePull(repo)) {
+    switch (await _write.preparePull(repo, from: from)) {
       case GitFailure(:final message):
         return ActionResult(
           ActionOutcome.failed,
@@ -197,6 +206,28 @@ final class GitActionsService {
       if (fetched.outcome != ActionOutcome.success) return fetched;
       // Its cancel button goes with it.
       if (fetched.operationId case final id?) progress.success(id);
+      if (chooseRewrite != null) {
+        switch (await _write.rewrittenIncoming(repo, start)) {
+          case GitFailure(:final message):
+            return ActionResult(
+              ActionOutcome.failed,
+              message: message,
+              severity: MessageSeverity.error,
+            );
+          case GitSuccess(value: final incoming?):
+            final chosen = await chooseRewrite(start, incoming);
+            if (chosen == null) {
+              return const ActionResult(
+                ActionOutcome.failed,
+                message: 'Fetched. Your branch was not changed.',
+                severity: MessageSeverity.info,
+              );
+            }
+            strategy = chosen;
+          case GitSuccess():
+            break;
+        }
+      }
       final accounts = {
         for (final account in used?.accounts.values.nonNulls ?? <AuthProfile>[])
           account.id,
@@ -207,6 +238,7 @@ final class GitActionsService {
         start,
         strategy,
         used?.spec,
+        askToStash,
       );
       final open = await _write.openIntegration(repo);
       if (open != null && open.id != before?.id) {
@@ -221,6 +253,14 @@ final class GitActionsService {
           return ActionResult(
             ActionOutcome.failed,
             message: 'Fetched, not integrated: $message',
+            severity: MessageSeverity.error,
+          );
+        case GitSuccess(
+          value: PullStopped(stashNotice: final notice?, :final conflicts),
+        ):
+          return ActionResult(
+            conflicts.isEmpty ? ActionOutcome.failed : ActionOutcome.conflict,
+            message: notice,
             severity: MessageSeverity.error,
           );
         case GitSuccess(value: PullStopped()):
@@ -292,6 +332,7 @@ final class GitActionsService {
     PullStart start,
     PullStrategy strategy,
     AuthSpec? auth,
+    Future<bool> Function(List<String>)? askToStash,
   ) async {
     switch (await _write.fetchedByPull(repo, start, strategy)) {
       case GitFailure(:final kind, :final message, :final rawOutput):
@@ -299,7 +340,7 @@ final class GitActionsService {
       case GitSuccess(value: null):
         return const GitSuccess(null);
       case GitSuccess(value: final sha?):
-        return _restorePoints.offerUndo(
+        final result = await _restorePoints.offerUndo(
           repo,
           'Pull ${start.branch}',
           RestoreWriteSet(
@@ -310,6 +351,42 @@ final class GitActionsService {
             rebase: strategy == PullStrategy.rebase,
           ),
           () => _write.integratePull(repo, start, sha, strategy, auth: auth),
+        );
+        if (askToStash == null ||
+            result is! GitFailure<PullStopped?> ||
+            result.kind != GitErrorKind.dirtyWorkingTree) {
+          return result;
+        }
+        final reason = result.message.toLowerCase();
+        if (reason.contains('untracked working tree files') ||
+            !(reason.contains('local changes') ||
+                reason.contains('cannot rebase'))) {
+          return result;
+        }
+        final paths = [
+          for (final line in result.message.split('\n'))
+            if (line.startsWith('\t')) line.trim(),
+        ];
+        if (!await askToStash(paths)) return result;
+        return _restorePoints.protect(
+          repo,
+          'Pull ${start.branch} and bring back changes',
+          RestoreWriteSet(
+            head: true,
+            index: RestoreScope.changed,
+            files: RestoreScope.changed,
+            target: sha,
+            rebase: strategy == PullStrategy.rebase,
+            stashList: true,
+          ),
+          () => _write.integratePull(
+            repo,
+            start,
+            sha,
+            strategy,
+            auth: auth,
+            stash: true,
+          ),
         );
     }
   }
@@ -393,7 +470,8 @@ final class GitActionsService {
   Future<GitResult<ForcePushTarget>> resolveForcePush(
     RepoLocation repo, {
     String? branch,
-  }) => _write.resolveForcePush(repo, branch: branch);
+    String? to,
+  }) => _write.resolveForcePush(repo, branch: branch, to: to);
 
   /// Force-pushes the confirmed [target], and nothing when the branch or its
   /// push settings are not the confirmed ones any more. [confirmUnknown] is
@@ -1010,7 +1088,12 @@ final class GitActionsService {
     }
     return ActionResult(
       result.outcome,
-      message: result.message,
+      message: switch (ended?.rewritten) {
+        final count?
+            when count > 0 && result.outcome == ActionOutcome.success =>
+          count == 1 ? '1 commit rewritten.' : '$count commits rewritten.',
+        _ => result.message,
+      },
       severity: result.severity,
       unapplied: ended?.unapplied ?? const [],
     );
@@ -1472,6 +1555,7 @@ final class GitActionsService {
       RestoreWriteSet.stashApply(stash.sha),
       () => _write.stashApply(repo, stash),
     ),
+    ifSilent: stashRestoreFailure,
   );
 
   /// Applies [stash], then drops it.
@@ -1483,7 +1567,11 @@ final class GitActionsService {
       RestoreWriteSet.stashApply(stash.sha),
       () => _write.stashPop(repo, stash),
     ),
+    ifSilent: stashRestoreFailure,
   );
+
+  static const stashRestoreFailure =
+      'Git could not finish applying the stash. Check your files in Changes.';
 
   /// Drops exactly [stash].
   Future<ActionResult> stashDrop(RepoLocation repo, Stash stash) => _simple(
@@ -1790,10 +1878,17 @@ final class GitActionsService {
   /// Maps a plain write result to an [ActionResult]: failure adds a
   /// '`label` failed: …' error message (so call sites can never silently
   /// swallow a git error).
-  Future<ActionResult> _simple<T>(String label, Future<GitResult<T>> op) async {
+  Future<ActionResult> _simple<T>(
+    String label,
+    Future<GitResult<T>> op, {
+    String? ifSilent,
+  }) async {
     final result = await op;
     return switch (result) {
       GitSuccess() => const ActionResult(ActionOutcome.success),
+      GitFailure(:final message)
+          when ifSilent != null && message.trim().isEmpty =>
+        _refused(ifSilent),
       GitFailure(:final message) => ActionResult(
         ActionOutcome.failed,
         message: '$label failed: $message',
@@ -1975,6 +2070,17 @@ final class GitActionsService {
         );
       }
       _log?.w('git $label failed: $e');
+      if (kind == OpKind.push &&
+          RegExp(
+            r'^\s*!\s+\[rejected\].*\((?:non-fast-forward|fetch first)\)\s*$',
+            multiLine: true,
+          ).hasMatch(error)) {
+        progress.failure(
+          id,
+          'The server refused the push because it has commits missing here.',
+        );
+        return const ActionResult(ActionOutcome.failed, pushRejected: true);
+      }
       progress.failure(id, e.toString());
       return const ActionResult(ActionOutcome.failed);
     } finally {

@@ -62,6 +62,7 @@ class CodeRow extends StatelessWidget {
     required this.text,
     this.number,
     this.added = false,
+    this.removed = false,
     super.key,
   });
 
@@ -69,6 +70,7 @@ class CodeRow extends StatelessWidget {
   final String text;
   final int? number;
   final bool added;
+  final bool removed;
 
   @override
   Widget build(BuildContext context) {
@@ -84,7 +86,7 @@ class CodeRow extends StatelessWidget {
     );
     return Container(
       height: metrics.rowHeight,
-      color: added ? palette.addedBg : null,
+      color: added ? palette.addedBg : removed ? palette.removedBg : null,
       child: Row(
         children: [
           SizedBox(
@@ -98,9 +100,11 @@ class CodeRow extends StatelessWidget {
           const SizedBox(width: CodeMetrics.gap),
           SizedBox(
             width: metrics.sign,
-            child: added
+            child: added || removed
                 ? SelectionContainer.disabled(
-                    child: words('+', palette.onAdded),
+                    child: added
+                        ? words('+', palette.onAdded)
+                        : words('-', palette.accentErr),
                   )
                 : null,
           ),

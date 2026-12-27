@@ -98,18 +98,18 @@ class SettingsRow extends StatelessWidget {
     super.key,
     this.description,
     this.divider = true,
-    this.labelWidth = 240,
   });
   final String label;
   final String? description;
   final Widget child;
   final bool divider;
-  final double labelWidth;
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
+    final type = AppTypography.of(context);
+    final name = Text(label, style: type.body.copyWith(color: palette.fg0));
     return Container(
       padding: EdgeInsets.symmetric(vertical: spacing.md),
       decoration: divider
@@ -117,36 +117,30 @@ class SettingsRow extends StatelessWidget {
               border: Border(bottom: BorderSide(color: palette.border)),
             )
           : null,
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            width: labelWidth,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  label,
-                  style: AppTypography.of(
-                    context,
-                  ).body.copyWith(color: palette.fg0),
-                ),
-                if (description != null) ...[
-                  SizedBox(height: spacing.xxs),
-                  Padding(
-                    padding: EdgeInsets.only(right: spacing.md),
-                    child: Text(
-                      description!,
-                      style: AppTypography.of(
-                        context,
-                      ).meta.copyWith(color: palette.fg2),
-                    ),
-                  ),
+          LayoutBuilder(
+            builder: (context, box) {
+              if (box.maxWidth < MediaQuery.textScalerOf(context).scale(440)) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [name, SizedBox(height: spacing.xs), child],
+                );
+              }
+              return Row(
+                children: [
+                  SizedBox(width: 200, child: name),
+                  SizedBox(width: spacing.md),
+                  Expanded(child: child),
                 ],
-              ],
-            ),
+              );
+            },
           ),
-          Expanded(child: child),
+          if (description != null) ...[
+            SizedBox(height: spacing.xxs),
+            Text(description!, style: type.meta.copyWith(color: palette.fg2)),
+          ],
         ],
       ),
     );

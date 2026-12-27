@@ -17,6 +17,7 @@ import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/commit_graph/stopped_graph.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/relative_time.dart';
+import 'package:gitopen/ui/conflicts/conflict_draft.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/toolbar/git_toolbar.dart';
@@ -31,16 +32,20 @@ const double footHeight = 26;
 
 /// The foot of the window: where the current branch stands, in words.
 class StatusBar extends ConsumerStatefulWidget {
-  const StatusBar({required this.repo, super.key});
+  const StatusBar({required this.repo, this.onFreeSpace, super.key});
 
   /// Null while no repository is open: the foot is empty then.
   final RepoLocation? repo;
+  final ValueChanged<Rect>? onFreeSpace;
 
   @override
   ConsumerState<StatusBar> createState() => _StatusBarState();
 }
 
 class _StatusBarState extends ConsumerState<StatusBar> {
+  final _left = GlobalKey();
+  final _right = GlobalKey();
+
   /// Moves "last fetch 2 min ago" on.
   late final Timer _minutes;
 
@@ -63,6 +68,7 @@ class _StatusBarState extends ConsumerState<StatusBar> {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final repo = widget.repo;
+    final content = repo == null ? const SizedBox.shrink() : _content(repo);
     return Container(
       height: footHeight,
       padding: EdgeInsets.symmetric(horizontal: AppSpacing.of(context).md),
@@ -70,13 +76,35 @@ class _StatusBarState extends ConsumerState<StatusBar> {
         color: palette.bg2,
         border: Border(top: BorderSide(color: palette.border)),
       ),
-      child: repo == null ? null : _content(repo),
+      child: LayoutBuilder(
+        builder: (context, room) {
+          if (widget.onFreeSpace != null) {
+            // Text may grow without the window changing size.
+            MediaQuery.textScalerOf(context);
+            final inset = AppSpacing.of(context).md;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted || !context.mounted) return;
+              final left = _left.currentContext?.size?.width ?? 0;
+              final right = _right.currentContext?.size?.width ?? 0;
+              widget.onFreeSpace?.call(
+                Rect.fromLTWH(
+                  inset + left,
+                  0,
+                  room.maxWidth - left - right,
+                  footHeight,
+                ),
+              );
+            });
+          }
+          return content;
+        },
+      ),
     );
   }
 
   void _showConflict() {
     showView(ref, MainView.graph);
-    ref.read(scrollRequestProvider.notifier).state = stopSha;
+    ref.read(scrollRequestProvider.notifier).show(widget.repo!.id, stopSha);
   }
 
   Widget _content(RepoLocation repo) {
@@ -100,7 +128,7 @@ class _StatusBarState extends ConsumerState<StatusBar> {
         : ref.watch(stoppedOperationProvider(repo)).value;
     final merged = stopped?.op == InProgressOp.merge ? stopped?.name : null;
     final lastFetch = ref.watch(lastFetchProvider(repo)).value;
-    final changed = status.entries.length;
+    final changed = status.changedFileCount;
     final line = ref.watch(headLineColorProvider(repo.id));
     final waiting = Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
@@ -111,7 +139,11 @@ class _StatusBarState extends ConsumerState<StatusBar> {
       child: Text(
         [
           [operation ?? 'Files in conflict', ?merged].join(' '),
-          ?_solvedInWords(status, stopped),
+          ?_solvedInWords(
+            status,
+            stopped,
+            stopped == null ? 0 : ref.watch(readyConflictCountProvider(repo)),
+          ),
         ].join(', '),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
@@ -123,9 +155,12 @@ class _StatusBarState extends ConsumerState<StatusBar> {
     );
 
     return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Expanded(
+        Flexible(
           child: Row(
+            key: _left,
+            mainAxisSize: MainAxisSize.min,
             spacing: 18,
             children: [
               if (operation != null || status.hasConflicts)
@@ -182,6 +217,7 @@ class _StatusBarState extends ConsumerState<StatusBar> {
             if (lastFetch != null)
               'last fetch ${relativeTime(lastFetch, DateTime.now())}',
           ].join(', '),
+          key: _right,
           style: words,
         ),
       ],
@@ -222,13 +258,17 @@ String? operationInWords(InProgressOp? operation, OperationStep? step) {
 }
 
 /// "1 of 2 files solved", while one is still in conflict.
-String? _solvedInWords(RepoStatus status, StoppedOperation? stopped) {
+String? _solvedInWords(
+  RepoStatus status,
+  StoppedOperation? stopped,
+  int ready,
+) {
   final left = status.entries
       .where((entry) => entry.workingTreeState == WorkingFileState.conflicted)
       .length;
   if (stopped == null || left == 0) return null;
   final solved = stopped.resolved.length;
-  return '$solved of ${solved + left} files solved';
+  return '${solved + ready} of ${solved + left} files solved';
 }
 
 /// [line], moved towards the ink of the text until it reads on the foot: the

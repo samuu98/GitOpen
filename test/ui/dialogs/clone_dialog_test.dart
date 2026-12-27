@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/auth/auth_profile.dart';
 import 'package:gitopen/application/auth/auth_profile_store.dart';
+import 'package:gitopen/application/auth/auth_resolver.dart';
 import 'package:gitopen/application/auth/auth_spec.dart';
 import 'package:gitopen/application/git/git_progress.dart';
 import 'package:gitopen/application/git/git_write_operations.dart';
@@ -15,6 +16,7 @@ import 'package:gitopen/application/operations/activity_log_store.dart';
 import 'package:gitopen/application/operations/operations_notifier.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/settings/app_settings_notifier.dart';
 import 'package:gitopen/application/workspaces/repository_registry.dart';
 import 'package:gitopen/application/workspaces/repository_validator.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
@@ -27,9 +29,86 @@ import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:path/path.dart' as p;
 
+import '../../_helpers/auth_profiles.dart';
+import '../../_helpers/fake_settings_store.dart';
 import '../../_helpers/repo_list.dart';
 
 void main() {
+  for (final choice in ['sea', 'wind', 'None']) {
+    testWidgets('clone with two accounts, choosing $choice', (tester) async {
+      const accounts = [
+        AuthProfile(
+          id: 'a',
+          host: 'github.com',
+          username: 'wind',
+          spec: AuthGitHubOauth('one'),
+        ),
+        AuthProfile(
+          id: 'b',
+          host: 'github.com',
+          username: 'sea',
+          spec: AuthGitHubOauth('two'),
+        ),
+      ];
+      final write = _CloneWrite(() => const Stream.empty());
+      final container = ProviderContainer(
+        overrides: [
+          gitWriteOperationsProvider.overrideWithValue(write),
+          authProfileStoreProvider.overrideWithValue(FakeProfiles(accounts)),
+          folderTakenProvider.overrideWith((ref, path) => false),
+          operationsProvider.overrideWith(
+            (ref) => OperationsNotifier(_ActivityStore()),
+          ),
+          appSettingsProvider.overrideWith(
+            (_) => AppSettingsNotifier(FakeSettingsStore()),
+          ),
+          repositoryRegistryProvider.overrideWithValue(_Registry()),
+          repoTreeStoreProvider.overrideWithValue(FakeRepoList({})),
+          repositoryValidatorProvider.overrideWithValue(const _Validator()),
+        ],
+      );
+      addTearDown(container.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: ThemeData(extensions: [AppPalette.dark()]),
+            home: const Scaffold(body: CloneDialog()),
+          ),
+        ),
+      );
+      final url = find.byType(TextField).first;
+      await tester.enterText(url, 'https://github.com/o/tides');
+      await tester.pumpAndSettle();
+      expect(find.text('Account'), findsOneWidget);
+      expect(find.text('wind on github.com'), findsOneWidget);
+      await tester.enterText(url, 'https://sea@github.com/o/tides');
+      await tester.pumpAndSettle();
+      expect(find.text('sea on github.com'), findsOneWidget);
+      if (choice != 'sea') {
+        await tester.tap(find.text('sea on github.com'));
+        await tester.pumpAndSettle();
+        final item = choice == 'None' ? choice : 'wind on github.com';
+        await tester.tap(find.text(item));
+        await tester.pumpAndSettle();
+      }
+      await tester.enterText(find.byType(TextField).at(1), 'work');
+      await tester.tap(find.text('Open after clone'));
+      await tester.tap(find.text('Clone'));
+      await tester.pump();
+      final account = accounts.where((p) => p.username == choice).firstOrNull;
+      expect(write.calls, 1);
+      expect(write.auth, account?.spec);
+      final bindings = container.read(appSettingsProvider).authRepoBindings;
+      expect(bindings, {
+        if (account != null)
+          accountBindingKey('repo', account.spec): account.id,
+      });
+      expect(container.read(activeWorkspaceIdProvider), isNull);
+      await tester.pumpAndSettle(const Duration(seconds: 1));
+    });
+  }
+
   testWidgets('clone waits for initial views and retries a graph load error', (
     tester,
   ) async {

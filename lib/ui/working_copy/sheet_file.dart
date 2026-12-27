@@ -2,8 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:gitopen/application/working_copy/change_sheet.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/ui/working_copy/sheet_place.dart';
+import 'package:intl/intl.dart';
 
 String countLines(int count) => '$count ${count == 1 ? 'line' : 'lines'}';
 
@@ -142,6 +145,8 @@ class SheetFileHeader extends StatelessWidget {
   final VoidCallback? onStash;
   final VoidCallback? onDiscard;
 
+  static final _count = NumberFormat.decimalPattern('en');
+
   String get _summary {
     final all = file.lineCount;
     if (file.isConflicted) return 'in conflict';
@@ -157,6 +162,9 @@ class SheetFileHeader extends StatelessWidget {
     final typography = AppTypography.of(context);
     final old = file.oldPath;
     final path = old == null || old == file.path ? name : '$old → $name';
+    final show = closed && file.startsFolded
+        ? 'Show ${_count.format(file.changedLines)} lines'
+        : null;
     return SelectionContainer.disabled(
       child: _Row(
         label:
@@ -168,7 +176,7 @@ class SheetFileHeader extends StatelessWidget {
         onMenu: onMenu,
         height: height,
         builder: (context, {required active}) => Padding(
-          padding: EdgeInsets.only(left: 6 + indent, right: 10),
+          padding: EdgeInsets.only(left: 2 + indent, right: 10),
           child: Row(
             children: [
               _Chevron(
@@ -176,10 +184,9 @@ class SheetFileHeader extends StatelessWidget {
                 tooltip: '${closed ? 'Open' : 'Close'} ${file.path}',
                 onTap: onToggleOpen,
               ),
-              const SizedBox(width: 4),
               ExcludeSemantics(child: ChangeLetter(state: file.state)),
               const SizedBox(width: 10),
-              Expanded(
+              Flexible(
                 child: Tooltip(
                   message: file.path,
                   waitDuration: const Duration(milliseconds: 500),
@@ -192,7 +199,7 @@ class SheetFileHeader extends StatelessWidget {
                             color: palette.fg0,
                           ),
                         ),
-                        TextSpan(text: '    $_summary'),
+                        if (show == null) TextSpan(text: '    $_summary'),
                       ],
                     ),
                     maxLines: 1,
@@ -201,7 +208,24 @@ class SheetFileHeader extends StatelessWidget {
                   ),
                 ),
               ),
+              if (show != null)
+                AppInteractiveSurface(
+                  onTap: onToggleOpen,
+                  semanticLabel: show,
+                  alignment: null,
+                  padding: const EdgeInsets.all(6),
+                  child: (context, visual) => Text(
+                    show,
+                    style: typography.meta.copyWith(color: palette.fg0),
+                  ),
+                ),
+              const SizedBox(width: 6),
+              Text(
+                takes ?? false ? 'Bring back' : 'Take file',
+                style: typography.meta.copyWith(color: palette.fg2),
+              ),
               if (active) ...[
+                const SizedBox(width: 6),
                 if (onStash != null)
                   AppIconButton(
                     icon: Icons.inventory_outlined,
@@ -221,11 +245,6 @@ class SheetFileHeader extends StatelessWidget {
                     size: 24,
                     iconSize: 14,
                   ),
-                const SizedBox(width: 6),
-                Text(
-                  takes ?? false ? 'Bring back' : 'Take file',
-                  style: typography.meta.copyWith(color: palette.fg2),
-                ),
               ],
             ],
           ),
@@ -275,8 +294,9 @@ class _ChevronState extends State<_Chevron> {
                 color: _hover ? palette.interactionHover : null,
                 borderRadius: AppRadii.of(context).controlRadius,
               ),
-              child: SizedBox.square(
-                dimension: 24,
+              child: SizedBox(
+                width: 32,
+                height: double.infinity,
                 child: Icon(
                   widget.closed ? Icons.chevron_right : Icons.expand_more,
                   size: 16,
@@ -295,6 +315,7 @@ class _ChevronState extends State<_Chevron> {
 class SheetBlockHeader extends StatelessWidget {
   const SheetBlockHeader({
     required this.block,
+    required this.current,
     required this.height,
     required this.taken,
     required this.onTake,
@@ -304,6 +325,7 @@ class SheetBlockHeader extends StatelessWidget {
     super.key,
   });
   final SheetBlock block;
+  final bool current;
   final double height;
   final bool taken;
   final VoidCallback onTake;
@@ -330,7 +352,7 @@ class SheetBlockHeader extends StatelessWidget {
       child: _Row(
         label: '$_where, block',
         taken: taken,
-        current: false,
+        current: current,
         onTap: onTake,
         onMenu: onMenu,
         height: height,
@@ -384,6 +406,7 @@ class SheetFolder extends StatelessWidget {
     required this.closed,
     required this.current,
     required this.onToggleOpen,
+    required this.onMenu,
     super.key,
   });
   final String name;
@@ -392,6 +415,7 @@ class SheetFolder extends StatelessWidget {
   final bool closed;
   final bool current;
   final VoidCallback onToggleOpen;
+  final GestureTapDownCallback onMenu;
 
   @override
   Widget build(BuildContext context) {
@@ -402,7 +426,7 @@ class SheetFolder extends StatelessWidget {
         taken: false,
         current: current,
         onTap: onToggleOpen,
-        onMenu: (_) {},
+        onMenu: onMenu,
         height: height,
         builder: (context, {required active}) => Padding(
           padding: EdgeInsets.only(left: 10 + indent, right: 10),

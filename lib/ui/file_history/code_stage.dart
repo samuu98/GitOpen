@@ -31,6 +31,7 @@ class CodeStage extends StatefulWidget {
     required this.before,
     required this.path,
     required this.scroll,
+    required this.playing,
     super.key,
   });
 
@@ -42,6 +43,7 @@ class CodeStage extends StatefulWidget {
 
   /// Of the vertical scroll view.
   final ScrollController scroll;
+  final bool playing;
 
   @override
   State<CodeStage> createState() => _CodeStageState();
@@ -99,7 +101,15 @@ class _CodeStageState extends State<CodeStage>
   void didUpdateWidget(CodeStage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (identical(oldWidget.lines, widget.lines) &&
-        identical(oldWidget.before, widget.before)) {
+        identical(oldWidget.before, widget.before) &&
+        (widget.playing || _movement == null)) {
+      return;
+    }
+    final duration = AppMotion.of(context).rearrange;
+    if (!widget.playing || duration == Duration.zero) {
+      _clock.stop();
+      _read();
+      _settle();
       return;
     }
     final movement = _movement;
@@ -117,9 +127,7 @@ class _CodeStageState extends State<CodeStage>
       textOf: (piece) => piece.text,
       nextId: () => _ids++,
     );
-    final duration = AppMotion.of(context).rearrange;
-    if (duration == Duration.zero ||
-        next.every((line) => line.from == 1 && line.to == 1)) {
+    if (next.every((line) => line.from == 1 && line.to == 1)) {
       _clock.stop();
       _settle();
       return;
@@ -265,22 +273,9 @@ class _CodeStageState extends State<CodeStage>
         (_padding + nearest * _lineHeight - position.viewportDimension / 3)
             .clamp(0, position.maxScrollExtent)
             .toDouble();
-    final motion = AppMotion.of(context);
     _showing = true;
-    if (motion.rearrange == Duration.zero) {
-      position.jumpTo(target);
-      _showing = false;
-      return;
-    }
-    unawaited(
-      position
-          .animateTo(
-            target,
-            duration: motion.rearrange,
-            curve: motion.rearrangeCurve,
-          )
-          .whenComplete(() => _showing = false),
-    );
+    position.jumpTo(target);
+    _showing = false;
   }
 
   @override

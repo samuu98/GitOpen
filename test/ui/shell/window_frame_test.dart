@@ -15,6 +15,7 @@ import 'package:gitopen/application/settings/settings_open_provider.dart';
 import 'package:gitopen/ui/command_palette/command_palette.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_search_field.dart';
 import 'package:gitopen/ui/commit_graph/commit_row.dart';
+import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/common/line_icon.dart';
 import 'package:gitopen/ui/common/search_box.dart';
 import 'package:gitopen/ui/file_history/file_history_navigation.dart';
@@ -27,9 +28,11 @@ import 'package:gitopen/ui/shell/side_rail.dart';
 import 'package:gitopen/ui/shell/top_bar.dart';
 import 'package:gitopen/ui/sidebar/sidebar.dart';
 import 'package:gitopen/ui/status_bar/status_bar.dart';
+import 'package:gitopen/ui/working_copy/commit_action.dart';
 import 'package:gitopen/ui/working_copy/working_copy_panel.dart';
 
 import '../../_helpers/app_window.dart';
+import '../../_helpers/changes_window.dart' show throwawayRepo;
 import '../../_helpers/screenshot.dart';
 
 /// Whether the focus is on [widget] or on something in it.
@@ -63,7 +66,7 @@ void main() {
       if (result.exitCode != 0) throw StateError('$args: ${result.stderr}');
     }
 
-    for (final repo in ['one', 'two', 'clash']) {
+    for (final repo in ['one', 'two', 'clash', 'sync']) {
       Directory('${root.path}/$repo').createSync();
       git(repo, ['init', '-q', '-b', 'main']);
       File('${root.path}/$repo/a.txt').writeAsStringSync('a\n');
@@ -71,6 +74,10 @@ void main() {
       git(repo, ['commit', '-q', '-m', 'Start $repo']);
       git(repo, ['commit', '-q', '--allow-empty', '-m', 'Second step']);
     }
+    git('sync', ['remote', 'add', 'origin', '../two']);
+    git('sync', ['update-ref', 'refs/remotes/origin/main', 'main']);
+    git('sync', ['branch', '-u', 'origin/main']);
+    File('${root.path}/sync/a.txt').writeAsStringSync('changed\n');
     git('one', ['branch', 'feature/wind-rose']);
     git('one', ['branch', 'fix/clock']);
     git('one', ['tag', 'v1.0.0']);
@@ -192,6 +199,20 @@ void main() {
       expect(tester.getSize(name.first).width, greaterThan(80));
     });
 
+    inWindow('a new failure closes the switcher only once', (app) async {
+      final ops = app.container.read(operationsProvider.notifier);
+      final chooser = app.container.read(repoPopoverProvider);
+      await app.tap(find.byType(RepoSelector));
+      final id = ops.start(OpKind.other, 'Open station');
+      expect(chooser.isShowing, isTrue);
+      ops.finishFailure(id, 'The folder is not readable.');
+      await app.settle();
+      expect(find.byType(RepoTreePopover), findsNothing);
+      await app.tap(find.byType(RepoSelector));
+      ops.finishSuccess(ops.start(OpKind.other, 'Refresh'));
+      expect(chooser.isShowing, isTrue);
+    });
+
     inWindow('the window buttons work', (app) async {
       for (final (label, call) in [
         ('Minimize', 'minimize'),
@@ -212,6 +233,31 @@ void main() {
       expect(_focusIsIn(find.byType(RepoTreePopover)), isTrue);
       await app.press(LogicalKeyboardKey.escape);
       expect(find.byType(RepoTreePopover), findsNothing);
+      expect(app.tester.widget<TextField>(search).focusNode!.hasFocus, isTrue);
+    });
+
+    inWindow('the repository popover reopens while closing', (app) async {
+      await app.press(LogicalKeyboardKey.keyF, control: true);
+      await app.press(LogicalKeyboardKey.keyT, control: true);
+      final popover = find.byType(RepoTreePopover);
+      // Even if the next frame comes after the end of the exit.
+      for (final delay in [Duration.zero, const Duration(milliseconds: 100)]) {
+        await app.tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await app.tester.pump();
+        await app.tester.pump(const Duration(milliseconds: 60));
+        expect(popover, findsOneWidget);
+        await app.tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await app.tester.sendKeyEvent(LogicalKeyboardKey.keyT);
+        await app.tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await app.tester.pump(delay);
+        await app.tester.pump();
+        expect(_focusIsIn(popover), isTrue);
+        await app.settle();
+      }
+      await app.tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await app.tester.pump();
+      await app.tester.pump(const Duration(milliseconds: 120));
+      expect(popover, findsNothing);
       expect(app.tester.widget<TextField>(search).focusNode!.hasFocus, isTrue);
     });
 
@@ -355,14 +401,74 @@ void main() {
   });
 
   group('search', () {
+    void filters() {
+      for (final prefix in ['author:', 'touches:', 'after:', 'before:']) {
+        expect(find.textContaining(prefix), findsWidgets, reason: prefix);
+      }
+    }
+
+    inWindow('shows the supported filters on focus', (app) async {
+      await app.press(LogicalKeyboardKey.keyF, control: true);
+      filters();
+      await app.press(LogicalKeyboardKey.escape);
+      expect(find.textContaining('touches:'), findsNothing);
+    });
+
+    inWindow('explains an invalid date and applies the corrected search', (
+      app,
+    ) async {
+      await app.tester.enterText(search, 'before:2026-02-30');
+      await app.press(LogicalKeyboardKey.enter);
+      await app.waitFor(find.textContaining(RegExp('No commits|needs a date')));
+      expect(find.textContaining('before:2026-12-26'), findsOne);
+      await app.tester.enterText(search, 'before:2000-01-01');
+      await app.press(LogicalKeyboardKey.enter);
+      await app.waitFor(find.text('No commits match the search'));
+      expect(find.textContaining('needs a date'), findsNothing);
+    });
+
+    inWindow('explains unsupported filters and leaves plain messages alone', (
+      app,
+    ) async {
+      for (final term in ['path:missing', 'since:', 'author:Ada until:May']) {
+        await app.tester.enterText(search, term);
+        await app.press(LogicalKeyboardKey.enter);
+        final prefix = term.split(' ').last.split(':').first;
+        await app.waitFor(
+          find.textContaining(
+            RegExp('No commits match|$prefix: is not a filter'),
+          ),
+        );
+        expect(find.text('$prefix: is not a filter'), findsOneWidget);
+        expect(find.text('No commits match the search'), findsNothing);
+        filters();
+      }
+      for (final text in ['fix: missing', 'https://example.org', '10:30']) {
+        await app.tester.enterText(search, text);
+        await app.press(LogicalKeyboardKey.enter);
+        await app.waitFor(find.text('No commits match the search'));
+        expect(find.textContaining('is not a filter'), findsNothing);
+      }
+    });
+
     inWindow('leads to History from any view and stays across them', (
       app,
     ) async {
       await app.press(LogicalKeyboardKey.digit2, control: true);
       expect(viewOf(app), MainView.changes);
       await app.press(LogicalKeyboardKey.keyF, control: true);
+      expect(app.tester.widget<TextField>(search).focusNode!.hasFocus, isTrue);
       await app.tester.enterText(search, 'second');
-      await app.waitFor(find.text('Second step'));
+      await app.tester.pump();
+      expect(viewOf(app), MainView.graph);
+      final repo = app.container.read(activeWorkspaceIdProvider)!;
+      await app.tester.pump(const Duration(milliseconds: 120));
+      expect(app.container.read(commitSearchTextProvider(repo)), 'second');
+      // The unfiltered list already contains the matching commit.
+      await app.waitFor(
+        find.byWidgetPredicate((w) => w is GraphMap && w.nodes.length == 1),
+      );
+      expect(find.text('Second step'), findsOneWidget);
       expect(viewOf(app), MainView.graph);
       expect(find.text('Start one'), findsNothing);
 
@@ -396,7 +502,10 @@ void main() {
           await app.press(view, control: true);
           // Before the search began.
           await look(app, 'start');
-          await app.press(key);
+          await app.tester.sendKeyEvent(key);
+          await app.tester.pump();
+          final repo = app.container.read(activeWorkspaceIdProvider)!;
+          expect(app.container.read(commitSearchTextProvider(repo)), 'start');
           await app.waitFor(find.text('Start one'));
           expect(withKeys(app), ['Start one'], reason: key.keyLabel);
 
@@ -661,9 +770,49 @@ void main() {
       'Open in terminal',
       'Open repository on remote',
       'Repository details…',
+      'Name and email for this repository…',
       'Account: none…',
       'Copy repository path',
     ];
+
+    testWidgets('repository menu edits only the local Git identity', (
+      tester,
+    ) async {
+      final repo = await throwawayRepo(tester, {'a.txt': 'a\n'});
+      final app = await AppWindow.open(
+        tester,
+        size: const Size(800, 500),
+        theme: AppTheme.light,
+        repoPath: repo.path,
+      );
+      try {
+        await app.waitFor(find.text('Start'));
+        await app.tap(find.byTooltip('Repository actions'));
+        final identity = find.text('Name and email for this repository…');
+        expect(identity, findsOneWidget);
+        await app.tap(identity);
+        await app.waitFor(find.text('Save for this repository'));
+        final fields = find.descendant(
+          of: find.byType(SettingsPage),
+          matching: find.byType(TextField),
+        );
+        expect(textOf(app, fields.first), 'Test');
+        expect(textOf(app, fields.at(1)), 'test@example.com');
+        await tester.enterText(fields.first, 'Project author');
+        await app.press(LogicalKeyboardKey.tab);
+        expect(_focusIsIn(fields.at(1)), isTrue);
+        await tester.enterText(fields.at(1), 'author@example.org');
+        await app.tap(find.text('Save for this repository'));
+        await app.waitFor(find.text('Saved for this repository'), brief: true);
+        final local = await tester.runAsync(
+          () => app.container.read(gitIdentityServiceProvider).readLocal(repo),
+        );
+        expect(local, (name: 'Project author', email: 'author@example.org'));
+        expect(app.container.read(appSettingsProvider).gitIdentities, isEmpty);
+      } finally {
+        await app.close();
+      }
+    });
 
     inWindow('are all in the palette', (app) async {
       await app.press(LogicalKeyboardKey.keyP, control: true);
@@ -676,7 +825,8 @@ void main() {
         'Pull', 'Push', 'Commit', 'Commit and push', 'Refresh',
         'Add remote…', 'Create tag…', 'Add worktree…',
         'Search commits', 'History', 'Changes', 'Stashes', 'Activity',
-        'All repositories',
+        'All repositories', 'Recover lost work',
+        'Authentication and GitHub', 'About and updates',
         'Open or close the branches', 'Checkout fix/clock',
         'Switch repository…', 'Open repository…', 'Open folder of repos…',
         'Clone repository…', 'Open settings',
@@ -700,7 +850,7 @@ void main() {
     inWindow('are in the menus, reached with the keyboard', (app) async {
       for (final (menu, entries) in [
         ('Repository actions', repository),
-        ('Fetch and ways to pull', pull),
+        ('Fetch (F5) and ways to pull', pull),
         ('More push options', push),
       ]) {
         for (var i = 0; !_focusIsIn(find.byTooltip(menu)); i++) {
@@ -796,13 +946,130 @@ void main() {
 
     inWindow('Pull and Push of the palette ask as the bar does', (app) async {
       for (final (action, question) in [
-        ('Pull', 'Pull from the remote branch?'),
+        ('Pull', 'Pull origin/main into main?'),
         ('Push', 'Push to origin?'),
       ]) {
         await runFromPalette(app, action);
         await app.waitFor(find.text(question));
         await app.tap(find.text('Cancel'));
         expect(app.container.read(operationsProvider), isEmpty);
+      }
+    }, repo: 'sync');
+
+    inWindow('question mark opens live keys outside a text field', (app) async {
+      Future<void> question() async {
+        await app.tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await app.tester.sendKeyEvent(LogicalKeyboardKey.slash, character: '?');
+        await app.tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await app.settle();
+      }
+
+      await app.press(LogicalKeyboardKey.keyM, control: true, shift: true);
+      await app.waitFor(find.text('Amend'));
+      await question();
+      expect(find.byType(SettingsPage), findsNothing);
+      await app.press(LogicalKeyboardKey.digit2, control: true);
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'changes');
+      await question();
+      expect(find.byType(SettingsPage), findsOneWidget);
+      expect(find.text('Ctrl+Shift+M'), findsOneWidget);
+    });
+
+    inWindow('Keyboard shortcuts jumps to keys from open settings', (
+      app,
+    ) async {
+      await app.press(LogicalKeyboardKey.comma, control: true);
+      await app.press(LogicalKeyboardKey.keyP, control: true);
+      await app.tester.enterText(
+        find.descendant(
+          of: find.byType(CommandPalette),
+          matching: find.byType(TextField),
+        ),
+        'keyboard shortcuts',
+      );
+      await app.settle();
+      expect(find.text('Keyboard shortcuts'), findsOneWidget);
+      await app.press(LogicalKeyboardKey.enter);
+      expect(find.text('Ctrl+Shift+M'), findsOneWidget);
+    });
+
+    inWindow('daily keys open the same questions and change the draft', (
+      app,
+    ) async {
+      Future<void> chord(LogicalKeyboardKey key) =>
+          app.press(key, control: true, shift: true);
+      await chord(LogicalKeyboardKey.keyM);
+      expect(viewOf(app), MainView.changes);
+      await app.waitFor(find.text('Amend'));
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'commit message');
+      final id = app.container.read(activeWorkspaceIdProvider)!;
+      bool amend() => app.container.read(commitDraftsProvider)[id.value]!.amend;
+      await app.tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await app.tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await app.tester.sendKeyDownEvent(LogicalKeyboardKey.keyA);
+      await app.tester.sendKeyRepeatEvent(LogicalKeyboardKey.keyA);
+      await app.tester.sendKeyUpEvent(LogicalKeyboardKey.keyA);
+      await app.tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await app.tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await app.settle();
+      expect(amend(), isTrue);
+      await runFromPalette(app, 'Amend');
+      expect(amend(), isFalse);
+      final repo = app.container.read(workspaceManagerProvider).single.location;
+      await app.container
+          .read(commitActionProvider.notifier)
+          .hold(repo, () => chord(LogicalKeyboardKey.keyA));
+      expect(amend(), isFalse, reason: 'the draft is being committed');
+      for (final (key, title) in [
+        (LogicalKeyboardKey.keyP, 'Push to origin?'),
+        (LogicalKeyboardKey.keyL, 'Pull origin/main into main?'),
+        (LogicalKeyboardKey.keyN, 'New branch'),
+        (LogicalKeyboardKey.keyS, 'Stash changes'),
+      ]) {
+        await chord(key);
+        await app.waitFor(find.text(title));
+        await app.press(LogicalKeyboardKey.escape);
+      }
+      expect(app.container.read(operationsProvider), isEmpty);
+    }, repo: 'sync');
+
+    inWindow('the palette and tips follow the current shortcuts', (app) async {
+      await app.tester.runAsync(
+        () => app.container
+            .read(appSettingsProvider.notifier)
+            .setKeybinding('push', LogicalKeySet(LogicalKeyboardKey.f6)),
+      );
+      await app.press(LogicalKeyboardKey.keyB, control: true);
+      await app.waitFor(find.byTooltip('Branch actions'));
+      for (final tip in [
+        'New branch from HEAD… (Ctrl+Shift+N)',
+        'Stash changes… (Ctrl+Shift+S)',
+        'Push to origin (F6)',
+      ]) {
+        expect(find.byTooltip(tip), findsOneWidget, reason: tip);
+      }
+      await app.press(LogicalKeyboardKey.escape);
+      await app.press(LogicalKeyboardKey.keyP, control: true);
+      final palette = find.byType(CommandPalette);
+      for (final (action, key) in [
+        ('Push', 'F6'),
+        ('Pull', 'Ctrl+Shift+L'),
+        ('Fetch', 'F5'),
+        ('New branch from HEAD…', 'Ctrl+Shift+N'),
+        ('Stash changes…', 'Ctrl+Shift+S'),
+        ('Amend', 'Ctrl+Shift+A'),
+        ('Go to the commit message', 'Ctrl+Shift+M'),
+      ]) {
+        await app.tester.enterText(
+          find.descendant(of: palette, matching: find.byType(TextField)),
+          action,
+        );
+        await app.tester.pump();
+        expect(
+          find.descendant(of: palette, matching: find.text(key)),
+          findsOneWidget,
+          reason: action,
+        );
       }
     });
 
@@ -859,7 +1126,8 @@ void main() {
     inWindow('Commit says that a conflict comes first', (app) async {
       // The conflict takes the focus only after a case that used the keys, and
       // has a Ctrl+Enter of its own.
-      FocusManager.instance.primaryFocus!.unfocus();
+      final focus = FocusManager.instance.primaryFocus;
+      if (focus is! FocusScopeNode) focus?.unfocus();
       await app.settle();
       await app.press(LogicalKeyboardKey.enter, control: true);
       expect(viewOf(app), MainView.changes);

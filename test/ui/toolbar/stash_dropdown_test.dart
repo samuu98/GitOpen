@@ -32,6 +32,7 @@ const _entry = WorkingFileEntry(
 
 class _RecordingWrite implements GitWriteOperations {
   final stashes = <(String, List<String>)>[];
+  final options = <(bool, bool)>[];
 
   @override
   Future<GitResult<void>> stashSave(
@@ -42,6 +43,7 @@ class _RecordingWrite implements GitWriteOperations {
     List<String> paths = const [],
   }) async {
     stashes.add((message, paths));
+    options.add((includeUntracked, stagedOnly));
     return const GitSuccess(null);
   }
 
@@ -94,6 +96,64 @@ class _Drops implements GitActionsController {
 }
 
 void main() {
+  testWidgets('counts new files and keeps the stash choices exclusive', (
+    tester,
+  ) async {
+    final repo = testRepo();
+    final write = _RecordingWrite();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          gitWriteOperationsProvider.overrideWithValue(write),
+          repoStatusProvider(repo).overrideWith(
+            (_) async => const RepoStatus(
+              isDetached: false,
+              isBare: false,
+              entries: [
+                _entry,
+                WorkingFileEntry(
+                  path: 'both',
+                  indexState: WorkingFileState.modified,
+                  workingTreeState: WorkingFileState.modified,
+                ),
+                WorkingFileEntry(
+                  path: 'new/',
+                  indexState: WorkingFileState.unmodified,
+                  workingTreeState: WorkingFileState.untracked,
+                ),
+              ],
+              untrackedFolders: {'new/': ['new/a', 'new/b']},
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          theme: ThemeData(extensions: [AppPalette.dark()]),
+          home: Scaffold(body: StashDropdown(repo: repo)),
+        ),
+      ),
+    );
+    Future<void> tap(String label) async {
+      await tester.tap(find.text(label).last);
+      await tester.pumpAndSettle();
+    }
+
+    for (final option in [null, 'Include new files', 'Staged changes only']) {
+      await tester.tap(find.byTooltip('Stash actions'));
+      await tester.pumpAndSettle();
+      await tap('Stash changes…');
+      expect(find.textContaining('2 changed files and 2 new files'), findsOne);
+      if (option != null) {
+        await tap(option);
+        expect(find.textContaining('2 new files stay'), findsOne);
+        if (option == 'Staged changes only') {
+          expect(find.textContaining('1 staged file'), findsOne);
+        }
+      }
+      await tap('Stash');
+    }
+    expect(write.options, [(true, false), (false, false), (false, true)]);
+  });
+
   for (final (source, toolbar, allFiles) in [
     ('row', false, false),
     ('menu selected file', true, false),
@@ -164,6 +224,7 @@ void main() {
         }
 
         await openPrompt();
+        expect(find.text('Include new files'), findsNothing);
         await tester.tap(find.text('Cancel'));
         await tester.pumpAndSettle();
         expect(write.stashes, isEmpty);
@@ -182,6 +243,12 @@ void main() {
           write.stashes.single.$2,
           allFiles ? const <String>[] : [_entry.path],
         );
+        await openPrompt();
+        await tester.enterText(find.byType(TextField), 'Draft');
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+        expect(find.byType(AppDialog), findsNothing);
+        expect(write.stashes.map((stash) => stash.$1), ['', 'Draft']);
       },
     );
   }
@@ -230,13 +297,13 @@ void main() {
     testWidgets('never lists one that is gone', (tester) async {
       read = _Stashes();
       await view(tester);
-      expect(find.text('Half done'), findsOneWidget);
+      expect(find.textContaining('Half done'), findsOneWidget);
       await tester.tap(find.text('Drop'));
       await tester.pumpAndSettle();
       await holdToConfirm(tester, 'Drop');
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      expect(find.text('Half done'), findsNothing);
+      expect(find.textContaining('Half done'), findsNothing);
       expect(find.text('the disk is gone'), findsOneWidget);
       expect(find.text('No stashes.'), findsNothing);
 

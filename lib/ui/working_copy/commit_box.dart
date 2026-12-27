@@ -2,10 +2,10 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/git/git_read_operations.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/settings_open_provider.dart';
@@ -16,19 +16,21 @@ import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/magnetic.dart';
+import 'package:gitopen/ui/common/measured_height.dart';
+import 'package:gitopen/ui/git/published_warning.dart';
 import 'package:gitopen/ui/git/undo_actions.dart';
+import 'package:gitopen/ui/merge_preview/open_preview.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/working_copy/add_to_commit.dart';
 import 'package:gitopen/ui/working_copy/commit_action.dart';
 import 'package:gitopen/ui/working_copy/commit_options.dart';
-import 'package:gitopen/ui/working_copy/flight.dart';
 import 'package:gitopen/ui/working_copy/staging.dart';
 import 'package:gitopen/ui/working_copy/taken_lines.dart';
 
 /// The first line of the message of the last commit.
-final _headSubjectProvider = FutureProvider.autoDispose
+final headSubjectProvider = FutureProvider.autoDispose
     .family<String?, RepoLocation>((ref, repo) async {
       final head = (await ref.watch(repoStatusProvider(repo).future)).headSha;
       if (head == null) return null;
@@ -63,7 +65,27 @@ String? halvesTaken(List<SheetFile> files, StagingState staging) {
 }
 
 /// Whether the message must take the focus. The box consumes it.
-final _messageRequestProvider = StateProvider<bool>((_) => false);
+final _messageRequestProvider = StateProvider<RepoLocation?>((_) => null);
+
+void focusCommitMessage(
+  WidgetRef ref,
+  RepoLocation repo, {
+  bool amend = false,
+}) {
+  if (amend && ref.read(commitActionProvider).contains(repo.id)) return;
+  showView(ref, MainView.changes);
+  if (ref.read(repoStatusProvider(repo)).value?.hasConflicts ?? false) return;
+  if (amend) {
+    ref
+        .read(commitDraftsProvider.notifier)
+        .change(
+          repo.id,
+          (draft) => draft.copyWith(amend: !draft.amend),
+        );
+  }
+  ref.read(_messageRequestProvider.notifier).state = repo;
+  WidgetsBinding.instance.ensureVisualUpdate();
+}
 
 /// Commits, from the shortcut or the palette. From another view it goes to the
 /// message in Changes instead: what is committed must be in sight.
@@ -72,15 +94,14 @@ void askToCommit(WidgetRef ref, RepoLocation repo, {bool thenPush = false}) {
       ref.read(repoStatusProvider(repo)).value?.hasConflicts ?? false;
   if (ref.read(settingsOpenProvider) ||
       ref.read(mainViewProvider) != MainView.changes) {
-    showView(ref, MainView.changes);
-    // A conflict takes the place of the box.
-    if (!inConflict) ref.read(_messageRequestProvider.notifier).state = true;
+    focusCommitMessage(ref, repo);
   } else if (inConflict) {
     ref
         .read(actionFeedbackProvider)
         .showActionFailure(
           'Solve the files in conflict before committing.',
           label: 'Commit',
+          repo: repo,
         );
   } else {
     final trigger = thenPush
@@ -95,17 +116,17 @@ void askToCommit(WidgetRef ref, RepoLocation repo, {bool thenPush = false}) {
 class CommitBox extends ConsumerStatefulWidget {
   const CommitBox({
     required this.repo,
-    required this.inFlight,
     required this.landing,
+    required this.onHeader,
+    required this.onFooter,
     super.key,
   });
   final RepoLocation repo;
 
-  /// Taken already, but still on their way here.
-  final Set<InFlight> inFlight;
-
   /// The place of the lines, where the others land.
   final GlobalKey landing;
+  final ValueChanged<double> onHeader;
+  final ValueChanged<double> onFooter;
 
   @override
   ConsumerState<CommitBox> createState() => _CommitBoxState();
@@ -117,6 +138,7 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
   /// Of the field since a commit emptied it; null before.
   FieldHistory? _history;
   final FocusNode _focus = FocusNode(debugLabel: 'commit message');
+  String? _messageError;
 
   CommitDraft get _draft =>
       ref.read(commitDraftsProvider)[widget.repo.id.value] ??
@@ -138,10 +160,14 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
       _,
       asked,
     ) {
-      if (!asked) return;
+      if (asked != widget.repo) return;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        ref.read(_messageRequestProvider.notifier).state = false;
+        if (!mounted ||
+            asked != widget.repo ||
+            ref.read(_messageRequestProvider) != asked) {
+          return;
+        }
+        ref.read(_messageRequestProvider.notifier).state = null;
         _focus.requestFocus();
       });
     });
@@ -151,6 +177,7 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
   void didUpdateWidget(CommitBox oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.repo == widget.repo) return;
+    _messageError = null;
     _forgetHistory();
     _show();
   }
@@ -180,6 +207,7 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
   /// Shows the draft as it is after a commit or its undo. With another
   /// controller the field forgets what was typed before, and keeps the focus.
   void _startOver() {
+    _messageError = null;
     final before = _message;
     _forgetHistory();
     _message = _MessageController()
@@ -199,6 +227,7 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
 
   void _onText() {
     if (_message.text != _shown) {
+      _messageError = null;
       final message = _message.text;
       _change((draft) => draft.copyWith(message: message));
     }
@@ -217,31 +246,75 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
   String _taken() => countTaken(
     ref.read(shownFilesProvider(widget.repo)),
     ref.read(stagingProvider(widget.repo)),
-    widget.inFlight,
   );
+
+  bool get _checkingPublication {
+    if (!_draft.amend) return false;
+    final status = ref.read(repoStatusProvider(widget.repo));
+    final sha = status.value?.headSha;
+    return (status.isLoading && !status.hasValue) ||
+        (sha != null &&
+            ref.read(publishedOnProvider((widget.repo, sha))).isLoading);
+  }
 
   bool get _canCommit =>
       !_isCommitting &&
+      !_checkingPublication &&
       (_draft.amend || (_message.text.trim().isNotEmpty && _hasTaken));
 
+  void _invalid(String message) {
+    if (!mounted) return;
+    setState(() => _messageError = message);
+    _focus.requestFocus();
+  }
+
   Future<void> _commit({bool thenPush = false}) async {
+    // A shortcut can arrive before the lookup ends. Leave a newly found
+    // warning on screen for review instead of committing through it.
+    if (!_isCommitting && _checkingPublication) {
+      final repo = widget.repo;
+      final status = ref.read(repoStatusProvider(repo)).value;
+      final head = status?.headSha;
+      if (head == null) return;
+      final draft = _draft;
+      final staging = ref.read(stagingProvider(repo));
+      try {
+        final remote = await ref.read(publishedOnProvider((repo, head)).future);
+        if (remote != null) return;
+      } on GitReadException {
+        return;
+      }
+      if (!mounted ||
+          widget.repo != repo ||
+          ref.read(activeWorkspaceIdProvider) != repo.id ||
+          ref.read(repoStatusProvider(repo)).value != status ||
+          ref.read(stagingProvider(repo)) != staging ||
+          _draft != draft) {
+        return;
+      }
+    }
     // Guards the keyboard path too, not just the disabled button.
     if (!_canCommit) {
       // The button says it already.
-      if (_isCommitting) return;
+      if (_isCommitting || _checkingPublication) return;
+      if (_hasTaken) return _invalid('Write a message before committing.');
       ref
           .read(actionFeedbackProvider)
           .showActionFailure(
-            _hasTaken
-                ? 'Write a message before committing.'
-                : 'Nothing taken yet: take a line or a file before committing.',
+            'Nothing taken yet: take a line or a file before committing.',
             label: 'Commit',
+            repo: widget.repo,
           );
       return;
     }
     await ref
         .read(commitActionProvider.notifier)
-        .commit(context, widget.repo, thenPush: thenPush);
+        .commit(
+          context,
+          widget.repo,
+          onMessageError: _invalid,
+          thenPush: thenPush,
+        );
   }
 
   Future<void> _more(BuildContext anchor) async {
@@ -269,6 +342,9 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
       ..listen(commitTemplateProvider(widget.repo), (_, _) => _show())
       ..listen(commitDraftsProvider, (before, now) {
         final id = widget.repo.id.value;
+        if ((before?[id]?.amend ?? false) != (now[id]?.amend ?? false)) {
+          _messageError = null;
+        }
         // Only a commit takes a draft away.
         (before?.containsKey(id) ?? false) && !now.containsKey(id)
             ? _startOver()
@@ -277,43 +353,86 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
       ..watch(commitDraftsProvider)
       ..watch(hasTakenProvider(widget.repo));
     final committing = ref.watch(commitActionProvider).contains(widget.repo.id);
+    final head = _draft.amend
+        ? ref.watch(repoStatusProvider(widget.repo)).value?.headSha
+        : null;
+    final publication = head == null
+        ? null
+        : ref.watch(publishedOnProvider((widget.repo, head)));
     final palette = AppPalette.of(context);
-    return LayoutBuilder(
-      builder: (context, constraints) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: math.max(84, constraints.maxHeight * .4),
-            ),
-            child: _field(context, committing: committing),
-          ),
-          CommitOptions(
-            repo: widget.repo,
-            draft: _draft,
-            onChange: _change,
-            subject: _message.text.trimLeft().split('\n').first.trim(),
-          ),
-          SizedBox(
-            height: 1,
-            child: ColoredBox(
-              color: _focus.hasFocus ? palette.accentCurrent : palette.border,
-            ),
-          ),
-          Expanded(
-            key: widget.landing,
-            child: TakenDrag(
-              enabled: _hasTaken && !committing,
-              words: _taken,
-              child: TakenLines(
-                repo: widget.repo,
-                inFlight: widget.inFlight,
+    final header = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _field(context, committing: committing),
+        if (_messageError case final error?)
+          Semantics(
+            liveRegion: true,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 0, 18, 6),
+              child: Text(
+                error,
+                style: AppTypography.of(context).body.copyWith(
+                  color: palette.accentErr,
+                ),
               ),
             ),
           ),
-          _footer(context, committing: committing),
-        ],
-      ),
+        if (publication != null) PublishedWarning(publication),
+        CommitOptions(
+          repo: widget.repo,
+          draft: _draft,
+          onChange: _change,
+          subject: _message.text.trimLeft().split('\n').first.trim(),
+        ),
+      ],
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, room) => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: math.max(
+                      0,
+                      room.maxHeight - TakenLines.minimumHeight(context) - 1,
+                    ),
+                  ),
+                  child: SingleChildScrollView(
+                    child: MeasuredHeight(
+                      onHeight: widget.onHeader,
+                      child: header,
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  height: 1,
+                  child: ColoredBox(
+                    color: _focus.hasFocus
+                        ? palette.accentCurrent
+                        : palette.border,
+                  ),
+                ),
+                Expanded(
+                  key: widget.landing,
+                  child: TakenDrag(
+                    enabled: _hasTaken && !committing,
+                    words: _taken,
+                    child: TakenLines(repo: widget.repo),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        MeasuredHeight(
+          onHeight: widget.onFooter,
+          child: _footer(context, committing: committing),
+        ),
+      ],
     );
   }
 
@@ -333,20 +452,24 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
       height: 1.45,
     );
     final kept = _draft.amend
-        ? ref.watch(_headSubjectProvider(widget.repo)).value
+        ? ref.watch(headSubjectProvider(widget.repo)).value
         : null;
+    final hint = kept == null || kept.isEmpty
+        ? 'What does this commit do?'
+        : 'Left empty, it keeps “$kept”';
+    final keys = ref.watch(appSettingsProvider.select((s) => s.keybindings));
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.enter, control: true): () =>
-            unawaited(_commit()),
+        ?keys['commit']: () => unawaited(_commit()),
+        ?keys['commitAndPush']: () => unawaited(_commit(thenPush: true)),
       },
       child: TextField(
         controller: _message,
         undoController: _history,
         focusNode: _focus,
         readOnly: committing,
-        maxLines: null,
-        minLines: 2,
+        maxLines: 4,
+        minLines: 1,
         style: subject,
         strutStyle: StrutStyle.disabled,
         cursorColor: palette.accentCurrent,
@@ -354,9 +477,7 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
         decoration: InputDecoration(
           isCollapsed: true,
           contentPadding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
-          hintText: kept == null || kept.isEmpty
-              ? 'What does this commit do?'
-              : 'Left empty, it keeps “$kept”',
+          hintText: _messageError == null ? hint : 'Commit title',
           hintMaxLines: 2,
           hintStyle: subject.copyWith(
             color: palette.fg2,
@@ -391,7 +512,7 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      countTaken(files, staging, widget.inFlight),
+                      countTaken(files, staging),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: style,
@@ -416,9 +537,13 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
                 : _draft.amend
                 ? 'Amend'
                 : 'Commit',
-            isReady: enabled,
+            isReady:
+                enabled &&
+                ref.watch(openAdditionProvider(widget.repo.id)) == null,
             // What is missing is said by the click too.
-            onTap: committing ? null : () => unawaited(_commit()),
+            onTap: committing || _checkingPublication
+                ? null
+                : () => unawaited(_commit()),
           ),
           Builder(
             builder: (anchor) => AppIconButton(

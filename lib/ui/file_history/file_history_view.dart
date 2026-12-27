@@ -5,6 +5,7 @@ import 'dart:ui' show clampDouble;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/diff/file_summary.dart';
 import 'package:gitopen/application/diff/image_preview.dart';
 import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/file_history/file_history_reader.dart';
@@ -126,7 +127,7 @@ class _FileHistoryViewState extends ConsumerState<FileHistoryView> {
               focusNode: _focus,
               inset: inset,
               onBack: _back,
-              onRest: (version) {
+              onVersion: (version) {
                 if (!mounted) return;
                 setState(() => _commit = version.sha);
                 _path.value = version.path;
@@ -353,7 +354,7 @@ class _Moments extends ConsumerStatefulWidget {
     required this.focusNode,
     required this.inset,
     required this.onBack,
-    required this.onRest,
+    required this.onVersion,
     super.key,
   });
   final RepoLocation repo;
@@ -367,22 +368,14 @@ class _Moments extends ConsumerStatefulWidget {
   final double inset;
   final VoidCallback onBack;
 
-  /// Told the version the cursor stopped on.
-  final ValueChanged<FileVersion> onRest;
+  final ValueChanged<FileVersion> onVersion;
 
   @override
   ConsumerState<_Moments> createState() => _MomentsState();
 }
 
 class _MomentsState extends ConsumerState<_Moments> {
-  /// The cursor stays this long on a version before what git must be asked
-  /// for is read, and before it is announced.
-  static const _pause = Duration(milliseconds: 200);
-
   late int _index = widget.history.start;
-
-  /// The version the cursor stopped on last.
-  late int _rest = _index;
 
   /// The version whose content is on show: the one before while the next is
   /// being read.
@@ -394,7 +387,6 @@ class _MomentsState extends ConsumerState<_Moments> {
   static const _textsKept = 12;
 
   late VersionContents _contents = _open();
-  Timer? _resting;
   Timer? _play;
   bool _blame = false;
   bool _compare = false;
@@ -428,7 +420,7 @@ class _MomentsState extends ConsumerState<_Moments> {
     _contents.lookAt(_index, forward: false);
     _look();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) widget.onRest(_versions[_rest]);
+      if (mounted) widget.onVersion(_versions[_index]);
     });
   }
 
@@ -445,7 +437,11 @@ class _MomentsState extends ConsumerState<_Moments> {
 
     _contents.close();
     _index = find(_index);
-    _rest = find(_rest);
+    _play?.cancel();
+    _play = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.onVersion(_versions[_index]);
+    });
     _shown = null;
     _contents = _open()..lookAt(_index, forward: false);
     _look();
@@ -453,7 +449,6 @@ class _MomentsState extends ConsumerState<_Moments> {
 
   @override
   void dispose() {
-    _resting?.cancel();
     _play?.cancel();
     _contents.close();
     _codeScroll.dispose();
@@ -466,7 +461,9 @@ class _MomentsState extends ConsumerState<_Moments> {
     ref.read(fileHistoryReaderProvider).openBlobs(widget.repo),
     _versions,
     onRead: (index) {
-      if (!mounted || (index - _index).abs() > 1) return;
+      if (!mounted || index != _index && index != _contents.parentOf(_index)) {
+        return;
+      }
       setState(_look);
     },
   );
@@ -479,11 +476,14 @@ class _MomentsState extends ConsumerState<_Moments> {
     _content = content;
   }
 
-  VersionText? _textOf(int index) {
+  VersionText? _textOf(int? index) {
+    if (index == null) return null;
     final blob = _versions[index].blob;
     final bytes = _contents[index]?.bytes;
     if (blob == null || bytes == null) return null;
-    if (isImagePath(_versions[index].path)) return null;
+    if (isImagePath(_versions[index].path) || lfsSummary(bytes) != null) {
+      return null;
+    }
     final text = _texts.containsKey(blob)
         ? _texts.remove(blob)
         : VersionText.decode(bytes);
@@ -500,11 +500,7 @@ class _MomentsState extends ConsumerState<_Moments> {
       _index = to;
       _look();
     });
-    _resting?.cancel();
-    _resting = Timer(_pause, () {
-      setState(() => _rest = _index);
-      widget.onRest(_versions[_index]);
-    });
+    widget.onVersion(_versions[_index]);
   }
 
   void _stop() {
@@ -543,11 +539,7 @@ class _MomentsState extends ConsumerState<_Moments> {
       position.minScrollExtent,
       position.maxScrollExtent,
     );
-    final motion = AppMotion.of(context);
-    if (motion.fast == Duration.zero) return position.jumpTo(to);
-    unawaited(
-      position.animateTo(to, duration: motion.fast, curve: motion.curve),
-    );
+    position.jumpTo(to);
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
@@ -566,7 +558,9 @@ class _MomentsState extends ConsumerState<_Moments> {
       if (event is KeyDownEvent) _playOrPause();
     } else if (key == LogicalKeyboardKey.escape) {
       if (event is! KeyDownEvent) return KeyEventResult.handled;
-      if (_compare) {
+      if (_play != null) {
+        _stop();
+      } else if (_compare) {
         setState(() => _compare = false);
         widget.focusNode.requestFocus();
       } else {
@@ -672,7 +666,8 @@ class _MomentsState extends ConsumerState<_Moments> {
     final palette = AppPalette.of(context);
     final version = _versions[_index];
     final text = _textOf(_index);
-    final before = _index == 0 ? null : _textOf(_index - 1);
+    final parent = _contents.parentOf(_index);
+    final before = _textOf(parent);
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
@@ -708,9 +703,9 @@ class _MomentsState extends ConsumerState<_Moments> {
                         Expanded(
                           child: _compare
                               ? ComparePane(
-                                  key: ValueKey(_versions[_rest].sha),
+                                  key: ValueKey(version.sha),
                                   repo: widget.repo,
-                                  version: _versions[_rest],
+                                  version: version,
                                   path: _now,
                                   scroll: _compareScroll,
                                 )
@@ -732,9 +727,9 @@ class _MomentsState extends ConsumerState<_Moments> {
                             child: MomentPanel(
                               versions: _versions,
                               index: _index,
-                              announced: _rest,
                               text: text,
                               before: before,
+                              parent: parent == null ? null : _versions[parent],
                               comparing: _compare,
                               onCompare: version.blob == null
                                   ? null
@@ -843,6 +838,12 @@ class _MomentsState extends ConsumerState<_Moments> {
         message: 'It points to ${String.fromCharCodes(bytes)}',
       );
     }
+    if (lfsSummary(bytes) case final summary?) {
+      return AppEmptyState(
+        icon: Icons.insert_drive_file_outlined,
+        title: summary,
+      );
+    }
     if (isImagePath(version.path)) {
       return Padding(
         padding: const EdgeInsets.all(24),
@@ -880,13 +881,14 @@ class _MomentsState extends ConsumerState<_Moments> {
     if (_blame) {
       return BlamePane(
         repo: widget.repo,
-        version: _versions[_rest],
+        version: _versions[_index],
         scroll: _blameScroll,
       );
     }
     return CodeStage(
+      playing: _play != null,
       lines: text.lines,
-      before: index == 0 ? null : _textOf(index - 1)?.lines,
+      before: _textOf(_contents.parentOf(index))?.lines,
       path: version.path,
       scroll: _codeScroll,
     );

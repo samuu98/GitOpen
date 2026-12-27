@@ -230,6 +230,7 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
   void finishFailure(
     String id,
     String message, {
+    String? folder,
     void Function()? onRetry,
     bool quiet = false,
   }) {
@@ -237,6 +238,9 @@ class OperationsNotifier extends StateNotifier<List<RunningOperation>> {
       id,
       (op) => op
           .copyWith(
+            label: folder == null
+                ? null
+                : '${op.label}: ${redactSecrets(folder)}',
             status: OperationStatus.failed,
             finishedAt: DateTime.now(),
             onRetry: onRetry,

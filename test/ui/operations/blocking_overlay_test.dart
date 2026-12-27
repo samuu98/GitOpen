@@ -78,11 +78,13 @@ void main() {
     container.read(busyProvider.notifier).end('fetch');
     await tester.pump();
     expect(find.text('Fetching'), findsOneWidget);
+    await tester.tap(find.text('hit me'));
+    expect(tapped, isTrue);
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Fetching'), findsNothing);
   });
 
-  testWidgets('keeps the window shut, but uncovered, while a preview lands', (
+  testWidgets('a verified landing drops the barrier and the held indicator', (
     tester,
   ) async {
     final repo = RepoId.newId();
@@ -112,12 +114,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('Merging'), findsOneWidget);
 
+    expect(barrier, findsOneWidget);
+    container.read(busyProvider.notifier).end('merge');
     container.read(previewLandingProvider(repo).notifier).start();
     await tester.pump();
+    expect(barrier, findsNothing);
     expect(find.text('Merging'), findsNothing);
-    expect(tester.widget<ModalBarrier>(barrier).color, isNull);
-
-    container.read(busyProvider.notifier).end('merge');
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pump();
     expect(barrier, findsNothing);
@@ -216,6 +218,7 @@ void main() {
       expect(await pressAll(tester), isEmpty, reason: 'while it shows');
 
       container.read(busyProvider.notifier).end('${repo.value}/merge');
+      expect(await pressAll(tester), all);
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pump();
       expect(await pressAll(tester), all);
@@ -233,6 +236,14 @@ void main() {
       await tester.pump(delay);
       expect(await pressAll(tester), isEmpty);
       busy.end('${repo.value}/pull');
+      expect(await pressAll(tester), all);
+      expect(
+        find.descendant(
+          of: find.byType(BlockingOverlay),
+          matching: find.byType(ModalBarrier),
+        ),
+        findsNothing,
+      );
       await tester.pump(const Duration(milliseconds: 500));
     });
 

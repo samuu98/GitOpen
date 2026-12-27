@@ -97,8 +97,7 @@ final class GitCliStashSafetyOperations implements StashSafetyOperations {
         return GitFailure(
           GitErrorKind.other,
           added.isEmpty
-              ? 'No local backup was created; the target stash was left '
-                    'untouched.'
+              ? 'Nothing was stashed. The target stash was left untouched.'
               : 'More than one local backup was created at once; your edits '
                     'are in the newest stashes.',
         );
@@ -108,10 +107,15 @@ final class GitCliStashSafetyOperations implements StashSafetyOperations {
         await _runner.run(repo.path, ['stash', 'apply', targetSha]);
       } on GitProcessException catch (error) {
         final localRef = await _describe(repo, localSha);
+        final files = await GitResultRunner(_runner).listUnmergedPaths(repo);
+        final reason = files.isNotEmpty
+            ? 'Resolve conflicts in Changes for ${files.join(', ')}.'
+            : error.stderr.trim().isEmpty
+            ? 'Git could not apply the stash.'
+            : error.stderr;
         return GitFailure(
           GitResultRunner(_runner).classify(error),
-          'Target stash was kept. Local edits are in $localRef. '
-          'Target apply failed: ${error.stderr}',
+          '$reason Target stash was kept. Local edits are in $localRef.',
         );
       }
       // Give git's three-way stash merge an index that matches the applied
@@ -122,15 +126,11 @@ final class GitCliStashSafetyOperations implements StashSafetyOperations {
         await _runner.run(repo.path, ['stash', 'apply', localSha]);
       } on GitProcessException catch (error) {
         final localRef = await _describe(repo, localSha);
-        final unmerged = await _runner.run(repo.path, [
-          'ls-files',
-          '--unmerged',
-          '-z',
-        ]);
+        final unmerged = await GitResultRunner(_runner).listUnmergedPaths(repo);
         if (unmerged.isNotEmpty) {
           return GitSuccess(
             StashRestoreResult(
-              hasConflict: true,
+              conflicts: unmerged,
               localStash: localRef,
             ),
           );
@@ -138,7 +138,7 @@ final class GitCliStashSafetyOperations implements StashSafetyOperations {
         return GitFailure(
           GitResultRunner(_runner).classify(error),
           'Target stash was kept. Local edits are in $localRef. '
-          'Local restore failed: ${error.stderr}',
+          'Git could not restore your local edits. ${error.stderr}',
         );
       }
       await _runner.run(repo.path, ['reset', '--mixed']);

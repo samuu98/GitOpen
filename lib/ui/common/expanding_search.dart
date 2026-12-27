@@ -67,15 +67,12 @@ class _ExpandingSearchState extends State<ExpandingSearch>
   void _setOpen({required bool open}) {
     if (open == _open) return;
     setState(() => _open = open);
+    if (open) {
+      _reveal.value = 1;
+      return;
+    }
     final motion = AppMotion.of(context);
-    (open
-            ? _reveal.animateTo(1, duration: motion.normal, curve: motion.curve)
-            : _reveal.animateBack(
-                0,
-                duration: motion.fast,
-                curve: motion.curve,
-              ))
-        .ignore();
+    _reveal.animateBack(0, duration: motion.fast, curve: motion.curve).ignore();
   }
 
   void _openField() {
@@ -107,6 +104,7 @@ class _ExpandingSearchState extends State<ExpandingSearch>
     final typed = event.character;
     if (event is KeyUpEvent ||
         _field.hasFocus ||
+        typed == '?' ||
         typed == null ||
         typed.trim().isEmpty ||
         typed.codeUnitAt(0) < 0x20 ||

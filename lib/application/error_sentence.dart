@@ -18,6 +18,7 @@ String errorWords(Object error) {
     PlatformException(:final message, :final code) => message ?? code,
     _ => '$error',
   }.trim();
+  final late = words.startsWith('TimeoutException');
   // An error wrapped in another brings both names.
   for (
     var name = _className.matchAsPrefix(words);
@@ -26,6 +27,7 @@ String errorWords(Object error) {
   ) {
     words = words.substring(name.end);
   }
+  if (words.isEmpty && late) return 'It took too long.';
   return words.isEmpty || words.startsWith('Instance of ')
       ? 'Something went wrong.'
       : words;
@@ -34,11 +36,24 @@ String errorWords(Object error) {
 /// Why git could not get to a remote repository, when [words] have what it says
 /// then. Only at the start of a line: a hook or a file can say the same things.
 String? remoteTroubleIn(String words) {
+  final folder = _dubiousOwnership.firstMatch(words)?[1];
+  if (folder != null) {
+    return '$folder belongs to another user of this computer, so git leaves '
+        'it alone. If you trust it, run the command shown in Activity.';
+  }
   for (final (pattern, sentence) in _remoteTroubles) {
     if (pattern.hasMatch(words)) return sentence;
   }
   return null;
 }
+
+const remoteAccessDenied = 'The server refused access.';
+
+final _dubiousOwnership = RegExp(
+  r'^(?:git .*\): )?(?:remote: )?(?:fatal: )?'
+  r"detected dubious ownership in repository at '(.+)'\s*$",
+  multiLine: true,
+);
 
 /// From the most telling: git says several things about one failure.
 final _remoteTroubles = [
@@ -52,7 +67,7 @@ final _remoteTroubles = [
         'fatal: could not read (?:Username|Password) for ',
         '$_unable.*returned error: 40[13]',
       ],
-      'The server refused access.',
+      remoteAccessDenied,
     ),
     (
       [

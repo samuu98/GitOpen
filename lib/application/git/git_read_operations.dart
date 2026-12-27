@@ -50,6 +50,8 @@ class CommitQuery {
     this.grep,
     this.author,
     this.touchingContent,
+    this.after,
+    this.before,
     this.verifySignature = false,
   });
   final int? skip;
@@ -79,6 +81,10 @@ class CommitQuery {
   /// changed file — git's "pickaxe" search (`git log -S<v>`).  Null disables
   /// the filter.
   final String? touchingContent;
+
+  /// Committer timestamps from [after] inclusive to [before] exclusive.
+  final DateTime? after;
+  final DateTime? before;
 }
 
 /// Server branches read up to the time limit: there can be more.
@@ -113,6 +119,12 @@ abstract interface class GitReadOperations {
 
   /// Whether a full ref or commit ID resolves to a commit.
   Future<bool> commitExists(RepoLocation repo, String ref);
+
+  /// A remote-tracking branch containing this commit, if known locally.
+  Future<String?> publishedOn(RepoLocation repo, CommitSha sha);
+
+  /// Local branch tips unreachable from any remote-tracking branch.
+  Future<Set<String>> unpublishedTips(RepoLocation repo);
 
   /// Returns the full commit message (subject + body) for a single sha.
   /// Bulk [getCommits] intentionally omits the body to keep the graph load

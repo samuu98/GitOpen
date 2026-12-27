@@ -123,6 +123,10 @@ void main() {
           );
         } else {
           await tester.tap(row.first, buttons: kSecondaryButton);
+          await tester.pump();
+          if (find.text('More').evaluate().isNotEmpty) {
+            await tester.tap(find.text('More'));
+          }
           final item = find.text(nested ? 'Delete file' : 'Discard changes');
           await window.untilShown(item);
           await tester.tap(item);

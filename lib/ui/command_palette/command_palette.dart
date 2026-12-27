@@ -21,6 +21,7 @@ import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/git/undo_actions.dart';
 import 'package:gitopen/ui/merge_preview/open_preview.dart';
 import 'package:gitopen/ui/merge_preview/stack_update.dart';
+import 'package:gitopen/ui/settings/settings_page.dart';
 import 'package:gitopen/ui/shell/branch_drawer.dart';
 import 'package:gitopen/ui/shell/refresh_shown.dart';
 import 'package:gitopen/ui/shell/repo_selector.dart';
@@ -70,6 +71,7 @@ class CommandPalette extends ConsumerStatefulWidget {
   static Future<PaletteCommand?> show(BuildContext context) {
     return showDialog<PaletteCommand>(
       context: context,
+      animationStyle: AnimationStyle.noAnimation,
       barrierColor: AppPalette.of(context).scrim,
       builder: (_) => const CommandPalette(),
     );
@@ -116,6 +118,7 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
       if (entry case AppMenuItem(enabled: true, :final icon?))
         PaletteCommand(
           label: entry.label,
+          shortcut: entry.shortcut,
           category: category,
           icon: icon,
           run: entry.value,
@@ -198,6 +201,27 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
         run: cloneRepository,
       ),
       PaletteCommand(
+        label: 'Keyboard shortcuts',
+        category: 'App',
+        icon: Icons.keyboard_outlined,
+        run: (ctx, ref) async =>
+            openSettingsSection(ref, SettingsSectionId.keybindings),
+      ),
+      PaletteCommand(
+        label: 'Authentication and GitHub',
+        category: 'Settings',
+        icon: Icons.key_outlined,
+        run: (ctx, ref) async =>
+            openSettingsSection(ref, SettingsSectionId.authentication),
+      ),
+      PaletteCommand(
+        label: 'About and updates',
+        category: 'Settings',
+        icon: Icons.info_outline,
+        run: (ctx, ref) async =>
+            openSettingsSection(ref, SettingsSectionId.about),
+      ),
+      PaletteCommand(
         label: 'Open settings',
         category: 'App',
         icon: Icons.settings,
@@ -228,6 +252,7 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
     ),
     PaletteCommand(
       label: 'Pull',
+      shortcut: 'pull',
       category: 'Git',
       icon: Icons.south,
       run: (ctx, ref) => SyncActions(ctx, ref).pull(repo),
@@ -241,6 +266,7 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
     ),
     PaletteCommand(
       label: 'Push',
+      shortcut: 'push',
       category: 'Git',
       icon: Icons.north,
       run: (ctx, ref) => SyncActions(ctx, ref).push(repo),
@@ -272,6 +298,20 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
       icon: Icons.done_all,
       shortcut: 'commitAndPush',
       run: (ctx, ref) async => askToCommit(ref, repo, thenPush: true),
+    ),
+    PaletteCommand(
+      label: 'Go to the commit message',
+      category: 'Git',
+      icon: Icons.edit_outlined,
+      shortcut: 'focusMessage',
+      run: (ctx, ref) async => focusCommitMessage(ref, repo),
+    ),
+    PaletteCommand(
+      label: 'Amend',
+      category: 'Git',
+      icon: Icons.edit_note,
+      shortcut: 'amend',
+      run: (ctx, ref) async => focusCommitMessage(ref, repo, amend: true),
     ),
     if (ref.read(operationsProvider.notifier).undoable(repo) case final op?)
       PaletteCommand(
@@ -387,12 +427,6 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
       Icons.alt_route,
       'toggleBranches',
       toggleBranchDrawer,
-    ),
-    PaletteCommand(
-      label: 'Recover lost work',
-      category: 'View',
-      icon: Icons.settings_backup_restore,
-      run: (ctx, ref) async => showView(ref, MainView.recover),
     ),
     view(
       'Stashes',

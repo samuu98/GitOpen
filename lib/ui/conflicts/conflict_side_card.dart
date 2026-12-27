@@ -85,6 +85,7 @@ class ConflictSideCard extends StatelessWidget {
     final commit = look.commit;
     return AnimatedContainer(
       duration: AppMotion.of(context).fast,
+      curve: AppMotion.of(context).curve,
       padding: EdgeInsets.symmetric(vertical: spacing.md),
       decoration: BoxDecoration(
         color: palette.bg2,
@@ -123,14 +124,11 @@ class ConflictSideCard extends StatelessWidget {
                   ),
                 ),
                 SizedBox(width: spacing.sm),
-                // The dress of a primary button, not of a selected one: that is
-                // for a row, and its ground is too light for this text.
                 Semantics(
                   toggled: kept,
-                  child: AppButton(
-                    kind: kept
-                        ? AppButtonKind.primary
-                        : AppButtonKind.secondary,
+                  child: AppButton.secondary(
+                    selected: kept,
+                    icon: kept ? Icons.check : null,
                     compact: true,
                     label: kept ? 'Kept' : 'Keep this',
                     tooltip: tooltip,

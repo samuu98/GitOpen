@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:gitopen/application/git/commit_request.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/providers.dart';
@@ -23,6 +24,12 @@ final commitActionProvider = NotifierProvider<CommitAction, Set<RepoId>>(
   CommitAction.new,
 );
 
+/// Files taken in full when a commit was refused. A later edit to one of
+/// these is different from deliberately taking just part of a file.
+final refusedFilesProvider = StateProvider.family<Set<String>, RepoId>(
+  (_, _) => const {},
+);
+
 /// Makes a commit out of the draft of a repository. It outlives the view that
 /// asked for it: a commit goes on, and ends, while another view is shown.
 class CommitAction extends Notifier<Set<RepoId>> {
@@ -32,6 +39,7 @@ class CommitAction extends Notifier<Set<RepoId>> {
   Future<void> commit(
     BuildContext context,
     RepoLocation repo, {
+    required ValueChanged<String> onMessageError,
     bool thenPush = false,
   }) async {
     if (state.contains(repo.id)) return;
@@ -40,7 +48,7 @@ class CommitAction extends Notifier<Set<RepoId>> {
     state = {...state, repo.id};
     var committed = false;
     try {
-      committed = await _commit(repo);
+      committed = await _commit(repo, onMessageError);
     } finally {
       if (ref.mounted) state = {...state}..remove(repo.id);
     }
@@ -48,7 +56,7 @@ class CommitAction extends Notifier<Set<RepoId>> {
     if (root.mounted) {
       await ref.read(gitActionsControllerProvider).push(root.context, repo);
     } else if (ref.mounted) {
-      _say('The commit was made, but it was not pushed.', 'Push');
+      _say(repo, 'The commit was made, but it was not pushed.', 'Push');
     }
   }
 
@@ -64,10 +72,17 @@ class CommitAction extends Notifier<Set<RepoId>> {
     }
   }
 
-  Future<bool> _commit(RepoLocation repo) async {
+  Future<bool> _commit(
+    RepoLocation repo,
+    ValueChanged<String> onMessageError,
+  ) async {
     // What was just taken belongs to this commit.
     if (!await ref.read(stagingProvider(repo).notifier).settled) {
-      _say('Not committed: some of what was taken is not in it.', 'Commit');
+      _say(
+        repo,
+        'Not committed: some of what was taken is not in it.',
+        'Commit',
+      );
       return false;
     }
     final draft = ref.read(commitDraftsProvider.notifier).of(repo.id);
@@ -75,13 +90,17 @@ class CommitAction extends Notifier<Set<RepoId>> {
     final label = draft.amend ? 'Amend commit' : 'Commit';
     final String message;
     try {
-      final written = await _message(repo, draft, label);
+      final written = await _message(repo, draft, onMessageError);
       if (written == null) return false;
       message = written;
     } on Object catch (error) {
-      _say('$error', label);
+      _say(repo, '$error', label);
       return false;
     }
+    final taken = {
+      for (final file in ref.read(shownFilesProvider(repo)))
+        if (file.inIndex && !file.onDisk) file.path,
+    };
     final run = await ref
         .read(actionRunnerProvider)
         .runAndRefresh<GitResult<CommitSha>>(
@@ -115,7 +134,11 @@ class CommitAction extends Notifier<Set<RepoId>> {
           },
         );
     if (run.value case final GitFailure<CommitSha> failure) {
-      _say(failure.message, label);
+      final refused = ref.read(refusedFilesProvider(repo.id).notifier);
+      refused.state = {...refused.state, ...taken};
+      _say(repo, failure.message, label);
+    } else if (run.value is GitSuccess<CommitSha>) {
+      ref.invalidate(refusedFilesProvider(repo.id));
     }
     return run.value is GitSuccess<CommitSha>;
   }
@@ -124,7 +147,7 @@ class CommitAction extends Notifier<Set<RepoId>> {
   Future<String?> _message(
     RepoLocation repo,
     CommitDraft draft,
-    String label,
+    ValueChanged<String> onMessageError,
   ) async {
     final template =
         (await ref.read(gitCommitTemplateReaderProvider).read(repo))?.trim() ??
@@ -133,11 +156,10 @@ class CommitAction extends Notifier<Set<RepoId>> {
     final untouched = template.isNotEmpty && text == template;
     if (text.isNotEmpty && !untouched) return text;
     if (!draft.amend) {
-      _say(
+      onMessageError(
         untouched
             ? 'Edit the commit template before committing.'
             : 'Write a message before committing.',
-        label,
       );
       return null;
     }
@@ -147,15 +169,15 @@ class CommitAction extends Notifier<Set<RepoId>> {
         ? null
         : (await git.getCommitFullMessage(repo, head))?.trim();
     if (kept != null && kept.isNotEmpty) return kept;
-    _say(
+    onMessageError(
       head == null
           ? 'There is no commit to amend yet.'
-          : 'The commit has no message to keep: write one.',
-      label,
+          : 'The commit has no message to keep. Write one.',
     );
     return null;
   }
 
-  void _say(String message, String label) =>
-      ref.read(actionFeedbackProvider).showActionFailure(message, label: label);
+  void _say(RepoLocation repo, String message, String label) => ref
+      .read(actionFeedbackProvider)
+      .showActionFailure(message, label: label, repo: repo);
 }

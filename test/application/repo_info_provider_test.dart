@@ -7,12 +7,17 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import '../_helpers/repo_fixture.dart';
 
 void main() {
-  test('reports path, origin url and effective identity', () async {
+  test('reports path, remote urls and effective identity', () async {
     final f = await RepoFixture.withLinearHistory(1);
     try {
       await Process.run(
         'git',
         ['remote', 'add', 'origin', 'https://github.com/o/r.git'],
+        workingDirectory: f.path,
+      );
+      await Process.run(
+        'git',
+        ['remote', 'add', 'mirror', 'git@example.org:o/r.git'],
         workingDirectory: f.path,
       );
       await Process.run('git', ['config', 'user.name', 'Tester'],
@@ -26,7 +31,10 @@ void main() {
       final info = await container.read(repoInfoProvider(repo).future);
 
       expect(info.path, f.path);
-      expect(info.originUrl, 'https://github.com/o/r.git');
+      expect(info.remotes, {
+        'origin': 'https://github.com/o/r.git',
+        'mirror': 'git@example.org:o/r.git',
+      });
       expect(info.userName, 'Tester');
       expect(info.userEmail, 't@e.com');
     } finally {

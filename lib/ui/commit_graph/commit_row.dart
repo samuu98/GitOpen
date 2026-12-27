@@ -23,6 +23,8 @@ class CommitRow extends StatelessWidget {
     required this.isSelected,
     required this.onTap,
     super.key,
+    this.grep,
+    this.subjectWidth = maxSubjectWidth,
     this.onSecondaryTap,
     this.onRefTap,
     this.onRefDoubleTap,
@@ -30,11 +32,14 @@ class CommitRow extends StatelessWidget {
     this.focused,
     this.showFocus = false,
     this.isOpen,
+    this.onTitleFit,
     this.isPreview = false,
     this.isStop = false,
   });
   final CommitNode node;
   final GraphLayout layout;
+  final String? grep;
+  final double subjectWidth;
 
   /// The present for the relative time, which follows it on its own.
   final ValueListenable<DateTime> now;
@@ -51,6 +56,7 @@ class CommitRow extends StatelessWidget {
 
   /// Whether the commit is open under its row, where rows open.
   final bool? isOpen;
+  final ValueChanged<bool>? onTitleFit;
 
   /// The commit does not exist yet.
   final bool isPreview;
@@ -71,9 +77,11 @@ class CommitRow extends StatelessWidget {
 
   /// Width of the columns after the message.
   static double authorWidth(GraphLayout layout) =>
-      layout.showAuthorName ? 150 : 40;
+      layout.showAuthorName ? 150 : 24;
   static const double shaWidth = 76;
-  static const double timeWidth = 86;
+  static double timeWidth(BuildContext context) =>
+      MediaQuery.textScalerOf(context).scale(96);
+  static const double maxSubjectWidth = 840;
 
   /// Left of the message and right of the time, inside the row's own hairline.
   static EdgeInsets paddingOf(GraphLayout layout) =>
@@ -102,16 +110,44 @@ class CommitRow extends StatelessWidget {
         if (ref.isForecast) ', ${ref.name} would move here',
     ].join();
     final authorEmail = author.email.toLowerCase();
-    final signs = _signs(context);
-    final leastSign = MediaQuery.textScalerOf(
-      context,
-    ).scale(SignsAndMessage.minSignWidth);
     final coAuthors = parseCoAuthors(
       node.commit.message,
     ).where((c) => c.email.toLowerCase() != authorEmail).toList();
+    final summary = node.commit.summary;
+    final mark = grep;
+    final title = Text.rich(
+      mark == null || mark.isEmpty
+          ? TextSpan(text: summary)
+          : TextSpan(
+              children: _marked(summary, mark, palette),
+            ),
+      overflow: TextOverflow.ellipsis,
+      maxLines: 1,
+      style: typography.message.copyWith(color: palette.fg0),
+    );
+    final message = onTitleFit == null
+        ? title
+        : LayoutBuilder(
+            builder: (context, room) {
+              final painter = TextPainter(
+                text: TextSpan(style: title.style, children: [title.textSpan!]),
+                textDirection: Directionality.of(context),
+                textScaler: MediaQuery.textScalerOf(context),
+                maxLines: 1,
+                ellipsis: '…',
+              )..layout(maxWidth: room.maxWidth);
+              final fits = !painter.didExceedMaxLines;
+              painter.dispose();
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (context.mounted) onTitleFit!(fits);
+              });
+              return title;
+            },
+          );
 
     return AppAnimatedRow(
       selected: isSelected,
+      instantSelection: true,
       focused: focused,
       visualStates: {if (showFocus) WidgetState.focused},
       expanded: isOpen,
@@ -130,26 +166,15 @@ class CommitRow extends StatelessWidget {
       padding: paddingOf(layout),
       child: Row(
         children: [
-          Expanded(
-            child: SignsAndMessage(
-              gap: spacing.sm,
-              signs: [
-                ...signs,
-                for (final marker in bisectMarkers) _BisectSign(marker: marker),
-              ],
-              minWidths: [
-                for (final sign in signs)
-                  sign is RefSign
-                      ? leastSign + sign.besideName(context)
-                      : leastSign,
-                for (final _ in bisectMarkers) leastSign,
-              ],
-              message: Text(
-                node.commit.summary,
-                overflow: TextOverflow.ellipsis,
-                maxLines: 1,
-                style: typography.message.copyWith(color: palette.fg0),
-              ),
+          Flexible(
+            child: SizedBox(
+              width: subjectWidth,
+              child: refs.isEmpty && bisectMarkers.isEmpty
+                  ? Align(alignment: Alignment.centerLeft, child: message)
+                  : LayoutBuilder(
+                      builder: (context, constraints) =>
+                          _subject(context, constraints.maxWidth, message),
+                    ),
             ),
           ),
           SizedBox(width: spacing.md),
@@ -202,7 +227,7 @@ class CommitRow extends StatelessWidget {
           ],
           SizedBox(width: spacing.md),
           SizedBox(
-            width: timeWidth,
+            width: timeWidth(context),
             child: Align(
               alignment: Alignment.centerLeft,
               child: Tooltip(
@@ -232,12 +257,35 @@ class CommitRow extends StatelessWidget {
     );
   }
 
+  static List<TextSpan> _marked(String title, String grep, AppPalette palette) {
+    final pattern = RegExp(RegExp.escape(grep), caseSensitive: false);
+    final spans = <TextSpan>[];
+    var start = 0;
+    for (final match in pattern.allMatches(title)) {
+      if (start < match.start) {
+        spans.add(TextSpan(text: title.substring(start, match.start)));
+      }
+      spans.add(TextSpan(
+        text: match.group(0),
+        style: TextStyle(backgroundColor: palette.bgAccent),
+      ));
+      start = match.end;
+    }
+    if (start < title.length) spans.add(TextSpan(text: title.substring(start)));
+    return spans;
+  }
+
   static String _firstName(String name) =>
       name.trim().split(RegExp(r'\s+')).first;
 
-  /// One sign per name: a local branch level with its server branch has two.
-  List<Widget> _signs(BuildContext context) {
-    if (refs.isEmpty) return const [];
+  /// Reserve the message first. Each name that no longer fits joins the
+  /// count, including the server name of a branch level with its remote.
+  Widget _subject(BuildContext context, double width, Widget message) {
+    final gap = AppSpacing.of(context).sm;
+    final least = MediaQuery.textScalerOf(
+      context,
+    ).scale(SignsAndMessage.minSignWidth);
+    final limit = width * SignsAndMessage.maxSignShare;
     final lines = AppPalette.of(context).lanePalette;
     final color = lines[node.color % lines.length];
     final names = <(RefDecoration, String?)>[
@@ -247,7 +295,7 @@ class CommitRow extends StatelessWidget {
       ],
     ];
     final locals = refs.where((r) => r.isBranchHere).length;
-    return [
+    final signs = [
       for (final (ref, server) in names.take(_maxSigns))
         RefSign(
           // One that takes the place of another does not fade into it.
@@ -268,13 +316,46 @@ class CommitRow extends StatelessWidget {
               ? null
               : () => onRefDoubleTap!(ref),
         ),
-      if (names.length > _maxSigns)
-        MoreSigns(
-          count: names.length - _maxSigns,
-          names: [for (final (ref, server) in names) server ?? ref.name],
-          onOpen: _openSignList,
-        ),
     ];
+    final widths = [
+      for (final sign in signs) least + sign.besideName(context),
+    ];
+    final markers = bisectMarkers.take((limit / (least + gap)).floor());
+    var room = limit - markers.length * (least + gap);
+    for (final width in widths) {
+      room -= width + gap;
+    }
+    var hidden = names.length - signs.length;
+    var countRoom = hidden == 0 ? 0.0 : MoreSigns.width(context, hidden);
+    while (signs.isNotEmpty && room < (hidden == 0 ? 0 : countRoom + gap)) {
+      signs.removeLast();
+      room += widths.removeLast() + gap;
+      countRoom = MoreSigns.width(context, ++hidden);
+    }
+    final more = hidden > 0;
+    final available = more ? limit - countRoom - gap : limit;
+    final shown = markers.take(
+      (available / (least + gap)).floor().clamp(0, markers.length),
+    );
+    return SignsAndMessage(
+      gap: gap,
+      signs: [
+        ...signs,
+        if (more)
+          MoreSigns(
+            count: hidden,
+            names: [for (final (ref, server) in names) server ?? ref.name],
+            onOpen: _openSignList,
+          ),
+        for (final marker in shown) _BisectSign(marker: marker),
+      ],
+      minWidths: [
+        ...widths,
+        if (more) (limit - gap).clamp(0.0, countRoom),
+        for (final _ in shown) least,
+      ],
+      message: message,
+    );
   }
 
   Future<void> _openSignList(BuildContext button) async {

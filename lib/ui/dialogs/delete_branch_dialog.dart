@@ -10,8 +10,8 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_check_row.dart';
+import 'package:gitopen/ui/common/hold_button.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
-import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/git/repo_on_screen.dart';
@@ -96,7 +96,6 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
   late List<_DeleteEntry> _entries = _makeEntries(const []);
   bool _loading = true;
   bool _busy = false;
-  bool _forceBranch = false;
   int _done = 0;
   int _total = 0;
 
@@ -173,7 +172,13 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
     }
     for (final entry in _entries) {
       if (!mounted) return;
-      entry.inspectError = null;
+      entry
+        ..inspectError = null
+        ..status = null
+        ..server = null
+        ..only = null
+        ..lost = null
+        ..removeWorktree = false;
       try {
         if (entry.remote) {
           entry.server = await flow.inspector.inspectServer(
@@ -253,7 +258,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
         remote: e.remote,
         worktree: e.worktree,
         lostCommits: e.lost ?? 0,
-        forceBranch: _forceBranch,
+        forceBranch: _losesCommits(e),
         removeWorktree: e.removeWorktree,
         forceWorktree: forceWorktree && e.worktree?.dirty == true,
       );
@@ -281,10 +286,6 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
   /// interactive for exactly that instead of ending on a dead result list.
   bool get _canRetry => _entries.any((e) => e.retry);
 
-  /// Rows and checkboxes are frozen while a run is in flight and after a final
-  /// result — but not when a refused branch can still be deleted.
-  bool get _locked => _busy || (_results != null && !_canRetry);
-
   /// After a result only a refused branch can be picked again: every other
   /// row is already deleted or reported.
   bool _frozen(_DeleteEntry e) => _busy || (_results != null && !e.retry);
@@ -299,13 +300,11 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
       e.worktree?.locked == true ||
       e.worktree?.hasSubmodules == true;
 
-  /// A selected row that would only fail as configured does not count.
-  bool _ready(_DeleteEntry e) {
-    final lost = e.lost;
-    if (e.sha == null || lost == null) return false;
-    return (lost == 0 || _forceBranch) &&
-        (e.worktree == null || e.removeWorktree);
-  }
+  bool _ready(_DeleteEntry e) =>
+      !_blocked(e) &&
+      e.sha != null &&
+      e.lost != null &&
+      (e.worktree == null || e.removeWorktree);
 
   bool _losesCommits(_DeleteEntry e) => (e.lost ?? 0) > 0;
 
@@ -340,7 +339,9 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
 
   String _whereItsCommitsAre(_DeleteEntry e, int lost) {
     if (lost > 0) {
-      return 'Only here: $lost ${lost == 1 ? 'commit' : 'commits'} would go';
+      return lost == 1
+          ? '1 commit is only here'
+          : '$lost commits are only here';
     }
     if (e.merged) return 'Merged into ${_main!.name}';
     final holder = e.holders
@@ -350,12 +351,13 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
           ),
         )
         .firstOrNull;
-    final where = switch (holder) {
-      null => 'other branches or tags have its commits',
-      (:final name, remote: true) => 'the server has its commits ($name)',
-      (:final name, remote: false) => '$name has its commits',
-    };
-    return '${_isMain(e) ? 'Default branch' : 'Not merged'}; $where';
+    final where = holder == null
+        ? 'Other branches or tags have its commits'
+        : 'Its commits are on ${holder.name}';
+    if (_isMain(e)) return 'Default branch. $where';
+    final main = _main;
+    if (main == null) return 'No default branch found. $where';
+    return 'Not merged into ${main.name}. $where';
   }
 
   /// `branch`, or how many of the rows are ticked.
@@ -371,7 +373,15 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
   String get _title {
     if (_busy) return _total == 1 ? 'Deleting branch' : 'Deleting branches';
     final results = _results;
-    if (results == null) return 'Delete $_what?';
+    if (results == null) {
+      if (widget.branches.length == 1) {
+        final selected = _entries.where((e) => e.selected);
+        if (selected.length > 1) return 'Delete both branches?';
+        final name = selected.firstOrNull?.name ?? widget.branches.single.name;
+        return 'Delete branch "$name"?';
+      }
+      return 'Delete $_what?';
+    }
     final deleted = results.values.where((r) => r.error == null).length;
     if (results.length == 1) return 'Branch not deleted';
     return deleted == 0
@@ -381,7 +391,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
 
   String? get _subtitle => _busy
       ? 'Deleting $_done of $_total…'
-      : _results == null || _canRetry
+      : (_results == null || _canRetry) && widget.branches.length > 1
       ? 'Review each branch before deleting'
       : null;
 
@@ -422,6 +432,16 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
     final spacing = AppSpacing.of(context);
     final typography = AppTypography.of(context);
     final results = _results;
+    final selected = _entries.where((e) => e.selected).toList();
+    final ready = !_busy &&
+        !_loading &&
+        selected.isNotEmpty &&
+        selected.every(_ready);
+    final removing = selected.where((e) => e.removeWorktree);
+    final danger = selected.any(_losesCommits) ||
+        removing.any((e) =>
+            e.worktree!.dirty || e.worktree!.ignored.isNotEmpty);
+
     final dialog = AppDialog(
       title: _title,
       subtitle: _subtitle,
@@ -464,14 +484,15 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
               '$remote did not answer, so its branches do not count as copies.',
               style: typography.meta.copyWith(color: palette.accentErr),
             ),
-          if (_entries.any(_losesCommits))
-            AppCheckRow(
-              label: 'Delete commits that exist only here',
-              value: _forceBranch,
-              onChanged: _locked
-                  ? null
-                  : (v) => setState(() => _forceBranch = v),
+          if (ready) ...[
+            SizedBox(height: spacing.sm),
+            Text(
+              'Recover lost work can bring back deleted branches and their '
+              'commits for 30 days.'
+              '${removing.isEmpty ? '' : ' Ignored files are not saved.'}',
+              style: typography.body.copyWith(color: palette.fg2),
             ),
+          ],
           if (_error case final error?) AppDialogError(error),
         ],
       ),
@@ -483,18 +504,18 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
           onPressed: _busy ? null : () => Navigator.pop(context),
           autofocus: true,
         ),
-        // A refused branch keeps the action available: the force option above
-        // is only an offer if the user can act on it.
         if (_results == null || _canRetry)
-          AppButton.danger(
-            label: widget.branches.length == 1 ? 'Delete' : 'Delete $_what',
-            onPressed:
-                _busy ||
-                    _loading ||
-                    !_entries.any((e) => e.selected && _ready(e))
-                ? null
-                : _run,
-          ),
+          if (ready && danger)
+            HoldButton(
+              key: ValueKey(selected.map((e) => e.name).join('\n')),
+              label: 'Force delete',
+              onConfirmed: _run,
+            )
+          else
+            AppButton.danger(
+              label: widget.branches.length == 1 ? 'Delete' : 'Delete $_what',
+              onPressed: ready ? _run : null,
+            ),
       ],
     );
     return CallbackShortcuts(
@@ -509,50 +530,6 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
 
   Future<void> _run() async {
     final selected = _entries.where((e) => e.selected).toList();
-    if (_forceBranch && selected.any(_losesCommits)) {
-      final int lost;
-      try {
-        lost = await ref
-            .read(branchDeletionFlowProvider)
-            .lostCommits(widget.repo, _tips, selected.map(_request));
-      } on Object catch (e) {
-        if (mounted) setState(() => _error = errorSentence(e));
-        return;
-      }
-      if (!mounted) return;
-      final names = selected.where(_losesCommits).map((e) => e.name).join(', ');
-      final confirmed = await ConfirmDialog.show(
-        context,
-        title: selected.length == 1
-            ? 'Force delete branch?'
-            : 'Force delete branches?',
-        body: '${commitCount(lost)} only on $names. $restorePointNote',
-        confirmLabel: 'Force delete',
-        hold: true,
-      );
-      if (!confirmed || !mounted) return;
-    }
-    final dirty = selected
-        .where((e) => e.removeWorktree && e.worktree?.dirty == true)
-        .toList();
-    var forceWorktree = false;
-    if (dirty.isNotEmpty) {
-      final paths = dirty
-          .map((e) => '${e.name}: ${e.worktree!.path}')
-          .join('\n');
-      forceWorktree = await ConfirmDialog.show(
-        context,
-        title: 'Force remove dirty worktree?',
-        body:
-            'Uncommitted changes and untracked files will be lost in:\n'
-            '$paths\n$restorePointNote',
-        confirmLabel: 'Force remove',
-        dangerous: true,
-      );
-      if (!forceWorktree || !mounted) {
-        return;
-      }
-    }
     if (!closeUnlessOnScreen(context, widget.repo)) return;
     setState(() {
       _busy = true;
@@ -562,7 +539,7 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
     });
     final requests = [
       for (final entry in selected)
-        _request(entry, forceWorktree: forceWorktree),
+        _request(entry, forceWorktree: entry.removeWorktree),
     ];
     final run = await ref
         .read(gitActionsControllerProvider)

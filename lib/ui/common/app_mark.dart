@@ -21,10 +21,10 @@ class _AppMarkState extends State<AppMark> with SingleTickerProviderStateMixin {
     ..addStatusListener((status) {
       if (status.isCompleted && widget.working) _draw();
     });
-  Duration? _cycle;
+  AppMotion? _motion;
 
   void _draw() {
-    final cycle = _cycle!;
+    final cycle = widget.working ? _motion!.cycle : _motion!.startup;
     if (cycle == Duration.zero) {
       _drawn.value = 1;
     } else {
@@ -36,10 +36,9 @@ class _AppMarkState extends State<AppMark> with SingleTickerProviderStateMixin {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final cycle = AppMotion.of(context).cycle;
-    if (cycle == _cycle) return;
-    _cycle = cycle;
-    _draw();
+    final previous = _motion;
+    final motion = _motion = AppMotion.of(context);
+    if (previous == null || motion.cycle == Duration.zero) _draw();
   }
 
   @override
@@ -60,7 +59,7 @@ class _AppMarkState extends State<AppMark> with SingleTickerProviderStateMixin {
     return CustomPaint(
       size: Size.square(widget.size),
       painter: AppMarkPainter(
-        drawn: _drawn,
+        drawn: _drawn.drive(CurveTween(curve: _motion!.curve)),
         line: palette.accentCurrent,
         branchStop: palette.accentTag,
       ),

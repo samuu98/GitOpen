@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -17,6 +18,7 @@ import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/conflicts/conflict_draft.dart';
 import 'package:gitopen/ui/conflicts/conflict_file_view.dart';
 import 'package:gitopen/ui/conflicts/conflict_side_card.dart';
+import 'package:gitopen/ui/conflicts/result_editor.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -222,6 +224,102 @@ Future<void> _pumpUntil(
 }
 
 void main() {
+  testWidgets('a short result grows with its text and keeps Finish close', (
+    tester,
+  ) async {
+    final read = _FakeRead(_conflict('first\nsecond', 'other'));
+    await tester.pumpWidget(_host(read, _FakeWrite()));
+    await _pumpUntil(tester, _keepOurs);
+    final result = find.byType(ResultEditor);
+    final initial = tester.getSize(result).height;
+    final placeholder = find.descendant(
+      of: result,
+      matching: find.textContaining('Conflict 1:'),
+    );
+    expect(initial, lessThan(tester.getSize(placeholder).height * 2));
+    await tester.tap(_keepOurs);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(result).height, greaterThan(initial));
+    final last = find.descendant(of: result, matching: find.text('second'));
+    expect(
+      tester.getTopLeft(_finish).dy - tester.getBottomLeft(last).dy,
+      lessThan(initial * 2),
+    );
+  });
+
+  testWidgets('the comparison marks only changes from a known base', (
+    tester,
+  ) async {
+    final read = _FakeRead(
+      '<<<<<<< HEAD\nsame\nours\n||||||| base\nsame\nold\n'
+      '=======\nsame\ntheirs\n>>>>>>> topic\n',
+    );
+    await tester.pumpWidget(_host(read, _FakeWrite()));
+    await _pumpUntil(tester, _keepOurs);
+    expect(find.text('+'), findsNWidgets(2));
+    expect(find.text('-'), findsOneWidget);
+  });
+
+  testWidgets('line endings alone are explained above the current conflict', (
+    tester,
+  ) async {
+    final read = _FakeRead(
+      '${_conflict('one\r\ntwo\r', 'one\ntwo')}middle\n$_conflictText',
+    );
+    await tester.pumpWidget(_host(read, _FakeWrite()));
+    await _pumpUntil(tester, _keepOurs);
+    final notice = find.text('Only line endings changed: CRLF to LF');
+    expect(notice, findsOneWidget);
+    await tester.tap(find.byTooltip('Following conflict (Alt+Down)'));
+    await tester.pumpAndSettle();
+    expect(notice, findsNothing);
+  });
+
+  testWidgets('next conflict jumps even when already scrolled', (tester) async {
+    final lines = 'plain\n' * 50;
+    final read = _FakeRead('$lines$_conflictText$lines$_conflictText$lines');
+    await tester.pumpWidget(_host(read, _FakeWrite(read)));
+    await _pumpUntil(tester, _keepOurs);
+    await tester.pump();
+    final scroll = tester
+        .stateList<ScrollableState>(
+          find.descendant(
+            of: find.byType(ResultEditor),
+            matching: find.byType(Scrollable),
+          ),
+        )
+        .firstWhere((s) => s.position.axis == Axis.vertical)
+        .position;
+    final before = scroll.pixels;
+    expect(before, greaterThan(0));
+    await tester.tap(find.byTooltip('Following conflict (Alt+Down)'));
+    await tester.pump();
+    expect(scroll.pixels, greaterThan(before + scroll.viewportDimension));
+    expect(scroll.isScrollingNotifier.value, isFalse);
+  });
+
+  testWidgets('a conflict on the last lines leaves no room under the file', (
+    tester,
+  ) async {
+    final lines = 'plain\n' * 50;
+    final read = _FakeRead('$lines$_conflictText$lines$_conflictText');
+    await tester.pumpWidget(_host(read, _FakeWrite(read)));
+    await _pumpUntil(tester, _keepOurs);
+    await tester.pump();
+    final scroll = tester
+        .stateList<ScrollableState>(
+          find.descendant(
+            of: find.byType(ResultEditor),
+            matching: find.byType(Scrollable),
+          ),
+        )
+        .firstWhere((s) => s.position.axis == Axis.vertical)
+        .position;
+    await tester.tap(find.byTooltip('Following conflict (Alt+Down)'));
+    await tester.pump();
+    expect(scroll.pixels, scroll.maxScrollExtent);
+  });
+
   testWidgets('a BOM before the first marker is kept on save', (tester) async {
     final write = _FakeWrite();
     await tester.pumpWidget(_host(_FakeRead('\uFEFF$_conflictText'), write));
@@ -287,7 +385,7 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('Next conflict'));
     await tester.pumpAndSettle();
-    expect(find.text('Conflict 2 of 2, last file'), findsOneWidget);
+    expect(find.text('Last file, conflict 2 of 2'), findsOneWidget);
     await tester.tap(_keepTheirs);
     await tester.pump();
     expect(_enabled(tester, _finish), isTrue);
@@ -298,7 +396,7 @@ void main() {
     );
     await _comeBack(tester);
     expect(find.textContaining('File changed on disk'), findsOneWidget);
-    expect(find.text('Conflict 2 of 2, last file'), findsOneWidget);
+    expect(find.text('Last file, conflict 2 of 2'), findsOneWidget);
     expect(_enabled(tester, _finish), isFalse);
 
     await tester.tap(_keepOurs);
@@ -346,7 +444,7 @@ void main() {
     await tester.pumpWidget(_host(read, _FakeWrite(read)));
     await _pumpUntil(tester, find.textContaining('UTF-16'));
     expect(find.textContaining('UTF-16'), findsOneWidget);
-    expect(find.text('Conflict 1 of 1, last file'), findsNothing);
+    expect(find.text('Last file, conflict 1 of 1'), findsNothing);
   });
 
   testWidgets('longer markers are the conflict, shorter ones are text', (
@@ -373,7 +471,7 @@ void main() {
     final write = _FakeWrite(read);
     await tester.pumpWidget(_host(read, write));
     for (var i = 0; i < 2; i++) {
-      await _pumpUntil(tester, find.text('Conflict 1 of 1, last file'));
+      await _pumpUntil(tester, find.text('Last file, conflict 1 of 1'));
       expect(_enabled(tester, _finish), isFalse);
       expect(write.stagedPaths, isNull);
       await tester.tap(_keepOurs);
@@ -438,6 +536,9 @@ void main() {
     await tester.tap(_keepTheirs);
     await tester.pump();
     expect(find.text('Kept'), findsOneWidget);
+    final kept = tester.widget<AppButton>(_keepTheirs);
+    expect(kept.selected, isTrue);
+    expect(kept.kind, AppButtonKind.secondary);
     expect(_enabled(tester, _finish), isTrue);
     // A second click lets go of it.
     await tester.tap(_keepTheirs);
@@ -500,6 +601,105 @@ void main() {
     await tester.enterText(find.byType(TextField), text);
     await tester.pumpAndSettle();
   }
+
+  testWidgets(
+    'a mouse click in an empty whole-file result starts typing',
+    (
+      tester,
+    ) async {
+      await tester.pumpWidget(_host(_FakeRead(_conflictText), _FakeWrite()));
+      await _pumpUntil(tester, _keepOurs);
+      final result = find.byType(ResultEditor);
+      await tester.tap(
+        find.descendant(
+          of: result,
+          matching: find.textContaining('Conflict 1:'),
+        ),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      final field = tester.widget<TextField>(find.byType(TextField));
+      expect(field.focusNode!.hasFocus, isTrue);
+      expect(
+        field.controller!.selection,
+        const TextSelection.collapsed(offset: 0),
+      );
+    },
+    variant: TargetPlatformVariant.desktop(),
+  );
+
+  testWidgets(
+    'a whole-file result keeps the caret on the clicked line',
+    (
+      tester,
+    ) async {
+      final read = _FakeRead(_conflict('first\nsecond\nlast', 'other'));
+      await tester.pumpWidget(_host(read, _FakeWrite()));
+      await _pumpUntil(tester, _keepOurs);
+      await tester.tap(_keepOurs, kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+      final second = find.descendant(
+        of: find.byType(ResultEditor),
+        matching: find.text('second'),
+      );
+      await tester.tapAt(
+        tester.getTopLeft(second) + const Offset(1, 5),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      final field = tester.widget<TextField>(find.byType(TextField));
+      expect(field.focusNode!.hasFocus, isTrue);
+      expect(
+        field.controller!.selection,
+        const TextSelection.collapsed(offset: 6),
+      );
+    },
+    variant: TargetPlatformVariant.desktop(),
+  );
+
+  testWidgets('a click at the end of the last result line opens it', (
+    tester,
+  ) async {
+    final read = _FakeRead(_conflict('first\nsecond', 'other'));
+    await tester.pumpWidget(_host(read, _FakeWrite()));
+    await _pumpUntil(tester, _keepOurs);
+    await tester.tap(_keepOurs);
+    await tester.pumpAndSettle();
+    await tester.tapAt(
+      tester.getBottomRight(find.byType(ResultEditor)) - const Offset(30, 5),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.focusNode!.hasFocus, isTrue);
+    expect(
+      field.controller!.selection,
+      const TextSelection.collapsed(offset: 12),
+    );
+  });
+
+  testWidgets('a click on the number of an open result line moves the caret', (
+    tester,
+  ) async {
+    final read = _FakeRead(_conflict('first\nsecond', 'other'));
+    await tester.pumpWidget(_host(read, _FakeWrite()));
+    await _pumpUntil(tester, _keepOurs);
+    await tester.tap(_keepOurs);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(of: find.byType(ResultEditor), matching: find.text('2')),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.focusNode!.hasFocus, isTrue);
+    expect(
+      field.controller!.selection,
+      const TextSelection.collapsed(offset: 6),
+    );
+  });
 
   testWidgets('a click on a line opens it, and what is typed is saved', (
     tester,

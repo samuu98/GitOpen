@@ -1,28 +1,32 @@
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/domain/diff/diff_line.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/working_copy/changes_sheet.dart';
-
-/// A line on its way to the commit: its file, and the line, or null for the
-/// file as a whole.
-typedef InFlight = (String path, DiffLine? line);
+import 'package:gitopen/ui/working_copy/staging.dart';
 
 /// Lets what was just taken fly over [builder]'s view, from its row to
 /// [target]. It only shows what is already being written.
-class FlightLayer extends StatefulWidget {
-  const FlightLayer({required this.target, required this.builder, super.key});
+class FlightLayer extends ConsumerStatefulWidget {
+  const FlightLayer({
+    required this.repo,
+    required this.target,
+    required this.builder,
+    super.key,
+  });
+
+  final RepoLocation repo;
 
   /// Where the lines land.
   final GlobalKey target;
 
-  /// Is told what has not landed yet.
   final Widget Function(
     BuildContext context,
-    Set<InFlight> inFlight,
     ValueChanged<TakenRows> onTaken,
   )
   builder;
@@ -33,73 +37,108 @@ class FlightLayer extends StatefulWidget {
   static const atOnce = 5;
 
   @override
-  State<FlightLayer> createState() => _FlightLayerState();
+  ConsumerState<FlightLayer> createState() => _FlightLayerState();
 }
 
-class _Flight {
-  _Flight(this.rows, this.carries);
-  final List<({Rect from, String text, DiffLineKind kind})> rows;
-  final Set<InFlight> carries;
-}
+class _FlightLayerState extends ConsumerState<FlightLayer> {
+  final List<TakenRows> _flights = [];
 
-class _FlightLayerState extends State<FlightLayer> {
-  final List<_Flight> _flights = [];
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addEarlyKeyEventHandler(_escape);
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeEarlyKeyEventHandler(_escape);
+    super.dispose();
+  }
+
+  KeyEventResult _escape(KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape &&
+        _flights.isNotEmpty) {
+      setState(_flights.clear);
+    }
+    return KeyEventResult.ignored;
+  }
 
   void _start(TakenRows taken) {
     if (AppMotion.of(context).normal == Duration.zero || taken.rows.isEmpty) {
       return;
     }
-    final path = taken.file.path;
-    final whole = taken.rows.first.line == null;
-    final flight = _Flight(
-      [
-        for (final row in taken.rows.take(FlightLayer.atOnce))
-          (
-            from: row.rect,
-            text: row.line?.line.content ?? path,
-            kind: row.line?.line.kind ?? DiffLineKind.addition,
-          ),
-      ],
-      {
-        if (whole)
-          (path, null)
-        else
-          for (final l in taken.lines) (path, l.line),
-      },
-    );
-    setState(() => _flights.add(flight));
-    unawaited(
-      Future<void>.delayed(FlightLayer.duration, () {
-        if (mounted) setState(() => _flights.remove(flight));
-      }),
+    setState(
+      () => _flights.add((
+        file: taken.file,
+        rows: taken.rows.take(FlightLayer.atOnce).toList(),
+      )),
     );
   }
 
   @override
-  Widget build(BuildContext context) => Stack(
-    children: [
-      Positioned.fill(
-        child: widget.builder(
-          context,
-          {for (final flight in _flights) ...flight.carries},
-          _start,
-        ),
-      ),
-      for (final flight in _flights)
+  Widget build(BuildContext context) {
+    ref.listen(stagingProvider(widget.repo), (_, staging) {
+      if (_flights.isEmpty || staging.asked.isEmpty) return;
+      setState(() {
+        for (final flight in _flights) {
+          final asked = staging.asked[flight.file.path];
+          if (asked == null) continue;
+          flight.rows.removeWhere((row) {
+            final line = row.line;
+            if (line == null) {
+              return asked.whole != true || asked.lines.containsValue(false);
+            }
+            // A reread can replace the SheetLine while the copy still flies.
+            final taken =
+                asked.lines[line] ??
+                asked.lines.entries
+                    .where((e) => e.key.line == line.line)
+                    .firstOrNull
+                    ?.value;
+            return (taken ?? asked.whole) == false;
+          });
+        }
+        _flights.removeWhere((flight) => flight.rows.isEmpty);
+      });
+    });
+    return Stack(
+      children: [
         Positioned.fill(
-          key: ObjectKey(flight),
-          child: IgnorePointer(
-            child: ExcludeSemantics(
-              child: _Flying(rows: flight.rows, target: widget.target),
+          child: widget.builder(context, _start),
+        ),
+        for (final flight in _flights)
+          Positioned.fill(
+            key: ObjectKey(flight.rows),
+            child: IgnorePointer(
+              child: ExcludeSemantics(
+                child: _Flying(
+                  rows: [
+                    for (final row in flight.rows)
+                      (
+                        from: row.rect,
+                        text: row.line?.line.content ?? flight.file.path,
+                        kind: row.line?.line.kind ?? DiffLineKind.addition,
+                      ),
+                  ],
+                  target: widget.target,
+                  onEnd: () => setState(() => _flights.remove(flight)),
+                ),
+              ),
             ),
           ),
-        ),
-    ],
-  );
+      ],
+    );
+  }
 }
 
 class _Flying extends StatelessWidget {
-  const _Flying({required this.rows, required this.target});
+  const _Flying({
+    required this.rows,
+    required this.target,
+    required this.onEnd,
+  });
+  final VoidCallback onEnd;
   final List<({Rect from, String text, DiffLineKind kind})> rows;
   final GlobalKey target;
 
@@ -114,6 +153,7 @@ class _Flying extends StatelessWidget {
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
       duration: FlightLayer.duration,
+      onEnd: onEnd,
       curve: _curve,
       builder: (context, t, _) {
         final here = context.findRenderObject() as RenderBox?;

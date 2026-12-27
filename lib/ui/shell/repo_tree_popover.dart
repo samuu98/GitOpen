@@ -16,6 +16,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/dialogs/clone_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
+import 'package:gitopen/ui/repositories/missing_folder.dart';
 import 'package:gitopen/ui/repositories/no_history_dialog.dart';
 import 'package:gitopen/ui/repositories/repos_folder.dart';
 import 'package:gitopen/ui/shell/repo_tree_drag.dart';
@@ -586,6 +587,7 @@ Future<void> openKnownRepository(
   final manager = ref.read(workspaceManagerProvider.notifier);
   final activeNotifier = ref.read(activeWorkspaceIdProvider.notifier);
   final viewNotifier = ref.read(mainViewProvider.notifier);
+  final window = Navigator.of(ref.context, rootNavigator: true).context;
   final awaited = askForRepository(ProviderScope.containerOf(ref.context));
   final ops = ref.read(operationsProvider.notifier);
   final opId = ops.start(OpKind.other, 'Open repository');
@@ -595,9 +597,14 @@ Future<void> openKnownRepository(
       activeNotifier.state = workspace.location.id;
       if (show != null) viewNotifier.state = show;
     }
-    ops.finishSuccess(opId);
+    ops
+      ..tell(opId, label: 'Opened ${workspace.location.displayName}')
+      ..hush(opId)
+      ..finishSuccess(opId);
   } on Object catch (error) {
-    ops.finishFailure(opId, '$error');
+    final missing = folderMissing(error) && window.mounted && awaited();
+    ops.finishFailure(opId, '$error', folder: location.path, quiet: missing);
+    if (missing && window.mounted) await showMissingFolder(window, location);
   }
 }
 
@@ -627,11 +634,12 @@ Future<void> openRepository(WidgetRef ref) async {
       final ws = await manager.open(path);
       await organizer.refresh();
       if (awaited()) activeNotifier.state = ws.location.id;
+      if (!start) ops.hush(opId);
       ops.finishSuccess(opId);
       return;
     } on Object catch (error) {
       final ask = lacksHistory(error);
-      ops.finishFailure(opId, '$error', quiet: ask);
+      ops.finishFailure(opId, '$error', folder: path, quiet: ask);
       if (!ask || !window.mounted) return;
       final choice = await askFolderWithoutHistory(
         window,
