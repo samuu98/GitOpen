@@ -20,6 +20,63 @@ String _onServer(PreviewRepo repo, String remote, [String what = 'tag']) =>
 void main() {
   setUpAll(loadWindowFonts);
 
+  testWidgets('a first push adds a remote before asking what to send', (
+    tester,
+  ) async {
+    final repo = StackRepo.create()..git(['switch', '-q', 'main']);
+    addTearDown(repo.delete);
+    final server = repo.git(['config', 'remote.origin.url']);
+    repo.git(['remote', 'remove', 'origin']);
+    final app = await AppWindow.open(
+      tester,
+      size: const Size(800, 600),
+      theme: AppTheme.light,
+      repoPath: repo.path,
+    );
+    await app.tap(find.text('Push'));
+    await app.waitFor(find.byType(AppDialog));
+    expect(find.text('Add remote'), findsOneWidget);
+    await app.tap(find.text('Cancel'));
+    expect(repo.git(['remote']), isEmpty);
+
+    await app.tap(find.byTooltip('More push options'));
+    await app.tap(find.text('Push branch…'));
+    await app.waitFor(find.text('Add remote'));
+    final fields = find.descendant(
+      of: find.byType(AppDialog),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(fields.first, 'upstream');
+    await tester.enterText(fields.last, server);
+    await app.tap(find.text('Add'));
+    await app.waitFor(find.text('Push branch'));
+    expect(repo.git(['remote']), 'upstream');
+    await app.tap(find.text('Cancel'));
+    await app.tap(find.text('Push'));
+    await app.waitFor(find.text('Push to upstream?'));
+    await app.tap(find.text('Cancel'));
+    await app.close();
+  });
+
+  testWidgets('Pull and Fetch explain an absent remote', (tester) async {
+    final repo = PreviewRepo.create(clash: false)
+      ..git(['remote', 'remove', 'origin']);
+    addTearDown(repo.delete);
+    final app = await AppWindow.open(
+      tester,
+      size: const Size(1080, 700),
+      theme: AppTheme.dark,
+      repoPath: repo.path,
+    );
+    await app.tap(find.text('Pull'));
+    await app.waitFor(find.textContaining(RegExp('no remote|Pull from')));
+    expect(find.textContaining('no remote'), findsOneWidget);
+    await app.tap(find.byTooltip('Fetch (F5) and ways to pull'));
+    await app.tap(find.text('Fetch'));
+    await app.waitFor(find.textContaining('Nothing to fetch'), brief: true);
+    await app.close();
+  });
+
   Future<AppWindow> ask(
     WidgetTester tester,
     PreviewRepo repo, {

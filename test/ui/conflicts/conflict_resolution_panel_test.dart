@@ -321,6 +321,16 @@ void main() {
     expect(write.calls, ['write a.dart ours', 'add a.dart']);
   });
 
+  testWidgets('the files already solved still count', (tester) async {
+    final read = _FakeRead(['b.dart', 'c.dart'], _conflictText)
+      ..stopped = const StoppedOperation(
+        op: InProgressOp.merge,
+        resolved: ['a.dart'],
+      );
+    await show(tester, read, write: _FakeWrite());
+    expect(find.text('File 2 of 3, conflict 1 of 1'), findsOneWidget);
+  });
+
   testWidgets('the last file makes the merge go on', (tester) async {
     final write = _FakeWrite();
     await show(tester, _FakeRead(['a.dart'], _conflictText), write: write);

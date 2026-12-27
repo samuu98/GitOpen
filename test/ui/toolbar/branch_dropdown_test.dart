@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/git/branch_deletion_flow.dart';
@@ -128,6 +129,19 @@ void main() {
     await tester.tap(find.text('Delete merged branches…'));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('Escape closes Rename and the menu opens again', (tester) async {
+    await openMenu(tester);
+    await tester.tap(find.text('Rename current branch…'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'new');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(BranchDropdown));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Switch branch…'), findsOneWidget);
+  });
 
   testWidgets('switch accepts a filter before branches arrive', (tester) async {
     final pending = Completer<List<Branch>>();

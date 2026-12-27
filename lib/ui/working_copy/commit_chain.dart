@@ -12,6 +12,7 @@ import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/relative_time.dart';
+import 'package:gitopen/ui/git/published_warning.dart';
 import 'package:gitopen/ui/sidebar/sidebar_shared.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -84,15 +85,24 @@ final unpushedProvider = FutureProvider.autoDispose
           words: null,
         );
       }
-      // A branch that was never pushed has what its remote's main one has not.
       final remote = await ref.watch(remoteBranchesProvider(repo).future);
-      if (remote.isEmpty) return local(remote, 'No remote to push to yet');
+      final words = status.isUpstreamGone
+          ? 'The upstream of this branch is gone'
+          : 'No upstream';
+      if (remote.isEmpty) {
+        final configured = await ref.read(repoGlanceReaderProvider)
+            .hasRemote(repo);
+        return local(remote, configured ? words : 'No remote to push to yet');
+      }
+      final published = await ref.watch(
+        publishedOnProvider((repo, status.headSha!)).future,
+      );
+      if (published != null) {
+        return none('$words. This commit is already on $published.');
+      }
       final main = remote
           .where((b) => b.name.endsWith('/main') || b.name.endsWith('/master'))
           .firstOrNull;
-      final words = status.isUpstreamGone
-          ? 'The upstream of this branch is gone'
-          : 'This branch was never pushed';
       final from = main?.tipSha;
       if (from == null) return local(remote, words);
       final commits = await git

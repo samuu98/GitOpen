@@ -115,6 +115,8 @@ void main() {
     await tester.pump();
     expect(ops.state.single.status, OperationStatus.success);
     expect(container.read(activeWorkspaceIdProvider), const RepoId('repo'));
+    // Let Riverpod release the completed read without a mounted scope.
+    await tester.pump(Duration.zero);
   });
 }
 

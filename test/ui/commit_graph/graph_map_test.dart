@@ -323,6 +323,41 @@ void main() {
     }
   });
 
+  testWidgets('a pinned drawer leaves the message and a whole count', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(440, 600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const subject = 'Keep the reading position when the list reloads';
+    await tester.pumpWidget(
+      _app(
+        [_node('a', lane: 0, summary: subject)],
+        textScale: 1.3,
+        refs: [
+          for (var i = 0; i < 13; i++)
+            RefDecoration(
+              name: 'feature/alerts-$i',
+              isRemote: false,
+              isTag: false,
+              isCurrent: i == 0,
+            ),
+        ],
+      ),
+    );
+    final room = tester.getSize(find.byType(SignsAndMessage)).width;
+    expect(
+      tester.getSize(find.text(subject)).width,
+      greaterThanOrEqualTo(room * .4),
+    );
+    final left = 13 - find.byType(RefSign).evaluate().length;
+    final count = tester.renderObject<RenderBox>(find.text('+$left'));
+    expect(count.size.width, count.getMaxIntrinsicWidth(double.infinity));
+    await tester.tap(find.text('+$left'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('feature/alerts-2'), findsWidgets);
+  });
+
   testWidgets('long signs share 45% and keep the ends', (tester) async {
     tester.view.physicalSize = const Size(1000, 700);
     tester.view.devicePixelRatio = 1;
@@ -404,7 +439,11 @@ void main() {
         ),
       );
       expect(find.byIcon(Icons.check), tick ? findsOneWidget : findsNothing);
-      expect(find.textContaining(RegExp(r'^o.*in$')), findsOne);
+      if (tick) {
+        expect(find.text('+2'), findsOneWidget);
+      } else {
+        expect(find.textContaining(RegExp(r'^o.*in$')), findsOne);
+      }
       final name = tester.renderObject<RenderBox>(find.text('main'));
       expect(
         name.size.width,

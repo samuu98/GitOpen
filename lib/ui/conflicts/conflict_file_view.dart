@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
@@ -342,10 +343,15 @@ class _ConflictFileViewState extends ConsumerState<ConflictFileView> {
   }
 
   String get _position {
-    final index = widget.files.indexOf(_path);
-    final file = index < 0
-        ? 'File 1 of 1'
-        : 'File ${index + 1} of ${widget.files.length}';
+    // The list holds only the files that are left.
+    final left = math.max(1, widget.files.length);
+    final at = math.max(0, widget.files.indexOf(_path)) + 1;
+    final file = switch (widget.stopped) {
+      StoppedOperation(:final resolved) =>
+        'File ${resolved.length + at} of ${resolved.length + left}',
+      // Git does not say how many files a stash had in conflict.
+      null => left == 1 ? 'Last file' : '$left files left',
+    };
     return switch (_draft) {
       null => file,
       final draft =>

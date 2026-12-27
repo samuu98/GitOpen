@@ -385,7 +385,7 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('Next conflict'));
     await tester.pumpAndSettle();
-    expect(find.text('File 1 of 1, conflict 2 of 2'), findsOneWidget);
+    expect(find.text('Last file, conflict 2 of 2'), findsOneWidget);
     await tester.tap(_keepTheirs);
     await tester.pump();
     expect(_enabled(tester, _finish), isTrue);
@@ -396,7 +396,7 @@ void main() {
     );
     await _comeBack(tester);
     expect(find.textContaining('File changed on disk'), findsOneWidget);
-    expect(find.text('File 1 of 1, conflict 2 of 2'), findsOneWidget);
+    expect(find.text('Last file, conflict 2 of 2'), findsOneWidget);
     expect(_enabled(tester, _finish), isFalse);
 
     await tester.tap(_keepOurs);
@@ -444,7 +444,7 @@ void main() {
     await tester.pumpWidget(_host(read, _FakeWrite(read)));
     await _pumpUntil(tester, find.textContaining('UTF-16'));
     expect(find.textContaining('UTF-16'), findsOneWidget);
-    expect(find.text('File 1 of 1, conflict 1 of 1'), findsNothing);
+    expect(find.text('Last file, conflict 1 of 1'), findsNothing);
   });
 
   testWidgets('longer markers are the conflict, shorter ones are text', (
@@ -471,7 +471,7 @@ void main() {
     final write = _FakeWrite(read);
     await tester.pumpWidget(_host(read, write));
     for (var i = 0; i < 2; i++) {
-      await _pumpUntil(tester, find.text('File 1 of 1, conflict 1 of 1'));
+      await _pumpUntil(tester, find.text('Last file, conflict 1 of 1'));
       expect(_enabled(tester, _finish), isFalse);
       expect(write.stagedPaths, isNull);
       await tester.tap(_keepOurs);

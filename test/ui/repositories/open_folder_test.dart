@@ -136,6 +136,8 @@ void main() {
     await app.tap(find.text('Open repository'));
     await app.waitFor(find.text('Retry'));
     expect(find.textContaining('no longer exists'), findsWidgets);
+    final failure = app.container.read(operationsProvider).first;
+    expect(failure.title, contains(p.join(root.path, 'gone')));
     expect(find.text('This folder has no history yet'), findsNothing);
     await app.close();
   });

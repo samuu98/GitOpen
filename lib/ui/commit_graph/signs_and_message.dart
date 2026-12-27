@@ -5,7 +5,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 /// The signs of a commit, then its message, on one line. A long message
-/// leaves the signs 45% of the room. A shorter one lets them use the rest.
+/// leaves the signs 45% of the room. A shorter one allows up to 60%.
 class SignsAndMessage extends MultiChildRenderObjectWidget {
   SignsAndMessage({
     required List<Widget> signs,
@@ -15,6 +15,9 @@ class SignsAndMessage extends MultiChildRenderObjectWidget {
     super.key,
   }) : assert(minWidths.length == signs.length, 'one for each sign'),
        super(children: [...signs, message]);
+
+  /// Including the gaps before the message.
+  static const double maxSignShare = .6;
 
   /// Leaves a few letters of a name readable, at normal text size.
   static const double minSignWidth = 56;
@@ -87,9 +90,14 @@ class RenderSignsAndMessage extends RenderBox
     message.layout(loose, parentUsesSize: true);
 
     final room = math.max(0, size.width - gap * signs.length).toDouble();
-    final wanted = widths.fold(message.size.width, (sum, w) => sum + w);
-    if (wanted > room && signs.isNotEmpty) {
-      final forSigns = math.max(room * .45, room - message.size.width);
+    final limit = size.width * SignsAndMessage.maxSignShare;
+    final wanted = widths.fold<double>(0, (sum, w) => sum + w);
+    if (wanted + message.size.width > room ||
+        wanted + gap * signs.length > limit) {
+      final forSigns = math.min(
+        math.max<double>(0, limit - gap * signs.length),
+        math.max(room * .45, room - message.size.width),
+      );
       final shrunk = _shorten(widths, forSigns);
       for (final (i, sign) in signs.indexed) {
         if (shrunk[i] < widths[i]) {

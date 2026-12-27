@@ -56,7 +56,7 @@ class CommitAction extends Notifier<Set<RepoId>> {
     if (root.mounted) {
       await ref.read(gitActionsControllerProvider).push(root.context, repo);
     } else if (ref.mounted) {
-      _say('The commit was made, but it was not pushed.', 'Push');
+      _say(repo, 'The commit was made, but it was not pushed.', 'Push');
     }
   }
 
@@ -78,7 +78,11 @@ class CommitAction extends Notifier<Set<RepoId>> {
   ) async {
     // What was just taken belongs to this commit.
     if (!await ref.read(stagingProvider(repo).notifier).settled) {
-      _say('Not committed: some of what was taken is not in it.', 'Commit');
+      _say(
+        repo,
+        'Not committed: some of what was taken is not in it.',
+        'Commit',
+      );
       return false;
     }
     final draft = ref.read(commitDraftsProvider.notifier).of(repo.id);
@@ -90,7 +94,7 @@ class CommitAction extends Notifier<Set<RepoId>> {
       if (written == null) return false;
       message = written;
     } on Object catch (error) {
-      _say('$error', label);
+      _say(repo, '$error', label);
       return false;
     }
     final taken = {
@@ -132,7 +136,7 @@ class CommitAction extends Notifier<Set<RepoId>> {
     if (run.value case final GitFailure<CommitSha> failure) {
       final refused = ref.read(refusedFilesProvider(repo.id).notifier);
       refused.state = {...refused.state, ...taken};
-      _say(failure.message, label);
+      _say(repo, failure.message, label);
     } else if (run.value is GitSuccess<CommitSha>) {
       ref.invalidate(refusedFilesProvider(repo.id));
     }
@@ -173,6 +177,7 @@ class CommitAction extends Notifier<Set<RepoId>> {
     return null;
   }
 
-  void _say(String message, String label) =>
-      ref.read(actionFeedbackProvider).showActionFailure(message, label: label);
+  void _say(RepoLocation repo, String message, String label) => ref
+      .read(actionFeedbackProvider)
+      .showActionFailure(message, label: label, repo: repo);
 }

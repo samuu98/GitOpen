@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
@@ -76,7 +77,8 @@ void main() {
     await tester.tap(find.text('Amend'));
     await tester.pump();
     window.container.read(triggerCommitProvider.notifier).state++;
-    await window.untilShown(find.textContaining('origin/rose'));
+    await window.untilShown(find.textContaining('force push'));
+    expect(find.textContaining('commit is on origin/rose'), findsOneWidget);
     expect(find.textContaining('force push'), findsOneWidget);
     expect(window.container.read(commitActionProvider), isEmpty);
     expect(window.container.read(operationsProvider), isEmpty);
@@ -289,6 +291,37 @@ void main() {
     );
     expect(window.failures, isEmpty);
     expect(await window.git(repo, ['log', '--format=%s']), 'Start\n');
+    await window.close();
+  });
+
+  testWidgets('cancelling the first remote keeps the commit without a push', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(surface);
+    final repo = await _withStagedLine(tester);
+    final window = ChangesWindow.open(tester);
+    await window.show(repo);
+    await window.untilShown(taken);
+    await tester.enterText(window.messageField, 'Keep me');
+    await tester.pump();
+    window.container.read(triggerCommitAndPushProvider.notifier).state++;
+    final add = find.text('Add remote');
+    await window.until(
+      () => add.evaluate().isNotEmpty ||
+          window.container.read(operationsProvider).any(
+            (op) => op.status == OperationStatus.failed,
+          ),
+    );
+    expect(add, findsOne);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    final subject = await window.git(repo, ['log', '-1', '--format=%s']);
+    expect(subject.trim(), 'Keep me');
+    expect(await window.git(repo, ['remote']), isEmpty);
+    for (final op in window.container.read(operationsProvider)) {
+      expect(op.kind, isNot(OpKind.push));
+      expect(op.status, isNot(OperationStatus.failed));
+    }
     await window.close();
   });
 

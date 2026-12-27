@@ -31,6 +31,7 @@ import 'package:gitopen/ui/git/repo_on_screen.dart';
 import 'package:gitopen/ui/git/restore_point_prompt.dart';
 import 'package:gitopen/ui/git/stack_push.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
+import 'package:gitopen/ui/sidebar/remotes_section.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 Future<bool> confirmForcePush(BuildContext context, ForcePushTarget target) {
@@ -74,15 +75,18 @@ class GitActionsController {
   GitActionsController(this._ref);
   final Ref _ref;
 
+  Future<bool> _hasRemote(RepoLocation repo) async {
+    try {
+      return await _ref.read(repoGlanceReaderProvider).hasRemote(repo);
+    } on Object {
+      // Let the operation report a repository that could not be read.
+      return true;
+    }
+  }
+
   /// `git fetch` with progress + auth-retry.
   Future<ActionResult> fetch(BuildContext context, RepoLocation repo) async {
-    var hasRemote = true;
-    try {
-      hasRemote = await _ref.read(repoGlanceReaderProvider).hasRemote(repo);
-    } on Object catch (_) {
-      // What is wrong with the repository is for the fetch to say.
-    }
-    if (!hasRemote) {
+    if (!await _hasRemote(repo)) {
       // The key is pressed to see what is new too.
       return _runLocal(
         repo,
@@ -112,7 +116,21 @@ class GitActionsController {
     BuildContext context,
     RepoLocation repo, {
     PullSource? from,
-  }) {
+    Future<bool> Function()? confirm,
+  }) async {
+    if (!await _hasRemote(repo)) {
+      _ref.read(actionFeedbackProvider).showActionSuccess(
+        'Nothing to pull. This repository has no remote.',
+      );
+      return const ActionResult(ActionOutcome.success);
+    }
+    if (!context.mounted ||
+        !isOnScreen(context, repo) ||
+        (confirm != null && !await confirm()) ||
+        !context.mounted ||
+        !isOnScreen(context, repo)) {
+      return const ActionResult(ActionOutcome.failed);
+    }
     final settings = _ref.read(appSettingsProvider);
     final strategy = switch (settings.defaultPullStrategy) {
       DefaultPullStrategy.ffOnly => PullStrategy.ffOnly,
@@ -289,6 +307,17 @@ class GitActionsController {
   }) async {
     ForcePushTarget? target;
     if (!pushTags) {
+      final firstPush = remote == null && !await _hasRemote(repo);
+      if (firstPush) {
+        if (!context.mounted ||
+            !isOnScreen(context, repo) ||
+            !(ModalRoute.of(context)?.isCurrent ?? true) ||
+            !await addRemote(context, null, repo, forPush: true) ||
+            !context.mounted ||
+            !isOnScreen(context, repo)) {
+          return const ActionResult(ActionOutcome.failed);
+        }
+      }
       final resolved = await _ref
           .read(gitActionsServiceProvider)
           .resolveForcePush(repo, branch: branch, to: remote);
@@ -317,6 +346,25 @@ class GitActionsController {
       }
       if (behind > 0) {
         await _recoverPush(context, repo, target!, onPull, behind: behind);
+        return const ActionResult(ActionOutcome.failed);
+      }
+      if (firstPush && resolved is GitFailure<ForcePushTarget>) {
+        _ref.read(actionFeedbackProvider).showActionFailure(
+          resolved.message,
+          repo: repo,
+        );
+        return const ActionResult(ActionOutcome.failed);
+      }
+      if (firstPush &&
+          confirm == null &&
+          target != null &&
+          _ref.read(appSettingsProvider).confirmPushPull &&
+          !await ConfirmDialog.show(
+            context,
+            title: 'Push to ${target.remote}?',
+            body: 'This sends "${target.branch}" to ${target.remote}.',
+            confirmLabel: 'Push',
+          )) {
         return const ActionResult(ActionOutcome.failed);
       }
       if (confirm != null && !await confirm(target, ahead)) {

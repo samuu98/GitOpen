@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 /// Filterable single-select branch list used by the toolbar's switch/delete
@@ -9,18 +10,24 @@ class BranchPickerDialog extends StatefulWidget {
     required this.title,
     required this.branches,
     this.message,
+    this.initial,
+    this.currentUpstream,
+    this.confirmLabel = 'OK',
     super.key,
   });
   final String title;
   final List<String> branches;
   final String? message;
+  final String? initial;
+  final String? currentUpstream;
+  final String confirmLabel;
 
   @override
   State<BranchPickerDialog> createState() => _BranchPickerDialogState();
 }
 
 class _BranchPickerDialogState extends State<BranchPickerDialog> {
-  String? _selected;
+  late String? _selected = widget.initial;
   String _filter = '';
 
   @override
@@ -32,9 +39,10 @@ class _BranchPickerDialogState extends State<BranchPickerDialog> {
     return AppDialog(
       title: widget.title,
       width: 380,
-      content: SizedBox(
-        height: 320,
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 320),
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
             TextField(
               autofocus: true,
@@ -56,8 +64,9 @@ class _BranchPickerDialogState extends State<BranchPickerDialog> {
               },
             ),
             const SizedBox(height: 8),
-            Expanded(
+            Flexible(
               child: ListView.builder(
+                shrinkWrap: true,
                 itemCount: widget.message == null ? filtered.length : 1,
                 itemBuilder: (_, i) {
                   if (widget.message case final message?) {
@@ -73,15 +82,27 @@ class _BranchPickerDialogState extends State<BranchPickerDialog> {
                         horizontal: 10,
                         vertical: 6,
                       ),
-                      child: Text(
-                        b,
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: selected ? palette.fg0 : palette.fg2,
-                          fontWeight: selected
-                              ? FontWeight.w600
-                              : FontWeight.normal,
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            b,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: selected ? palette.fg0 : palette.fg2,
+                              fontWeight: selected
+                                  ? FontWeight.w600
+                                  : FontWeight.normal,
+                            ),
+                          ),
+                          if (b == widget.currentUpstream)
+                            Text(
+                              'Current upstream',
+                              style: AppTypography.of(
+                                context,
+                              ).caption.copyWith(color: palette.fg2),
+                            ),
+                        ],
                       ),
                     ),
                   );
@@ -97,8 +118,8 @@ class _BranchPickerDialogState extends State<BranchPickerDialog> {
           onPressed: () => Navigator.pop(context),
         ),
         AppButton.primary(
-          label: 'OK',
-          onPressed: widget.branches.contains(_selected)
+          label: widget.confirmLabel,
+          onPressed: filtered.contains(_selected)
               ? () => Navigator.pop(context, _selected)
               : null,
         ),
