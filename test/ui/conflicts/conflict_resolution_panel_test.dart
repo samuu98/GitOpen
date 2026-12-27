@@ -289,6 +289,32 @@ void main() {
     expect(find.text('Skip for now'), findsNothing);
   });
 
+  testWidgets('only complete results count, including edits and other files', (
+    tester,
+  ) async {
+    await show(tester, _FakeRead(['a.dart', 'b.dart'], _conflictText));
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(ConflictResolutionPanel)),
+    );
+    final count = container.listen(readyConflictCountProvider(repo), (_, _) {});
+    addTearDown(count.close);
+    expect(count.read(), 0);
+    await tap(tester, side(0));
+    expect(count.read(), 1);
+    await tap(tester, find.text('Skip for now'));
+    await tap(tester, side(1));
+    expect(count.read(), 2);
+    await tap(tester, side(1));
+    expect(count.read(), 1);
+    await tap(tester, find.text('Edit'));
+    await tester.enterText(find.byType(TextField), 'new result');
+    await tester.pumpAndSettle();
+    expect(count.read(), 2);
+    await tester.enterText(find.byType(TextField), '<<<<<<< HEAD');
+    await tester.pumpAndSettle();
+    expect(count.read(), 1);
+  });
+
   testWidgets('several files come one at a time, and can be left for later', (
     tester,
   ) async {

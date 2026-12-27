@@ -46,7 +46,8 @@ class ReviewDiff extends ConsumerStatefulWidget {
     required this.token,
     required this.commitSha,
     required this.reveal,
-    this.reviewing = false,
+    this.reviewMode,
+    this.onReviewMode,
     super.key,
   });
 
@@ -65,7 +66,8 @@ class ReviewDiff extends ConsumerStatefulWidget {
   final String token;
   final String commitSha;
   final ThreadReveal? reveal;
-  final bool reviewing;
+  final DiffViewMode? reviewMode;
+  final ValueChanged<DiffViewMode>? onReviewMode;
 
   @override
   ConsumerState<ReviewDiff> createState() => _ReviewDiffState();
@@ -563,24 +565,24 @@ class _ReviewDiffState extends ConsumerState<ReviewDiff> {
       builder: (context, room) {
         // A split cell also has a 40 px gutter and 21 px of padding and rule.
         final narrow =
-            widget.reviewing &&
+            widget.onReviewMode != null &&
             room.maxWidth < 2 * (61 + 45 * DiffMetrics.of(context).cell) + 1;
         _layOut(
           context,
           drafts,
-          narrow ? DiffViewMode.unified : mode,
+          widget.reviewMode ?? (narrow ? DiffViewMode.unified : mode),
           wordDiff: wordDiff,
         );
-        return _view(context, narrow: narrow);
+        return _view(context);
       },
     );
   }
 
-  Widget _view(BuildContext context, {required bool narrow}) {
+  Widget _view(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _header(context, narrow: narrow),
+        _header(context),
         Expanded(
           child: Semantics(
             container: true,
@@ -699,7 +701,7 @@ class _ReviewDiffState extends ConsumerState<ReviewDiff> {
     );
   }
 
-  Widget _header(BuildContext context, {required bool narrow}) {
+  Widget _header(BuildContext context) {
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
     final typography = AppTypography.of(context);
@@ -745,7 +747,10 @@ class _ReviewDiffState extends ConsumerState<ReviewDiff> {
               ),
           ],
           const WordDiffToggle(),
-          if (!narrow) const SplitDiffToggle(),
+          SplitDiffToggle(
+            mode: _rowsFor!.$1,
+            onChanged: widget.onReviewMode,
+          ),
         ],
       ),
     );

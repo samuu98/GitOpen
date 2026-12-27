@@ -131,6 +131,7 @@ class _GitHubActionsTabState extends ConsumerState<GitHubActionsTab> {
           children: [
             _RunsToolbar(
               count: runs.length,
+              branch: branch,
               onReload: () => ref.invalidate(githubWorkflowRunsProvider(key)),
             ),
             Expanded(
@@ -161,9 +162,14 @@ class _GitHubActionsTabState extends ConsumerState<GitHubActionsTab> {
 }
 
 class _RunsToolbar extends StatelessWidget {
-  const _RunsToolbar({required this.count, required this.onReload});
+  const _RunsToolbar({
+    required this.count,
+    required this.branch,
+    required this.onReload,
+  });
 
   final int count;
+  final String? branch;
   final VoidCallback onReload;
 
   @override
@@ -185,7 +191,10 @@ class _RunsToolbar extends StatelessWidget {
         children: [
           Expanded(
             child: Text(
-              count == 1 ? '1 recent run' : '$count recent runs',
+              [
+                if (count == 1) '1 recent run' else '$count recent runs',
+                if (branch case final name? when name.isNotEmpty) 'of $name',
+              ].join(' '),
               overflow: TextOverflow.ellipsis,
               style: AppTypography.of(
                 context,

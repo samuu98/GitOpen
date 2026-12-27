@@ -219,6 +219,11 @@ class _WorkflowRunDetailViewState extends ConsumerState<WorkflowRunDetailView> {
                       overflow: TextOverflow.ellipsis,
                       style: typography.meta.copyWith(color: palette.fg2),
                     ),
+                    if (run.duration case final duration?)
+                      Text(
+                        runDuration(duration),
+                        style: typography.meta.copyWith(color: palette.fg2),
+                      ),
                   ],
                 ),
               ],

@@ -146,6 +146,7 @@ class _ConflictFileViewState extends ConsumerState<ConflictFileView> {
     final before = now();
     const same = ListEquality<int>();
     if (before != null && same.equals(bytes, before.bytes)) {
+      before.markChangedOnDisk(changed: false);
       setState(() {
         _draft = before;
         _onDisk = null;
@@ -155,6 +156,7 @@ class _ConflictFileViewState extends ConsumerState<ConflictFileView> {
       return;
     }
     if (before != null && before.hasTyped) {
+      before.markChangedOnDisk(changed: true);
       setState(() {
         _draft = before;
         _onDisk = (bytes: bytes);
@@ -464,7 +466,7 @@ class _ConflictFileViewState extends ConsumerState<ConflictFileView> {
               // The user saw it: it may be written over.
               _draft!
                 ..bytes = bytes
-                ..onChanged?.call();
+                ..markChangedOnDisk(changed: false);
               _onDisk = null;
             }),
           ),

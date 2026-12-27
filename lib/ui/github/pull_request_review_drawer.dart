@@ -53,9 +53,14 @@ class _PullRequestReviewDrawerState
       pullRequestErrorProvider((pull: _pull, part: PullRequestPart.comment));
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, room) => _content(context, low: room.maxHeight < 420),
+  );
+
+  Widget _content(BuildContext context, {required bool low}) {
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
+    final fieldGap = low ? spacing.xs : spacing.sm;
     final typography = AppTypography.of(context);
     final drafts = ref.read(reviewDraftsProvider(_pull).notifier);
     final queued = ref.watch(
@@ -84,7 +89,10 @@ class _PullRequestReviewDrawerState
     return ColoredBox(
       color: palette.bg2,
       child: SingleChildScrollView(
-        padding: spacing.panel,
+        padding: spacing.panel.copyWith(
+          top: low ? spacing.sm : spacing.md,
+          bottom: spacing.lg,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -102,17 +110,17 @@ class _PullRequestReviewDrawerState
               },
               style: meta,
             ),
-            SizedBox(height: spacing.sm),
+            SizedBox(height: fieldGap),
             TextField(
               key: const Key('review-summary-body'),
               controller: drafts.summary,
               readOnly: isPending,
-              minLines: 2,
-              maxLines: 6,
+              minLines: low ? 1 : 2,
+              maxLines: low ? 3 : 6,
               style: typography.body.copyWith(color: palette.fg0),
               decoration: appInputDecoration(context, label: 'Review summary'),
             ),
-            SizedBox(height: spacing.sm),
+            SizedBox(height: fieldGap),
             Wrap(
               spacing: spacing.xs,
               runSpacing: spacing.xs,
@@ -134,26 +142,28 @@ class _PullRequestReviewDrawerState
               ],
             ),
             Padding(
-              padding: EdgeInsets.symmetric(vertical: spacing.lg),
+              padding: EdgeInsets.symmetric(
+                vertical: low ? spacing.sm : spacing.lg,
+              ),
               child: Divider(height: 1, thickness: 1, color: palette.border),
             ),
             Text('Conversation', style: title),
             SizedBox(height: spacing.xxs),
             Text('Post a single comment without a verdict.', style: meta),
-            SizedBox(height: spacing.sm),
+            SizedBox(height: fieldGap),
             TextField(
               key: const Key('issue-comment-body'),
               controller: drafts.conversation,
               readOnly: isPending,
-              minLines: 2,
-              maxLines: 6,
+              minLines: low ? 1 : 2,
+              maxLines: low ? 3 : 6,
               style: typography.body.copyWith(color: palette.fg0),
               decoration: appInputDecoration(
                 context,
                 label: 'Single comment',
               ),
             ),
-            SizedBox(height: spacing.sm),
+            SizedBox(height: fieldGap),
             Align(
               alignment: Alignment.centerLeft,
               child: AppButton.secondary(

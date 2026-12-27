@@ -2,13 +2,16 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show ChangeNotifier;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/git/conflict_draft_store.dart';
 import 'package:gitopen/application/git/conflict_text.dart';
+import 'package:gitopen/application/git/repo_state_provider.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/diff/merge_conflict.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/common/diff_rows.dart';
 
 /// The lines of [text], each with its line ending.
@@ -182,6 +185,23 @@ final class ConflictDraft {
       choices.containsKey(segment) || isTyped(segment);
   int get solvedCount => conflicts.where(isSolved).length;
 
+  bool _stale = false;
+  void markChangedOnDisk({required bool changed}) {
+    if (_stale == changed) return;
+    _stale = changed;
+    onChanged?.call();
+  }
+
+  /// A result can still contain markers from a nested conflict or an edit.
+  bool get ready {
+    if (_stale || conflicts.isEmpty || !conflicts.every(isSolved)) return false;
+    try {
+      return countConflictMarkers(text.encode(assemble()), markerSize) == 0;
+    } on FormatException {
+      return false;
+    }
+  }
+
   /// The conflict after [current] that is not solved, going round, or null.
   int? get nextUnsolved {
     for (var i = 1; i < conflicts.length; i++) {
@@ -354,7 +374,24 @@ final conflictDraftsProvider = Provider((ref) {
   return drafts;
 });
 
-final class ConflictDrafts {
+/// Files ready to save at this stop, in addition to those already staged.
+final readyConflictCountProvider = Provider.autoDispose
+    .family<int, RepoLocation>((ref, repo) {
+      final drafts = ref.watch(conflictDraftsProvider)
+        ..addListener(ref.invalidateSelf);
+      ref.onDispose(() => drafts.removeListener(ref.invalidateSelf));
+      final status = ref.watch(repoStatusProvider(repo)).value;
+      final stopped = ref.watch(stoppedOperationProvider(repo)).value;
+      if (status == null) return 0;
+      final stop = (repo.id, status.headSha, stopped?.commit);
+      return status.entries.where((entry) {
+        if (entry.workingTreeState != WorkingFileState.conflicted) return false;
+        return drafts.of(repo, entry.path, stop)?.ready ??
+            (drafts.choiceOf(repo, entry.path, stop) != null);
+      }).length;
+    });
+
+final class ConflictDrafts extends ChangeNotifier {
   ConflictDrafts({ConflictDraftStore? store}) : _store = store;
   final ConflictDraftStore? _store;
 
@@ -404,8 +441,11 @@ final class ConflictDrafts {
 
   void _hold(RepoLocation repo, String path, ConflictDraft draft) {
     _texts[(repo.id, path)] = draft;
+    notifyListeners();
     draft.onChanged = () {
-      if (_texts[(repo.id, path)] == draft) _changed(repo, path);
+      if (_texts[(repo.id, path)] != draft) return;
+      notifyListeners();
+      _changed(repo, path);
     };
   }
 
@@ -437,7 +477,11 @@ final class ConflictDrafts {
     await Future.wait(_writing.toList());
   }
 
-  void dispose() => unawaited(flush());
+  @override
+  void dispose() {
+    unawaited(flush());
+    super.dispose();
+  }
 
   /// What was chosen for [path] at this [stop], and not at an earlier one.
   WholeFileChoice? choiceOf(RepoLocation repo, String path, Object? stop) =>
@@ -451,9 +495,14 @@ final class ConflictDrafts {
     String path,
     Object? stop,
     WholeFileChoice? choice,
-  ) => choice == null
-      ? _whole.remove((repo.id, path))
-      : _whole[(repo.id, path)] = (stop, choice);
+  ) {
+    if (choice == null) {
+      _whole.remove((repo.id, path));
+    } else {
+      _whole[(repo.id, path)] = (stop, choice);
+    }
+    notifyListeners();
+  }
 
   /// The files of [repo] with typed text that is not saved.
   List<String> typedIn(RepoLocation repo) => [
@@ -469,6 +518,7 @@ final class ConflictDrafts {
     final key = (repo.id, path);
     _texts.remove(key);
     _whole.remove(key);
+    notifyListeners();
     _waiting.remove(key)?.timer.cancel();
     if (_stored.remove(key)) {
       _track(_store!.write(repo, path, _versions[key] ?? '', null));
@@ -478,6 +528,7 @@ final class ConflictDrafts {
   void forgetAll(RepoLocation repo) {
     _texts.removeWhere((key, _) => key.$1 == repo.id);
     _whole.removeWhere((key, _) => key.$1 == repo.id);
+    notifyListeners();
     _waiting.removeWhere((key, waiting) {
       if (key.$1 != repo.id) return false;
       waiting.timer.cancel();
