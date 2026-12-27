@@ -29,6 +29,9 @@ All notable changes to GitOpen are documented here. The format is based on
 - **Search by date** with `after:` and `before:`, and count what was found.
 - **Git LFS files** show their real size, and a change of line endings only is
   said in words.
+- **Push and create:** a pull request for a branch that is not on GitHub yet
+  pushes it first, after its question.
+- **Choose the account of a clone** when more than one fits the address.
 - **A way to check the installers:** `gh attestation verify <file> --repo
   samuu98/GitOpen` tells whether a file was built by this repository.
 
@@ -58,6 +61,16 @@ All notable changes to GitOpen are documented here. The format is based on
 - **Deleting a branch asks once,** and says which commits would be lost.
 - **Settings has fewer pages:** updates are in About, the GitHub sign-in is in
   Authentication.
+- **Successful actions say so on one line** over the status bar, out of the way
+  of your code. Failures still say everything.
+- **A small commit opens small,** and its title is not written twice.
+- **The current branch comes first** in the list of branches.
+- **Apply leads the stash window.** When a stash meets a conflict, you can solve
+  it from there.
+- **A review keeps the choice** between one column and two, even in a narrow
+  window.
+- **Repository details list every remote,** and Force push comes last in its
+  menu.
 - **Merging a pull request** shows what goes where, and what is still open: failed
   checks, requested changes, conflicts.
 
@@ -70,6 +83,10 @@ All notable changes to GitOpen are documented here. The format is based on
 - An empty stash no longer reports success.
 - Lines copied from a difference or from a conflict keep their line breaks.
 - An operation that takes too long says so, instead of a general sentence.
+- A conflict solved by hand counts as solved in the status bar.
+- Opening all the repositories of a folder leaves out the bare ones, which have
+  no files to show.
+- Git refusing a folder of another user is said in plain words.
 - Long branch names no longer push the commit messages out of the graph.
 
 ## [1.16.0] — 2026-12-26

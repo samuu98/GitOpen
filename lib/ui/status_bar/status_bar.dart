@@ -17,6 +17,7 @@ import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/commit_graph/stopped_graph.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/relative_time.dart';
+import 'package:gitopen/ui/conflicts/conflict_draft.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/toolbar/git_toolbar.dart';
@@ -138,7 +139,11 @@ class _StatusBarState extends ConsumerState<StatusBar> {
       child: Text(
         [
           [operation ?? 'Files in conflict', ?merged].join(' '),
-          ?_solvedInWords(status, stopped),
+          ?_solvedInWords(
+            status,
+            stopped,
+            stopped == null ? 0 : ref.watch(readyConflictCountProvider(repo)),
+          ),
         ].join(', '),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
@@ -253,13 +258,17 @@ String? operationInWords(InProgressOp? operation, OperationStep? step) {
 }
 
 /// "1 of 2 files solved", while one is still in conflict.
-String? _solvedInWords(RepoStatus status, StoppedOperation? stopped) {
+String? _solvedInWords(
+  RepoStatus status,
+  StoppedOperation? stopped,
+  int ready,
+) {
   final left = status.entries
       .where((entry) => entry.workingTreeState == WorkingFileState.conflicted)
       .length;
   if (stopped == null || left == 0) return null;
   final solved = stopped.resolved.length;
-  return '$solved of ${solved + left} files solved';
+  return '${solved + ready} of ${solved + left} files solved';
 }
 
 /// [line], moved towards the ink of the text until it reads on the foot: the

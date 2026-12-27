@@ -18,6 +18,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
+import 'package:gitopen/ui/conflicts/conflict_draft.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
 import 'package:gitopen/ui/status_bar/status_bar.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -273,6 +274,29 @@ void main() {
       expect(find.text(words), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     }
+
+    // Solved by hand, and not saved yet.
+    final container = await _pump(
+      tester,
+      operation: InProgressOp.merge,
+      stopped: const StoppedOperation(
+        op: InProgressOp.merge,
+        name: 'wind-rose',
+      ),
+      conflicted: 2,
+    );
+    final path = (await container.read(repoStatusProvider(_repo).future))
+        .entries
+        .firstWhere((e) => e.workingTreeState == WorkingFileState.conflicted)
+        .path;
+    container
+        .read(conflictDraftsProvider)
+        .choose(_repo, path, (_repo.id, _sha, null), WholeFileChoice.ours);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Merging wind-rose, 1 of 2 files solved'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('the right says what is saved and when git last fetched', (
