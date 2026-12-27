@@ -2,8 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:gitopen/application/working_copy/change_sheet.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/ui/working_copy/sheet_place.dart';
+import 'package:intl/intl.dart';
 
 String countLines(int count) => '$count ${count == 1 ? 'line' : 'lines'}';
 
@@ -142,6 +145,8 @@ class SheetFileHeader extends StatelessWidget {
   final VoidCallback? onStash;
   final VoidCallback? onDiscard;
 
+  static final _count = NumberFormat.decimalPattern('en');
+
   String get _summary {
     final all = file.lineCount;
     if (file.isConflicted) return 'in conflict';
@@ -157,6 +162,9 @@ class SheetFileHeader extends StatelessWidget {
     final typography = AppTypography.of(context);
     final old = file.oldPath;
     final path = old == null || old == file.path ? name : '$old → $name';
+    final show = closed && file.startsFolded
+        ? 'Show ${_count.format(file.changedLines)} lines'
+        : null;
     return SelectionContainer.disabled(
       child: _Row(
         label:
@@ -178,7 +186,7 @@ class SheetFileHeader extends StatelessWidget {
               ),
               ExcludeSemantics(child: ChangeLetter(state: file.state)),
               const SizedBox(width: 10),
-              Expanded(
+              Flexible(
                 child: Tooltip(
                   message: file.path,
                   waitDuration: const Duration(milliseconds: 500),
@@ -191,7 +199,7 @@ class SheetFileHeader extends StatelessWidget {
                             color: palette.fg0,
                           ),
                         ),
-                        TextSpan(text: '    $_summary'),
+                        if (show == null) TextSpan(text: '    $_summary'),
                       ],
                     ),
                     maxLines: 1,
@@ -200,7 +208,24 @@ class SheetFileHeader extends StatelessWidget {
                   ),
                 ),
               ),
+              if (show != null)
+                AppInteractiveSurface(
+                  onTap: onToggleOpen,
+                  semanticLabel: show,
+                  alignment: null,
+                  padding: const EdgeInsets.all(6),
+                  child: (context, visual) => Text(
+                    show,
+                    style: typography.meta.copyWith(color: palette.fg0),
+                  ),
+                ),
+              const SizedBox(width: 6),
+              Text(
+                takes ?? false ? 'Bring back' : 'Take file',
+                style: typography.meta.copyWith(color: palette.fg2),
+              ),
               if (active) ...[
+                const SizedBox(width: 6),
                 if (onStash != null)
                   AppIconButton(
                     icon: Icons.inventory_outlined,
@@ -220,11 +245,6 @@ class SheetFileHeader extends StatelessWidget {
                     size: 24,
                     iconSize: 14,
                   ),
-                const SizedBox(width: 6),
-                Text(
-                  takes ?? false ? 'Bring back' : 'Take file',
-                  style: typography.meta.copyWith(color: palette.fg2),
-                ),
               ],
             ],
           ),

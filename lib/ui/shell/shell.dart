@@ -332,9 +332,7 @@ class _ShellState extends ConsumerState<Shell> {
                 else
                   RepoAutoRefreshScope(
                     repo: repo,
-                    visible:
-                        shellBody == ShellBody.repo &&
-                        view != MainView.repositories,
+                    visible: shellBody == ShellBody.repo,
                     child: frame,
                   ),
                 const ToastOverlay(),

@@ -103,6 +103,9 @@ class ResultEditorState extends State<ResultEditor> {
   late ResultRows _rows = ResultRows(widget.draft);
   late CodeMetrics _metrics;
   double _height = 0;
+
+  /// Under the last line, which the bar would cover.
+  static const _scrollbarRoom = 10.0;
   _Open? _open;
 
   /// The block [_open] is in, as the editor left it.
@@ -147,7 +150,7 @@ class ResultEditorState extends State<ResultEditor> {
     _shown = _draft.current;
     if (_draft.conflicts.isEmpty) return;
     final row = _rows.starts[_draft.conflicts[_draft.current]];
-    final end = _rows.count * _metrics.rowHeight - _height;
+    final end = _rows.count * _metrics.rowHeight + _scrollbarRoom - _height;
     position.correctPixels(
       math.max(0, math.min(math.max(0, row - 3) * _metrics.rowHeight, end)),
     );
@@ -352,7 +355,7 @@ class ResultEditorState extends State<ResultEditor> {
       child: Text(
         solved
             ? 'Conflict $number: no line is kept here'
-            : 'Conflict $number: keep a side above, or click here to write it',
+            : 'Conflict $number: unresolved',
         maxLines: 1,
         softWrap: false,
         style: AppTypography.of(context).meta.copyWith(
@@ -444,22 +447,28 @@ class ResultEditorState extends State<ResultEditor> {
       cursor: SystemMouseCursors.text,
       child: LayoutBuilder(
         builder: (context, room) {
-          _height = room.maxHeight;
-          return CodeScroll(
-            vertical: _vertical,
-            width: _metrics.widthOf(_rows.cells),
-            slivers: [
-              rows(0, before),
-              SliverToBoxAdapter(child: open == null ? null : _field(open)),
-              rows(after, _rows.count),
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: _belowLastLine,
+          _height = math.min(
+            room.maxHeight,
+            _rows.count * _metrics.rowHeight + _scrollbarRoom,
+          );
+          return SizedBox(
+            height: _height,
+            child: CodeScroll(
+              vertical: _vertical,
+              width: _metrics.widthOf(_rows.cells),
+              slivers: [
+                rows(0, before),
+                SliverToBoxAdapter(child: open == null ? null : _field(open)),
+                rows(after, _rows.count),
+                SliverToBoxAdapter(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _belowLastLine,
+                    child: const SizedBox(height: _scrollbarRoom),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           );
         },
       ),

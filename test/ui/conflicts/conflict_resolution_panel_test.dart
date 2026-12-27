@@ -281,7 +281,7 @@ void main() {
   ) async {
     await show(tester, _FakeRead(['lib/app.dart'], _conflictText));
     expect(find.text('lib/app.dart'), findsOneWidget);
-    expect(find.text('Conflict 1 of 1, last file'), findsOneWidget);
+    expect(find.text('File 1 of 1, conflict 1 of 1'), findsOneWidget);
     expect(find.text('ours'), findsOneWidget);
     expect(find.text('theirs'), findsOneWidget);
     expect(find.widgetWithText(RefSign, 'main'), findsOneWidget);
@@ -299,7 +299,7 @@ void main() {
       write: write,
     );
     expect(
-      find.text('Conflict 1 of 1, one file left after this'),
+      find.text('File 1 of 2, conflict 1 of 1'),
       findsOneWidget,
     );
     expect(find.text('a.dart'), findsOneWidget);
@@ -309,6 +309,7 @@ void main() {
     await tap(tester, find.text('Skip for now'));
     expect(find.text('a.dart'), findsNothing);
     expect(find.text('b.dart'), findsOneWidget);
+    expect(find.text('File 2 of 2, conflict 1 of 1'), findsOneWidget);
     expect(find.text('Kept'), findsNothing);
     expect(write.calls, isEmpty);
 
@@ -318,6 +319,16 @@ void main() {
     expect(find.text('Kept'), findsOneWidget);
     await tap(tester, button('Next conflict'));
     expect(write.calls, ['write a.dart ours', 'add a.dart']);
+  });
+
+  testWidgets('the files already solved still count', (tester) async {
+    final read = _FakeRead(['b.dart', 'c.dart'], _conflictText)
+      ..stopped = const StoppedOperation(
+        op: InProgressOp.merge,
+        resolved: ['a.dart'],
+      );
+    await show(tester, read, write: _FakeWrite());
+    expect(find.text('File 2 of 3, conflict 1 of 1'), findsOneWidget);
   });
 
   testWidgets('the last file makes the merge go on', (tester) async {
@@ -685,7 +696,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('a.dart'), findsNothing);
     expect(find.text('b.dart'), findsOneWidget);
-    expect(find.text('Conflict 1 of 1, last file'), findsOneWidget);
+    expect(find.text('File 1 of 1, conflict 1 of 1'), findsOneWidget);
     expect(read.statusReads, reads + 1);
   });
 

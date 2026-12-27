@@ -8,7 +8,9 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/working_copy/commit_action.dart';
+import 'package:gitopen/ui/working_copy/commit_chain.dart';
 import 'package:gitopen/ui/working_copy/staging.dart';
+import 'package:gitopen/ui/working_copy/taken_lines.dart';
 
 import '../../_helpers/changes_window.dart';
 import '../../_helpers/git_sandbox.dart' show write;
@@ -37,6 +39,32 @@ void main() {
   final commit = find.text('Commit');
   final taken = find.text('1 line taken');
 
+  testWidgets('a long title leaves three taken lines in a small window', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(800, 500));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final repo = await _withStagedLine(tester);
+    final window = ChangesWindow.open(tester);
+    write(repo.path, 'rose.ts', 'one\na\nb\nc\nd\ne\nf\n');
+    await window.git(repo, ['add', '.']);
+    await window.show(repo, textScale: 1.3);
+    await window.untilShown(find.text('+  c'));
+    await tester.enterText(window.messageField, 'A long title ' * 30);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(window.messageField).maxLines, 4);
+    expect(find.byType(CommitChain), findsNothing);
+    final view = tester.getRect(find.byType(TakenLines));
+    expect(
+      tester.getBottomLeft(find.text('+  c')).dy,
+      lessThanOrEqualTo(view.bottom),
+    );
+    await tester.drag(find.byType(TakenLines), const Offset(0, -180));
+    await tester.pumpAndSettle();
+    expect(find.text('+  f').hitTestable(), findsOneWidget);
+    await window.close();
+  });
+
   testWidgets('Amend warns about a commit on a remote branch', (tester) async {
     await tester.binding.setSurfaceSize(const Size(800, 500));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -50,7 +78,7 @@ void main() {
     await tester.pump();
     window.container.read(triggerCommitProvider.notifier).state++;
     await window.untilShown(find.textContaining('force push'));
-    expect(find.textContaining('already on origin/rose'), findsOneWidget);
+    expect(find.textContaining('commit is on origin/rose'), findsOneWidget);
     expect(find.textContaining('force push'), findsOneWidget);
     expect(window.container.read(commitActionProvider), isEmpty);
     expect(window.container.read(operationsProvider), isEmpty);
@@ -131,11 +159,15 @@ void main() {
     await tester.pump();
     expect(_isOn(tester, 'Sign-off'), isFalse);
     await tester.tap(commit);
-    await window.until(() => window.message.isEmpty, 'the commit');
+    await window.untilShown(find.text('There are no changes to commit.'));
     expect(
       await window.git(repo, ['log', '-1', '--format=%B']),
       'Count sixteen sectors\n\n',
     );
+    write(repo.path, 'rose.ts', 'another change\n');
+    await window.reload(repo);
+    await window.untilShown(find.text('Sign-off'));
+    expect(window.message, isEmpty);
     expect(_isOn(tester, 'Sign-off'), isTrue);
     await window.close();
   });
@@ -213,22 +245,27 @@ void main() {
     void ask() => window.container.read(triggerCommitProvider.notifier).state++;
     ask();
     await tester.pump();
-    expect(window.failures, ['Write a message before committing.']);
-    expect(window.container.read(operationsProvider).first.repo, repo);
+    final error = find.text('Write a message before committing.');
+    expect(error, findsOneWidget);
+    expect(window.failures, isEmpty);
     expect(
       tester.widget<TextField>(window.messageField).focusNode!.hasFocus,
       isTrue,
     );
+    await tester.enterText(window.messageField, '  ');
+    await tester.pump();
+    expect(error, findsNothing);
     await tester.tap(commit);
     await tester.pump();
-    expect(window.failures, hasLength(2));
-    expect(window.failures.first, 'Write a message before committing.');
+    expect(error, findsOneWidget);
+    expect(window.failures, isEmpty);
 
     await window.git(repo, ['reset', '-q']);
     await window.reload(repo);
     await window.untilShown(find.text('Nothing taken yet'));
     await tester.enterText(window.messageField, 'Too early');
     await tester.pump();
+    expect(error, findsNothing);
     ask();
     await tester.pump();
     expect(window.failures.first, startsWith('Nothing taken yet: '));
@@ -249,11 +286,10 @@ void main() {
     await window.until(() => window.message.isNotEmpty, 'the template');
     expect(window.message, startsWith('Subject\n\nWhy:'));
     await tester.tap(commit);
-    await window.until(() => window.failures.isNotEmpty, 'the refusal');
-    expect(
-      window.failures.first,
-      'Edit the commit template before committing.',
+    await window.untilShown(
+      find.text('Edit the commit template before committing.'),
     );
+    expect(window.failures, isEmpty);
     expect(await window.git(repo, ['log', '--format=%s']), 'Start\n');
     await window.close();
   });
@@ -405,7 +441,7 @@ void main() {
           );
         } else {
           expect(window.failures, isEmpty);
-          expect(window.message, isEmpty);
+          await window.untilShown(find.text('There are no changes to commit.'));
         }
         await window.close();
       },

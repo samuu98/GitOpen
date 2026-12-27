@@ -68,6 +68,25 @@ class TakenLines extends ConsumerStatefulWidget {
   });
   final RepoLocation repo;
 
+  static const _edge = 4.0;
+
+  static ({TextStyle code, double line, double name}) _sizes(
+    BuildContext context,
+  ) {
+    final typography = AppTypography.of(context);
+    final code = typography.mono.copyWith(fontSize: 11, height: 1.45);
+    return (
+      code: code,
+      line: math.max(18, DiffMetrics.heightOf(context, code) + 2),
+      name: DiffMetrics.heightOf(context, typography.bodyStrong) + 14,
+    );
+  }
+
+  static double minimumHeight(BuildContext context) {
+    final sizes = _sizes(context);
+    return _edge + sizes.name + 3 * sizes.line;
+  }
+
   @override
   ConsumerState<TakenLines> createState() => _TakenLinesState();
 }
@@ -77,8 +96,6 @@ class _TakenLinesState extends ConsumerState<TakenLines> {
     ..addListener(_askForLines);
   List<_Taken> _taken = const [];
   bool _asked = false;
-
-  static const _edge = 4.0;
 
   @override
   void dispose() {
@@ -97,7 +114,7 @@ class _TakenLinesState extends ConsumerState<TakenLines> {
     final before = _taken;
     final taken = <_Taken>[];
     var row = 0;
-    var top = _edge;
+    var top = TakenLines._edge;
     for (final file in files) {
       final lines = [
         for (final l in file.changes)
@@ -162,13 +179,8 @@ class _TakenLinesState extends ConsumerState<TakenLines> {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final typography = AppTypography.of(context);
-    final code = typography.mono.copyWith(fontSize: 11, height: 1.45);
-    final lineHeight = math.max<double>(
-      18,
-      DiffMetrics.heightOf(context, code) + 2,
-    );
-    final nameHeight =
-        DiffMetrics.heightOf(context, typography.bodyStrong) + 14;
+    final (:code, line: lineHeight, name: nameHeight) =
+        TakenLines._sizes(context);
     final files = ref.watch(shownFilesProvider(widget.repo));
     final warning = 2 * DiffMetrics.heightOf(context, typography.caption) + 10;
     _layOut(files, name: nameHeight, line: lineHeight, warning: warning);
@@ -189,7 +201,7 @@ class _TakenLinesState extends ConsumerState<TakenLines> {
     final rows = _taken.last.row + 1 + _taken.last.count;
     return ListView.builder(
       controller: _scroll,
-      padding: const EdgeInsets.symmetric(vertical: _edge),
+      padding: const EdgeInsets.symmetric(vertical: TakenLines._edge),
       itemCount: rows,
       itemExtentBuilder: (index, _) => index >= rows
           ? null

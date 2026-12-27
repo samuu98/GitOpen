@@ -224,6 +224,42 @@ Future<void> _pumpUntil(
 }
 
 void main() {
+  testWidgets('a short result grows with its text and keeps Finish close', (
+    tester,
+  ) async {
+    final read = _FakeRead(_conflict('first\nsecond', 'other'));
+    await tester.pumpWidget(_host(read, _FakeWrite()));
+    await _pumpUntil(tester, _keepOurs);
+    final result = find.byType(ResultEditor);
+    final initial = tester.getSize(result).height;
+    final placeholder = find.descendant(
+      of: result,
+      matching: find.textContaining('Conflict 1:'),
+    );
+    expect(initial, lessThan(tester.getSize(placeholder).height * 2));
+    await tester.tap(_keepOurs);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(result).height, greaterThan(initial));
+    final last = find.descendant(of: result, matching: find.text('second'));
+    expect(
+      tester.getTopLeft(_finish).dy - tester.getBottomLeft(last).dy,
+      lessThan(initial * 2),
+    );
+  });
+
+  testWidgets('the comparison marks only changes from a known base', (
+    tester,
+  ) async {
+    final read = _FakeRead(
+      '<<<<<<< HEAD\nsame\nours\n||||||| base\nsame\nold\n'
+      '=======\nsame\ntheirs\n>>>>>>> topic\n',
+    );
+    await tester.pumpWidget(_host(read, _FakeWrite()));
+    await _pumpUntil(tester, _keepOurs);
+    expect(find.text('+'), findsNWidgets(2));
+    expect(find.text('-'), findsOneWidget);
+  });
+
   testWidgets('line endings alone are explained above the current conflict', (
     tester,
   ) async {
@@ -349,7 +385,7 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('Next conflict'));
     await tester.pumpAndSettle();
-    expect(find.text('Conflict 2 of 2, last file'), findsOneWidget);
+    expect(find.text('Last file, conflict 2 of 2'), findsOneWidget);
     await tester.tap(_keepTheirs);
     await tester.pump();
     expect(_enabled(tester, _finish), isTrue);
@@ -360,7 +396,7 @@ void main() {
     );
     await _comeBack(tester);
     expect(find.textContaining('File changed on disk'), findsOneWidget);
-    expect(find.text('Conflict 2 of 2, last file'), findsOneWidget);
+    expect(find.text('Last file, conflict 2 of 2'), findsOneWidget);
     expect(_enabled(tester, _finish), isFalse);
 
     await tester.tap(_keepOurs);
@@ -408,7 +444,7 @@ void main() {
     await tester.pumpWidget(_host(read, _FakeWrite(read)));
     await _pumpUntil(tester, find.textContaining('UTF-16'));
     expect(find.textContaining('UTF-16'), findsOneWidget);
-    expect(find.text('Conflict 1 of 1, last file'), findsNothing);
+    expect(find.text('Last file, conflict 1 of 1'), findsNothing);
   });
 
   testWidgets('longer markers are the conflict, shorter ones are text', (
@@ -435,7 +471,7 @@ void main() {
     final write = _FakeWrite(read);
     await tester.pumpWidget(_host(read, write));
     for (var i = 0; i < 2; i++) {
-      await _pumpUntil(tester, find.text('Conflict 1 of 1, last file'));
+      await _pumpUntil(tester, find.text('Last file, conflict 1 of 1'));
       expect(_enabled(tester, _finish), isFalse);
       expect(write.stagedPaths, isNull);
       await tester.tap(_keepOurs);
@@ -621,7 +657,7 @@ void main() {
     variant: TargetPlatformVariant.desktop(),
   );
 
-  testWidgets('a click below a whole-file result opens its last line', (
+  testWidgets('a click at the end of the last result line opens it', (
     tester,
   ) async {
     final read = _FakeRead(_conflict('first\nsecond', 'other'));
@@ -629,7 +665,10 @@ void main() {
     await _pumpUntil(tester, _keepOurs);
     await tester.tap(_keepOurs);
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(ResultEditor), kind: PointerDeviceKind.mouse);
+    await tester.tapAt(
+      tester.getBottomRight(find.byType(ResultEditor)) - const Offset(30, 5),
+      kind: PointerDeviceKind.mouse,
+    );
     await tester.pumpAndSettle();
     final field = tester.widget<TextField>(find.byType(TextField));
     expect(field.focusNode!.hasFocus, isTrue);

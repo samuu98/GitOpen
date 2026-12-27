@@ -55,7 +55,7 @@ void main() {
           ),
         ),
       );
-      final entry = find.textContaining('Create branch tide · test');
+      final entry = find.textContaining('Create branch tide in test');
       expect(entry, findsOneWidget);
       await tester.tap(entry);
       await tester.pumpAndSettle();
@@ -108,7 +108,7 @@ void main() {
     }
 
     await show(point);
-    expect(find.textContaining('Fetch · test'), findsOneWidget);
+    expect(find.textContaining('Fetch in test'), findsOneWidget);
     expect(find.textContaining('Merge conflict in 1 file'), findsOneWidget);
     expect(find.text('Abort takes it back'), findsOneWidget);
     expect(find.text('Undo'), findsNothing);

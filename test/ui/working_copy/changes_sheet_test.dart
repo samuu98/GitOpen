@@ -663,14 +663,54 @@ void main() {
     await window.close();
   });
 
+  testWidgets('over 400 changes fold until opened, including on refresh', (
+    tester,
+  ) async {
+    final repo = await throwawayRepo(tester, {'start': 'start\n'});
+    write(repo.path, 'a.txt', 'first\n${'more\n' * 400}');
+    write(repo.path, 'b.txt', 'second\n${'more\n' * 399}');
+    final window = await _open(tester, repo, first: 'Show 401 lines');
+    await window.untilShown(find.text('second'));
+    expect(find.text('first'), findsNothing);
+    expect(find.text('Take file'), findsNWidgets(2));
+    await tester.tap(find.text('Show 401 lines'));
+    await window.untilShown(find.text('first'));
+    write(repo.path, 'a.txt', 'edited\n${'more\n' * 401}');
+    await window.reload(repo);
+    await window.untilShown(find.text('edited'));
+    expect(find.text('Show 402 lines'), findsNothing);
+    await window.close();
+  });
+
+  for (final action in ['Take file', 'Take all']) {
+    testWidgets('$action includes all the lines of a folded file', (
+      tester,
+    ) async {
+      final repo = await throwawayRepo(tester, {'start': 'start\n'});
+      final lines = 'line\n' * 6000;
+      write(repo.path, 'a.txt', lines);
+      write(repo.path, 'b.txt', 'second\n');
+      final window = await _open(tester, repo, first: 'Show 6,000 lines');
+      await window.untilShown(find.text('second'));
+      await tester.tap(find.text(action).first);
+      await _settle(window, repo);
+      expect(await window.git(repo, ['show', ':a.txt']), lines);
+      expect(
+        await window.git(repo, ['diff', '--cached', '--name-only']),
+        action == 'Take all' ? 'a.txt\nb.txt\n' : 'a.txt\n',
+      );
+      await window.close();
+    });
+  }
+
   testWidgets('a very long file is shown in full when asked', (tester) async {
     String lines(String end) =>
         [for (var i = 0; i < 10100; i++) '$i$end\n'].join();
     final repo = await throwawayRepo(tester, {'long.txt': lines('')});
     write(repo.path, 'long.txt', lines(' more'));
-    final window = await _open(tester, repo, first: 'Load full diff');
+    final window = await _open(tester, repo, first: 'Show 20,200 lines');
     expect(find.text('0 more'), findsNothing);
-    await tester.tap(find.text('Load full diff'));
+    await tester.tap(find.text('Show 20,200 lines'));
     await tester.pump();
     await window.untilShown(find.textContaining('20200 lines changed'));
     expect(find.text('Load full diff'), findsNothing);
@@ -713,13 +753,20 @@ void main() {
 
   testWidgets('a clean repository says so and can still amend', (tester) async {
     final repo = await throwawayRepo(tester, {'a.txt': 'a\n'});
-    final window = await _open(tester, repo, first: 'Working tree clean');
-    await tester.tap(find.text('Amend'));
+    final window = await _open(
+      tester,
+      repo,
+      first: 'There are no changes to commit.',
+    );
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('Commit'), findsNothing);
+    await window.untilShown(find.text('Start'));
+    await tester.tap(find.text('Amend the last commit'));
     await window.untilShown(find.textContaining('it keeps “Start”'));
     await tester.enterText(window.messageField, 'Begin');
     await tester.pump();
     window.container.read(triggerCommitProvider.notifier).state++;
-    await window.until(() => window.message.isEmpty, 'the commit');
+    await window.untilShown(find.text('Amend the last commit'));
     expect(await window.git(repo, ['log', '--format=%s']), 'Begin\n');
     await window.close();
   });
@@ -824,7 +871,7 @@ void main() {
         'the line is another' => find.text('mine').evaluate().isNotEmpty,
         'the file is as it was' => find.text('TEN').evaluate().isEmpty,
         'nothing is changed any more' =>
-          find.text('Working tree clean').evaluate().isNotEmpty,
+          find.text('There are no changes to commit.').evaluate().isNotEmpty,
         _ => find.text('5 lines taken').evaluate().isNotEmpty,
       },
       now,

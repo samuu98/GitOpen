@@ -88,7 +88,8 @@ class ReposFolder {
     try {
       ops.updateProgress(id, null, 'Looking for repositories…');
       paths = await find(() => stopped, (found, folder) {
-        if (!stopped) ops.updateProgress(id, null, '$found found, reading $folder');
+        if (stopped) return;
+        ops.updateProgress(id, null, '$found found, reading $folder');
       });
     } on Object catch (error) {
       return fail(error);
