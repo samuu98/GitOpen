@@ -1,7 +1,7 @@
 import 'package:path/path.dart' as p;
 
-/// What kind of git bookkeeping changed on disk. Drives scoped auto-refresh.
-enum RepoChange { head, staged, refs, fetch, mergeState }
+/// What changed on disk. Drives scoped auto-refresh.
+enum RepoChange { head, staged, workingTree, refs, fetch, mergeState }
 
 /// A coarse refresh scope. Each maps to a set of providers in
 /// `RepoAutoRefreshScope`.
@@ -52,6 +52,7 @@ Set<RepoRefreshScope> scopesForChange(Set<RepoChange> changes) {
           ..add(RepoRefreshScope.refs)
           ..add(RepoRefreshScope.state);
       case RepoChange.staged:
+      case RepoChange.workingTree:
         scopes.add(RepoRefreshScope.worktree);
       case RepoChange.refs:
       case RepoChange.fetch:

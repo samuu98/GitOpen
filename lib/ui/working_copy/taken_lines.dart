@@ -6,9 +6,11 @@ import 'package:gitopen/application/working_copy/change_sheet.dart';
 import 'package:gitopen/domain/diff/diff_line.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/diff_rows.dart';
+import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/working_copy/changes_reader.dart';
+import 'package:gitopen/ui/working_copy/commit_action.dart';
 import 'package:gitopen/ui/working_copy/sheet_file.dart';
 import 'package:gitopen/ui/working_copy/sheet_place.dart';
 import 'package:gitopen/ui/working_copy/staging.dart';
@@ -39,10 +41,11 @@ String countTaken(
 
 /// A file with taken lines. Those that are not read yet have their room.
 class _Taken implements Placed {
-  _Taken(this.file, this.lines, this.count);
+  _Taken(this.file, this.lines, this.count, {required this.older});
   final SheetFile file;
   final List<DiffLine> lines;
   final int count;
+  final bool older;
 
   /// Its name in the list.
   int row = 0;
@@ -87,8 +90,10 @@ class _TakenLinesState extends ConsumerState<TakenLines> {
     List<SheetFile> files, {
     required double name,
     required double line,
+    required double warning,
   }) {
     final staging = ref.watch(stagingProvider(widget.repo));
+    final refused = ref.watch(refusedFilesProvider(widget.repo.id));
     final before = _taken;
     final taken = <_Taken>[];
     var row = 0;
@@ -101,11 +106,20 @@ class _TakenLinesState extends ConsumerState<TakenLines> {
       final count = file.isRead ? lines.length : staging.takenLines(file);
       final isWhole = file.lineCount == 0 && staging.takes(file) != false;
       if (count == 0 && !isWhole) continue;
+      // An addition present only in the index has no line number on disk.
+      final older =
+          file.inIndex &&
+          file.onDisk &&
+          !staging.asked.containsKey(file.path) &&
+          (refused.contains(file.path) ||
+              lines.any(
+                (l) => l.kind == DiffLineKind.addition && l.newLine == null,
+              ));
       taken.add(
-        _Taken(file, lines, count)
+        _Taken(file, lines, count, older: older)
           ..row = row
           ..top = top
-          ..height = name + count * line,
+          ..height = name + (older ? warning : 0) + count * line,
       );
       row += 1 + count;
       top += taken.last.height;
@@ -156,7 +170,8 @@ class _TakenLinesState extends ConsumerState<TakenLines> {
     final nameHeight =
         DiffMetrics.heightOf(context, typography.bodyStrong) + 14;
     final files = ref.watch(shownFilesProvider(widget.repo));
-    _layOut(files, name: nameHeight, line: lineHeight);
+    final warning = 2 * DiffMetrics.heightOf(context, typography.caption) + 10;
+    _layOut(files, name: nameHeight, line: lineHeight, warning: warning);
     if (_taken.isEmpty) {
       return Center(
         child: Padding(
@@ -179,7 +194,7 @@ class _TakenLinesState extends ConsumerState<TakenLines> {
       itemExtentBuilder: (index, _) => index >= rows
           ? null
           : _fileAt(index).row == index
-          ? nameHeight
+          ? nameHeight + (_fileAt(index).older ? warning : 0)
           : lineHeight,
       itemBuilder: (context, index) {
         final taken = _fileAt(index);
@@ -209,21 +224,40 @@ class _TakenLinesState extends ConsumerState<TakenLines> {
   Widget _name(_Taken taken, AppTypography typography, AppPalette palette) =>
       Padding(
         padding: const EdgeInsets.fromLTRB(18, 9, 18, 3),
-        child: Row(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(
-              child: Text(
-                taken.path,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: typography.bodyStrong.copyWith(color: palette.fg0),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    taken.path,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: typography.bodyStrong.copyWith(color: palette.fg0),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                if (taken.older)
+                  AppButton.secondary(
+                    label: 'Take file',
+                    compact: true,
+                    onPressed: () => ref
+                        .read(stagingProvider(widget.repo).notifier)
+                        .takeFiles([taken.file], take: true),
+                  )
+                else
+                  Text(
+                    taken.count == 0 ? 'whole file' : countLines(taken.count),
+                    style: typography.body.copyWith(color: palette.fg2),
+                  ),
+              ],
+            ),
+            if (taken.older)
+              Text(
+                'These lines are older than the file on disk.',
+                style: typography.caption.copyWith(color: palette.accentWarn),
               ),
-            ),
-            const SizedBox(width: 10),
-            Text(
-              taken.count == 0 ? 'whole file' : countLines(taken.count),
-              style: typography.body.copyWith(color: palette.fg2),
-            ),
           ],
         ),
       );

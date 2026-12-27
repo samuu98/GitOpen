@@ -256,6 +256,18 @@ class Staging extends Notifier<StagingState> {
       // Anything else would leave the queue waiting for ever.
       return '$error';
     }
+    if (result is GitSuccess<void> && ref.mounted) {
+      final refused = ref.read(refusedFilesProvider(repo.id).notifier);
+      if (refused.state.isNotEmpty) {
+        refused.state = refused.state.difference({
+          for (final request in requests)
+            ...switch (request) {
+              _Files(:final files) => files.map((f) => f.path),
+              _Lines(:final file) => [file.path],
+            },
+        });
+      }
+    }
     return switch (result) {
       GitSuccess() => null,
       GitFailure(:final message) => message,

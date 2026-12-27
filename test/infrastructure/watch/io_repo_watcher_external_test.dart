@@ -55,10 +55,77 @@ void main() {
     };
   }
 
+  test('leaving a repository releases the folder for a move', () async {
+    addTearDown(fixture.dispose);
+    final root = fixture.path;
+    final sub = IoRepoWatcher()
+        .changes(RepoLocation(RepoId.newId(), root, 't'))
+        .listen((_) {});
+    await sub.cancel();
+    final moved = await Directory(root).rename('$root-moved');
+    await moved.rename(root);
+  });
+
   // Linux cannot watch a whole tree, so the watcher follows the folders itself;
   // on Windows both ways can be tested.
   for (final recursive in [if (!Platform.isLinux) true, false]) {
     group(recursive ? 'recursive' : 'folder by folder', () {
+      test(
+        'external saves refresh Changes and ignored output does not',
+        () async {
+          final root = fixture.path;
+          await File(p.join(root, '.gitignore')).writeAsString('*.tmp\nout/\n');
+          final built = Directory(p.join(root, 'out', 'deep'));
+          await built.create(recursive: true);
+          final after = await watch(
+            root,
+            recursive: recursive,
+            // Git is asked at most once a second.
+            quiet: const Duration(milliseconds: 1500),
+          );
+          expect(
+            await after(
+              () => File(p.join(built.path, 'app.js')).writeAsString('x'),
+            ),
+            isEmpty,
+          );
+          final inner = File(p.join(root, 'late', 'inner', 'a.txt'));
+          await after(() async {
+            await inner.create(recursive: true);
+          });
+          expect(
+            scopesForChange(await after(() => inner.writeAsString('x'))),
+            {RepoRefreshScope.worktree},
+          );
+          final folder = Directory(p.join(root, 'new folder'));
+          final file = File(p.join(folder.path, 'note.txt'));
+          expect(
+            scopesForChange(
+              await after(() async {
+                await folder.create();
+                await file.writeAsString('one');
+              }),
+            ),
+            {RepoRefreshScope.worktree},
+          );
+          expect(
+            await after(
+              () => File(p.join(folder.path, 'out.tmp')).writeAsString('x'),
+            ),
+            isEmpty,
+          );
+          expect(
+            scopesForChange(await after(() => file.writeAsString('two'))),
+            {RepoRefreshScope.worktree},
+          );
+          expect(
+            scopesForChange(await after(file.delete)),
+            {RepoRefreshScope.worktree},
+          );
+          if (recursive) await folder.rename(p.join(root, 'moved'));
+        },
+      );
+
       test(
         'branches and tags made in a terminal, nested too',
         () async {

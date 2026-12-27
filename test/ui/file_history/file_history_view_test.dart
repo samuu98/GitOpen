@@ -19,7 +19,9 @@ import 'package:gitopen/domain/files/file_content.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+import 'package:gitopen/infrastructure/git/git_cli_file_history_reader.dart';
 import 'package:gitopen/ui/common/diff_line_row.dart';
+import 'package:gitopen/ui/file_history/code_stage.dart';
 import 'package:gitopen/ui/file_history/file_history_navigation.dart';
 import 'package:gitopen/ui/file_history/file_history_view.dart';
 import 'package:gitopen/ui/file_history/version_ruler.dart';
@@ -31,6 +33,7 @@ class _Reader implements FileHistoryReader, BlobReader {
   _Reader(this.contents, {this.renamedAt});
 
   final List<List<int>?> contents;
+  List<FileVersion>? history;
 
   /// The version that gave the file its name.
   final int? renamedAt;
@@ -61,6 +64,7 @@ class _Reader implements FileHistoryReader, BlobReader {
       authorEmail: 'nora@example.org',
       when: DateTime.utc(2020, 1, 1 + i, 12),
       blob: gone ? null : '$i',
+      parentBlob: i == 0 || contents[i - 1] == null ? null : '${i - 1}',
     );
   }
 
@@ -76,8 +80,9 @@ class _Reader implements FileHistoryReader, BlobReader {
     if (failure case final failure?) throw failure;
     return FileHistory(
       path: 'lib/new.txt',
-      versions: [for (var i = 0; i < contents.length; i++) _version(i)],
-      start: math.max(0, contents.length - 1),
+      versions:
+          history ?? [for (var i = 0; i < contents.length; i++) _version(i)],
+      start: math.max(0, (history ?? contents).length - 1),
       startsAt: startsAt,
     );
   }
@@ -210,6 +215,63 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
     }
   }
+
+  testWidgets('a branch is compared with its own parent across a merge', (
+    tester,
+  ) async {
+    final raw = [
+      '\x01aaaaaaa\x00N\x00n@x.y\x001700000000\x00Base',
+      '\n:000000 100644 0000000 0000001 A',
+      'a.txt',
+      '\x01bbbbbbb\x00N\x00n@x.y\x001700000001\x00Main',
+      '\n:100644 100644 0000001 0000002 M',
+      'a.txt',
+      '\x01ccccccc\x00N\x00n@x.y\x001700000002\x00Side',
+      '\n:100644 100644 0000001 0000003 M',
+      'a.txt',
+      '\x01ddddddd\x00N\x00n@x.y\x001700000003\x00Merge',
+      '::100644 100644 100644 0000002 0000003 0000004 MM',
+      'a.txt',
+      'a.txt',
+      'a.txt',
+      '',
+    ].join('\x00');
+    final reader = _Reader([
+      null,
+      _text(['base']),
+      _text(['base', 'main']),
+      _text(['side', 'base']),
+      _text(['side', 'base', 'main']),
+    ])..history = parseFileVersions(raw);
+    await open(tester, reader, still: true);
+    await rest(tester);
+    List<String>? before() =>
+        tester.widget<CodeStage>(find.byType(CodeStage)).before;
+    expect(before(), ['base', 'main']);
+    await key(tester, LogicalKeyboardKey.arrowLeft);
+    await rest(tester);
+    expect(before(), ['base']);
+    expect(find.text('1 line added'), findsOneWidget);
+    expect(find.textContaining('removed'), findsNothing);
+  });
+
+  testWidgets('history shows the LFS object size instead of its pointer', (
+    tester,
+  ) async {
+    await open(
+      tester,
+      _Reader([
+        _text([
+          'version https://git-lfs.github.com/spec/v1',
+          'oid sha256:${'f' * 64}',
+          'size 2097152',
+        ]),
+      ]),
+    );
+    await rest(tester);
+    expect(find.text('Stored in Git LFS · 2.0 MB'), findsOneWidget);
+    expect(find.byType(CodeStage), findsNothing);
+  });
 
   final five = _Reader([
     for (var i = 0; i < 5; i++) _text(['first', 'version ${i + 1}', 'last']),
