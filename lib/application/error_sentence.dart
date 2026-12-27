@@ -18,6 +18,7 @@ String errorWords(Object error) {
     PlatformException(:final message, :final code) => message ?? code,
     _ => '$error',
   }.trim();
+  final late = words.startsWith('TimeoutException');
   // An error wrapped in another brings both names.
   for (
     var name = _className.matchAsPrefix(words);
@@ -26,6 +27,7 @@ String errorWords(Object error) {
   ) {
     words = words.substring(name.end);
   }
+  if (words.isEmpty && late) return 'It took too long.';
   return words.isEmpty || words.startsWith('Instance of ')
       ? 'Something went wrong.'
       : words;

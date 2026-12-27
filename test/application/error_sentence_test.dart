@@ -39,6 +39,10 @@ void main() {
       ('Error: from a hook', 'Error: from a hook'),
       ('Merge failed: conflict in a.txt', 'Merge failed: conflict in a.txt'),
       (Exception(), 'Something went wrong.'),
+      (
+        '${TimeoutException(null, const Duration(seconds: 30))}',
+        'It took too long.',
+      ),
       ('', 'Something went wrong.'),
     ]) {
       expect(errorSentence(error), startsWith(sentence), reason: '$error');
