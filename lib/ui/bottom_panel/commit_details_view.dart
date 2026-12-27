@@ -62,19 +62,23 @@ class CommitDetailsView extends ConsumerStatefulWidget {
     required this.repo,
     required this.commit,
     required this.passingBy,
+    this.titleCut = true,
     super.key,
   });
   final RepoLocation repo;
   final CommitInfo commit;
   final bool passingBy;
+  final bool titleCut;
 
   static final _dateFmt = DateFormat('yyyy-MM-dd HH:mm');
 
   /// Height with a message of one line and all the data on another.
-  static double shortHeight(BuildContext context) =>
+  static double shortHeight(BuildContext context, {required bool title}) =>
       AppSpacing.of(context).panel.vertical +
-      DiffMetrics.heightOf(context, AppTypography.of(context).title) +
-      AppSpacing.of(context).xs +
+      (title
+          ? DiffMetrics.heightOf(context, AppTypography.of(context).title) +
+                AppSpacing.of(context).xs
+          : 0) +
       _dataHeight(context);
 
   /// Height of a line of the data, with the avatar in it.
@@ -141,11 +145,13 @@ class _CommitDetailsViewState extends ConsumerState<CommitDetailsView> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        summary,
-                        style: typography.title.copyWith(color: palette.fg0),
-                      ),
-                      SizedBox(height: spacing.xs),
+                      if (widget.titleCut || body.isNotEmpty) ...[
+                        Text(
+                          summary,
+                          style: typography.title.copyWith(color: palette.fg0),
+                        ),
+                        SizedBox(height: spacing.xs),
+                      ],
                       Wrap(
                         spacing: spacing.lg,
                         runSpacing: spacing.xxs,

@@ -88,7 +88,9 @@ void main() {
         await tester.pump();
         expect((history.selected, history.opened), (to, to));
         expect(
-          find.descendant(of: history.panel, matching: find.text('Commit $to')),
+          find.byWidgetPredicate(
+            (w) => w is OpenedCommit && w.commit.summary == 'Commit $to',
+          ),
           findsOneWidget,
         );
         _expectInView(tester, history, to);
@@ -155,7 +157,9 @@ void main() {
       }
       expect(history.opened, 10);
       expect(
-        find.descendant(of: history.panel, matching: find.text('Commit 10')),
+        find.byWidgetPredicate(
+          (w) => w is OpenedCommit && w.commit.summary == 'Commit 10',
+        ),
         findsOneWidget,
       );
       expect(find.text('Unsigned'), findsNothing);

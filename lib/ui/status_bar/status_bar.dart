@@ -31,16 +31,20 @@ const double footHeight = 26;
 
 /// The foot of the window: where the current branch stands, in words.
 class StatusBar extends ConsumerStatefulWidget {
-  const StatusBar({required this.repo, super.key});
+  const StatusBar({required this.repo, this.onFreeSpace, super.key});
 
   /// Null while no repository is open: the foot is empty then.
   final RepoLocation? repo;
+  final ValueChanged<Rect>? onFreeSpace;
 
   @override
   ConsumerState<StatusBar> createState() => _StatusBarState();
 }
 
 class _StatusBarState extends ConsumerState<StatusBar> {
+  final _left = GlobalKey();
+  final _right = GlobalKey();
+
   /// Moves "last fetch 2 min ago" on.
   late final Timer _minutes;
 
@@ -63,6 +67,7 @@ class _StatusBarState extends ConsumerState<StatusBar> {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final repo = widget.repo;
+    final content = repo == null ? const SizedBox.shrink() : _content(repo);
     return Container(
       height: footHeight,
       padding: EdgeInsets.symmetric(horizontal: AppSpacing.of(context).md),
@@ -70,7 +75,29 @@ class _StatusBarState extends ConsumerState<StatusBar> {
         color: palette.bg2,
         border: Border(top: BorderSide(color: palette.border)),
       ),
-      child: repo == null ? null : _content(repo),
+      child: LayoutBuilder(
+        builder: (context, room) {
+          if (widget.onFreeSpace != null) {
+            // Text may grow without the window changing size.
+            MediaQuery.textScalerOf(context);
+            final inset = AppSpacing.of(context).md;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted || !context.mounted) return;
+              final left = _left.currentContext?.size?.width ?? 0;
+              final right = _right.currentContext?.size?.width ?? 0;
+              widget.onFreeSpace?.call(
+                Rect.fromLTWH(
+                  inset + left,
+                  0,
+                  room.maxWidth - left - right,
+                  footHeight,
+                ),
+              );
+            });
+          }
+          return content;
+        },
+      ),
     );
   }
 
@@ -123,9 +150,12 @@ class _StatusBarState extends ConsumerState<StatusBar> {
     );
 
     return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Expanded(
+        Flexible(
           child: Row(
+            key: _left,
+            mainAxisSize: MainAxisSize.min,
             spacing: 18,
             children: [
               if (operation != null || status.hasConflicts)
@@ -182,6 +212,7 @@ class _StatusBarState extends ConsumerState<StatusBar> {
             if (lastFetch != null)
               'last fetch ${relativeTime(lastFetch, DateTime.now())}',
           ].join(', '),
+          key: _right,
           style: words,
         ),
       ],

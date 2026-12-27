@@ -137,12 +137,16 @@ class DiffView extends ConsumerStatefulWidget {
     required this.sha,
     super.key,
     this.onFileInView,
+    this.onHeightChange,
   });
   final RepoLocation repo;
   final CommitSha sha;
 
   /// Told the path of the file the diff is at, as it scrolls.
   final ValueChanged<String>? onFileInView;
+
+  /// How much taller or shorter the viewport could be to fit the patch.
+  final ValueChanged<double>? onHeightChange;
 
   @override
   ConsumerState<DiffView> createState() => _DiffViewState();
@@ -505,9 +509,14 @@ class _DiffViewState extends ConsumerState<DiffView> {
     return LayoutBuilder(
       builder: (_, room) {
         _initialOffset = null;
+        final end = _files.last.top + _files.last.height + padding.bottom;
+        if (widget.onHeightChange != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) widget.onHeightChange?.call(end - room.maxHeight);
+          });
+        }
         if (file != null) {
           // Place even a newly attached list before its visible rows are built.
-          final end = _files.last.top + _files.last.height + padding.bottom;
           final offset = (file.top - _revealMargin(room.maxHeight)).clamp(
             0.0,
             math.max<double>(0, end - room.maxHeight),

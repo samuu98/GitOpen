@@ -15,9 +15,7 @@ import '../../_helpers/send_screenshot.dart';
 void main() {
   setUpAll(loadAppFonts);
 
-  testWidgets('Apply closes Branches and offers the conflict editor', (
-    tester,
-  ) async {
+  Future<void> apply(WidgetTester tester, {required bool dialog}) async {
     final repo = await throwawayRepo(tester, {'notes.txt': 'original\n'});
     await tester.runAsync(() async {
       sandbox.write(repo.path, 'notes.txt', 'stashed\n');
@@ -35,17 +33,41 @@ void main() {
       app.container.read(drawerSectionRequestProvider.notifier).state =
           DrawerSection.stashes;
       app.container.read(branchDrawerRequestProvider.notifier).state = true;
-      await app.rightClick(find.byType(StashRow));
+      if (dialog) {
+        await app.tap(find.byType(StashRow));
+      } else {
+        await app.rightClick(find.byType(StashRow));
+      }
       await app.tap(find.text('Apply'));
       await app.waitFor(find.byTooltip('Dismiss'), brief: true);
       expect(app.container.read(branchDrawerOpenProvider), isFalse);
-      await app.tap(find.text('Solve conflicts'));
+      final solve = find.text('Solve conflicts');
+      if (dialog) {
+        final inside = find.descendant(
+          of: find.byType(AppDialog),
+          matching: solve,
+        );
+        expect(inside, findsOneWidget);
+        await app.tap(inside);
+        expect(find.byType(AppDialog), findsNothing);
+      } else {
+        await app.tap(solve);
+      }
       expect(app.container.read(mainViewProvider), MainView.changes);
       await app.waitFor(find.textContaining('notes.txt'));
     } finally {
       await app.close();
     }
-  });
+  }
+
+  testWidgets(
+    'Apply closes Branches and offers the conflict editor',
+    (tester) => apply(tester, dialog: false),
+  );
+  testWidgets(
+    'Apply offers the conflict editor inside Stashes',
+    (tester) => apply(tester, dialog: true),
+  );
 
   testWidgets('a drawer stash opens its own diff after the list moves', (
     tester,

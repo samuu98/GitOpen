@@ -599,6 +599,7 @@ Future<void> openKnownRepository(
     }
     ops
       ..tell(opId, label: 'Opened ${workspace.location.displayName}')
+      ..hush(opId)
       ..finishSuccess(opId);
   } on Object catch (error) {
     final missing = folderMissing(error) && window.mounted && awaited();
@@ -633,6 +634,7 @@ Future<void> openRepository(WidgetRef ref) async {
       final ws = await manager.open(path);
       await organizer.refresh();
       if (awaited()) activeNotifier.state = ws.location.id;
+      if (!start) ops.hush(opId);
       ops.finishSuccess(opId);
       return;
     } on Object catch (error) {

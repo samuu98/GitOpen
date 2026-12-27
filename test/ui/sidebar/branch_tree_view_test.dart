@@ -186,6 +186,8 @@ void main() {
     await tester.tap(find.text('develop'));
     await tester.pumpAndSettle();
     expect(selected(tester, 'develop'), isFalse);
+    await tester.tap(find.text('master'));
+    await tester.pumpAndSettle();
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
     await tester.tap(find.text('third'));
@@ -268,6 +270,31 @@ void main() {
     expect(find.text('develop'), findsOneWidget);
     final tick = tester.widget<Icon>(find.byIcon(Icons.check));
     expect(tick.semanticLabel, 'Current branch');
+  });
+
+  testWidgets('the current branch stands above its folder, once', (
+    tester,
+  ) async {
+    const here = Branch(
+      name: 'feat/reader',
+      fullName: 'refs/heads/feat/reader',
+      isRemote: false,
+      isCurrent: true,
+      ahead: 0,
+      behind: 0,
+    );
+    await tester.pumpWidget(_host([_folderChild, here, _local]));
+    await tester.pump();
+    final current = find.text(here.name);
+    expect(find.text('reader'), findsNothing);
+    expect(
+      tester.getCenter(current).dy,
+      lessThan(tester.getCenter(find.text('feat')).dy),
+    );
+    await tester.tap(find.text('feat'));
+    await tester.pump();
+    expect(current, findsOneWidget);
+    expect(find.text('widget'), findsNothing);
   });
 
   Future<void> upstream(WidgetTester tester, List<Branch> branches) async {

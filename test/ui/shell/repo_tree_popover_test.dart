@@ -289,6 +289,7 @@ void main() {
 
       expect(registry.added, ['/tmp/a']);
       expect(registry.touched, [const RepoId('id-/tmp/a')]);
+      expect(container.read(operationsProvider).single.quiet, isTrue);
       expect(
         container.read(activeWorkspaceIdProvider),
         const RepoId('id-/tmp/a'),
@@ -352,6 +353,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(registry.added, contains(r'C:\repos\demo'));
+      expect(container.read(operationsProvider).single.quiet, isTrue);
     });
   });
 

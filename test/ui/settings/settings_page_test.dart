@@ -85,6 +85,20 @@ void main() {
     expect(find.textContaining('Control Left'), findsNothing);
   });
 
+  testWidgets('all shortcuts are reachable without scrolling at full HD', (
+    tester,
+  ) async {
+    await pump(tester);
+    await tester.binding.setSurfaceSize(const Size(1920, 1080));
+    await tester.pump();
+    await open(tester, 'Keybindings');
+    for (final label in ['Edit', 'Reset']) {
+      final buttons = find.widgetWithText(AppButton, label).hitTestable();
+      expect(buttons, findsNWidgets(24));
+      expect(tester.getSize(buttons.last).height, greaterThanOrEqualTo(28));
+    }
+  });
+
   testWidgets('a shortcut in use is named and asked for before it is taken', (
     tester,
   ) async {

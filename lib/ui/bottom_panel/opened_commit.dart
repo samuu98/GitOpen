@@ -34,6 +34,8 @@ class OpenedCommit extends ConsumerStatefulWidget {
     required this.repo,
     required this.commit,
     required this.onResize,
+    required this.onFit,
+    required this.titleCut,
     super.key,
     this.passingBy = false,
   });
@@ -46,6 +48,8 @@ class OpenedCommit extends ConsumerStatefulWidget {
 
   /// The user goes through the commits without stopping: nothing is read.
   final bool passingBy;
+  final bool titleCut;
+  final ValueChanged<double> onFit;
 
   /// Asks for another height; `done` once the user has let the edge go.
   final void Function(double height, {required bool done}) onResize;
@@ -112,7 +116,14 @@ class _OpenedCommitState extends ConsumerState<OpenedCommit> {
 
   Widget _content(BuildContext context, BoxConstraints room) {
     final spacing = AppSpacing.of(context);
-    final short = CommitDetailsView.shortHeight(context);
+    final key = (repo: widget.repo, sha: widget.sha);
+    final single =
+        !widget.passingBy &&
+        ref.watch(commitFilesProvider(key)).value?.length == 1;
+    final short = CommitDetailsView.shortHeight(
+      context,
+      title: widget.titleCut,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -125,6 +136,7 @@ class _OpenedCommitState extends ConsumerState<OpenedCommit> {
             repo: widget.repo,
             commit: widget.commit,
             passingBy: widget.passingBy,
+            titleCut: widget.titleCut,
           ),
         ),
         if (!widget.passingBy)
@@ -132,18 +144,24 @@ class _OpenedCommitState extends ConsumerState<OpenedCommit> {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                SizedBox(
-                  width: math.min(250, room.maxWidth * 0.42),
-                  child: _Files(
-                    repo: widget.repo,
-                    sha: widget.sha,
-                    current: _file,
-                    onChoose: _choose,
+                if (!single)
+                  SizedBox(
+                    width: math.min(250, room.maxWidth * 0.42),
+                    child: _Files(
+                      repo: widget.repo,
+                      sha: widget.sha,
+                      current: _file,
+                      onChoose: _choose,
+                    ),
                   ),
-                ),
                 Expanded(
                   child: Padding(
-                    padding: EdgeInsets.fromLTRB(0, 0, spacing.xs, spacing.xs),
+                    padding: EdgeInsets.fromLTRB(
+                      single ? spacing.xs : 0,
+                      0,
+                      spacing.xs,
+                      spacing.xs,
+                    ),
                     child: ClipRRect(
                       borderRadius: AppRadii.of(context).signRadius,
                       child: ColoredBox(
@@ -152,6 +170,18 @@ class _OpenedCommitState extends ConsumerState<OpenedCommit> {
                           repo: widget.repo,
                           sha: widget.sha,
                           onFileInView: (path) => _file.value = path,
+                          onHeightChange: (delta) {
+                            final height =
+                                room.maxHeight +
+                                spacing.xxs +
+                                spacing.md +
+                                delta;
+                            widget.onFit(
+                              single
+                                  ? height
+                                  : math.max(OpenedCommit.minHeight, height),
+                            );
+                          },
                         ),
                       ),
                     ),

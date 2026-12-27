@@ -14,6 +14,7 @@ import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
+import 'package:gitopen/ui/operations/toast_overlay.dart';
 import 'package:gitopen/ui/repositories/repos_folder.dart';
 import 'package:gitopen/ui/shell/repo_selector.dart';
 import 'package:path/path.dart' as p;
@@ -213,6 +214,17 @@ void main() {
       .read(workspaceManagerProvider)
       .map((w) => w.location.displayName);
 
+  Future<void> opened(AppWindow app, String label) async {
+    await app.waitFor(
+      find.byWidgetPredicate(
+        (w) => w is ToastOverlay && app.container.read(operationsProvider).any(
+          (op) => op.title == label && op.status == OperationStatus.success,
+        ),
+      ),
+    );
+    expect(find.text(label), findsNothing);
+  }
+
   testWidgets('a folder that holds repositories offers to open them', (
     tester,
   ) async {
@@ -225,7 +237,7 @@ void main() {
     expect(find.text('There are 2 repositories in it.'), findsOneWidget);
     // It has the focus, not the one that would start a repository.
     await app.press(LogicalKeyboardKey.enter);
-    await app.waitFor(find.text('Opened 2 repositories'));
+    await opened(app, 'Opened 2 repositories');
     expect(listed(app), unorderedEquals(['api', 'site']));
     expect(
       app.container.read(activeWorkspaceIdProvider),
@@ -280,6 +292,7 @@ void main() {
     scanner.found = [p.join(work, 'api')];
     unawaited(folders.pick());
     await app.waitFor(find.byTooltip('Cancel'), brief: true);
+    expect(find.text('3 found'), findsOneWidget);
     expect(find.textContaining('work/harbour'), findsOneWidget);
     app.container.read(mainViewProvider.notifier).state = MainView.activity;
     await app.settle();
@@ -299,7 +312,8 @@ void main() {
     );
     final mine = app.container.read(activeWorkspaceIdProvider);
     scanner.end();
-    await app.waitFor(find.text('Opened 1 repository'));
+    await opened(app, 'Opened 1 repository');
+    expect(find.text('Opened mine'), findsNothing);
     expect(listed(app), unorderedEquals(['api', 'mine']));
     expect(app.container.read(activeWorkspaceIdProvider), mine);
     await closeOnceRead(app);
@@ -332,7 +346,7 @@ void main() {
     picker.answers.add(p.join(root.path, 'work'));
     final app = await open(tester);
     await app.tap(find.text('Open folder of repos'));
-    await app.waitFor(find.text('Opened 2 repositories'));
+    await opened(app, 'Opened 2 repositories');
     expect(listed(app), unorderedEquals(['api', 'site']));
     await closeOnceRead(app);
   });
@@ -373,7 +387,7 @@ void main() {
     await ask();
     expect(find.text('There is 1 repository in it.'), findsOneWidget);
     await app.press(LogicalKeyboardKey.enter);
-    await app.waitFor(find.text('Opened 1 repository'));
+    await opened(app, 'Opened 1 repository');
     expect(listed(app), unorderedEquals(['atlas', 'maps', 'compass']));
     await closeOnceRead(app);
   });
