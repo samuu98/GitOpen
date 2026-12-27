@@ -34,6 +34,7 @@ void main() {
         'http://github.com/a/b.git',
         'ssh://git@github.com/a/b.git',
         'ssh://git@github.com:22/a/b.git',
+        'ssh://git@ssh.github.com:443/a/b.git',
         'SSH://git@GITHUB.com/a/b',
         'git+ssh://git@github.com/a/b.git',
         'git://github.com/a/b.git',
