@@ -10,6 +10,7 @@ import 'package:gitopen/ui/common/app_animated_row.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/page_list.dart';
+import 'package:gitopen/ui/common/relative_time.dart';
 import 'package:gitopen/ui/common/skeleton.dart';
 import 'package:gitopen/ui/common/skeleton_handoff.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
@@ -22,6 +23,7 @@ import 'package:gitopen/ui/github/workflow_run_detail_view.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:intl/intl.dart';
 
 typedef _RunsKey = ({RepoSlug slug, String token, String? branch});
 
@@ -91,13 +93,19 @@ class _GitHubActionsTabState extends ConsumerState<GitHubActionsTab> {
           }
         }
         if (selected != null) {
-          return WorkflowRunDetailView(
-            repo: widget.repo,
-            branch: branch,
-            slug: widget.slug,
-            token: widget.token,
-            run: selected,
-            onBack: () => setState(() => _selectedRunId = null),
+          return Align(
+            alignment: Alignment.topLeft,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 800),
+              child: WorkflowRunDetailView(
+                repo: widget.repo,
+                branch: branch,
+                slug: widget.slug,
+                token: widget.token,
+                run: selected,
+                onBack: () => setState(() => _selectedRunId = null),
+              ),
+            ),
           );
         }
 
@@ -113,6 +121,11 @@ class _GitHubActionsTabState extends ConsumerState<GitHubActionsTab> {
             onAction: () => ref.invalidate(githubWorkflowRunsProvider(key)),
           );
         }
+        final ordered = [...runs]
+          ..sort((a, b) {
+            final time = a.start.compareTo(b.start);
+            return -(time == 0 ? a.id.compareTo(b.id) : time);
+          });
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -129,8 +142,9 @@ class _GitHubActionsTabState extends ConsumerState<GitHubActionsTab> {
                     branch: branch,
                     slug: widget.slug,
                     token: widget.token,
-                    run: runs[i],
-                    onOpen: () => setState(() => _selectedRunId = runs[i].id),
+                    run: ordered[i],
+                    onOpen: () =>
+                        setState(() => _selectedRunId = ordered[i].id),
                   ),
                 ),
               ),
@@ -205,6 +219,8 @@ class _RunRow extends ConsumerWidget {
   final String token;
   final WorkflowRunInfo run;
   final VoidCallback onOpen;
+  static final _date = DateFormat('EEEE d MMMM yyyy, HH:mm:ss');
+
   Future<void> _act(
     BuildContext context,
     WidgetRef ref,
@@ -236,6 +252,7 @@ class _RunRow extends ConsumerWidget {
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
     final typography = AppTypography.of(context);
+    final meta = typography.meta.copyWith(color: palette.fg2);
     final api = ref.read(gitHubApiProvider);
     final pending = githubMutationPending(ref, repo, 'run/${run.id}');
     return HairlineRow(
@@ -276,11 +293,29 @@ class _RunRow extends ConsumerWidget {
                         overflow: TextOverflow.ellipsis,
                         style: typography.meta.copyWith(color: palette.fg2),
                       ),
-                      if (run.isCompleted)
-                        Text(
-                          runDuration(run.duration),
-                          style: typography.meta.copyWith(color: palette.fg2),
+                      if (run.start.millisecondsSinceEpoch > 0)
+                        Tooltip(
+                          message: _date.format(run.start.toLocal()),
+                          child: Text(
+                            relativeTime(run.start, DateTime.now()),
+                            style: meta,
+                          ),
                         ),
+                      if (run.duration case final duration?)
+                        Text(runDuration(duration), style: meta),
+                      if (run.headSha.isNotEmpty)
+                        Text(
+                          run.headSha.length > 7
+                              ? run.headSha.substring(0, 7)
+                              : run.headSha,
+                          style: typography.monoSmall.copyWith(
+                            color: palette.fg2,
+                          ),
+                        ),
+                      for (final pr in run.pullRequests)
+                        Text('#$pr', style: meta),
+                      if (run.event.isNotEmpty)
+                        Text(run.event.replaceAll('_', ' '), style: meta),
                     ],
                   ),
                 ],
@@ -315,7 +350,7 @@ class _RunRow extends ConsumerWidget {
               ),
             if (run.conclusion == 'failure')
               AppIconButton(
-                icon: Icons.replay_circle_filled_outlined,
+                icon: Icons.play_arrow_outlined,
                 tooltip: 'Re-run failed jobs',
                 onPressed: pending
                     ? null
@@ -336,14 +371,7 @@ class _RunRow extends ConsumerWidget {
                       ref,
                       () => api.rerunWorkflowRun(slug, run.id, token: token),
                       'Workflow run started again.',
-                      confirm: () => ConfirmDialog.show(
-                        context,
-                        title: 'Re-run all jobs?',
-                        body:
-                            'Every job of the workflow run "${run.name}" on '
-                            '${run.headBranch} starts again.',
-                        confirmLabel: 'Re-run all jobs',
-                      ),
+                      confirm: () => confirmRerun(context, run),
                     ),
             ),
             AppIconButton(

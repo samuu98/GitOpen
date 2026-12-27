@@ -96,9 +96,9 @@ class _PullRequestReviewDrawerState
             SizedBox(height: spacing.xxs),
             Text(
               switch (queued) {
-                0 => 'No comment on the lines waits for it.',
-                1 => '1 comment on the lines goes with it.',
-                _ => '$queued comments on the lines go with it.',
+                0 => 'Send a summary with your verdict.',
+                1 => 'Your verdict includes 1 line comment.',
+                _ => 'Your verdict includes $queued line comments.',
               },
               style: meta,
             ),
@@ -138,6 +138,8 @@ class _PullRequestReviewDrawerState
               child: Divider(height: 1, thickness: 1, color: palette.border),
             ),
             Text('Conversation', style: title),
+            SizedBox(height: spacing.xxs),
+            Text('Post a single comment without a verdict.', style: meta),
             SizedBox(height: spacing.sm),
             TextField(
               key: const Key('issue-comment-body'),
@@ -148,7 +150,7 @@ class _PullRequestReviewDrawerState
               style: typography.body.copyWith(color: palette.fg0),
               decoration: appInputDecoration(
                 context,
-                label: 'Comment on the pull request',
+                label: 'Single comment',
               ),
             ),
             SizedBox(height: spacing.sm),

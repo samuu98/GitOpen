@@ -1,11 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/ui/common/app_check_row.dart';
 import 'package:gitopen/ui/common/segmented_choice.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/github/github_providers.dart';
 import 'package:gitopen/ui/github/stacked_pull_requests.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -25,6 +27,7 @@ Future<PullRequestDetail?> showCreatePullRequestDialog(
   required Future<PullRequestDetail> Function(CreatePullRequestRequest) send,
   Map<String, StackedHead> stacked = const {},
   String? head,
+  bool isHeadOnServer = true,
   String base = 'main',
   String title = '',
 }) {
@@ -34,6 +37,7 @@ Future<PullRequestDetail?> showCreatePullRequestDialog(
       send: send,
       stacked: stacked,
       head: head,
+      isHeadOnServer: isHeadOnServer,
       base: base,
       title: title,
     ),
@@ -54,11 +58,17 @@ Future<PullRequestDetail?> showEditPullRequestDialog(
 
 Future<PullRequestMergeFormResult?> showMergePullRequestDialog(
   BuildContext context, {
-  required String headSha,
+  required PullRequestDetail detail,
+  required GitHubPrKey pull,
 }) {
   return showDialog<PullRequestMergeFormResult>(
     context: context,
-    builder: (_) => _MergePullRequestDialog(headSha: headSha),
+    builder: (_) => Consumer(
+      builder: (_, ref, _) => _MergePullRequestDialog(
+        detail: detail,
+        warnings: mergeWarnings(ref, pull, detail.headSha),
+      ),
+    ),
   );
 }
 
@@ -90,6 +100,7 @@ class _CreatePullRequestDialog extends StatefulWidget {
     required this.send,
     required this.stacked,
     required this.head,
+    required this.isHeadOnServer,
     required this.base,
     required this.title,
   });
@@ -97,6 +108,7 @@ class _CreatePullRequestDialog extends StatefulWidget {
   final Future<PullRequestDetail> Function(CreatePullRequestRequest) send;
   final Map<String, StackedHead> stacked;
   final String? head;
+  final bool isHeadOnServer;
   final String base;
   final String title;
 
@@ -198,8 +210,30 @@ class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog>
                 if (_title.text == widget.title) _title.clear();
               }),
               style: _fieldStyle(context),
-              decoration: appInputDecoration(context, label: 'Head branch'),
+              decoration: appInputDecoration(
+                context,
+                label: 'Head branch',
+                hint: 'Enter the branch with your changes',
+              ),
             ),
+            if (_head.text.trim().isNotEmpty && _base.text.trim().isNotEmpty)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '${_head.text.trim()} into ${_base.text.trim()}',
+                  style: _fieldStyle(context),
+                ),
+              ),
+            if (!widget.isHeadOnServer && _head.text.trim() == widget.head)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '${widget.head} is not on GitHub yet. Push it first.',
+                  style: _fieldStyle(context).copyWith(
+                    color: AppPalette.of(context).accentWarn,
+                  ),
+                ),
+              ),
             const _Gap(),
             AppCheckRow(
               label: 'Draft',
@@ -334,9 +368,10 @@ class _EditPullRequestDialogState extends State<_EditPullRequestDialog>
 }
 
 class _MergePullRequestDialog extends StatefulWidget {
-  const _MergePullRequestDialog({required this.headSha});
+  const _MergePullRequestDialog({required this.detail, required this.warnings});
 
-  final String headSha;
+  final PullRequestDetail detail;
+  final List<String> warnings;
 
   @override
   State<_MergePullRequestDialog> createState() =>
@@ -358,12 +393,28 @@ class _MergePullRequestDialogState extends State<_MergePullRequestDialog> {
   @override
   Widget build(BuildContext context) {
     return AppDialog(
-      title: 'Merge PR',
-      width: AppDialog.narrow,
+      title: 'Merge #${widget.detail.number}',
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          Text(widget.detail.title, style: _fieldStyle(context)),
+          Text(
+            '${widget.detail.headRef} into ${widget.detail.baseRef}',
+            style: AppTypography.of(context).bodyStrong.copyWith(
+              color: AppPalette.of(context).fg0,
+            ),
+          ),
+          if (widget.warnings.isNotEmpty) ...[
+            SizedBox(height: AppSpacing.of(context).xs),
+            Text(
+              widget.warnings.join(' '),
+              style: AppTypography.of(context).bodyStrong.copyWith(
+                color: AppPalette.of(context).accentWarn,
+              ),
+            ),
+          ],
+          const _Gap(),
           Align(
             alignment: Alignment.centerLeft,
             child: SegmentedChoice<PullRequestMergeMethod>(
@@ -402,7 +453,7 @@ class _MergePullRequestDialogState extends State<_MergePullRequestDialog> {
           onPressed: () => Navigator.of(context).pop(
             PullRequestMergeFormResult(
               MergePullRequestRequest(
-                sha: widget.headSha,
+                sha: widget.detail.headSha,
                 method: _method,
                 commitTitle: _title.text.trim(),
                 commitMessage: _message.text.trim(),

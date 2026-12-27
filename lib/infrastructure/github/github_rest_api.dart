@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io' show SocketException;
+import 'dart:typed_data';
 
 import 'package:gitopen/application/github/github_api.dart';
 import 'package:gitopen/application/github/github_models.dart';
@@ -16,7 +17,7 @@ final class GitHubRestApi implements GitHubApi {
     this.baseUrl = 'https://api.github.com',
     this.requestTimeout = const Duration(seconds: 30),
     this.logTimeout = const Duration(minutes: 2),
-    this.maxLogBytes = 1024 * 1024,
+    this.maxLogBytes = 16 * 1024 * 1024,
   }) : _client = client ?? http.Client();
 
   final http.Client _client;
@@ -206,7 +207,9 @@ final class GitHubRestApi implements GitHubApi {
         held -= kept.removeFirst().length;
       }
     }
-    final bytes = [for (final chunk in kept) ...chunk];
+    final buffer = BytesBuilder(copy: false);
+    kept.forEach(buffer.add);
+    final bytes = buffer.takeBytes();
     if (total <= maxLogBytes) return utf8.decode(bytes, allowMalformed: true);
     final end = utf8.decode(
       bytes.sublist(bytes.length - maxLogBytes),
@@ -242,9 +245,9 @@ query Checks($owner: String!, $repo: String!, $sha: GitObjectID!, $after: String
             pageInfo { hasNextPage endCursor }
             nodes {
               ... on CheckRun {
-                name status conclusion startedAt checkSuite { id }
+                name status conclusion startedAt detailsUrl checkSuite { id }
               }
-              ... on StatusContext { context state }
+              ... on StatusContext { context state targetUrl }
             }
           }
         }
@@ -277,20 +280,24 @@ query Checks($owner: String!, $repo: String!, $sha: GitObjectID!, $after: String
     } while (after != null);
     var succeeded = 0;
     var failed = 0;
-    final failedNames = <String>[];
+    final checks = <CommitCheck>[];
     var unknown = 0;
     var pending = 0;
     for (final context in contexts.followedBy(runs.values)) {
       // A check run that has not ended has no conclusion, and a commit status
       // has only a state.
+      final CheckState state;
       switch (context['state'] ??
           (context['status'] == 'COMPLETED' ? context['conclusion'] : null)) {
         case 'SUCCESS' || 'NEUTRAL' || 'SKIPPED':
           succeeded++;
+          state = CheckState.success;
         case null when context['status'] == 'COMPLETED':
           unknown++;
+          state = CheckState.none;
         case null || 'PENDING' || 'EXPECTED':
           pending++;
+          state = CheckState.pending;
         case 'FAILURE' ||
             'ERROR' ||
             'CANCELLED' ||
@@ -299,21 +306,65 @@ query Checks($owner: String!, $repo: String!, $sha: GitObjectID!, $after: String
             'STALE' ||
             'STARTUP_FAILURE':
           failed++;
-          final name = context['name'] ?? context['context'];
-          if (name is String && name.trim().isNotEmpty) {
-            failedNames.add(name.trim());
-          }
+          state = CheckState.failure;
         default:
           unknown++;
+          state = CheckState.none;
       }
+      final name = context['name'] ?? context['context'];
+      if (name is! String || name.trim().isEmpty) continue;
+      final details = context['detailsUrl'];
+      final link = details ?? context['targetUrl'];
+      final uri = link is String ? Uri.tryParse(link) : null;
+      final web =
+          uri != null &&
+          (uri.scheme == 'https' || uri.scheme == 'http') &&
+          uri.host.isNotEmpty &&
+          uri.userInfo.isEmpty;
+      checks.add((
+        name: name.trim(),
+        state: state,
+        url: web ? uri : null,
+        job: web && details != null ? _actionsJob(slug, uri) : null,
+      ));
     }
     return CheckSummary(
       total: succeeded + failed + pending + unknown,
-      failedNames: failedNames,
+      checks: checks,
       succeeded: succeeded,
       failed: failed,
       pending: pending,
     );
+  }
+
+  static ({int run, int id})? _actionsJob(RepoSlug slug, Uri uri) {
+    if (uri.scheme != 'https' || uri.host != 'github.com' || uri.port != 443) {
+      return null;
+    }
+    if (uri.pathSegments
+        case [
+          final owner,
+          final repo,
+          'actions',
+          'runs',
+          final run,
+          'job',
+          final job,
+        ]
+        when owner.toLowerCase() == slug.owner.toLowerCase() &&
+            repo.toLowerCase() == slug.repo.toLowerCase()) {
+      final runId = int.tryParse(run, radix: 10);
+      final id = int.tryParse(job, radix: 10);
+      if (runId != null &&
+          runId > 0 &&
+          id != null &&
+          id > 0 &&
+          '$runId' == run &&
+          '$id' == job) {
+        return (run: runId, id: id);
+      }
+    }
+    return null;
   }
 
   @override
@@ -847,6 +898,9 @@ query OpenPullRequests($owner: String!, $repo: String!) {
   }
 
   PullRequestDetail _parsePullRequestDetail(Map<String, dynamic> pr) {
+    final date = pr['merged_at'];
+    final mergedAt = date is String ? DateTime.tryParse(date) : null;
+    final mergedBy = _mapOf(pr['merged_by'])['login'];
     final head = pr['head'] as Map<String, dynamic>? ?? const {};
     final base = pr['base'] as Map<String, dynamic>? ?? const {};
     return PullRequestDetail(
@@ -856,7 +910,9 @@ query OpenPullRequests($owner: String!, $repo: String!) {
       body: pr['body'] as String? ?? '',
       author: (pr['user'] as Map<String, dynamic>?)?['login'] as String? ?? '',
       state: pr['state'] as String? ?? '',
-      isMerged: pr['merged'] as bool? ?? false,
+      isMerged: pr['merged'] == true || mergedAt != null,
+      mergedAt: mergedAt,
+      mergedBy: mergedBy is String ? mergedBy.trim() : null,
       isDraft: pr['draft'] as bool? ?? false,
       mergeable: pr['mergeable'] as bool?,
       mergeStateStatus:
@@ -925,10 +981,22 @@ query OpenPullRequests($owner: String!, $repo: String!) {
   }
 
   WorkflowRunInfo _parseRun(Map<String, dynamic> run) {
+    final pulls = run['pull_requests'];
+    final started = run['run_started_at'];
+    final sha = run['head_sha'];
+    final event = run['event'];
     return WorkflowRunInfo(
       id: run['id'] as int,
       name: run['name'] as String? ?? 'workflow',
       headBranch: run['head_branch'] as String? ?? '',
+      headSha: sha is String ? sha.trim() : '',
+      event: event is String ? event.trim() : '',
+      startedAt: started is String ? DateTime.tryParse(started) : null,
+      pullRequests: [
+        if (pulls is List)
+          for (final pr in pulls)
+            if (pr case {'number': final int n} when n > 0) n,
+      ],
       status: run['status'] as String? ?? 'completed',
       conclusion: run['conclusion'] as String?,
       htmlUrl: run['html_url'] as String? ?? '',

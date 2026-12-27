@@ -17,10 +17,15 @@ import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/common/app_animated_row.dart';
+import 'package:gitopen/ui/common/diff_line_row.dart';
+import 'package:gitopen/ui/common/diff_prefs.dart';
+import 'package:gitopen/ui/common/search_box.dart';
+import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/auth_dialog.dart';
 import 'package:gitopen/ui/github/github_panel.dart';
 import 'package:gitopen/ui/github/pull_request_detail_view.dart';
 import 'package:gitopen/ui/github/review_diff.dart';
+import 'package:gitopen/ui/github/stacked_pull_requests.dart';
 import 'package:gitopen/ui/github/workflow_run_detail_view.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -70,6 +75,7 @@ final class _FakeApi implements GitHubApi {
   Exception? createError;
   Completer<void>? createGate;
   List<WorkflowJob> jobs = const [];
+  List<WorkflowRunInfo> extraRuns = const [];
   String jobLog = '';
   int? rerunRunId;
   int? rerunFailedRunId;
@@ -169,6 +175,9 @@ final class _FakeApi implements GitHubApi {
       WorkflowRunInfo(
         id: 9,
         name: 'CI GitOpen',
+        headSha: '1234567890abcdef',
+        pullRequests: const [37],
+        event: 'pull_request',
         headBranch: branch ?? 'main',
         status: runStatus,
         conclusion: runStatus == 'completed' ? 'success' : null,
@@ -176,6 +185,7 @@ final class _FakeApi implements GitHubApi {
         createdAt: DateTime.utc(2026, 6, 11, 10),
         updatedAt: DateTime.utc(2026, 6, 11, 10, 3, 30),
       ),
+      ...extraRuns,
     ];
   }
 
@@ -249,6 +259,8 @@ final class _FakeApi implements GitHubApi {
       author: 'ada',
       state: merged ? 'closed' : updatedRequest?.state ?? 'open',
       isMerged: merged,
+      mergedBy: merged ? 'robin' : null,
+      mergedAt: merged ? DateTime.utc(2026, 6, 12) : null,
       isDraft: detailDraft && !markedReady,
       mergeable: true,
       mergeStateStatus: detailMergeStateStatus,
@@ -392,6 +404,10 @@ final class _FakeApi implements GitHubApi {
   }
 }
 
+final _mainBranch = pullRequestProposalProvider.overrideWith(
+  (_, _) async => (head: null, base: 'main', title: ''),
+);
+
 Future<void> _pump(
   WidgetTester tester, {
   required RepoLocation repo,
@@ -404,6 +420,7 @@ Future<void> _pump(
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
+        _mainBranch,
         gitHubApiProvider.overrideWithValue(api),
         appSettingsProvider.overrideWith(
           (_) => AppSettingsNotifier(FakeSettingsStore()),
@@ -474,9 +491,41 @@ void main() {
     await tester.tap(find.text('Actions'));
     await tester.pumpAndSettle();
     expect(find.text('CI GitOpen'), findsOneWidget);
+    expect(find.textContaining('1234567'), findsOneWidget);
+    expect(find.textContaining('#37'), findsOneWidget);
     expect(find.text('main'), findsOneWidget);
     expect(find.textContaining('3m 30s'), findsOneWidget);
     expect(find.text('Passed'), findsOneWidget);
+  });
+
+  testWidgets('runs stand from the newest and open in that order', (
+    tester,
+  ) async {
+    final api = _FakeApi()
+      ..extraRuns = [
+        WorkflowRunInfo(
+          id: 8,
+          name: 'Release',
+          headBranch: 'main',
+          status: 'completed',
+          conclusion: 'failure',
+          htmlUrl: '',
+          createdAt: DateTime.utc(2026, 6, 10),
+          startedAt: DateTime.utc(2026, 6, 12),
+          updatedAt: DateTime.utc(2026, 6, 12, 1),
+        ),
+      ];
+    await _pump(tester, repo: repo, api: api, profile: profile);
+    await tester.tap(find.text('Actions'));
+    await tester.pumpAndSettle();
+    double top(String title) => tester.getTopLeft(find.text(title)).dy;
+    expect(top('Release'), lessThan(top('CI GitOpen')));
+    await tester.tap(find.text('Release'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Re-run failed'));
+    await tester.pumpAndSettle();
+    expect(api.rerunFailedRunId, 8);
+    expect(api.rerunRunId, isNull);
   });
 
   testWidgets('another repository keeps the tab and nothing of the old one', (
@@ -550,6 +599,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          _mainBranch,
           gitHubApiProvider.overrideWithValue(api),
           operationsProvider.overrideWith(
             (ref) => OperationsNotifier(InMemoryActivityLog()),
@@ -691,6 +741,126 @@ void main() {
     expect(find.text('Failed'), findsNWidgets(2), reason: 'job and step');
   });
 
+  testWidgets('Re-run all on a run waits for confirmation', (tester) async {
+    final api = _FakeApi();
+    await _pump(tester, repo: repo, api: api, profile: profile);
+    await tester.tap(find.text('Actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('CI GitOpen'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Re-run all'));
+    await tester.pumpAndSettle();
+    expect(api.rerunRunId, isNull);
+    await tester.tap(find.text('Re-run all jobs'));
+    await tester.pumpAndSettle();
+    expect(api.rerunRunId, 9);
+  });
+
+  Future<void> openLog(WidgetTester tester, String log) => _pump(
+    tester,
+    repo: repo,
+    api: _FakeApi()..jobLog = log,
+    child: const WorkflowLogDialog(
+      slug: (owner: 'o', repo: 'r'),
+      token: 'tok',
+      jobId: 5,
+      jobName: 'Build',
+    ),
+  );
+
+  testWidgets('long logs open on the first error and move between errors', (
+    tester,
+  ) async {
+    final lines = 'working\n' * 500;
+    await openLog(
+      tester,
+      'start\n$lines'
+      '2026-03-01T10:00:00.001Z ##[group]Build\r\n'
+      '2026-03-01T10:00:01.001Z ##[error]Missing file\r\n'
+      '##[endgroup]\n$lines##[error]Failed tests\n$lines',
+    );
+    expect(find.text('Missing file').hitTestable(), findsOneWidget);
+    expect(find.text('Build'), findsOneWidget);
+    expect(find.text('start'), findsNothing);
+    await tester.tap(find.byTooltip('Next error'));
+    await tester.pumpAndSettle();
+    expect(find.text('Failed tests').hitTestable(), findsOneWidget);
+    await tester.tap(find.byTooltip('Previous error'));
+    await tester.pumpAndSettle();
+    expect(find.text('Missing file').hitTestable(), findsOneWidget);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    String? copied;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map<Object?, Object?>)['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await tester.tap(find.text('Copy all'));
+    await tester.pump();
+    expect(copied, startsWith('start\n$lines'));
+    expect(copied, endsWith('Failed tests\n$lines'));
+  });
+
+  testWidgets('a copy of a log has each line on its own, without codes', (
+    tester,
+  ) async {
+    await openLog(
+      tester,
+      '2026-03-01T10:00:00.000Z ##[command]git fetch\n\n'
+      '\x1b[31mthird\x1b[0m\n',
+    );
+    expect(find.text('git fetch'), findsOneWidget);
+    expect(find.text('third'), findsOneWidget);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    String? copied;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map<Object?, Object?>)['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    final drag = await tester.startGesture(
+      tester.getTopLeft(find.text('git fetch')) + const Offset(1, 5),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    await drag.moveTo(
+      tester.getBottomRight(find.text('third')) - const Offset(-3, 3),
+    );
+    await tester.pump();
+    await drag.up();
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    expect(copied, 'git fetch\n\nthird');
+  });
+
+  testWidgets('a log without errors opens at the end and Ctrl+F finds lines', (
+    tester,
+  ) async {
+    await openLog(tester, 'First line\n${'working\n' * 500}Last line\n');
+    expect(find.text('Last line').hitTestable(), findsOneWidget);
+    expect(find.text('First line'), findsNothing);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    final search = tester.widget<SearchBox>(find.byType(SearchBox));
+    expect(search.focusNode.hasFocus, isTrue);
+    await tester.enterText(find.byType(TextField), 'first');
+    await tester.pumpAndSettle();
+    expect(find.text('First line').hitTestable(), findsOneWidget);
+  });
+
   testWidgets('Actions: viewing a job log fetches and shows it', (
     tester,
   ) async {
@@ -747,7 +917,20 @@ void main() {
         succeeded: 1,
         failed: 1,
         pending: 0,
-        failedNames: ['Linux build'],
+        checks: [
+          (
+            name: 'Analyse',
+            state: CheckState.success,
+            url: null,
+            job: (run: 9, id: 41),
+          ),
+          (
+            name: 'Linux build',
+            state: CheckState.failure,
+            url: null,
+            job: (run: 9, id: 42),
+          ),
+        ],
       ),
       '1/2 failed',
     ),
@@ -767,6 +950,7 @@ void main() {
         api: _FakeApi()..checks = summary,
         profile: profile,
       );
+      if (summary.total == 0) expect(find.text('No checks'), findsOneWidget);
       await tester.tap(find.text('Improve the widget'));
       await tester.pumpAndSettle();
       expect(find.textContaining(text), findsOneWidget);
@@ -777,6 +961,18 @@ void main() {
       if (summary.failed > 0) {
         await captureWindow('checks');
         expect(find.textContaining('Linux build'), findsOneWidget);
+        await tester.tap(find.textContaining(text));
+        await tester.pumpAndSettle();
+        expect(
+          tester.getTopLeft(find.text('Linux build')).dy,
+          lessThan(tester.getTopLeft(find.text('Analyse')).dy),
+        );
+        await tester.tap(find.text('Linux build'));
+        await tester.pumpAndSettle();
+        final dialog = tester.widget<WorkflowLogDialog>(
+          find.byType(WorkflowLogDialog),
+        );
+        expect(dialog.jobId, 42);
       }
     });
   }
@@ -905,6 +1101,29 @@ void main() {
     expect(find.byKey(const Key('create-pr-title')), findsOneWidget);
   });
 
+  testWidgets('Review folds the header and borrows unified mode', (
+    tester,
+  ) async {
+    await _pump(tester, repo: repo, api: _FakeApi(), profile: profile);
+    await tester.tap(find.text('Improve the widget'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(SplitDiffToggle));
+    await tester.pumpAndSettle();
+    bool split() =>
+        tester.widget<HunkLines>(find.byType(HunkLines)).rows!.split;
+    expect(split(), isTrue);
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    expect(split(), isFalse);
+    expect(find.text('Detailed body'), findsNothing);
+    await tester.tap(find.textContaining('Improve the widget'));
+    await tester.pumpAndSettle();
+    expect(find.text('Detailed body'), findsOneWidget);
+    await tester.tap(find.text('Review').first);
+    await tester.pumpAndSettle();
+    expect(split(), isTrue);
+  });
+
   testWidgets('Create PR dialog calls createPullRequest', (tester) async {
     final api = _FakeApi();
     await _pump(tester, repo: repo, api: api, profile: profile);
@@ -1003,6 +1222,7 @@ void main() {
     await tester.tap(find.text('Confirm merge'));
     await tester.pumpAndSettle();
     expect(find.text('Merged'), findsOneWidget);
+    expect(find.textContaining('by robin'), findsOneWidget);
     expect(find.text('Closed'), findsNothing);
     expect(find.text('Reopen'), findsNothing);
     expect(find.text('Close'), findsNothing);
@@ -1062,6 +1282,53 @@ void main() {
     await tester.pumpAndSettle();
     await tester.pump(const Duration(minutes: 5));
     expect(api.detailCalls, calls);
+  });
+
+  testWidgets('Merge names the target and warns without preventing a merge', (
+    tester,
+  ) async {
+    final api = _FakeApi(detailDraft: false)
+      ..checks = const CheckSummary(
+        total: 2,
+        succeeded: 0,
+        failed: 1,
+        pending: 1,
+      )
+      ..threads = const ReviewThreads([
+        ReviewThread(id: 'a', path: 'lib/other.dart', comments: []),
+        ReviewThread(
+          id: 'b',
+          path: 'lib/other.dart',
+          comments: [],
+          isResolved: true,
+        ),
+      ]);
+    await _pump(tester, repo: repo, api: api, profile: profile);
+    await tester.tap(find.text('Improve the widget'));
+    await tester.pumpAndSettle();
+    final merge = find.widgetWithText(AppButton, 'Merge');
+    expect(tester.widget<AppButton>(merge).kind, AppButtonKind.secondary);
+    await tester.tap(merge);
+    await tester.pumpAndSettle();
+    for (final words in [
+      '#12',
+      'Improve the widget',
+      'feat/widget into main',
+      '1 discussion is open',
+      '1 check failed',
+      '1 check is running',
+    ]) {
+      expect(
+        find.descendant(
+          of: find.byType(AppDialog),
+          matching: find.textContaining(words),
+        ),
+        findsOneWidget,
+      );
+    }
+    await tester.tap(find.text('Confirm merge'));
+    await tester.pumpAndSettle();
+    expect(api.mergedRequest?.sha, api.headSha);
   });
 
   testWidgets('Merge PR dialog calls mergePullRequest', (tester) async {
@@ -1267,7 +1534,7 @@ void main() {
     expect(find.text('In your review, not sent: line 2'), findsOneWidget);
     await tester.tap(find.text('Review'));
     await tester.pumpAndSettle();
-    expect(find.text('1 comment on the lines goes with it.'), findsOneWidget);
+    expect(find.textContaining('includes 1 line comment'), findsOneWidget);
   }
 
   testWidgets('queues a line comment and submits review', (tester) async {

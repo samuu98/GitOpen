@@ -153,13 +153,31 @@ class _PullRequestsTabState extends ConsumerState<PullRequestsTab> {
 
   Future<void> _createPullRequest() async {
     if (_creating) return;
-    final stacked = ref.read(serverStacksProvider(widget.repo)).heads;
-    final proposal = ref.read(pullRequestProposalProvider(widget.repo)).value;
+    setState(() => _creating = true);
+    PullRequestProposal? proposal;
+    try {
+      proposal = await ref.read(
+        pullRequestProposalProvider(widget.repo).future,
+      );
+    } on Object {
+      // The form is still usable when the local Git read failed.
+    }
+    if (!mounted) return;
+    setState(() => _creating = false);
+    final (heads: stacked, trunks: _, :names) = ref.read(
+      serverStacksProvider(widget.repo),
+    );
+    final current = ref
+        .read(repoStatusProvider(widget.repo))
+        .value
+        ?.currentBranch;
     final api = ref.read(gitHubApiProvider);
     final created = await showCreatePullRequestDialog(
       context,
       stacked: stacked,
-      head: proposal?.head,
+      head: proposal == null && current != 'main' ? current : proposal?.head,
+      isHeadOnServer:
+          proposal == null || current == null || names.containsKey(current),
       base: proposal?.base ?? 'main',
       title: proposal?.title ?? '',
       send: (request) =>
@@ -315,6 +333,11 @@ class _PullRequestRow extends ConsumerWidget {
                       if (pr.isDraft)
                         GitHubStateLabel(openPullRequestState(palette, true)),
                       if (checked != null) GitHubStateLabel(checked),
+                      if (checks?.total == 0)
+                        Text(
+                          'No checks',
+                          style: typography.meta.copyWith(color: palette.fg2),
+                        ),
                     ],
                   ),
                 ],

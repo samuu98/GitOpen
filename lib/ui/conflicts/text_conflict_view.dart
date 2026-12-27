@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/domain/diff/merge_conflict.dart';
 import 'package:gitopen/ui/common/code_lines.dart';
+import 'package:gitopen/ui/common/selectable_lines.dart';
 import 'package:gitopen/ui/conflicts/conflict_draft.dart';
 import 'package:gitopen/ui/conflicts/conflict_side_card.dart';
 import 'package:gitopen/ui/conflicts/result_editor.dart';
@@ -65,13 +66,16 @@ class _TextConflictViewState extends State<TextConflictView> {
   Widget _code(CodeMetrics metrics, Choice? side, int rows) {
     final (:block, :number) = _draft.sideOf(_segment, side);
     final before = _before;
-    final lines = [?before, ...block.lines];
+    final lines = [
+      for (final line in [?before, ...block.lines]) withoutEnding(line),
+    ];
     final offset = before == null ? 0 : 1;
     return SizedBox(
       height: rows * metrics.rowHeight,
-      child: SelectionArea(
+      child: SelectableLines(
+        key: ValueKey((_segment, side)),
+        lines: lines,
         child: CodeScroll(
-          key: ValueKey((_segment, side)),
           width: metrics.widthOf(
             math.max(block.cells, before == null ? 0 : cellsOf(before)),
           ),
@@ -81,11 +85,14 @@ class _TextConflictViewState extends State<TextConflictView> {
               itemCount: math.max(lines.length, offset + 1),
               itemBuilder: (context, i) => i >= lines.length
                   ? _nothing(metrics, side)
-                  : CodeRow(
-                      metrics: metrics,
-                      number: number == null ? null : number + i - offset,
-                      text: withoutEnding(lines[i]),
-                      added: i >= offset && side != null,
+                  : SelectableLine(
+                      index: i,
+                      child: CodeRow(
+                        metrics: metrics,
+                        number: number == null ? null : number + i - offset,
+                        text: lines[i],
+                        added: i >= offset && side != null,
+                      ),
                     ),
             ),
           ],

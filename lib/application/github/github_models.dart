@@ -6,6 +6,13 @@ typedef RepoSlug = ({String owner, String repo});
 /// Aggregated state of a commit's check runs.
 enum CheckState { none, pending, success, failure }
 
+typedef CommitCheck = ({
+  String name,
+  CheckState state,
+  Uri? url,
+  ({int run, int id})? job,
+});
+
 /// Counts of a commit's check runs by outcome. [state] folds them into the
 /// single chip the PR list shows - any failure wins, then any pending.
 final class CheckSummary extends Equatable {
@@ -14,13 +21,17 @@ final class CheckSummary extends Equatable {
     required this.succeeded,
     required this.failed,
     required this.pending,
-    this.failedNames = const [],
+    this.checks = const [],
   });
   final int total;
   final int succeeded;
   final int failed;
   final int pending;
-  final List<String> failedNames;
+  final List<CommitCheck> checks;
+
+  Iterable<String> get failedNames => checks
+      .where((check) => check.state == CheckState.failure)
+      .map((check) => check.name);
 
   CheckState get state => total == 0
       ? CheckState.none
@@ -33,7 +44,7 @@ final class CheckSummary extends Equatable {
       : CheckState.none;
 
   @override
-  List<Object?> get props => [total, succeeded, failed, pending, failedNames];
+  List<Object?> get props => [total, succeeded, failed, pending, checks];
 }
 
 /// An open pull request, as listed by the GitHub REST API.
@@ -85,6 +96,10 @@ final class WorkflowRunInfo extends Equatable {
     required this.createdAt,
     required this.updatedAt,
     this.conclusion,
+    this.startedAt,
+    this.headSha = '',
+    this.pullRequests = const [],
+    this.event = '',
   });
   final int id;
   final String name;
@@ -94,9 +109,15 @@ final class WorkflowRunInfo extends Equatable {
   final String htmlUrl;
   final DateTime createdAt;
   final DateTime updatedAt;
+  final DateTime? startedAt;
+  final String headSha;
+  final List<int> pullRequests;
+  final String event;
 
   bool get isCompleted => status == 'completed';
-  Duration get duration => updatedAt.difference(createdAt);
+  DateTime get start => startedAt ?? createdAt;
+  Duration? get duration =>
+      isCompleted ? _duration(conclusion, start, updatedAt) : null;
 
   @override
   List<Object?> get props => [
@@ -108,7 +129,23 @@ final class WorkflowRunInfo extends Equatable {
     htmlUrl,
     createdAt,
     updatedAt,
+    startedAt,
+    headSha,
+    pullRequests,
+    event,
   ];
+}
+
+Duration? _duration(String? conclusion, DateTime? start, DateTime? end) {
+  if (conclusion == 'skipped' ||
+      conclusion == 'cancelled' ||
+      start == null ||
+      start.millisecondsSinceEpoch <= 0 ||
+      end == null ||
+      end.isBefore(start)) {
+    return null;
+  }
+  return end.difference(start);
 }
 
 /// One step of a workflow job. [status] is `queued`/`in_progress`/`completed`;
@@ -167,9 +204,8 @@ final class WorkflowJob extends Equatable {
   bool get isCompleted => status == 'completed';
 
   /// Wall-clock run time, or null while not finished / not yet started.
-  Duration? get duration => (startedAt != null && completedAt != null)
-      ? completedAt!.difference(startedAt!)
-      : null;
+  Duration? get duration =>
+      isCompleted ? _duration(conclusion, startedAt, completedAt) : null;
 
   @override
   List<Object?> get props => [
@@ -212,6 +248,8 @@ final class PullRequestDetail extends Equatable {
     required this.createdAt,
     required this.updatedAt,
     this.isMerged = false,
+    this.mergedBy,
+    this.mergedAt,
   });
 
   final int number;
@@ -232,8 +270,10 @@ final class PullRequestDetail extends Equatable {
 
   /// GitHub calls it closed too, and does not reopen it.
   final bool isMerged;
+  final String? mergedBy;
+  final DateTime? mergedAt;
 
-  bool get isOpen => state == 'open';
+  bool get isOpen => !isMerged && state == 'open';
 
   /// Why the merge button should be disabled, mirroring github.com. GitHub
   /// computes `mergeStateStatus` (from `mergeable_state`) on the server using
@@ -284,6 +324,8 @@ final class PullRequestDetail extends Equatable {
     createdAt,
     updatedAt,
     isMerged,
+    mergedBy,
+    mergedAt,
   ];
 }
 

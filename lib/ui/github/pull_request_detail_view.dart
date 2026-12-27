@@ -9,7 +9,9 @@ import 'package:gitopen/application/github/github_models.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/commit_graph/action_band.dart';
+import 'package:gitopen/ui/common/app_animated_row.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/relative_time.dart';
 import 'package:gitopen/ui/common/skeleton.dart';
 import 'package:gitopen/ui/common/skeleton_handoff.dart';
@@ -27,8 +29,10 @@ import 'package:gitopen/ui/github/pull_request_forms.dart';
 import 'package:gitopen/ui/github/pull_request_review_drawer.dart';
 import 'package:gitopen/ui/github/review_drafts.dart';
 import 'package:gitopen/ui/github/stacked_pull_requests.dart';
+import 'package:gitopen/ui/github/workflow_run_detail_view.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:intl/intl.dart';
 
 class PullRequestDetailView extends ConsumerStatefulWidget {
   const PullRequestDetailView({
@@ -61,6 +65,7 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
 
   /// Null until asked: then it is open where there is room for it.
   bool? _isReviewOpen;
+  bool _expanded = false;
 
   /// Before each new read while GitHub checks if it can be merged. After the
   /// last one it is up to the person.
@@ -146,6 +151,7 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
       )).select((s) => s.verdicts[widget.token]),
     );
     final detailAsync = ref.watch(githubPullRequestDetailProvider(key));
+    final warnings = mergeWarnings(ref, key, detailAsync.value?.headSha ?? '');
     final sha = detailAsync.isLoading ? null : detailAsync.value?.headSha;
     final checks = sha == null || sha.isEmpty
         ? null
@@ -184,12 +190,18 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
           builder: (context, constraints) {
             final width = constraints.maxWidth;
             final isReviewOpen = _isReviewOpen ?? width >= 1200;
+            final folded = isReviewOpen && !_expanded;
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _PullRequestHeader(
                   detail: detail,
                   checks: checks,
+                  width: width,
+                  onChecks: () => _showChecks(detail, checks!.requireValue),
+                  folded: folded,
+                  onFold: () => setState(() => _expanded = !_expanded),
+                  hasWarnings: warnings.isNotEmpty,
                   isApproved: verdict?.commitSha == detail.headSha
                       ? verdict?.approved
                       : null,
@@ -198,7 +210,10 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
                   onBack: widget.onBack,
                   onReload: _reload,
                   isReviewOpen: isReviewOpen,
-                  onReview: () => setState(() => _isReviewOpen = !isReviewOpen),
+                  onReview: () => setState(() {
+                    _isReviewOpen = !isReviewOpen;
+                    _expanded = false;
+                  }),
                   onEdit: () => _edit(detail),
                   onClose: _close,
                   onReopen: () => _update(
@@ -208,7 +223,8 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
                   onReady: detail.isDraft ? () => _ready(detail) : null,
                   onMerge: () => _merge(detail),
                 ),
-                if (detail.isOpen) ?_retarget(detail, pending: pending),
+                if (!folded && detail.isOpen)
+                  ?_retarget(detail, pending: pending),
                 Expanded(
                   child: _body(
                     context,
@@ -266,6 +282,7 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
     required bool isReviewOpen,
   }) {
     final files = PullRequestFilesView(
+      reviewing: isReviewOpen,
       repo: widget.repo,
       slug: widget.slug,
       token: widget.token,
@@ -380,10 +397,127 @@ class _PullRequestDetailViewState extends ConsumerState<PullRequestDetailView> {
     }, successMessage: 'Pull request marked ready.');
   }
 
+  Future<void> _showChecks(PullRequestDetail detail, CheckSummary summary) {
+    final key = _key;
+    final fallback = Uri.parse('${detail.htmlUrl}/checks');
+    final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final typography = AppTypography.of(context);
+    return showDialog<void>(
+      context: context,
+      builder: (context) => AppDialog(
+        title: 'Checks for #${detail.number}',
+        width: AppDialog.wide,
+        contentPadding: EdgeInsets.zero,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final state in [
+              CheckState.failure,
+              CheckState.pending,
+              CheckState.none,
+              CheckState.success,
+            ])
+              for (final check in summary.checks.where((c) => c.state == state))
+                HairlineRow(
+                  child: AppAnimatedRow(
+                    selected: false,
+                    padding: spacing.panel,
+                    onTap: () {
+                      if (check.job case final job?) {
+                        unawaited(
+                          WorkflowLogDialog.show(
+                            context,
+                            slug: key.slug,
+                            token: key.token,
+                            jobId: job.id,
+                            jobName: check.name,
+                          ),
+                        );
+                      } else {
+                        unawaited(openOnTheWeb(check.url ?? fallback));
+                      }
+                    },
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                check.name,
+                                style: typography.bodyStrong.copyWith(
+                                  color: palette.fg0,
+                                ),
+                              ),
+                              if (check.job != null)
+                                Text(
+                                  'GitHub Actions',
+                                  style: typography.meta.copyWith(
+                                    color: palette.fg2,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        SizedBox(width: spacing.sm),
+                        GitHubStateLabel(switch (state) {
+                          CheckState.failure => workflowState(
+                            'completed',
+                            'failure',
+                            palette,
+                          ),
+                          CheckState.pending => workflowState(
+                            'in_progress',
+                            null,
+                            palette,
+                          ),
+                          CheckState.success => workflowState(
+                            'completed',
+                            'success',
+                            palette,
+                          ),
+                          CheckState.none => (
+                            icon: Icons.help_outline,
+                            words: 'Unknown',
+                            color: palette.fg2,
+                          ),
+                        }),
+                        SizedBox(width: spacing.md),
+                        if (check.job != null)
+                          Text(
+                            'View log',
+                            style: typography.bodyStrong.copyWith(
+                              color: palette.accentCurrent,
+                            ),
+                          )
+                        else
+                          Icon(
+                            Icons.open_in_new,
+                            size: spacing.regularIconSize,
+                            color: palette.fg2,
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+          ],
+        ),
+        actions: [
+          AppButton.secondary(
+            onPressed: () => Navigator.pop(context),
+            label: 'Close',
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _merge(PullRequestDetail detail) async {
     final result = await showMergePullRequestDialog(
       context,
-      headSha: detail.headSha,
+      detail: detail,
+      pull: _key,
     );
     if (result == null || !mounted) return;
     await _runMutation(
@@ -437,6 +571,11 @@ class _PullRequestHeader extends StatelessWidget {
   const _PullRequestHeader({
     required this.detail,
     required this.checks,
+    required this.width,
+    required this.onChecks,
+    required this.folded,
+    required this.onFold,
+    required this.hasWarnings,
     required this.isApproved,
     required this.error,
     required this.pending,
@@ -453,6 +592,11 @@ class _PullRequestHeader extends StatelessWidget {
 
   final PullRequestDetail detail;
   final AsyncValue<CheckSummary>? checks;
+  final double width;
+  final VoidCallback onChecks;
+  final bool folded;
+  final VoidCallback onFold;
+  final bool hasWarnings;
 
   Widget _checks(BuildContext context) {
     final palette = AppPalette.of(context);
@@ -466,36 +610,52 @@ class _PullRequestHeader extends StatelessWidget {
               : value?.total == 0
               ? 'No checks'
               : 'Checks unknown'),
-      if (value != null && value.failed > 0) ...[
+      if (!folded && value != null && value.failed > 0) ...[
         ...value.failedNames,
         if (value.pending > 0) '${value.pending} running',
       ],
     ].join(' · ');
-    final uri = Uri.parse(detail.htmlUrl);
+    final available = value != null && value.checks.isNotEmpty;
+    final label = Text(
+      words,
+      maxLines: folded ? 1 : 2,
+      overflow: TextOverflow.ellipsis,
+      style: AppTypography.of(context).bodyStrong.copyWith(
+        color: state?.color ?? palette.fg2,
+      ),
+    );
+    final size = AppSpacing.of(context).regularIconSize;
     return Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
         Flexible(
-          child: Tooltip(
-            message: words,
-            child: Text(
-              words,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: AppTypography.of(context).bodyStrong.copyWith(
-                color: state?.color ?? palette.fg2,
-              ),
+          child: available
+              ? AppInteractiveSurface(
+                  onTap: onChecks,
+                  tooltip: 'View checks',
+                  alignment: null,
+                  child: (_, _) => Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (state != null) ...[
+                        Icon(state.icon, color: state.color, size: size),
+                        SizedBox(width: AppSpacing.of(context).xxs),
+                      ],
+                      Flexible(child: label),
+                      Icon(Icons.expand_more, color: palette.fg2, size: size),
+                    ],
+                  ),
+                )
+              : Tooltip(message: words, child: label),
+        ),
+        if (!folded)
+          AppIconButton(
+            icon: Icons.open_in_new,
+            tooltip: 'View checks on GitHub',
+            onPressed: () => unawaited(
+              openOnTheWeb(Uri.parse('${detail.htmlUrl}/checks')),
             ),
           ),
-        ),
-        AppIconButton(
-          icon: Icons.open_in_new,
-          tooltip: 'View checks on GitHub',
-          onPressed: () => unawaited(
-            openOnTheWeb(
-              uri.replace(path: '${uri.path}/checks'),
-            ),
-          ),
-        ),
       ],
     );
   }
@@ -532,12 +692,56 @@ class _PullRequestHeader extends StatelessWidget {
     final typography = AppTypography.of(context);
     final merge = AppButton(
       // One filled action: a draft is made ready before it is merged.
-      kind: onReady == null ? AppButtonKind.primary : AppButtonKind.secondary,
+      kind: onReady == null && !hasWarnings
+          ? AppButtonKind.primary
+          : AppButtonKind.secondary,
       icon: Icons.merge_type,
       label: 'Merge',
       compact: true,
       tooltip: _mergeTooltip(detail.mergeBlock),
       onPressed: detail.canMerge && !pending ? onMerge : null,
+    );
+    final review = AppButton.secondary(
+      icon: Icons.rate_review_outlined,
+      label: 'Review',
+      compact: true,
+      selected: isReviewOpen,
+      onPressed: onReview,
+    );
+    final verdict = isApproved == null
+        ? null
+        : GitHubStateLabel(
+            isApproved!
+                ? (
+                    icon: Icons.check,
+                    words: 'You approved this',
+                    color: palette.onAdded,
+                  )
+                : (
+                    icon: Icons.rate_review_outlined,
+                    words: 'You asked for changes',
+                    color: palette.accentWarn,
+                  ),
+          );
+    final failed = checks?.value?.state == CheckState.failure;
+    final merged = [
+      if (detail.mergedBy case final by? when by.isNotEmpty) 'by $by',
+      if (detail.mergedAt case final date?)
+        DateFormat('d MMMM yyyy, HH:mm').format(date.toLocal()),
+    ].join(' · ');
+    final title = Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(
+            text: '#${detail.number}  ',
+            style: TextStyle(color: palette.fg2),
+          ),
+          TextSpan(text: detail.title),
+        ],
+      ),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: typography.title.copyWith(color: palette.fg0),
     );
     return Container(
       decoration: BoxDecoration(
@@ -559,161 +763,170 @@ class _PullRequestHeader extends StatelessWidget {
                 _BackButton(onBack),
                 SizedBox(width: spacing.xs),
               ],
-              Expanded(
-                child: Tooltip(
-                  message: detail.title,
-                  child: Text.rich(
-                    TextSpan(
-                      children: [
-                        TextSpan(
-                          text: '#${detail.number}  ',
-                          style: TextStyle(color: palette.fg2),
-                        ),
-                        TextSpan(text: detail.title),
-                      ],
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: typography.title.copyWith(color: palette.fg0),
-                  ),
+              if (folded || failed) ...[
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: width * .42),
+                  child: _checks(context),
                 ),
+                SizedBox(width: spacing.sm),
+              ],
+              Expanded(
+                child: isReviewOpen
+                    ? AppInteractiveSurface(
+                        alignment: Alignment.centerLeft,
+                        onTap: onFold,
+                        tooltip: detail.title,
+                        child: (_, _) => title,
+                      )
+                    : Tooltip(message: detail.title, child: title),
               ),
               SizedBox(width: spacing.sm),
+              if (isReviewOpen)
+                AppIconButton(
+                  icon: folded ? Icons.expand_more : Icons.expand_less,
+                  tooltip: folded ? 'Show details' : 'Hide details',
+                  onPressed: onFold,
+                ),
+              if (folded) ...[
+                GitHubStateLabel(pullRequestState(detail, palette)),
+                if (detail.isMerged && merged.isNotEmpty)
+                  Flexible(
+                    child: Tooltip(
+                      message: merged,
+                      child: Text(
+                        ' $merged',
+                        overflow: TextOverflow.ellipsis,
+                        style: typography.meta.copyWith(color: palette.fg2),
+                      ),
+                    ),
+                  ),
+                if (verdict != null) Flexible(child: verdict),
+                SizedBox(width: spacing.sm),
+                review,
+              ],
               AppIconButton(
                 icon: Icons.refresh,
                 tooltip: 'Read this pull request again',
                 onPressed: pending ? null : onReload,
               ),
-              AppIconButton(
-                icon: Icons.open_in_new,
-                tooltip: 'Open on GitHub',
-                onPressed: () => unawaited(
-                  openOnTheWeb(Uri.parse(detail.htmlUrl)),
-                ),
-              ),
-            ],
-          ),
-          Padding(
-            padding: EdgeInsets.only(
-              left: onBack == null ? 0 : spacing.xs,
-              top: spacing.xxs,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Wrap(
-                  spacing: spacing.md,
-                  runSpacing: spacing.xxs,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    GitHubStateLabel(pullRequestState(detail, palette)),
-                    if (isApproved case final isApproved?)
-                      GitHubStateLabel(
-                        isApproved
-                            ? (
-                                icon: Icons.check,
-                                words: 'You approved this',
-                                color: palette.onAdded,
-                              )
-                            : (
-                                icon: Icons.rate_review_outlined,
-                                words: 'You asked for changes',
-                                color: palette.accentWarn,
-                              ),
-                      ),
-                    Text(
-                      '${detail.headRef} into ${detail.baseRef}',
-                      style: typography.body.copyWith(color: palette.fg0),
-                    ),
-                    Text(
-                      '${detail.author}, updated '
-                      '${relativeTime(detail.updatedAt, DateTime.now())}',
-                      style: typography.meta.copyWith(color: palette.fg2),
-                    ),
-                  ],
-                ),
-                _checks(context),
-                SizedBox(height: spacing.xs),
-                Text(
-                  detail.body.isEmpty ? 'No description' : detail.body,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: typography.body.copyWith(
-                    color: palette.fg2,
-                    height: 1.35,
+              if (!folded)
+                AppIconButton(
+                  icon: Icons.open_in_new,
+                  tooltip: 'Open on GitHub',
+                  onPressed: () => unawaited(
+                    openOnTheWeb(Uri.parse(detail.htmlUrl)),
                   ),
                 ),
-                SizedBox(height: spacing.sm),
-                Wrap(
-                  spacing: spacing.sm,
-                  runSpacing: spacing.xs,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    if (onReady != null)
-                      AppButton.primary(
-                        icon: Icons.publish_outlined,
-                        label: pending ? 'Working…' : 'Ready',
-                        compact: true,
-                        tooltip: 'Ready for review',
-                        onPressed: pending ? null : onReady,
-                      ),
-                    merge,
-                    AppButton.secondary(
-                      icon: Icons.rate_review_outlined,
-                      label: 'Review',
-                      compact: true,
-                      selected: isReviewOpen,
-                      onPressed: onReview,
-                    ),
-                    AppButton.secondary(
-                      icon: Icons.edit_outlined,
-                      label: 'Edit',
-                      compact: true,
-                      onPressed: pending ? null : onEdit,
-                    ),
-                    if (detail.isOpen)
-                      AppButton.secondary(
-                        icon: Icons.block,
-                        label: 'Close',
-                        compact: true,
-                        onPressed: pending ? null : onClose,
-                      )
-                    else if (!detail.isMerged)
-                      AppButton.secondary(
-                        icon: Icons.refresh,
-                        label: 'Reopen',
-                        compact: true,
-                        onPressed: pending ? null : onReopen,
-                      ),
-                    if (pending)
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const PendingMark(),
-                          SizedBox(width: spacing.xs),
-                          Text(
-                            'Updating…',
-                            style: typography.meta.copyWith(
-                              color: palette.fg2,
-                            ),
-                          ),
-                        ],
-                      )
-                    else if (detail.isOpen &&
-                        detail.mergeBlock != MergeBlock.none)
+            ],
+          ),
+          if (!folded)
+            Padding(
+              padding: EdgeInsets.only(
+                left: onBack == null ? 0 : spacing.xs,
+                top: spacing.xxs,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(
+                    spacing: spacing.md,
+                    runSpacing: spacing.xxs,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      GitHubStateLabel(pullRequestState(detail, palette)),
+                      if (detail.isMerged && merged.isNotEmpty)
+                        Text(
+                          merged,
+                          style: typography.body.copyWith(color: palette.fg0),
+                        ),
+                      ?verdict,
                       Text(
-                        _mergeTooltip(detail.mergeBlock),
+                        '${detail.headRef} into ${detail.baseRef}',
+                        style: typography.body.copyWith(color: palette.fg0),
+                      ),
+                      Text(
+                        '${detail.author}, updated '
+                        '${relativeTime(detail.updatedAt, DateTime.now())}',
                         style: typography.meta.copyWith(color: palette.fg2),
                       ),
-                  ],
-                ),
-                if (error case final error?) ...[
+                    ],
+                  ),
+                  if (!failed) _checks(context),
+                  SizedBox(height: spacing.xs),
+                  Text(
+                    detail.body.isEmpty ? 'No description' : detail.body,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: typography.body.copyWith(
+                      color: palette.fg2,
+                      height: 1.35,
+                    ),
+                  ),
                   SizedBox(height: spacing.sm),
-                  ErrorLine(error),
+                  Wrap(
+                    spacing: spacing.sm,
+                    runSpacing: spacing.xs,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (onReady != null)
+                        AppButton.primary(
+                          icon: Icons.publish_outlined,
+                          label: pending ? 'Working…' : 'Ready',
+                          compact: true,
+                          tooltip: 'Ready for review',
+                          onPressed: pending ? null : onReady,
+                        ),
+                      merge,
+                      review,
+                      AppButton.secondary(
+                        icon: Icons.edit_outlined,
+                        label: 'Edit',
+                        compact: true,
+                        onPressed: pending ? null : onEdit,
+                      ),
+                      if (detail.isOpen)
+                        AppButton.secondary(
+                          icon: Icons.block,
+                          label: 'Close',
+                          compact: true,
+                          onPressed: pending ? null : onClose,
+                        )
+                      else if (!detail.isMerged)
+                        AppButton.secondary(
+                          icon: Icons.refresh,
+                          label: 'Reopen',
+                          compact: true,
+                          onPressed: pending ? null : onReopen,
+                        ),
+                      if (pending)
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const PendingMark(),
+                            SizedBox(width: spacing.xs),
+                            Text(
+                              'Updating…',
+                              style: typography.meta.copyWith(
+                                color: palette.fg2,
+                              ),
+                            ),
+                          ],
+                        )
+                      else if (detail.isOpen &&
+                          detail.mergeBlock != MergeBlock.none)
+                        Text(
+                          _mergeTooltip(detail.mergeBlock),
+                          style: typography.meta.copyWith(color: palette.fg2),
+                        ),
+                    ],
+                  ),
                 ],
-              ],
+              ),
             ),
-          ),
+          if (error case final error?) ...[
+            SizedBox(height: spacing.sm),
+            ErrorLine(error),
+          ],
         ],
       ),
     );
