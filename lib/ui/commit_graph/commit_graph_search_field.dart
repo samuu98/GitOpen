@@ -13,7 +13,13 @@ import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/search_box.dart';
 import 'package:gitopen/ui/common/shortcut_label.dart';
+import 'package:gitopen/ui/theme/app_design_tokens.dart';
+import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:intl/intl.dart';
+
+const commitFilterHint =
+    'author:name finds a person, touches:text finds the lines added or '
+    'removed';
 
 final _focusProvider = Provider<FocusNode>((ref) {
   final node = FocusNode(debugLabel: 'commit search');
@@ -49,6 +55,7 @@ class CommitGraphSearchField extends ConsumerStatefulWidget {
 class _CommitGraphSearchFieldState
     extends ConsumerState<CommitGraphSearchField> {
   final TextEditingController _text = TextEditingController();
+  final _hint = OverlayPortalController();
 
   /// Runs while the last keystrokes are not in the provider yet, so that
   /// typing doesn't fire a `git log` per character.
@@ -166,23 +173,70 @@ class _CommitGraphSearchFieldState
         const SingleActivator(LogicalKeyboardKey.enter): _onEnter,
         const SingleActivator(LogicalKeyboardKey.numpadEnter): _onEnter,
       },
-      child: Tooltip(
-        message:
-            '${withShortcut('Search the messages', binding)}\n'
-            'author:name and touches:text narrow it down',
-        child: SearchBox(
-          controller: _text,
-          focusNode: ref.watch(_focusProvider),
-          enabled: repo != null,
-          hint: switch (count) {
-            null => 'Search commits',
-            1 => 'Search 1 commit',
-            _ =>
-              'Search ${NumberFormat.decimalPattern('en').format(count)} '
-                  'commits',
+      child: Focus(
+        canRequestFocus: false,
+        onFocusChange: (focused) => focused ? _hint.show() : _hint.hide(),
+        child: OverlayPortal.overlayChildLayoutBuilder(
+          controller: _hint,
+          overlayChildBuilder: (context, field) {
+            final anchor = MatrixUtils.transformPoint(
+              field.childPaintTransform,
+              field.childSize.bottomCenter(Offset.zero),
+            );
+            final palette = AppPalette.of(context);
+            final width = field.overlaySize.width.clamp(0.0, 380.0);
+            return Positioned(
+              top: anchor.dy + 4,
+              left: (anchor.dx - width / 2).clamp(
+                0.0,
+                field.overlaySize.width - width,
+              ),
+              width: width,
+              child: IgnorePointer(
+                child: ValueListenableBuilder(
+                  valueListenable: _text,
+                  builder: (context, value, child) =>
+                      value.text.isEmpty ? child! : const SizedBox.shrink(),
+                  child: Material(
+                    color: palette.bg2,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: AppRadii.of(context).controlRadius,
+                      side: BorderSide(color: palette.border),
+                    ),
+                    child: Padding(
+                      padding: EdgeInsets.all(AppSpacing.of(context).sm),
+                      child: Text(
+                        commitFilterHint,
+                        textAlign: TextAlign.center,
+                        style: AppTypography.of(
+                          context,
+                        ).body.copyWith(color: palette.fg0),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
           },
-          onChanged: _onChanged,
-          onSubmitted: _onEnter,
+          child: Tooltip(
+            message:
+                '${withShortcut('Search the messages', binding)}\n'
+                '$commitFilterHint',
+            child: SearchBox(
+              controller: _text,
+              focusNode: ref.watch(_focusProvider),
+              enabled: repo != null,
+              hint: switch (count) {
+                null => 'Search commits',
+                1 => 'Search 1 commit',
+                _ =>
+                  'Search ${NumberFormat.decimalPattern('en').format(count)} '
+                      'commits',
+              },
+              onChanged: _onChanged,
+              onSubmitted: _onEnter,
+            ),
+          ),
         ),
       ),
     );

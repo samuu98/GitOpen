@@ -15,6 +15,7 @@ import 'package:gitopen/ui/auto_refresh/repo_auto_refresh_scope.dart';
 import 'package:gitopen/ui/command_palette/command_palette.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_search_field.dart';
 import 'package:gitopen/ui/common/page_list.dart';
+import 'package:gitopen/ui/dialogs/branch_create_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/git/undo_actions.dart';
 import 'package:gitopen/ui/operations/activity_panel.dart';
@@ -32,8 +33,19 @@ import 'package:gitopen/ui/shell/side_rail.dart';
 import 'package:gitopen/ui/shell/top_bar.dart';
 import 'package:gitopen/ui/status_bar/status_bar.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/ui/toolbar/git_toolbar.dart';
+import 'package:gitopen/ui/toolbar/stash_dropdown.dart';
 import 'package:gitopen/ui/welcome/welcome_screen.dart';
 import 'package:gitopen/ui/working_copy/commit_box.dart';
+
+/// A held key must not toggle Amend back or start another operation.
+class _SinglePress extends LogicalKeySet {
+  _SinglePress(LogicalKeySet binding) : super.fromSet(binding.keys);
+
+  @override
+  bool accepts(KeyEvent event, HardwareKeyboard state) =>
+      event is KeyDownEvent && super.accepts(event, state);
+}
 
 /// The window: bar, rail, content and foot, with the shortcuts of the app.
 class Shell extends ConsumerStatefulWidget {
@@ -171,6 +183,12 @@ class _ShellState extends ConsumerState<Shell> {
       },
       'commit': () => askToCommit(ref, repo),
       'commitAndPush': () => askToCommit(ref, repo, thenPush: true),
+      'focusMessage': () => focusCommitMessage(ref, repo),
+      'amend': () => focusCommitMessage(ref, repo, amend: true),
+      'push': () => unawaited(SyncActions(context, ref).push(repo)),
+      'pull': () => unawaited(SyncActions(context, ref).pull(repo)),
+      'stash': () => unawaited(StashActions(context, ref).stashSave(repo)),
+      'newBranch': () => unawaited(BranchCreateDialog.show(context, repo)),
       // Through the shared git-actions controller, so it gets the same
       // progress + auth-retry as the menu's Fetch.
       'fetch': () => unawaited(
@@ -260,6 +278,16 @@ class _ShellState extends ConsumerState<Shell> {
           if (bindings[action] case final keys?)
             if (action == 'undo' || action == 'redo')
               UndoActivator(keys, enabled: _canUndo): run
+            else if (const {
+              'push',
+              'pull',
+              'fetch',
+              'stash',
+              'newBranch',
+              'amend',
+              'focusMessage',
+            }.contains(action))
+              _SinglePress(keys): run
             else
               keys: run,
       },
@@ -267,6 +295,17 @@ class _ShellState extends ConsumerState<Shell> {
       // focus go.
       child: FocusScope(
         autofocus: true,
+        onKeyEvent: (_, event) {
+          const help = CharacterActivator('?', includeRepeats: false);
+          if (!help.accepts(event, HardwareKeyboard.instance) ||
+              FocusManager.instance.primaryFocus?.context
+                      ?.findAncestorStateOfType<EditableTextState>() !=
+                  null) {
+            return KeyEventResult.ignored;
+          }
+          openSettingsSection(ref, SettingsSectionId.keybindings);
+          return KeyEventResult.handled;
+        },
         child: Scaffold(
           backgroundColor: palette.bg1,
           body: WindowBorder(

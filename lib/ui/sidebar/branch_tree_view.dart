@@ -139,6 +139,7 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
     // Watch hidden refs + pinned branches so the tree re-renders on change.
     ref
       ..watch(hiddenRefsProvider(widget.repo.id))
+      ..watch(branchesProvider(widget.repo))
       ..watch(drawerToggledProvider);
     _pinned = ref.watch(
       appSettingsProvider.select(
@@ -305,10 +306,28 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
 
       visit(n);
       if (branches.isEmpty) return;
+      final repo = widget.repo;
       final selected = await AppContextMenu.show<String>(
         context,
         globalPosition: globalPos,
         entries: [
+          const AppMenuItem(
+            value: 'hide',
+            label: 'Hide all in this folder',
+            icon: Icons.visibility_off_outlined,
+          ),
+          const AppMenuItem(
+            value: 'only',
+            label: 'Show only this folder',
+            icon: Icons.visibility_outlined,
+          ),
+          if (ref.read(hiddenRefsProvider(repo.id)).isNotEmpty)
+            const AppMenuItem(
+              value: 'all',
+              label: 'Show all branches',
+              icon: Icons.visibility_outlined,
+            ),
+          const AppMenuDivider(),
           AppMenuItem(
             value: 'delete_all',
             label: 'Delete all branches in ${n.fullPath}/…',
@@ -317,8 +336,24 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
           ),
         ],
       );
-      if (selected == 'delete_all' && context.mounted) {
+      if (!context.mounted || widget.repo != repo || selected == null) return;
+      if (selected == 'delete_all') {
         await _deleteBranches(branches);
+      } else if (selected == 'all') {
+        ref.read(hiddenRefsProvider(repo.id).notifier).showAll();
+      } else {
+        final all = ref.read(branchesProvider(repo)).value;
+        if (all == null) return;
+        final root = branches.first.isRemote ? 'refs/remotes' : 'refs/heads';
+        final prefix = '$root/${n.fullPath}/';
+        final members = all.where((b) => b.fullName.startsWith(prefix));
+        if (members.isEmpty) return;
+        final visibility = ref.read(hiddenRefsProvider(repo.id).notifier);
+        if (selected == 'hide') {
+          visibility.hide(members, all);
+        } else if (selected == 'only') {
+          visibility.showOnly(prefix, all);
+        }
       }
       return;
     }
@@ -737,9 +772,20 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
                     icon: isHidden ? Icons.visibility_off : Icons.visibility,
                     size: AppSpacing.of(context).compactControlHeight,
                     iconSize: AppSpacing.of(context).compactIconSize,
-                    onPressed: () => ref
-                        .read(hiddenRefsProvider(widget.repo.id).notifier)
-                        .toggle(fullName),
+                    onPressed: () {
+                      final visibility = ref.read(
+                        hiddenRefsProvider(widget.repo.id).notifier,
+                      );
+                      if (isHidden) {
+                        visibility.toggle(fullName);
+                      } else {
+                        visibility.hide(
+                          [branch!],
+                          ref.read(branchesProvider(widget.repo)).value ??
+                              const [],
+                        );
+                      }
+                    },
                   ),
               ],
             ),

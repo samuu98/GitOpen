@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -27,6 +29,7 @@ const _repo = RepoLocation(RepoId('r'), '/r', 'r');
 /// Records the names it was asked for; [failure] is what git answers.
 class _Actions implements GitActionsController {
   final asked = <String>[];
+  Completer<void>? creating;
   String? failure;
 
   ActionResult _answer(String name, bool Function()? shownByCaller) {
@@ -49,7 +52,11 @@ class _Actions implements GitActionsController {
     bool checkout = false,
     String? parent,
     bool Function()? shownByCaller,
-  }) async => _answer(name, shownByCaller);
+  }) async {
+    final result = _answer(name, shownByCaller);
+    await creating?.future;
+    return result;
+  }
 
   @override
   Future<ActionResult> renameBranch(
@@ -104,7 +111,7 @@ void main() {
           ),
           localBranchesProvider(_repo).overrideWith(
             (ref) async => [
-              for (final name in ['main', 'events'])
+              for (final name in ['main', 'events', ...actions.asked])
                 Branch(
                   name: name,
                   fullName: 'refs/heads/$name',
@@ -158,6 +165,28 @@ void main() {
     await tester.pumpAndSettle();
     expect(actions.asked, ['events-page']);
     expect(find.byType(AppDialog), findsNothing);
+  });
+
+  testWidgets('a refresh during creation does not reject the new branch', (
+    tester,
+  ) async {
+    await open(tester, (c) => BranchCreateDialog.show(c, _repo));
+    final creating = actions.creating = Completer<void>();
+    await type(tester, 'topic');
+    await tester.tap(find.text('Create'));
+    await tester.pump();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(BranchCreateDialog)),
+    )..invalidate(localBranchesProvider(_repo));
+    await tester.pumpAndSettle();
+    expect(
+      container.read(localBranchesProvider(_repo)).requireValue.last.name,
+      'topic',
+    );
+    expect(find.textContaining('already there'), findsNothing);
+    creating.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(BranchCreateDialog), findsNothing);
   });
 
   testWidgets('a failure keeps the dialog and what was typed', (tester) async {

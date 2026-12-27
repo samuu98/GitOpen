@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
@@ -65,7 +64,27 @@ String? halvesTaken(List<SheetFile> files, StagingState staging) {
 }
 
 /// Whether the message must take the focus. The box consumes it.
-final _messageRequestProvider = StateProvider<bool>((_) => false);
+final _messageRequestProvider = StateProvider<RepoLocation?>((_) => null);
+
+void focusCommitMessage(
+  WidgetRef ref,
+  RepoLocation repo, {
+  bool amend = false,
+}) {
+  if (amend && ref.read(commitActionProvider).contains(repo.id)) return;
+  showView(ref, MainView.changes);
+  if (ref.read(repoStatusProvider(repo)).value?.hasConflicts ?? false) return;
+  if (amend) {
+    ref
+        .read(commitDraftsProvider.notifier)
+        .change(
+          repo.id,
+          (draft) => draft.copyWith(amend: !draft.amend),
+        );
+  }
+  ref.read(_messageRequestProvider.notifier).state = repo;
+  WidgetsBinding.instance.ensureVisualUpdate();
+}
 
 /// Commits, from the shortcut or the palette. From another view it goes to the
 /// message in Changes instead: what is committed must be in sight.
@@ -74,9 +93,7 @@ void askToCommit(WidgetRef ref, RepoLocation repo, {bool thenPush = false}) {
       ref.read(repoStatusProvider(repo)).value?.hasConflicts ?? false;
   if (ref.read(settingsOpenProvider) ||
       ref.read(mainViewProvider) != MainView.changes) {
-    showView(ref, MainView.changes);
-    // A conflict takes the place of the box.
-    if (!inConflict) ref.read(_messageRequestProvider.notifier).state = true;
+    focusCommitMessage(ref, repo);
   } else if (inConflict) {
     ref
         .read(actionFeedbackProvider)
@@ -136,10 +153,14 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
       _,
       asked,
     ) {
-      if (!asked) return;
+      if (asked != widget.repo) return;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        ref.read(_messageRequestProvider.notifier).state = false;
+        if (!mounted ||
+            asked != widget.repo ||
+            ref.read(_messageRequestProvider) != asked) {
+          return;
+        }
+        ref.read(_messageRequestProvider.notifier).state = null;
         _focus.requestFocus();
       });
     });
@@ -260,6 +281,7 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
     if (!_canCommit) {
       // The button says it already.
       if (_isCommitting || _checkingPublication) return;
+      if (_message.text.trim().isEmpty) _focus.requestFocus();
       ref
           .read(actionFeedbackProvider)
           .showActionFailure(
@@ -370,10 +392,11 @@ class _CommitBoxState extends ConsumerState<CommitBox> {
     final kept = _draft.amend
         ? ref.watch(_headSubjectProvider(widget.repo)).value
         : null;
+    final keys = ref.watch(appSettingsProvider.select((s) => s.keybindings));
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.enter, control: true): () =>
-            unawaited(_commit()),
+        ?keys['commit']: () => unawaited(_commit()),
+        ?keys['commitAndPush']: () => unawaited(_commit(thenPush: true)),
       },
       child: TextField(
         controller: _message,

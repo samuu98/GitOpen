@@ -104,6 +104,7 @@ class _ExpandingSearchState extends State<ExpandingSearch>
     final typed = event.character;
     if (event is KeyUpEvent ||
         _field.hasFocus ||
+        typed == '?' ||
         typed == null ||
         typed.trim().isEmpty ||
         typed.codeUnitAt(0) < 0x20 ||

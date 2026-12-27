@@ -17,6 +17,7 @@ import 'package:gitopen/domain/status/repo_status.dart';
 import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/common/line_icon.dart';
 import 'package:gitopen/ui/common/progress_button.dart';
+import 'package:gitopen/ui/common/shortcut_label.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/dialogs/push_branch_dialog.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
@@ -114,6 +115,7 @@ class GitToolbar extends ConsumerWidget {
     final ahead = status?.ahead ?? 0;
     final behind = status?.behind ?? 0;
     final sync = ref.watch(syncOperationsProvider).buttons;
+    final keys = ref.watch(appSettingsProvider.select((s) => s.keybindings));
     final way = ref.watch(
       appSettingsProvider.select((settings) => settings.defaultPullStrategy),
     );
@@ -145,11 +147,15 @@ class GitToolbar extends ConsumerWidget {
             semanticLabel: behind == 0
                 ? 'Pull'
                 : 'Pull, ${commitsInWords(behind)} to pull',
-            tooltip: 'Pull ${status?.upstream ?? 'the remote branch'} $how',
+            tooltip: withShortcut(
+              'Pull ${status?.upstream ?? 'the remote branch'} $how',
+              keys['pull'],
+            ),
             onTap: off
                 ? null
                 : () => unawaited(SyncActions(context, ref).pull(repo)),
-            menuTooltip: 'Fetch and ways to pull',
+            menuTooltip:
+                '${withShortcut('Fetch', keys['fetch'])} and ways to pull',
             onMenu: (context) => unawaited(
               showActionMenu(
                 context,
@@ -178,7 +184,7 @@ class GitToolbar extends ConsumerWidget {
             semanticLabel: ahead == 0
                 ? 'Push'
                 : 'Push, ${commitsInWords(ahead)} to push',
-            tooltip: 'Push to origin',
+            tooltip: withShortcut('Push to origin', keys['push']),
             onTap: off
                 ? null
                 : () => unawaited(SyncActions(context, ref).push(repo)),

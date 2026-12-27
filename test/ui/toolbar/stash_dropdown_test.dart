@@ -182,6 +182,12 @@ void main() {
           write.stashes.single.$2,
           allFiles ? const <String>[] : [_entry.path],
         );
+        await openPrompt();
+        await tester.enterText(find.byType(TextField), 'Draft');
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+        expect(find.byType(AppDialog), findsNothing);
+        expect(write.stashes.map((stash) => stash.$1), ['', 'Draft']);
       },
     );
   }

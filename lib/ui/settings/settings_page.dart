@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:gitopen/application/settings/settings_open_provider.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
@@ -23,15 +24,19 @@ enum SettingsSectionId {
   about,
 }
 
-class SettingsPage extends ConsumerStatefulWidget {
-  const SettingsPage({super.key});
+final _sectionProvider = StateProvider<SettingsSectionId>((ref) {
+  // A fresh visit through Settings starts on General.
+  ref.watch(settingsOpenProvider);
+  return SettingsSectionId.general;
+});
 
-  @override
-  ConsumerState<SettingsPage> createState() => _State();
+void openSettingsSection(WidgetRef ref, SettingsSectionId section) {
+  ref.read(settingsOpenProvider.notifier).state = true;
+  ref.read(_sectionProvider.notifier).state = section;
 }
 
-class _State extends ConsumerState<SettingsPage> {
-  SettingsSectionId _selected = SettingsSectionId.general;
+class SettingsPage extends ConsumerWidget {
+  const SettingsPage({super.key});
 
   static const _groups = <(_NavGroup, List<SettingsSectionId>)>[
     (
@@ -50,16 +55,17 @@ class _State extends ConsumerState<SettingsPage> {
   ];
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final selected = ref.watch(_sectionProvider);
     final palette = AppPalette.of(context);
     return ColoredBox(
       color: palette.bg1,
       child: Row(
         children: [
           _Sidebar(
-            selected: _selected,
+            selected: selected,
             groups: _groups,
-            onSelect: (s) => setState(() => _selected = s),
+            onSelect: (s) => ref.read(_sectionProvider.notifier).state = s,
             onClose: () =>
                 ref.read(settingsOpenProvider.notifier).state = false,
           ),
@@ -68,7 +74,7 @@ class _State extends ConsumerState<SettingsPage> {
               color: palette.bg1,
               child: Align(
                 alignment: Alignment.topCenter,
-                child: _renderSection(_selected),
+                child: _renderSection(selected),
               ),
             ),
           ),

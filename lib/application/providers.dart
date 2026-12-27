@@ -779,20 +779,29 @@ final commitCountProvider = FutureProvider.family<int, RepoLocation>((
   final tips = await ref.watch(
     branchesProvider(repo).selectAsync(
       (branches) => [
-        for (final b in branches)
-          if (!hidden.contains(b.fullName)) '${b.fullName} ${b.tipSha?.value}',
+        for (final b in visibleBranches(branches, hidden))
+          '${b.fullName} ${b.tipSha?.value}',
       ].join('\n'),
     ),
   );
-  return ref
-      .watch(repoOverviewReaderProvider)
-      .countCommits(
-        repo,
-        refs: [
-          for (final tip in tips.split('\n'))
-            if (tip.isNotEmpty) tip.split(' ').first,
-        ],
-      );
+  final overview = ref.watch(repoOverviewReaderProvider);
+  if (tips.isEmpty && hidden.isNotEmpty) {
+    final git = ref.watch(gitReadOperationsProvider);
+    final branches = await ref.watch(branchesProvider(repo).future);
+    final refs = [
+      for (final tag in await git.getTags(repo)) tag.targetSha.value,
+      if (!branches.any((b) => b.isCurrent))
+        ?(await git.getStatus(repo)).headSha?.value,
+    ];
+    return refs.isEmpty ? 0 : overview.countCommits(repo, refs: refs);
+  }
+  return overview.countCommits(
+    repo,
+    refs: [
+      for (final tip in tips.split('\n'))
+        if (tip.isNotEmpty) tip.split(' ').first,
+    ],
+  );
 });
 
 /// Read again after the branches, which every fetch reloads.

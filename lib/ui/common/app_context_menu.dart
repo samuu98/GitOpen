@@ -21,6 +21,7 @@ class AppMenuItem<T> extends AppContextMenuEntry<T> {
     this.danger = false,
     this.enabled = true,
     this.selected = false,
+    this.shortcut,
     this.content,
   });
   final T value;
@@ -31,6 +32,7 @@ class AppMenuItem<T> extends AppContextMenuEntry<T> {
 
   /// The current choice: marked, and where the keyboard starts.
   final bool selected;
+  final String? shortcut;
 
   /// Drawn in place of [label], which stays what is typed and read aloud.
   final Widget? content;

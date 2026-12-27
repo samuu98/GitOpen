@@ -212,6 +212,10 @@ void main() {
     ask();
     await tester.pump();
     expect(window.failures, ['Write a message before committing.']);
+    expect(
+      tester.widget<TextField>(window.messageField).focusNode!.hasFocus,
+      isTrue,
+    );
     await tester.tap(commit);
     await tester.pump();
     expect(window.failures, hasLength(2));

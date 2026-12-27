@@ -10,6 +10,7 @@ import 'package:gitopen/ui/commit_graph/stack_mark.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/common/expanding_search.dart';
+import 'package:gitopen/ui/common/shortcut_label.dart';
 import 'package:gitopen/ui/dialogs/add_worktree_dialog.dart';
 import 'package:gitopen/ui/dialogs/branch_create_dialog.dart';
 import 'package:gitopen/ui/dialogs/tag_create_dialog.dart';
@@ -198,6 +199,7 @@ class _SidebarState extends ConsumerState<Sidebar> {
       all.worktrees,
       remotesCut: all.remotesCut,
     ).matching(filter);
+    final keys = ref.watch(appSettingsProvider.select((s) => s.keybindings));
     final pinnedSet = ref.watch(
       appSettingsProvider.select(
         (s) => s.pinnedBranches[repo.id.value] ?? const <String>[],
@@ -296,7 +298,10 @@ class _SidebarState extends ConsumerState<Sidebar> {
             actions: [
               AppIconButton(
                 icon: Icons.add,
-                tooltip: 'New branch from HEAD…',
+                tooltip: withShortcut(
+                  'New branch from HEAD…',
+                  keys['newBranch'],
+                ),
                 onPressed: () => BranchCreateDialog.show(context, repo),
               ),
               BranchDropdown(repo: repo),
@@ -377,7 +382,7 @@ class _SidebarState extends ConsumerState<Sidebar> {
             actions: [
               AppIconButton(
                 icon: Icons.add,
-                tooltip: 'Stash changes…',
+                tooltip: withShortcut('Stash changes…', keys['stash']),
                 onPressed: () => StashActions(context, ref).stashSave(repo),
               ),
               StashDropdown(repo: repo),
