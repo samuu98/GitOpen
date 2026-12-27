@@ -13,7 +13,6 @@ enum FileChangeKind {
 }
 
 final class FileDiff extends Equatable {
-
   const FileDiff({
     required this.path,
     required this.changeKind,
@@ -22,6 +21,7 @@ final class FileDiff extends Equatable {
     required this.linesDeleted,
     required this.hunks,
     this.oldPath,
+    this.summary,
     this.truncated = false,
   });
   final String path;
@@ -32,19 +32,23 @@ final class FileDiff extends Equatable {
   final int linesDeleted;
   final List<DiffHunk> hunks;
 
+  /// Explanation of a whole-file change computed before cutting the hunks.
+  final String? summary;
+
   /// True when [hunks] were cut at the read-facade line cap; fetch the file
   /// alone (`getDiffForFile`) for the full diff.
   final bool truncated;
 
   @override
   List<Object?> get props => [
-        path,
-        oldPath,
-        changeKind,
-        isBinary,
-        linesAdded,
-        linesDeleted,
-        hunks,
-        truncated,
-      ];
+    path,
+    oldPath,
+    changeKind,
+    isBinary,
+    linesAdded,
+    linesDeleted,
+    hunks,
+    summary,
+    truncated,
+  ];
 }

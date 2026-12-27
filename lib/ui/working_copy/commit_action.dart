@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:gitopen/application/git/commit_request.dart';
 import 'package:gitopen/application/git/git_result.dart';
 import 'package:gitopen/application/providers.dart';
@@ -21,6 +22,12 @@ final commitTemplateProvider = FutureProvider.autoDispose
 /// The repositories a commit is being made in.
 final commitActionProvider = NotifierProvider<CommitAction, Set<RepoId>>(
   CommitAction.new,
+);
+
+/// Files taken in full when a commit was refused. A later edit to one of
+/// these is different from deliberately taking just part of a file.
+final refusedFilesProvider = StateProvider.family<Set<String>, RepoId>(
+  (_, _) => const {},
 );
 
 /// Makes a commit out of the draft of a repository. It outlives the view that
@@ -82,6 +89,10 @@ class CommitAction extends Notifier<Set<RepoId>> {
       _say('$error', label);
       return false;
     }
+    final taken = {
+      for (final file in ref.read(shownFilesProvider(repo)))
+        if (file.inIndex && !file.onDisk) file.path,
+    };
     final run = await ref
         .read(actionRunnerProvider)
         .runAndRefresh<GitResult<CommitSha>>(
@@ -115,7 +126,11 @@ class CommitAction extends Notifier<Set<RepoId>> {
           },
         );
     if (run.value case final GitFailure<CommitSha> failure) {
+      final refused = ref.read(refusedFilesProvider(repo.id).notifier);
+      refused.state = {...refused.state, ...taken};
       _say(failure.message, label);
+    } else if (run.value is GitSuccess<CommitSha>) {
+      ref.invalidate(refusedFilesProvider(repo.id));
     }
     return run.value is GitSuccess<CommitSha>;
   }

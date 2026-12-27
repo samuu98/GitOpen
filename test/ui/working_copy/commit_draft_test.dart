@@ -7,6 +7,7 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/working_copy/commit_action.dart';
+import 'package:gitopen/ui/working_copy/staging.dart';
 
 import '../../_helpers/changes_window.dart';
 import '../../_helpers/git_sandbox.dart' show write;
@@ -134,6 +135,41 @@ void main() {
       'Count sixteen sectors\n\n',
     );
     expect(_isOn(tester, 'Sign-off'), isTrue);
+    await window.close();
+  });
+
+  testWidgets('a refused commit keeps the older lines until Take file', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(800, 500));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final repo = await _withStagedLine(tester);
+    final window = ChangesWindow.open(tester);
+    write(repo.path, '.git/hooks/pre-commit', '#!/bin/sh\nexit 1\n');
+    await window.show(repo, textScale: 1.3);
+    await window.untilShown(taken);
+    await tester.enterText(window.messageField, 'Count again');
+    await tester.pump();
+    await tester.tap(commit);
+    await window.until(() => window.failures.isNotEmpty, 'the refusal');
+    final older = find.textContaining('older than the file on disk');
+    expect(older, findsNothing);
+    write(repo.path, 'rose.ts', 'one\ntwo\nextra\n');
+    await window.reload(repo);
+    await window.untilShown(find.textContaining('extra', findRichText: true));
+    expect(older, findsOneWidget);
+    write(repo.path, 'rose.ts', 'one\nthree\n');
+    await window.reload(repo);
+    await window.untilShown(find.textContaining('three', findRichText: true));
+    expect(older, findsOneWidget);
+    expect(await window.git(repo, ['show', ':rose.ts']), 'one\ntwo\n');
+    await tester.tap(find.text('Take file').last);
+    await window.until(
+      () => window.container.read(stagingProvider(repo)).held == null,
+      'the new lines',
+    );
+    expect(older, findsNothing);
+    expect(await window.git(repo, ['show', ':rose.ts']), 'one\nthree\n');
     await window.close();
   });
 

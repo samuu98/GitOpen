@@ -88,29 +88,9 @@ class Changes extends AsyncNotifier<List<SheetFile>> {
       ..onDispose(_stopReads)
       ..watch(gitReadOperationsProvider)
       ..watch(shownInFullProvider(repo));
-    final listed = await ref.watch(workingCopyStatusProvider(repo).future);
-    final folders = <String, List<String>>{
-      for (final entry in listed)
-        if (entry.path.endsWith('/')) entry.path: [],
-    };
-    if (folders.isNotEmpty) {
-      final inside = await ref.read(untrackedFilesReaderProvider)(
-        repo,
-        folders.keys.toList(),
-      );
-      for (final path in inside) {
-        for (
-          var end = path.indexOf('/');
-          end >= 0;
-          end = path.indexOf('/', end + 1)
-        ) {
-          if (folders[path.substring(0, end + 1)] case final files?) {
-            files.add(path);
-            break;
-          }
-        }
-      }
-    }
+    final status = await ref.watch(repoStatusProvider(repo).future);
+    final listed = status.entries;
+    final folders = status.untrackedFolders;
     if (!ref.mounted || round != _round) return const [];
     // What was asked meanwhile was asked of the list as it was.
     _stopReads();

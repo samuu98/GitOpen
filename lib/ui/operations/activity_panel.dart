@@ -241,6 +241,21 @@ class _Row extends ConsumerWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (op.canUndo) ...[
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: AppButton.secondary(
+                      label: 'Recover to a new place…',
+                      compact: true,
+                      onPressed: () => unawaited(
+                        ref
+                            .read(undoActionsProvider)
+                            .recover(op.repo!, op.point!),
+                      ),
+                    ),
+                  ),
+                  SizedBox(height: spacing.sm),
+                ],
                 if (op.commands.isNotEmpty)
                   _Commands(op: op)
                 else if (op.stderrTail.isEmpty && op.errorMessage == null)

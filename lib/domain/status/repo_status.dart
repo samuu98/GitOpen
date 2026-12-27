@@ -4,11 +4,11 @@ import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 
 final class RepoStatus extends Equatable {
-
   const RepoStatus({
     required this.isDetached,
     required this.isBare,
     required this.entries,
+    this.untrackedFolders = const {},
     this.currentBranch,
     this.headSha,
     this.ahead = 0,
@@ -21,6 +21,16 @@ final class RepoStatus extends Equatable {
   final bool isDetached;
   final bool isBare;
   final List<WorkingFileEntry> entries;
+
+  /// Files behind the folder names Git abbreviates in status.
+  final Map<String, List<String>> untrackedFolders;
+
+  /// A staged deletion and its untracked replacement share one path.
+  int get changedFileCount => {
+    for (final entry in entries) ...?untrackedFolders[entry.path],
+    for (final entry in entries)
+      if (!untrackedFolders.containsKey(entry.path)) entry.path,
+  }.length;
 
   bool get hasConflicts => entries.any(
     (entry) => entry.workingTreeState == WorkingFileState.conflicted,
@@ -45,6 +55,7 @@ final class RepoStatus extends Equatable {
     isDetached,
     isBare,
     entries,
+    untrackedFolders,
     ahead,
     behind,
     upstream,

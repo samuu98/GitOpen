@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:collection/collection.dart';
 import 'package:gitopen/application/diff/build_patch_for_selection.dart';
+import 'package:gitopen/application/diff/file_summary.dart';
 import 'package:gitopen/application/git/stopped_operation.dart';
 import 'package:gitopen/domain/diff/diff_hunk.dart';
 import 'package:gitopen/domain/diff/diff_line.dart';
@@ -189,6 +190,19 @@ SheetFile composeFile({
   bool areWhole = false,
 }) {
   final both = [?staged, ?unstaged];
+  final summary =
+      both.length == 1 || both.length == 2 && fileSummary(both.first) != null
+      ? fileSummary(both.last)
+      : null;
+  if (summary != null) {
+    return SheetFile(
+      path: path,
+      entries: entries,
+      staged: staged,
+      unstaged: unstaged,
+      note: summary,
+    );
+  }
   final isBinary = both.any((d) => d.isBinary);
   final whole = areWhole && staged != null && unstaged != null
       ? composeIndex(staged, unstaged)
@@ -277,6 +291,7 @@ SheetFile untrackedFile(WorkingFileEntry entry, Uint8List? bytes, int size) {
     );
   }
   if (bytes.isEmpty) return noted('Empty file');
+  if (lfsSummary(bytes) case final summary?) return noted(summary);
   // As git tells a binary file from a text.
   if (bytes.take(8000).contains(0)) {
     return noted('Binary file (no preview)', isBinary: true);

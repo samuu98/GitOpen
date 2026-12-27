@@ -5,6 +5,7 @@ import 'dart:ui' show clampDouble;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/diff/file_summary.dart';
 import 'package:gitopen/application/diff/image_preview.dart';
 import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/file_history/file_history_reader.dart';
@@ -460,7 +461,9 @@ class _MomentsState extends ConsumerState<_Moments> {
     ref.read(fileHistoryReaderProvider).openBlobs(widget.repo),
     _versions,
     onRead: (index) {
-      if (!mounted || (index - _index).abs() > 1) return;
+      if (!mounted || index != _index && index != _contents.parentOf(_index)) {
+        return;
+      }
       setState(_look);
     },
   );
@@ -473,11 +476,14 @@ class _MomentsState extends ConsumerState<_Moments> {
     _content = content;
   }
 
-  VersionText? _textOf(int index) {
+  VersionText? _textOf(int? index) {
+    if (index == null) return null;
     final blob = _versions[index].blob;
     final bytes = _contents[index]?.bytes;
     if (blob == null || bytes == null) return null;
-    if (isImagePath(_versions[index].path)) return null;
+    if (isImagePath(_versions[index].path) || lfsSummary(bytes) != null) {
+      return null;
+    }
     final text = _texts.containsKey(blob)
         ? _texts.remove(blob)
         : VersionText.decode(bytes);
@@ -660,7 +666,8 @@ class _MomentsState extends ConsumerState<_Moments> {
     final palette = AppPalette.of(context);
     final version = _versions[_index];
     final text = _textOf(_index);
-    final before = _index == 0 ? null : _textOf(_index - 1);
+    final parent = _contents.parentOf(_index);
+    final before = _textOf(parent);
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
@@ -722,6 +729,7 @@ class _MomentsState extends ConsumerState<_Moments> {
                               index: _index,
                               text: text,
                               before: before,
+                              parent: parent == null ? null : _versions[parent],
                               comparing: _compare,
                               onCompare: version.blob == null
                                   ? null
@@ -830,6 +838,12 @@ class _MomentsState extends ConsumerState<_Moments> {
         message: 'It points to ${String.fromCharCodes(bytes)}',
       );
     }
+    if (lfsSummary(bytes) case final summary?) {
+      return AppEmptyState(
+        icon: Icons.insert_drive_file_outlined,
+        title: summary,
+      );
+    }
     if (isImagePath(version.path)) {
       return Padding(
         padding: const EdgeInsets.all(24),
@@ -874,7 +888,7 @@ class _MomentsState extends ConsumerState<_Moments> {
     return CodeStage(
       playing: _play != null,
       lines: text.lines,
-      before: index == 0 ? null : _textOf(index - 1)?.lines,
+      before: _textOf(_contents.parentOf(index))?.lines,
       path: version.path,
       scroll: _codeScroll,
     );

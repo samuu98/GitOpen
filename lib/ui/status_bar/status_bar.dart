@@ -100,7 +100,7 @@ class _StatusBarState extends ConsumerState<StatusBar> {
         : ref.watch(stoppedOperationProvider(repo)).value;
     final merged = stopped?.op == InProgressOp.merge ? stopped?.name : null;
     final lastFetch = ref.watch(lastFetchProvider(repo)).value;
-    final changed = status.entries.length;
+    final changed = status.changedFileCount;
     final line = ref.watch(headLineColorProvider(repo.id));
     final waiting = Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),

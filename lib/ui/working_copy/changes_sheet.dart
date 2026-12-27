@@ -425,9 +425,8 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final count = ref.watch(
-      shownFilesProvider(widget.repo).select((files) => files.length),
-    );
+    final count =
+        ref.watch(repoStatusProvider(widget.repo)).value?.changedFileCount ?? 0;
     return ExpandingSearch(
       title: '$count ${count == 1 ? 'file' : 'files'} changed',
       hint: 'Filter changed files',

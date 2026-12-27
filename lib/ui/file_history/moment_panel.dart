@@ -17,6 +17,7 @@ class MomentPanel extends StatelessWidget {
     required this.index,
     required this.text,
     required this.before,
+    required this.parent,
     required this.comparing,
     required this.onCompare,
     required this.onBringBack,
@@ -31,6 +32,7 @@ class MomentPanel extends StatelessWidget {
   /// are read.
   final VersionText? text;
   final VersionText? before;
+  final FileVersion? parent;
   final bool comparing;
   final VoidCallback? onCompare;
   final VoidCallback? onBringBack;
@@ -132,6 +134,7 @@ class MomentPanel extends StatelessWidget {
     final version = versions[index];
     final text = this.text;
     final before = this.before;
+    final parent = this.parent;
     String lines(int count) => count == 1 ? '1 line' : '$count lines';
     var arrived = 0;
     var left = 0;
@@ -155,9 +158,9 @@ class MomentPanel extends StatelessWidget {
           if (arrived > 0) '${lines(arrived)} added',
           if (left > 0) '${lines(left)} removed',
         ].join(', '),
-      if (index > 0 && version.blob != null)
-        if (version.blob == versions[index - 1].blob) ...[
-          if (version.kind != versions[index - 1].kind)
+      if (parent != null && version.blob != null)
+        if (version.blob == parent.blob) ...[
+          if (version.kind != parent.kind)
             version.kind == FileVersionKind.executable
                 ? 'Same content, now executable.'
                 : 'Same content, no longer executable.'

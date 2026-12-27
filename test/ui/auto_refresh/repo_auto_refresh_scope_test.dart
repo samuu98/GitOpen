@@ -19,7 +19,18 @@ import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/auto_refresh/repo_auto_refresh_scope.dart';
 import 'package:gitopen/ui/commit_graph/commit_graph_providers.dart';
 import 'package:gitopen/ui/git/action_runner.dart';
+import 'package:gitopen/ui/working_copy/staging.dart';
 import 'package:gitopen/ui/working_copy/working_copy_providers.dart';
+
+class _Staging extends Staging {
+  _Staging(super.repo);
+
+  void writing({required bool busy}) {
+    state = busy
+        ? const StagingState(asked: {'a': (whole: true, lines: {})})
+        : const StagingState();
+  }
+}
 
 class _FakeWatcher implements RepoWatcher {
   final controller = StreamController<RepoChange>.broadcast();
@@ -39,11 +50,13 @@ class _FakeWatcher implements RepoWatcher {
 /// re-log is a [getCommits] call. That is exactly what scoping changes.
 class _CountingRead implements GitReadOperations {
   int statusCalls = 0;
+  Completer<void>? waiting;
   int commitsCalls = 0;
 
   @override
   Future<RepoStatus> getStatus(RepoLocation repo) async {
     statusCalls++;
+    if (waiting case final gate?) await gate.future;
     return RepoStatus(isDetached: false, isBare: false, entries: [
       WorkingFileEntry(
         path: 'change$statusCalls.txt',
@@ -85,11 +98,14 @@ void main() {
     WidgetTester tester,
     _FakeWatcher watcher,
     _CountingRead read,
-    RepoLocation repo,
-  ) async {
+    RepoLocation repo, {
+    bool visible = true,
+    _Staging? staging,
+  }) async {
     await tester.pumpWidget(ProviderScope(
       overrides: [
         repoWatcherProvider.overrideWithValue(watcher),
+        if (staging != null) stagingProvider(repo).overrideWith(() => staging),
         gitReadOperationsProvider.overrideWithValue(read),
         appSettingsProvider
             .overrideWith((ref) => AppSettingsNotifier(_InMemoryStore())),
@@ -97,6 +113,7 @@ void main() {
       child: MaterialApp(
         home: RepoAutoRefreshScope(
           repo: repo,
+          visible: visible,
           child: Column(children: [
             Consumer(builder: (context, ref, _) {
               final status = ref.watch(repoStatusProvider(repo)).value;
@@ -194,6 +211,8 @@ void main() {
     await tester.pump();
     // The write moved .git, so the watcher fires for the same data.
     watcher.controller.add(RepoChange.mergeState);
+    watcher.controller.add(RepoChange.workingTree);
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(read.statusCalls, statusBase, reason: 'the watcher waits');
 
@@ -244,6 +263,133 @@ void main() {
     gate.complete();
     await run;
     await tester.pumpAndSettle();
+    await watcher.controller.close();
+  });
+
+  testWidgets('only a visible repository is watched and returns fresh', (
+    tester,
+  ) async {
+    final watcher = _FakeWatcher();
+    final read = _CountingRead();
+    final repo = RepoLocation(RepoId.newId(), 'unused', 't');
+    await pump(tester, watcher, read, repo);
+    expect(watcher.active, 1);
+    await pump(tester, watcher, read, repo, visible: false);
+    expect(watcher.active, 0);
+    final base = read.statusCalls;
+    await pump(tester, watcher, read, repo);
+    expect(watcher.active, 1);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(read.statusCalls, base + 1);
+    await watcher.controller.close();
+  });
+
+  testWidgets('a save during the status read still needs a refresh', (
+    tester,
+  ) async {
+    final watcher = _FakeWatcher();
+    final read = _CountingRead();
+    final repo = RepoLocation(RepoId.newId(), 'unused', 't');
+    await pump(tester, watcher, read, repo);
+    final base = read.statusCalls;
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(RepoAutoRefreshScope)),
+    );
+    final gate = read.waiting = Completer<void>();
+    final run = container.read(actionRunnerProvider).refreshOnly(repo, const {
+      RefreshScope.status,
+    });
+    await tester.pump();
+    expect(read.statusCalls, base + 1);
+    watcher.controller.add(RepoChange.workingTree);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(read.statusCalls, base + 1);
+    gate.complete();
+    await run;
+    await tester.pumpAndSettle();
+    expect(read.statusCalls, base + 2);
+    await watcher.controller.close();
+  });
+
+  testWidgets('a save waits while lines are being staged', (tester) async {
+    final watcher = _FakeWatcher();
+    final read = _CountingRead();
+    final repo = RepoLocation(RepoId.newId(), 'unused', 't');
+    final staging = _Staging(repo);
+    await pump(tester, watcher, read, repo, staging: staging);
+    final base = read.statusCalls;
+    staging.writing(busy: true);
+    watcher.controller.add(RepoChange.workingTree);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(read.statusCalls, base);
+    staging.writing(busy: false);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(read.statusCalls, base + 1);
+    await watcher.controller.close();
+  });
+
+  testWidgets('a save waits for both overlapping actions', (tester) async {
+    final watcher = _FakeWatcher();
+    final read = _CountingRead();
+    final repo = RepoLocation(RepoId.newId(), 'unused', 't');
+    await pump(tester, watcher, read, repo);
+    final base = read.statusCalls;
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(RepoAutoRefreshScope)),
+    );
+    Future<void> run(String key, Completer<void> gate) async {
+      await container
+          .read(actionRunnerProvider)
+          .runAndRefresh<void>(
+            key: key,
+            repo: repo,
+            scopes: const {},
+            action: () => gate.future,
+          );
+    }
+
+    final first = Completer<void>();
+    final second = Completer<void>();
+    final a = run('fetch', first);
+    await tester.pump();
+    watcher.controller.add(RepoChange.workingTree);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    final b = run('edit', second);
+    await tester.pump();
+    first.complete();
+    await a;
+    await tester.pumpAndSettle();
+    expect(read.statusCalls, base);
+    second.complete();
+    await b;
+    await tester.pumpAndSettle();
+    expect(read.statusCalls, base + 1);
+    await watcher.controller.close();
+  });
+
+  testWidgets('two bursts within a second wait for a trailing read', (
+    tester,
+  ) async {
+    final watcher = _FakeWatcher();
+    final read = _CountingRead();
+    final repo = RepoLocation(RepoId.newId(), 'unused', 't');
+    await pump(tester, watcher, read, repo);
+    for (var i = 0; i < 2; i++) {
+      watcher.controller.add(RepoChange.workingTree);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      expect(read.statusCalls, 2);
+    }
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(read.statusCalls, 3);
     await watcher.controller.close();
   });
 

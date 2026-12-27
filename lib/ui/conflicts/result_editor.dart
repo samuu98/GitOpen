@@ -163,6 +163,20 @@ class ResultEditorState extends State<ResultEditor> {
     _openLine(segment, row - _rows.starts[segment], column);
   }
 
+  void _placeCaret(int offset) {
+    _text.selection = TextSelection.collapsed(offset: offset);
+    _focus.requestFocus();
+  }
+
+  void _belowLastLine() {
+    final open = _open;
+    if (open != null && _after(open) == _rows.count) {
+      _placeCaret(_text.text.length);
+    } else {
+      _openRow(_rows.count - 1, longDiffLine);
+    }
+  }
+
   void _openLine(int segment, int line, int column) {
     final block = _draft.block(segment);
     final lines = block.lines;
@@ -374,7 +388,20 @@ class ResultEditorState extends State<ResultEditor> {
       height: count * _metrics.rowHeight,
       child: Stack(
         children: [
-          Positioned.fill(child: _under!.$2),
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapUp: (details) {
+                final line = details.localPosition.dy ~/ _metrics.rowHeight;
+                var start = 0;
+                for (var i = 0; i < line; i++) {
+                  start = _text.text.indexOf('\n', start) + 1;
+                }
+                _placeCaret(start);
+              },
+              child: _under!.$2,
+            ),
+          ),
           Positioned.fill(
             left: _metrics.indent,
             child: Semantics(
@@ -425,6 +452,13 @@ class ResultEditorState extends State<ResultEditor> {
               rows(0, before),
               SliverToBoxAdapter(child: open == null ? null : _field(open)),
               rows(after, _rows.count),
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _belowLastLine,
+                ),
+              ),
             ],
           );
         },

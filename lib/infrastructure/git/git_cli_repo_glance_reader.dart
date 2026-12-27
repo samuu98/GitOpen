@@ -38,7 +38,7 @@ final class GitCliRepoGlanceReader implements RepoGlanceReader {
         isDetached: status.isDetached,
         upstream: status.upstream,
         isUpstreamGone: status.isUpstreamGone,
-        changed: status.entries.length,
+        changed: status.changedFileCount,
         ahead: status.ahead,
         behind: status.behind,
         lastFetch: await overview.lastFetch(repo),

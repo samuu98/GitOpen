@@ -4,6 +4,7 @@ import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/diff/file_summary.dart';
 import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/git/conflict_text.dart';
 import 'package:gitopen/application/git/git_read_operations.dart';
@@ -351,10 +352,14 @@ class _ConflictFileViewState extends ConsumerState<ConflictFileView> {
 
   String? get _explanation {
     final sides = (ours: widget.ours.side, theirs: widget.theirs.side);
-    if (_draft != null) {
-      return _kind == UnmergedKind.bothModified
-          ? null
-          : explainConflict(widget.entry, sides);
+    if (_draft case final draft?) {
+      final segment = draft.conflicts[draft.current];
+      final endings = lineEndingChange(
+        draft.sideOf(segment, Choice.ours).block.lines,
+        draft.sideOf(segment, Choice.theirs).block.lines,
+      );
+      if (_kind == UnmergedKind.bothModified) return endings;
+      return [explainConflict(widget.entry, sides), ?endings].join(' ');
     }
     final ours = SideContent.of(widget.entry, ours: true);
     final isText = ours == SideContent.file || ours == SideContent.executable;

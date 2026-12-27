@@ -389,6 +389,7 @@ List<FileVersion> parseFileVersions(
               : null,
           change: change,
           blob: deleted ? null : raw[2 * parents + 1],
+          parentBlob: raw[0] == '000000' ? null : raw[parents + 1],
           kind: switch (raw[deleted ? 0 : parents]) {
             '100755' => FileVersionKind.executable,
             '120000' => FileVersionKind.symlink,

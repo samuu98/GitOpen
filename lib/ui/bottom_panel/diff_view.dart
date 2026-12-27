@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
 import 'package:gitopen/application/diff/diff_render_budget.dart';
+import 'package:gitopen/application/diff/file_summary.dart';
 import 'package:gitopen/application/diff/image_preview.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
@@ -265,11 +266,15 @@ class _DiffViewState extends ConsumerState<DiffView> {
       ));
       final full = _full.contains(file.path) ? ref.watch(whole) : null;
       final shown = full?.value ?? file;
+      final summary = fileSummary(shown);
+      final visible = collapsed || file.isBinary || summary != null
+          ? const <DiffHunk>[]
+          : shown.hunks;
       final hunks = <double>[];
       Widget? tail;
       var height = header + 2 + gap;
       if (!collapsed) {
-        for (final hunk in file.isBinary ? const <DiffHunk>[] : shown.hunks) {
+        for (final hunk in visible) {
           final rows = _rows[hunk] ??= DiffRows(
             hunk.lines,
             split: mode == DiffViewMode.sideBySide,
@@ -283,6 +288,7 @@ class _DiffViewState extends ConsumerState<DiffView> {
           context,
           file,
           full,
+          summary: summary,
           truncated: shown.truncated,
           onRetry: () => ref.invalidate(whole),
         );
@@ -293,7 +299,8 @@ class _DiffViewState extends ConsumerState<DiffView> {
           file: file,
           top: at,
           height: height,
-          hunks: collapsed || file.isBinary ? const [] : shown.hunks,
+          hunks: visible,
+          summarized: summary != null,
           hunkHeights: hunks,
           collapsed: collapsed,
           tail: tail,
@@ -309,11 +316,12 @@ class _DiffViewState extends ConsumerState<DiffView> {
     BuildContext context,
     FileDiff file,
     AsyncValue<FileDiff?>? full, {
+    required String? summary,
     required bool truncated,
     required VoidCallback onRetry,
   }) {
-    if (file.isBinary) {
-      return isImagePath(file.path)
+    if (summary != null || file.isBinary) {
+      return summary == null && isImagePath(file.path)
           ? ImageDiffView(
               repo: widget.repo,
               oldPath: file.oldPath ?? file.path,
@@ -324,7 +332,7 @@ class _DiffViewState extends ConsumerState<DiffView> {
           : Padding(
               padding: EdgeInsets.all(AppSpacing.of(context).md),
               child: Text(
-                'Binary file (no preview)',
+                summary ?? 'Binary file (no preview)',
                 style: TextStyle(
                   color: AppPalette.of(context).fg2,
                   fontStyle: FontStyle.italic,
@@ -539,6 +547,7 @@ final class _FileLayout {
     required this.height,
     required this.hunks,
     required this.hunkHeights,
+    required this.summarized,
     required this.collapsed,
     required this.tail,
   });
@@ -551,6 +560,7 @@ final class _FileLayout {
   /// The hunks on show, none while collapsed.
   final List<DiffHunk> hunks;
   final List<double> hunkHeights;
+  final bool summarized;
   final bool collapsed;
   final Widget? tail;
 }
@@ -668,10 +678,11 @@ class _FileDiffBlock extends StatelessWidget {
                   style: _pathStyle.copyWith(color: palette.fg0),
                 ),
               ),
-              Text(
-                '+${file.linesAdded} -${file.linesDeleted}',
-                style: TextStyle(color: palette.fg2, fontSize: 11),
-              ),
+              if (!layout.summarized)
+                Text(
+                  '+${file.linesAdded} -${file.linesDeleted}',
+                  style: TextStyle(color: palette.fg2, fontSize: 11),
+                ),
             ],
           ),
         ),

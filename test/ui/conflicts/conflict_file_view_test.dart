@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -223,6 +224,21 @@ Future<void> _pumpUntil(
 }
 
 void main() {
+  testWidgets('line endings alone are explained above the current conflict', (
+    tester,
+  ) async {
+    final read = _FakeRead(
+      '${_conflict('one\r\ntwo\r', 'one\ntwo')}middle\n$_conflictText',
+    );
+    await tester.pumpWidget(_host(read, _FakeWrite()));
+    await _pumpUntil(tester, _keepOurs);
+    final notice = find.text('Only line endings changed: CRLF to LF');
+    expect(notice, findsOneWidget);
+    await tester.tap(find.byTooltip('Following conflict (Alt+Down)'));
+    await tester.pumpAndSettle();
+    expect(notice, findsNothing);
+  });
+
   testWidgets('next conflict jumps even when already scrolled', (tester) async {
     final lines = 'plain\n' * 50;
     final read = _FakeRead('$lines$_conflictText$lines$_conflictText$lines');
@@ -549,6 +565,102 @@ void main() {
     await tester.enterText(find.byType(TextField), text);
     await tester.pumpAndSettle();
   }
+
+  testWidgets(
+    'a mouse click in an empty whole-file result starts typing',
+    (
+      tester,
+    ) async {
+      await tester.pumpWidget(_host(_FakeRead(_conflictText), _FakeWrite()));
+      await _pumpUntil(tester, _keepOurs);
+      final result = find.byType(ResultEditor);
+      await tester.tap(
+        find.descendant(
+          of: result,
+          matching: find.textContaining('Conflict 1:'),
+        ),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      final field = tester.widget<TextField>(find.byType(TextField));
+      expect(field.focusNode!.hasFocus, isTrue);
+      expect(
+        field.controller!.selection,
+        const TextSelection.collapsed(offset: 0),
+      );
+    },
+    variant: TargetPlatformVariant.desktop(),
+  );
+
+  testWidgets(
+    'a whole-file result keeps the caret on the clicked line',
+    (
+      tester,
+    ) async {
+      final read = _FakeRead(_conflict('first\nsecond\nlast', 'other'));
+      await tester.pumpWidget(_host(read, _FakeWrite()));
+      await _pumpUntil(tester, _keepOurs);
+      await tester.tap(_keepOurs, kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+      final second = find.descendant(
+        of: find.byType(ResultEditor),
+        matching: find.text('second'),
+      );
+      await tester.tapAt(
+        tester.getTopLeft(second) + const Offset(1, 5),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      final field = tester.widget<TextField>(find.byType(TextField));
+      expect(field.focusNode!.hasFocus, isTrue);
+      expect(
+        field.controller!.selection,
+        const TextSelection.collapsed(offset: 6),
+      );
+    },
+    variant: TargetPlatformVariant.desktop(),
+  );
+
+  testWidgets('a click below a whole-file result opens its last line', (
+    tester,
+  ) async {
+    final read = _FakeRead(_conflict('first\nsecond', 'other'));
+    await tester.pumpWidget(_host(read, _FakeWrite()));
+    await _pumpUntil(tester, _keepOurs);
+    await tester.tap(_keepOurs);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(ResultEditor), kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.focusNode!.hasFocus, isTrue);
+    expect(
+      field.controller!.selection,
+      const TextSelection.collapsed(offset: 12),
+    );
+  });
+
+  testWidgets('a click on the number of an open result line moves the caret', (
+    tester,
+  ) async {
+    final read = _FakeRead(_conflict('first\nsecond', 'other'));
+    await tester.pumpWidget(_host(read, _FakeWrite()));
+    await _pumpUntil(tester, _keepOurs);
+    await tester.tap(_keepOurs);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(of: find.byType(ResultEditor), matching: find.text('2')),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.focusNode!.hasFocus, isTrue);
+    expect(
+      field.controller!.selection,
+      const TextSelection.collapsed(offset: 6),
+    );
+  });
 
   testWidgets('a click on a line opens it, and what is typed is saved', (
     tester,

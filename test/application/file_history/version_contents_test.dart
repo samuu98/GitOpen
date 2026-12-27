@@ -53,6 +53,7 @@ FileVersion _version(int i, {bool deleted = false}) => FileVersion(
   authorEmail: 'n@x.y',
   when: DateTime.utc(2026),
   blob: deleted ? null : 'b$i',
+  parentBlob: i == 0 ? null : 'b${i - 1}',
 );
 
 void main() {
@@ -80,6 +81,19 @@ void main() {
     expect(read.first, 50);
     expect(sut[50]!.exists, isTrue);
     expect(sut[90], isNull);
+  });
+
+  test('a distant parent comes before the next version on the ruler', () async {
+    final sut = VersionContents(blobs, [
+      _version(0),
+      for (var i = 2; i < 80; i++) _version(i),
+      _version(1),
+    ], onRead: read.add)..lookAt(79, forward: true);
+    await blobs.answer();
+    await blobs.answer();
+    expect(blobs.asked.take(2), ['b1', 'b0']);
+    expect(sut.parentOf(79), 0);
+    expect(read, [79, 0]);
   });
 
   test('after a jump the new place is read next', () async {
