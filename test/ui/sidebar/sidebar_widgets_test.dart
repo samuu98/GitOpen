@@ -37,6 +37,7 @@ Branch _branch(
     isRemote: false,
     isCurrent: isCurrent,
     tipSha: CommitSha(sha),
+    upstreamFullName: 'refs/remotes/origin/$name',
     ahead: 0,
     behind: 0,
   );
@@ -100,7 +101,7 @@ void main() {
     );
 
     final node = tester.getSemantics(
-      find.bySemanticsLabel('Stash 0: WIP changes'),
+      find.bySemanticsLabel('WIP changes — stash@{0}'),
     );
     expect(node.flagsCollection.isButton, isTrue);
     semantics.dispose();

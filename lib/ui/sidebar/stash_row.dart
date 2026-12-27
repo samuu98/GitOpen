@@ -45,12 +45,15 @@ class StashRow extends ConsumerWidget {
         child: Row(
           children: [
             Expanded(
-              child: Text(
-                stash.displayName,
-                overflow: TextOverflow.ellipsis,
-                style: AppTypography.of(
-                  context,
-                ).body.copyWith(color: AppPalette.of(context).fg2),
+              // The row says it already.
+              child: ExcludeSemantics(
+                child: Text(
+                  stash.displayName,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.of(
+                    context,
+                  ).body.copyWith(color: AppPalette.of(context).fg2),
+                ),
               ),
             ),
             if (pending)

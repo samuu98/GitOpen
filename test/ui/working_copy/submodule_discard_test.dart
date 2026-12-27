@@ -31,8 +31,6 @@ void main() {
       final row = find.textContaining('fresh');
       await window.untilShown(row);
       await tester.tap(row.first, buttons: kSecondaryButton);
-      await window.untilShown(find.text('More'));
-      await tester.tap(find.text('More'));
       await window.untilShown(find.text('Delete file'));
       await tester.tap(find.text('Delete file'));
       await window.untilShown(find.byType(ConfirmDialog));
