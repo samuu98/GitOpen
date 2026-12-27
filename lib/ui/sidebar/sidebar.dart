@@ -220,17 +220,21 @@ class _SidebarState extends ConsumerState<Sidebar> {
         for (final stack in parents.stacks)
           if (stack.branches.every(byName.containsKey)) stack,
     ];
+    // The current branch comes first, with its whole stack when it is in one.
+    final own = stacks.indexWhere(
+      (stack) => stack.branches.any((name) => byName[name]!.isCurrent),
+    );
+    if (own > 0) stacks.insert(0, stacks.removeAt(own));
     final stacked = {for (final stack in stacks) ...stack.branches};
     final stackNodes = [
       for (final stack in stacks)
         [
           for (final name in stack.branches)
-            if (!byName[name]!.isCurrent)
-              BranchTreeNode(name: name, fullPath: name, branch: byName[name]),
+            BranchTreeNode(name: name, fullPath: name, branch: byName[name]),
         ],
     ];
     final otherNodes = BranchTree.build(
-      data.branches.where((b) => b.isCurrent || !stacked.contains(b.name)),
+      data.branches.where((b) => !stacked.contains(b.name)),
     );
     final current = [
       if (otherNodes.firstOrNull?.branch?.isCurrent ?? false)

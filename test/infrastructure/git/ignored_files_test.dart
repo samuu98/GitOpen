@@ -73,9 +73,12 @@ void main() {
     return result;
   }
 
-  Future<void> works(Future<ActionResult> Function() action) async {
+  Future<void> works(
+    Future<ActionResult> Function() action, {
+    String? says,
+  }) async {
     final result = await action();
-    expect(result.message, isNull);
+    expect(result.message, says);
     expect(result.outcome, ActionOutcome.success);
   }
 
@@ -200,7 +203,7 @@ void main() {
 
     await refuses(() => plan(0));
     expect(await sha(dir, 'HEAD'), last);
-    await works(() => plan(3));
+    await works(() => plan(3), says: '1 commit rewritten.');
     expect(read(dir, 'local.cfg'), 'mine\n');
   });
 

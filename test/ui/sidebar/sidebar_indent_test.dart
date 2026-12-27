@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/refs/remote.dart';
@@ -13,6 +14,7 @@ import 'package:gitopen/ui/sidebar/tag_row.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
 Widget _host(Widget child) => ProviderScope(
+  overrides: [branchesProvider.overrideWith((ref, repo) async => const [])],
   child: MaterialApp(
     theme: ThemeData(extensions: [AppPalette.dark()]),
     home: Scaffold(body: SizedBox(width: 360, height: 320, child: child)),

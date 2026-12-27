@@ -108,7 +108,14 @@ void main() {
     );
     await app.waitFor(patch);
     await captureWindow('stashes');
-    expect(find.byTooltip('older work — main — stash@{2}'), findsOneWidget);
+    // The drawer behind it may have read the list again already.
+    expect(
+      find.descendant(
+        of: find.byType(AppDialog),
+        matching: find.byTooltip('older work — main — stash@{2}'),
+      ),
+      findsOneWidget,
+    );
     expect(
       tester.widget<HunkBlock>(patch).hunk.lines.map((l) => l.content),
       contains('older work'),

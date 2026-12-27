@@ -388,7 +388,10 @@ void main() {
     ) async {
       await openThenChange(
         tester,
-        () => tester.tap(find.byTooltip(tooltip)),
+        () => tester.tap(
+          // With its keys after it, when it has some.
+          find.byTooltip(RegExp('^${RegExp.escape(tooltip)}')),
+        ),
       );
       for (final (i, text) in typed.indexed) {
         await tester.enterText(

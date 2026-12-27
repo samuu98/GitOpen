@@ -111,7 +111,7 @@ void main() {
     expect(git.lastQuery?.skip, graphPageSize);
     expect(git.lastQuery?.refs, query.tips);
     expect(git.lastQuery?.grep, 'wind');
-    expect(git.lastQuery?.take, isNull);
+    expect(git.lastQuery?.take, searchCountLimit);
   });
 
   TestWidgetsFlutterBinding.ensureInitialized();
