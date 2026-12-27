@@ -16,12 +16,17 @@ All notable changes to GitOpen are documented here. The format is based on
 - **A branch rewritten on the server** is named before a pull mixes the old
   commits with the new ones. You choose a rebase, a merge or nothing.
 - **Branches that exist only on this computer** are marked.
-- **The checks of a pull request**, with the names of those that failed.
+- **From a failed check to the line that failed.** A pull request puts its failed
+  checks first, and each one opens the log of its job at the first error, with a
+  search and **Copy all**.
 - **More keys:** push, pull, fetch, stash, new branch, amend and go to the
   message. `?` shows the list, and each one can be changed in Settings.
 - **Folders in Changes** can be taken, given back or ignored from their menu.
 - **Hide or show a folder of branches**, and hide a branch together with its
   copy on the server.
+- **A repository whose folder was moved** can be found again or removed from the
+  list, wherever you open it.
+- **Search by date** with `after:` and `before:`, and count what was found.
 - **Git LFS files** show their real size, and a change of line endings only is
   said in words.
 - **A way to check the installers:** `gh attestation verify <file> --repo
@@ -40,6 +45,21 @@ All notable changes to GitOpen are documented here. The format is based on
 - **Files saved in another program** show in Changes while the window stays open.
 - **Search says what it understands**, and names a word that is not a filter.
 - **Recover to a new place** stays in Activity.
+- **The questions before a push, a pull and a merge name both ends**: what goes,
+  from where and to where. Pull and push ask for a branch or a remote when none
+  is set, instead of failing.
+- **Very long files start folded** in Changes and in a commit, with a button that
+  says how many lines there are.
+- **Conflicts count themselves:** which file of how many, and which conflict of
+  how many in it.
+- **With nothing to commit,** Changes shows the last commits and **Amend the last
+  commit**.
+- **A stash says what it leaves out,** and takes new files unless you say no.
+- **Deleting a branch asks once,** and says which commits would be lost.
+- **Settings has fewer pages:** updates are in About, the GitHub sign-in is in
+  Authentication.
+- **Merging a pull request** shows what goes where, and what is still open: failed
+  checks, requested changes, conflicts.
 
 ### Fixed
 - File history compared versions made on two branches as if one followed the
@@ -47,6 +67,10 @@ All notable changes to GitOpen are documented here. The format is based on
 - Lines taken before a file changed again now say they are older than the file.
 - The number of changed files is the same everywhere.
 - An operation that has finished no longer keeps the window from closing.
+- An empty stash no longer reports success.
+- Lines copied from a difference or from a conflict keep their line breaks.
+- An operation that takes too long says so, instead of a general sentence.
+- Long branch names no longer push the commit messages out of the graph.
 
 ## [1.16.0] — 2026-12-26
 
