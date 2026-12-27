@@ -125,6 +125,11 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
 
   List<SheetFile> get _shown => _found(_files);
 
+  void _clearFilter() {
+    setState(_filter.clear);
+    _focus.requestFocus();
+  }
+
   /// Those of [files] that the filter leaves.
   List<SheetFile> _found(List<SheetFile> files) {
     final words = _filter.text.trim().toLowerCase();
@@ -272,6 +277,8 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
       case LogicalKeyboardKey.escape when _taking.marked != null:
         _taking.unmark();
         _redraw();
+      case LogicalKeyboardKey.escape when _filter.text.isNotEmpty:
+        _clearFilter();
       case _ when isMenu:
         menu();
       default:
@@ -425,6 +432,19 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
 
   @override
   Widget build(BuildContext context) {
+    // Only a successful commit removes the draft.
+    ref.listen(
+      commitDraftsProvider.select(
+        (drafts) => drafts.containsKey(widget.repo.id.value),
+      ),
+      (hadDraft, hasDraft) {
+        if (hadDraft == true &&
+            !hasDraft &&
+            ModalRoute.isCurrentOf(context) == true) {
+          _focus.requestFocus();
+        }
+      },
+    );
     final count = ref.watch(
       shownFilesProvider(widget.repo).select((files) => files.length),
     );
@@ -436,7 +456,9 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
       onChanged: (_) => setState(() {
         if (_scroll!.hasClients) _scroll!.jumpTo(0);
       }),
-      onSubmitted: _focus.requestFocus,
+      onSubmitted: () {
+        if (_layout.items.isNotEmpty) _focus.requestFocus();
+      },
       builder: (context, search) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -493,6 +515,9 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
       return AppEmptyState(
         icon: Icons.search,
         title: 'No file has "${_filter.text.trim()}" in its name',
+        actionIcon: Icons.clear,
+        actionLabel: 'Clear',
+        onAction: _clearFilter,
       );
     }
     final cursor = _menuStop ?? (_focus.hasFocus ? _layout.cursor : null);

@@ -463,7 +463,7 @@ void main() {
     tester,
   ) async {
     final bar = await SyncBar.pump(tester);
-    await tester.tap(find.byTooltip('Fetch and ways to pull'));
+    await tester.tap(find.byTooltip('Fetch (F5) and ways to pull'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Fetch'));
     await _settle(tester);

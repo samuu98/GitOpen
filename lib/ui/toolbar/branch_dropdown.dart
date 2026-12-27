@@ -29,6 +29,7 @@ List<RepoActionEntry> branchActions(
   AppMenuItem(
     icon: Icons.add,
     label: 'New branch from HEAD…',
+    shortcut: 'newBranch',
     value: (context, ref) => BranchCreateDialog.show(context, repo),
   ),
   AppMenuItem(

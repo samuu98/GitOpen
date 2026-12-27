@@ -234,7 +234,7 @@ void main() {
       final before = kept();
       final pulls = actions.pulls;
       for (final answer in ['Cancel', 'Pull']) {
-        await tap(find.byTooltip('Fetch and ways to pull'));
+        await tap(find.byTooltip('Fetch (F5) and ways to pull'));
         await tap(find.text(label));
         for (final MapEntry(:key, value: words) in said.entries) {
           expect(
@@ -319,7 +319,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.byTooltip(tooltip), findsOneWidget);
+      expect(find.byTooltip('$tooltip (Ctrl+Shift+L)'), findsOneWidget);
+      expect(find.byTooltip('Push to origin (Ctrl+Shift+P)'), findsOneWidget);
       await tester.tap(find.text('Pull'));
       await tester.pumpAndSettle();
       expect(find.text('Pull from fork/tide?'), findsOneWidget);

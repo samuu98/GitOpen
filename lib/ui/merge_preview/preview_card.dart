@@ -62,6 +62,7 @@ class PreviewFrame extends StatefulWidget {
     required this.onClose,
     required this.child,
     required this.actions,
+    this.onEnter,
     super.key,
   });
 
@@ -71,6 +72,7 @@ class PreviewFrame extends StatefulWidget {
 
   /// Opened with the keys: they start from its first control.
   final bool startInside;
+  final VoidCallback? onEnter;
   final VoidCallback onClose;
   final Widget child;
 
@@ -109,6 +111,19 @@ class _PreviewFrameState extends State<PreviewFrame> {
       },
       child: FocusScope(
         node: _focus,
+        onKeyEvent: (node, event) {
+          final enter = widget.onEnter;
+          if (enter != null &&
+              node.hasPrimaryFocus &&
+              event is KeyDownEvent &&
+              (event.logicalKey == LogicalKeyboardKey.enter ||
+                  event.logicalKey == LogicalKeyboardKey.numpadEnter) &&
+              HardwareKeyboard.instance.logicalKeysPressed.length == 1) {
+            enter();
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
         child: Semantics(
           container: true,
           explicitChildNodes: true,
@@ -188,12 +203,14 @@ class _PreviewCardState extends ConsumerState<PreviewCard> {
     final request = widget.open.request;
     final preview = widget.preview.value;
     final ready = preview?.canConfirm ?? false;
+    final confirm = ready ? () => widget.onConfirm(preview!) : null;
     final pushed = (preview?.pushed ?? 0) > 0;
     final notes = preview == null ? const <String>[] : previewNotes(preview);
     final small = typography.meta.copyWith(color: palette.fg2);
     return PreviewFrame(
       label: 'Preview: ${previewTitle(request)}',
       startInside: widget.open.chooses,
+      onEnter: request.action == PreviewAction.addTo ? confirm : null,
       onClose: widget.onClose,
       actions: Row(
         children: [
@@ -202,7 +219,7 @@ class _PreviewCardState extends ConsumerState<PreviewCard> {
               enabled: ready,
               child: AppButton.primary(
                 label: previewVerb(request.action),
-                onPressed: ready ? () => widget.onConfirm(preview!) : null,
+                onPressed: confirm,
               ),
             ),
           ),

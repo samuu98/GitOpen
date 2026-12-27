@@ -65,8 +65,29 @@ class CommitSearch {
   final String? author;
   final String? touchingContent;
 
-  bool get isEmpty =>
-      grep == null && author == null && touchingContent == null;
+  /// Unrecognised terms still search messages literally. Explain a likely
+  /// filter if that finds nothing, leaving URLs, times and "fix: ..." alone.
+  String? get unknownFilter {
+    const known = {'author', 'touches', 'content'};
+    final words = grep?.split(' ');
+    if (words == null) return null;
+    for (final word in words) {
+      final colon = word.indexOf(':');
+      if (colon < 2) continue;
+      final name = word.substring(0, colon);
+      if (!RegExp(r'^[a-zA-Z][a-zA-Z0-9_-]*$').hasMatch(name)) continue;
+      final value = word.substring(colon + 1);
+      if (value.startsWith('//') || value.startsWith(':')) continue;
+      if (value.isEmpty &&
+          (words.length > 1 || known.contains(name.toLowerCase()))) {
+        continue;
+      }
+      return name;
+    }
+    return null;
+  }
+
+  bool get isEmpty => grep == null && author == null && touchingContent == null;
 
   @override
   bool operator ==(Object other) =>

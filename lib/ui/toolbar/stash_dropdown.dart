@@ -66,6 +66,7 @@ List<RepoActionEntry> stashActions(
   AppMenuItem(
     icon: Icons.save_outlined,
     label: 'Stash changes…',
+    shortcut: 'stash',
     value: (context, ref) => StashActions(context, ref).stashSave(repo),
   ),
   if (selected case (:final path, :final entry)
@@ -165,6 +166,11 @@ class StashActions {
         false;
     var message = '';
     var stagedOnly = false;
+    void submit(BuildContext ctx) => Navigator.pop(
+      ctx,
+      (message: message.trim(), stagedOnly: stagedOnly),
+    );
+
     final choice = await showDialog<({String message, bool stagedOnly})>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -177,6 +183,7 @@ class StashActions {
               TextField(
                 autofocus: true,
                 onChanged: (value) => message = value,
+                onSubmitted: (_) => submit(ctx),
                 decoration: appInputDecoration(
                   ctx,
                   label: 'Message (optional)',
@@ -199,10 +206,7 @@ class StashActions {
             ),
             AppButton.primary(
               label: 'Stash',
-              onPressed: () => Navigator.pop(
-                ctx,
-                (message: message.trim(), stagedOnly: stagedOnly),
-              ),
+              onPressed: () => submit(ctx),
             ),
           ],
         ),

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/active_workspace_provider.dart';
+import 'package:gitopen/application/branch_visibility_provider.dart';
 import 'package:gitopen/application/commit_graph/commit_node.dart';
 import 'package:gitopen/application/commit_graph/graph_pages.dart';
 import 'package:gitopen/application/commit_search_provider.dart';
@@ -833,11 +834,8 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
       });
     final drawn = ref.watch(drawnPreviewProvider(repo));
 
-    final searchActive = !ref
-        .watch(
-          commitSearchProvider(repo.id),
-        )
-        .isEmpty;
+    final search = ref.watch(commitSearchProvider(repo.id));
+    final searchActive = !search.isEmpty;
 
     final graph = async.isLoading && !async.hasValue && _last.data != null
         ? AsyncData(_last.data!)
@@ -882,6 +880,13 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
                         _follow(now, searchActive ? null : drawn);
                     final future = _future;
                     if (data.nodes.isEmpty) {
+                      if (search.unknownFilter case final name?) {
+                        return AppEmptyState(
+                          icon: Icons.search,
+                          title: '$name: is not a filter',
+                          message: commitFilterHint,
+                        );
+                      }
                       return searchActive
                           ? const AppEmptyState(
                               icon: Icons.account_tree_outlined,
@@ -1896,6 +1901,16 @@ class _NoCommits extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final visibility = hiddenRefsProvider(repo.id);
+    if (ref.watch(visibility).isNotEmpty) {
+      return AppEmptyState(
+        icon: Icons.visibility_off_outlined,
+        title: 'All branches are hidden',
+        actionLabel: 'Show all branches',
+        actionIcon: Icons.visibility_outlined,
+        onAction: ref.read(visibility.notifier).showAll,
+      );
+    }
     final entries = ref.watch(repoStatusProvider(repo)).value?.entries;
     const title = 'No commits in this repository';
     const icon = Icons.account_tree_outlined;

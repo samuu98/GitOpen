@@ -22,6 +22,36 @@ const _defaultBindings = <String, List<LogicalKeyboardKey>>{
     LogicalKeyboardKey.keyZ,
   ],
   'fetch': [LogicalKeyboardKey.f5],
+  'push': [
+    LogicalKeyboardKey.controlLeft,
+    LogicalKeyboardKey.shiftLeft,
+    LogicalKeyboardKey.keyP,
+  ],
+  'pull': [
+    LogicalKeyboardKey.controlLeft,
+    LogicalKeyboardKey.shiftLeft,
+    LogicalKeyboardKey.keyL,
+  ],
+  'stash': [
+    LogicalKeyboardKey.controlLeft,
+    LogicalKeyboardKey.shiftLeft,
+    LogicalKeyboardKey.keyS,
+  ],
+  'newBranch': [
+    LogicalKeyboardKey.controlLeft,
+    LogicalKeyboardKey.shiftLeft,
+    LogicalKeyboardKey.keyN,
+  ],
+  'amend': [
+    LogicalKeyboardKey.controlLeft,
+    LogicalKeyboardKey.shiftLeft,
+    LogicalKeyboardKey.keyA,
+  ],
+  'focusMessage': [
+    LogicalKeyboardKey.controlLeft,
+    LogicalKeyboardKey.shiftLeft,
+    LogicalKeyboardKey.keyM,
+  ],
   'refresh': [LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyR],
   'openRepoSelector': [LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyT],
   'openSettings': [LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.comma],

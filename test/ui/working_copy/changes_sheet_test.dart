@@ -86,6 +86,23 @@ void main() {
     await window.close();
   });
 
+  testWidgets('a commit returns the arrow keys to the remaining lines', (
+    tester,
+  ) async {
+    final repo = await twoFiles(tester);
+    final window = await _open(tester, repo);
+    await tester.tap(_line('plus'));
+    await tester.pump();
+    await _settle(window, repo);
+    await tester.enterText(window.messageField, 'Add a line');
+    await window.press(LogicalKeyboardKey.enter, control: true);
+    await window.until(() => window.message.isEmpty, 'the commit');
+    await window.untilShown(find.text('Nothing taken yet'));
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'changes');
+    expect(await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown), isTrue);
+    await window.close();
+  });
+
   testWidgets('the keys move and take a line, a block and a file', (
     tester,
   ) async {
@@ -590,6 +607,38 @@ void main() {
           window.container.read(restorePointsProvider).restore(repo, op.point!),
     );
     expect(exists(repo.path, '.gitignore'), isFalse);
+    await window.close();
+  });
+
+  testWidgets('typing on lines names the filter and offers Clear', (
+    tester,
+  ) async {
+    final window = await _open(tester, await twoFiles(tester));
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyQ, character: 'q');
+    await tester.pump();
+    expect(find.textContaining('No file has'), findsOneWidget);
+    expect(find.text('Filter'), findsOneWidget);
+    await tester.tap(find.text('Clear'));
+    await tester.pumpAndSettle();
+    expect(find.text('TWO'), findsOneWidget);
+    expect(find.text('Filter'), findsNothing);
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'changes');
+    await window.close();
+  });
+
+  testWidgets('Escape clears filtering in the field and back on the lines', (
+    tester,
+  ) async {
+    final window = await _open(tester, await twoFiles(tester));
+    for (final leave in [false, true]) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyB, character: 'b');
+      await tester.pumpAndSettle();
+      expect(find.text('TWO'), findsNothing);
+      if (leave) await window.press(LogicalKeyboardKey.arrowDown);
+      await window.press(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('TWO'), findsOneWidget, reason: 'left field: $leave');
+    }
     await window.close();
   });
 

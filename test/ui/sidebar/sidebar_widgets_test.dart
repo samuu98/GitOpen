@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/settings/app_settings_notifier.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/branch.dart';
 import 'package:gitopen/domain/refs/stash.dart';
@@ -13,6 +14,8 @@ import 'package:gitopen/ui/sidebar/branch_tree.dart';
 import 'package:gitopen/ui/sidebar/branch_tree_view.dart';
 import 'package:gitopen/ui/sidebar/stash_row.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+
+import '../../_helpers/fake_settings_store.dart';
 
 Widget _host(Widget child, {List<Override> overrides = const []}) {
   return ProviderScope(
@@ -26,17 +29,12 @@ Widget _host(Widget child, {List<Override> overrides = const []}) {
   );
 }
 
-Branch _branch(
-  String name, {
-  bool isCurrent = false,
-  String sha = 'aaaaaaaa',
-}) {
+Branch _branch(String name, {bool isCurrent = false}) {
   return Branch(
     name: name,
     fullName: 'refs/heads/$name',
     isRemote: false,
     isCurrent: isCurrent,
-    tipSha: CommitSha(sha),
     ahead: 0,
     behind: 0,
   );
@@ -47,10 +45,11 @@ void main() {
     tester,
   ) async {
     final repo = RepoLocation(RepoId.newId(), 'unused', 'repo');
-    final nodes = BranchTree.build([
+    final branches = [
       _branch('main', isCurrent: true),
-      _branch('feature/login', sha: 'bbbbbbbb'),
-    ]);
+      _branch('feature/login'),
+    ];
+    final nodes = BranchTree.build(branches);
 
     await tester.pumpWidget(
       _host(
@@ -58,6 +57,10 @@ void main() {
           slivers: [BranchTreeView(nodes: nodes, repo: repo)],
         ),
         overrides: [
+          appSettingsProvider.overrideWith(
+            (_) => AppSettingsNotifier(FakeSettingsStore()),
+          ),
+          branchesProvider(repo).overrideWith((_) async => branches),
           branchDivergenceProvider(repo).overrideWith(
             (ref) async => const <String, ({int ahead, int behind})>{},
           ),
@@ -100,8 +103,11 @@ void main() {
     );
 
     final node = tester.getSemantics(
-      find.bySemanticsLabel('Stash 0: WIP changes'),
+      find.byWidgetPredicate(
+        (widget) => widget is Semantics && widget.properties.button == true,
+      ),
     );
+    expect(node.label, 'WIP changes — stash@{0}');
     expect(node.flagsCollection.isButton, isTrue);
     semantics.dispose();
   });

@@ -54,7 +54,7 @@ class BranchCreateDialog extends ConsumerStatefulWidget {
 class _State extends ConsumerState<BranchCreateDialog> {
   final _ctl = TextEditingController();
   bool _checkout = true;
-  bool _busy = false;
+  String? _creating;
   String? _error;
 
   @override
@@ -68,10 +68,16 @@ class _State extends ConsumerState<BranchCreateDialog> {
     final locals =
         ref.watch(localBranchesProvider(widget.repo)).value ?? const <Branch>[];
     final parent = widget.on ?? branchAt(locals, widget.at)?.name;
-    final taken = {for (final branch in locals) branch.name};
+    // The branch list may refresh before the create operation returns.
+    final taken = {
+      for (final branch in locals)
+        if (branch.name != _creating) branch.name,
+    };
     final name = _ctl.text.trim();
     final ready =
-        !_busy && name.isNotEmpty && refNameProblem(name, taken: taken) == null;
+        _creating == null &&
+        name.isNotEmpty &&
+        refNameProblem(name, taken: taken) == null;
     return KeepsTyped(
       typed: name.isNotEmpty,
       child: AppDialog(
@@ -119,9 +125,9 @@ class _State extends ConsumerState<BranchCreateDialog> {
   }
 
   Future<void> _create(String name, String? parent) async {
-    if (!closeUnlessOnScreen(context, widget.repo)) return;
+    if (_creating != null || !closeUnlessOnScreen(context, widget.repo)) return;
     setState(() {
-      _busy = true;
+      _creating = name;
       _error = null;
     });
     final result = await ref
@@ -139,7 +145,7 @@ class _State extends ConsumerState<BranchCreateDialog> {
       return Navigator.pop(context, true);
     }
     setState(() {
-      _busy = false;
+      _creating = null;
       _error = result.message;
     });
   }

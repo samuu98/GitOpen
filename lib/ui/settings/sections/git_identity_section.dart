@@ -51,7 +51,7 @@ class GitIdentitySection extends ConsumerWidget {
                 'Author name and email used for new commits. Each repository '
                 'can override the global default.',
           ),
-          const SettingsSectionTitle('Current repository'),
+          SettingsSectionTitle(activeRepo?.displayName ?? 'Current repository'),
           if (activeRepo == null)
             const SettingsHint(
               icon: Icons.folder_off_outlined,
@@ -85,7 +85,7 @@ class GitIdentitySection extends ConsumerWidget {
             ),
           const SettingsGap(),
           const SettingsSectionTitle('Add a new profile'),
-          const _AddProfileForm(),
+          const _IdentityForm(),
         ],
       ),
     );
@@ -98,51 +98,19 @@ class _CurrentIdentityCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final palette = AppPalette.of(context);
-    final spacing = AppSpacing.of(context);
-    final typography = AppTypography.of(context);
     final async = ref.watch(_activeRepoIdentityProvider(repo));
-    return SettingsCard(
-      padding: EdgeInsets.all(spacing.lg),
-      child: async.when(
-        loading: () => const AppLoadingState.detail(),
-        error: (e, _) => AppErrorState(
-          message: 'Could not read the identity',
-          detail: '$e',
-          onRetry: () => ref.invalidate(_activeRepoIdentityProvider(repo)),
-        ),
-        data: (id) {
-          final name = id.name ?? '(not set)';
-          final email = id.email ?? '(not set)';
-          return Row(
-            children: [
-              AuthorAvatar(name: name, email: email, size: spacing.xxl),
-              SizedBox(width: spacing.md),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      name,
-                      style: typography.bodyStrong.copyWith(color: palette.fg0),
-                    ),
-                    SizedBox(height: spacing.xxs),
-                    Text(
-                      email,
-                      style: typography.meta.copyWith(color: palette.fg2),
-                    ),
-                    SizedBox(height: spacing.xxs),
-                    Text(
-                      'The values in use here: the local config wins over '
-                      'the global one.',
-                      style: typography.meta.copyWith(color: palette.fg2),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          );
-        },
+    return async.when(
+      loading: () => const AppLoadingState.detail(),
+      error: (e, _) => AppErrorState(
+        message: 'Could not read the identity',
+        detail: '$e',
+        onRetry: () => ref.invalidate(_activeRepoIdentityProvider(repo)),
+      ),
+      data: (id) => _IdentityForm(
+        key: ValueKey((repo.id, id)),
+        repo: repo,
+        name: id.name,
+        email: id.email,
       ),
     );
   }
@@ -241,17 +209,22 @@ class _ProfileTile extends ConsumerWidget {
   }
 }
 
-class _AddProfileForm extends ConsumerStatefulWidget {
-  const _AddProfileForm();
+class _IdentityForm extends ConsumerStatefulWidget {
+  const _IdentityForm({this.repo, this.name, this.email, super.key});
+
+  final RepoLocation? repo;
+  final String? name;
+  final String? email;
 
   @override
-  ConsumerState<_AddProfileForm> createState() => _AddProfileFormState();
+  ConsumerState<_IdentityForm> createState() => _IdentityFormState();
 }
 
-class _AddProfileFormState extends ConsumerState<_AddProfileForm> {
+class _IdentityFormState extends ConsumerState<_IdentityForm> {
   final _label = TextEditingController();
-  final _name = TextEditingController();
-  final _email = TextEditingController();
+  late final _name = TextEditingController(text: widget.name);
+  late final _email = TextEditingController(text: widget.email);
+  bool _saving = false;
 
   @override
   void dispose() {
@@ -269,20 +242,24 @@ class _AddProfileFormState extends ConsumerState<_AddProfileForm> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _Field(
-            label: 'Label',
-            controller: _label,
-            hint: 'e.g. Work',
-            onChanged: () => setState(() {}),
-          ),
+          if (widget.repo == null)
+            _Field(
+              label: 'Label',
+              controller: _label,
+              hint: 'e.g. Work',
+              onChanged: () => setState(() {}),
+            ),
           _Field(
             label: 'Name',
+            autofocus: widget.repo != null,
+            readOnly: _saving,
             controller: _name,
             hint: 'Full Name',
             onChanged: () => setState(() {}),
           ),
           _Field(
             label: 'Email',
+            readOnly: _saving,
             controller: _email,
             hint: 'name@example.com',
             onChanged: () => setState(() {}),
@@ -291,8 +268,10 @@ class _AddProfileFormState extends ConsumerState<_AddProfileForm> {
           Align(
             alignment: Alignment.centerRight,
             child: AppButton.primary(
-              icon: Icons.add,
-              label: 'Save profile',
+              icon: widget.repo == null ? Icons.add : Icons.check,
+              label: widget.repo == null
+                  ? 'Save profile'
+                  : 'Save for this repository',
               onPressed: _canSave() ? _save : null,
             ),
           ),
@@ -302,12 +281,42 @@ class _AddProfileFormState extends ConsumerState<_AddProfileForm> {
   }
 
   bool _canSave() {
-    return _label.text.trim().isNotEmpty &&
+    return !_saving &&
+        (widget.repo != null || _label.text.trim().isNotEmpty) &&
         _name.text.trim().isNotEmpty &&
         _email.text.trim().isNotEmpty;
   }
 
   Future<void> _save() async {
+    if (!_canSave()) return;
+    if (widget.repo case final repo?) {
+      setState(() => _saving = true);
+      try {
+        await ref
+            .read(gitIdentityServiceProvider)
+            .setLocal(
+              repo,
+              _name.text.trim(),
+              _email.text.trim(),
+            );
+        if (!mounted) return;
+        ref.invalidate(_activeRepoIdentityProvider(repo));
+        ref
+            .read(actionFeedbackProvider)
+            .showActionSuccess('Saved for this repository');
+      } on Object catch (e) {
+        if (mounted) {
+          ref
+              .read(actionFeedbackProvider)
+              .showActionFailure(
+                'Could not save the identity. ${errorSentence(e)}',
+              );
+        }
+      } finally {
+        if (mounted) setState(() => _saving = false);
+      }
+      return;
+    }
     await ref
         .read(appSettingsProvider.notifier)
         .addGitIdentity(
@@ -331,11 +340,15 @@ class _Field extends StatelessWidget {
     required this.hint,
     required this.controller,
     required this.onChanged,
+    this.autofocus = false,
+    this.readOnly = false,
   });
   final String label;
   final String hint;
   final TextEditingController controller;
   final VoidCallback onChanged;
+  final bool autofocus;
+  final bool readOnly;
 
   static const double _labelWidth = 80;
 
@@ -358,6 +371,8 @@ class _Field extends StatelessWidget {
           Expanded(
             child: TextField(
               controller: controller,
+              autofocus: autofocus,
+              readOnly: readOnly,
               style: typography.body.copyWith(color: palette.fg0),
               decoration: appInputDecoration(context, label: '', hint: hint),
               onChanged: (_) => onChanged(),

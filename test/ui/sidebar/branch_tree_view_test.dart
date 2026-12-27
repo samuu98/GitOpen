@@ -283,6 +283,76 @@ void main() {
     },
   );
 
+  const twin = Branch(
+    name: 'origin/feat/widget',
+    fullName: 'refs/remotes/origin/feat/widget',
+    isRemote: true,
+    isCurrent: false,
+    ahead: 0,
+    behind: 0,
+  );
+  const nested = Branch(
+    name: 'feat/deeper/other',
+    fullName: 'refs/heads/feat/deeper/other',
+    isRemote: false,
+    isCurrent: false,
+    ahead: 0,
+    behind: 0,
+  );
+
+  testWidgets('hiding a local also hides its exact remote twin', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_host([_folderChild, twin, _remote, _local]));
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(BranchTreeView)),
+    );
+    await tester.tap(find.byTooltip('Hide widget from the graph').first);
+    await tester.pumpAndSettle();
+    expect(container.read(hiddenRefsProvider(_repo.id)), {
+      _folderChild.fullName,
+      twin.fullName,
+    });
+  });
+
+  testWidgets('a closed folder can hide all or show only its descendants', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _host([_folderChild, twin, nested, _remote, _local]),
+    );
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(BranchTreeView)),
+    );
+    final folder = find.text('feat').first;
+    await tester.tap(folder);
+    await tester.pumpAndSettle();
+    expect(find.text('deeper'), findsNothing);
+    Future<void> choose(String label) async {
+      await tester.tap(folder, buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+
+    await choose('Hide all in this folder');
+    expect(container.read(hiddenRefsProvider(_repo.id)), {
+      _folderChild.fullName,
+      nested.fullName,
+      twin.fullName,
+    });
+    await choose('Show only this folder');
+    expect(container.read(hiddenRefsProvider(_repo.id)), {
+      _remote.fullName,
+      _local.fullName,
+      twin.fullName,
+    });
+    await choose('Show all branches');
+    expect(container.read(hiddenRefsProvider(_repo.id)), isEmpty);
+  });
+
   testWidgets('visibility eye toggles the ref in hiddenRefsProvider', (
     tester,
   ) async {

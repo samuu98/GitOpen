@@ -5,6 +5,7 @@ import 'package:gitopen/application/working_copy/commit_draft.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/author_avatar.dart';
+import 'package:gitopen/ui/common/shortcut_label.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -46,7 +47,10 @@ class CommitOptions extends ConsumerWidget {
         children: [
           _Option(
             label: 'Amend',
-            tooltip: 'Put the changes into the last commit',
+            tooltip: withShortcut(
+              'Put the changes into the last commit',
+              settings.keybindings['amend'],
+            ),
             on: draft.amend,
             onTap: () =>
                 onChange((draft) => draft.copyWith(amend: !draft.amend)),

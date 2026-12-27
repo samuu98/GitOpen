@@ -18,6 +18,12 @@ class KeybindingsSection extends ConsumerWidget {
     ('undo', 'Undo Last Action'),
     ('redo', 'Redo'),
     ('fetch', 'Fetch'),
+    ('pull', 'Pull'),
+    ('push', 'Push'),
+    ('stash', 'Stash'),
+    ('newBranch', 'New branch'),
+    ('amend', 'Amend'),
+    ('focusMessage', 'Go to the commit message'),
     ('refresh', 'Refresh'),
     ('openRepoSelector', 'Open Repo Selector'),
     ('openSettings', 'Open Settings'),
@@ -82,8 +88,6 @@ class _KeybindingRow extends ConsumerWidget {
   final LogicalKeySet? keySet;
   final bool isLast;
 
-  static const double _labelWidth = 220;
-
   /// Gives the action [keys], and asks first when another one has them.
   Future<void> _assign(
     BuildContext context,
@@ -122,13 +126,13 @@ class _KeybindingRow extends ConsumerWidget {
             ),
       child: Row(
         children: [
-          SizedBox(
-            width: _labelWidth,
+          Expanded(
             child: Text(
               label,
               style: typography.body.copyWith(color: palette.fg0),
             ),
           ),
+          SizedBox(width: spacing.sm),
           Expanded(
             child: Text(
               keysLabel,

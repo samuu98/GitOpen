@@ -55,6 +55,18 @@ void main() {
     await pump(tester);
     await open(tester, 'Keybindings');
     expect(find.text('Ctrl+P'), findsOneWidget);
+    for (final (label, key) in [
+      ('Push', 'Ctrl+Shift+P'),
+      ('Pull', 'Ctrl+Shift+L'),
+      ('Fetch', 'F5'),
+      ('Stash', 'Ctrl+Shift+S'),
+      ('New branch', 'Ctrl+Shift+N'),
+      ('Amend', 'Ctrl+Shift+A'),
+      ('Go to the commit message', 'Ctrl+Shift+M'),
+    ]) {
+      expect(find.widgetWithText(Row, label), findsWidgets);
+      expect(find.text(key), findsOneWidget);
+    }
     expect(find.textContaining('Control Left'), findsNothing);
   });
 
@@ -77,6 +89,7 @@ void main() {
       matching: find.widgetWithText(AppButton, label),
     );
     Future<void> tap(Finder finder) async {
+      await tester.ensureVisible(finder);
       await tester.tap(finder);
       await tester.pumpAndSettle();
     }

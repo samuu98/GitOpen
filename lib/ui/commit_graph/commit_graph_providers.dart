@@ -20,8 +20,9 @@ import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
 /// bottom; [commitGraphDataProvider] then adds the missing commits (keeping
 /// the visible graph via skipLoadingOnReload).
 /// Keep this small user setting across repository switches.
-final graphLimitProvider =
-    StateProvider.family<int, RepoLocation>((ref, repo) => graphPageSize);
+final graphLimitProvider = StateProvider.family<int, RepoLocation>(
+  (ref, repo) => graphPageSize,
+);
 
 /// The pages behind [commitGraphDataProvider]. They stay when the repository
 /// leaves the screen, so that one that did not change comes back at once.
@@ -73,11 +74,10 @@ class GraphData {
   final bool isDetached;
 }
 
-final commitGraphDataProvider =
-    FutureProvider.autoDispose.family<GraphData, RepoLocation>((
-  ref,
-  repo,
-) async {
+final commitGraphDataProvider = FutureProvider.autoDispose
+    .family<GraphData, RepoLocation>(_readGraph);
+
+Future<GraphData> _readGraph(Ref ref, RepoLocation repo) async {
   final git = ref.watch(gitReadOperationsProvider);
   ref.watch(_graphReadProvider(repo));
   final pages = ref.watch(graphPagesProvider(repo));
@@ -104,30 +104,38 @@ final commitGraphDataProvider =
   // The history starts from the visible branches, from HEAD when it is on no
   // branch, and from the tags.
   final current = branches.where((b) => b.isCurrent).firstOrNull;
+  final visible = visibleBranches(branches, hidden);
   final tips = {
-    for (final branch in branches)
-      if (!hidden.contains(branch.fullName)) ?branch.tipSha?.value,
+    for (final branch in visible) ?branch.tipSha?.value,
     if (current == null && (branches.isNotEmpty || tags.isNotEmpty))
       ?await _headTip(git, repo),
     for (final tag in tags) tag.targetSha.value,
   };
 
-  // With no tip at all git reads every ref, so the panel does not go
-  // completely empty when every branch is hidden.
   // Load only the current page window; it grows as the user scrolls toward the
   // bottom. Bodies are loaded on demand in the details panel, so each row
   // costs ~150 bytes.
   // A newer search can finish while this one still waits for refs. Only the
   // current read may replace the shared pages or the last graph.
   if (!ref.mounted) throw const GraphReadReplaced();
+  // An empty ref list would ask Git for every branch again.
+  if (tips.isEmpty && visible.isEmpty && branches.isNotEmpty) {
+    pages.close();
+    return last.data = GraphData(
+      const [],
+      const {},
+      0,
+      hasMore: false,
+      search: search,
+    );
+  }
   try {
     await pages.load(
       git,
       repo,
       GraphQuery(tips.toList(), search),
       // The list may still have to follow a new search.
-      search == last.search ||
-              (!search.isEmpty && search == last.data?.search)
+      search == last.search || (!search.isEmpty && search == last.data?.search)
           ? pages.rowsInUse ?? limit
           : search.isEmpty
           ? last.historyRows ?? limit
@@ -151,7 +159,7 @@ final commitGraphDataProvider =
   // Bucket all branches by tip sha, splitting locals from remotes.
   final localsBySha = <String, List<Branch>>{};
   final remotesBySha = <String, List<Branch>>{};
-  for (final b in branches) {
+  for (final b in visible) {
     final tip = b.tipSha;
     if (tip == null) continue;
     final bucket = b.isRemote ? remotesBySha : localsBySha;
@@ -245,7 +253,7 @@ final commitGraphDataProvider =
     headSha: current?.tipSha,
     isDetached: current == null && branches.isNotEmpty,
   );
-});
+}
 
 /// Index of the colour of the line HEAD is on, as the graph last drew it. It
 /// stays when the graph goes away, and keeps nothing of the graph alive.
