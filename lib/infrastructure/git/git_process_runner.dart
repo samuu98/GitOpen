@@ -232,23 +232,35 @@ class GitProcessRunner {
     return pids;
   }
 
+  /// The entries of `/proc`, where there is one. The whole listing fails when
+  /// any process of the computer ends during it, so it is asked again.
+  List<FileSystemEntity> _processFolders() {
+    final proc = Directory('/proc');
+    if (!proc.existsSync()) return const [];
+    for (var tries = 0; tries < 20; tries++) {
+      try {
+        return proc.listSync(followLinks: false);
+      } on FileSystemException {
+        continue;
+      }
+    }
+    return const [];
+  }
+
   /// [root] and the processes below it, from the parent in `/proc/<pid>/stat`.
   Set<int> _descendants(int root) {
     final parents = <int, int>{};
-    final proc = Directory('/proc');
-    if (proc.existsSync()) {
-      for (final entry in proc.listSync(followLinks: false)) {
-        final pid = int.tryParse(p.basename(entry.path));
-        if (pid == null) continue;
-        try {
-          final stat = File(p.join(entry.path, 'stat')).readAsStringSync();
-          // The name in parentheses can hold anything; the state and the
-          // parent follow it.
-          final fields = stat.substring(stat.lastIndexOf(')') + 2).split(' ');
-          parents[pid] = int.parse(fields[1]);
-        } on FileSystemException {
-          continue; // It ended in the meantime.
-        }
+    for (final entry in _processFolders()) {
+      final pid = int.tryParse(p.basename(entry.path));
+      if (pid == null) continue;
+      try {
+        final stat = File(p.join(entry.path, 'stat')).readAsStringSync();
+        // The name in parentheses can hold anything; the state and the
+        // parent follow it.
+        final fields = stat.substring(stat.lastIndexOf(')') + 2).split(' ');
+        parents[pid] = int.parse(fields[1]);
+      } on FileSystemException {
+        continue; // It ended in the meantime.
       }
     }
     final found = {root};

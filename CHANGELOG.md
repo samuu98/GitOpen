@@ -86,6 +86,8 @@ All notable changes to GitOpen are documented here. The format is based on
 - A conflict solved by hand counts as solved in the status bar.
 - Opening all the repositories of a folder leaves out the bare ones, which have
   no files to show.
+- On Linux, stopping an operation no longer fails when another program ends at
+  the same moment.
 - Git refusing a folder of another user is said in plain words.
 - Long branch names no longer push the commit messages out of the graph.
 
