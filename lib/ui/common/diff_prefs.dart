@@ -39,21 +39,29 @@ class WordDiffToggle extends ConsumerWidget {
 
 /// Toggle for [diffViewModeProvider], shown in diff headers.
 class SplitDiffToggle extends ConsumerWidget {
-  const SplitDiffToggle({super.key});
+  const SplitDiffToggle({this.mode, this.onChanged, super.key});
+
+  final DiffViewMode? mode;
+  final ValueChanged<DiffViewMode>? onChanged;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final mode = ref.watch(diffViewModeProvider);
-    final split = mode == DiffViewMode.sideBySide;
+    final split = (mode ?? ref.watch(diffViewModeProvider)) ==
+        DiffViewMode.sideBySide;
     return AppIconButton(
       icon: Icons.vertical_split,
       tooltip: split
           ? 'Side-by-side - click for unified'
           : 'Unified - click for side-by-side',
       selected: split,
-      onPressed: () => ref.read(diffViewModeProvider.notifier).state = split
-          ? DiffViewMode.unified
-          : DiffViewMode.sideBySide,
+      onPressed: () {
+        final next = split ? DiffViewMode.unified : DiffViewMode.sideBySide;
+        if (onChanged case final change?) {
+          change(next);
+        } else {
+          ref.read(diffViewModeProvider.notifier).state = next;
+        }
+      },
     );
   }
 }

@@ -15,6 +15,7 @@ import 'package:gitopen/application/workspaces/workspace_manager.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/repo_status.dart';
+import 'package:gitopen/ui/common/app_context_menu.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 import 'package:gitopen/ui/toolbar/git_toolbar.dart';
@@ -102,6 +103,16 @@ class _Actions implements GitActionsController {
 }
 
 void main() {
+  test('only force push follows the divider', () {
+    final entries = pushActions(_repo);
+    expect(entries, [
+      isA<AppMenuItem<Object>>().having((e) => e.danger, 'danger', false),
+      isA<AppMenuItem<Object>>().having((e) => e.danger, 'danger', false),
+      isA<AppMenuDivider<Object>>(),
+      isA<AppMenuItem<Object>>().having((e) => e.danger, 'danger', true),
+    ]);
+  });
+
   testWidgets('a force push confirms the exact target and pushes that one', (
     tester,
   ) async {

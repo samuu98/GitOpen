@@ -11,6 +11,7 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_animated_row.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
+import 'package:gitopen/ui/common/diff_prefs.dart';
 import 'package:gitopen/ui/common/diff_rows.dart';
 import 'package:gitopen/ui/common/skeleton.dart';
 import 'package:gitopen/ui/common/skeleton_handoff.dart';
@@ -47,7 +48,16 @@ class PullRequestFilesView extends ConsumerStatefulWidget {
 
 class _PullRequestFilesViewState extends ConsumerState<PullRequestFilesView> {
   String? _selectedPath;
+  DiffViewMode? _reviewMode;
   ThreadReveal? _reveal;
+
+  @override
+  void didUpdateWidget(PullRequestFilesView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.reviewing || oldWidget.number != widget.number) {
+      _reviewMode = null;
+    }
+  }
 
   /// The thread the last command went to.
   String? _at;
@@ -126,7 +136,10 @@ class _PullRequestFilesViewState extends ConsumerState<PullRequestFilesView> {
           : null,
     );
     final diff = ReviewDiff(
-      reviewing: widget.reviewing,
+      reviewMode: _reviewMode,
+      onReviewMode: widget.reviewing
+          ? (mode) => setState(() => _reviewMode = mode)
+          : null,
       key: ValueKey(selected),
       path: selected,
       file: byName[selected],

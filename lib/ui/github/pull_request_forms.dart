@@ -2,11 +2,18 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/auth/git_url.dart';
 import 'package:gitopen/application/error_sentence.dart';
+import 'package:gitopen/application/git/git_actions_service.dart';
 import 'package:gitopen/application/github/github_models.dart';
+import 'package:gitopen/application/operations/running_operation.dart';
+import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_check_row.dart';
 import 'package:gitopen/ui/common/segmented_choice.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
+import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
+import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/github/github_providers.dart';
 import 'package:gitopen/ui/github/stacked_pull_requests.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -27,7 +34,7 @@ Future<PullRequestDetail?> showCreatePullRequestDialog(
   required Future<PullRequestDetail> Function(CreatePullRequestRequest) send,
   Map<String, StackedHead> stacked = const {},
   String? head,
-  bool isHeadOnServer = true,
+  RepoLocation? repo,
   String base = 'main',
   String title = '',
 }) {
@@ -37,7 +44,7 @@ Future<PullRequestDetail?> showCreatePullRequestDialog(
       send: send,
       stacked: stacked,
       head: head,
-      isHeadOnServer: isHeadOnServer,
+      repo: repo,
       base: base,
       title: title,
     ),
@@ -95,12 +102,12 @@ mixin _SendsPullRequest<T extends StatefulWidget> on State<T> {
   }
 }
 
-class _CreatePullRequestDialog extends StatefulWidget {
+class _CreatePullRequestDialog extends ConsumerStatefulWidget {
   const _CreatePullRequestDialog({
     required this.send,
     required this.stacked,
     required this.head,
-    required this.isHeadOnServer,
+    required this.repo,
     required this.base,
     required this.title,
   });
@@ -108,22 +115,24 @@ class _CreatePullRequestDialog extends StatefulWidget {
   final Future<PullRequestDetail> Function(CreatePullRequestRequest) send;
   final Map<String, StackedHead> stacked;
   final String? head;
-  final bool isHeadOnServer;
+  final RepoLocation? repo;
   final String base;
   final String title;
 
   @override
-  State<_CreatePullRequestDialog> createState() =>
+  ConsumerState<_CreatePullRequestDialog> createState() =>
       _CreatePullRequestDialogState();
 }
 
-class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog>
+class _CreatePullRequestDialogState
+    extends ConsumerState<_CreatePullRequestDialog>
     with _SendsPullRequest {
   late final _title = TextEditingController(text: widget.title);
   final _body = TextEditingController();
   late final _head = TextEditingController(text: widget.head);
   late final _base = TextEditingController(text: _baseOfHead);
   bool _draft = false;
+  final _pushed = <String>{};
 
   /// The person wrote the base, so it stays.
   bool _isBaseChosen = false;
@@ -152,6 +161,15 @@ class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog>
 
   @override
   Widget build(BuildContext context) {
+    final repo = widget.repo;
+    final head = _head.text.trim();
+    final branches = repo == null
+        ? null
+        : ref.watch(branchesProvider(repo)).value;
+    final needsPush = branches != null &&
+        !_pushed.contains(head) &&
+        branches.any((b) => !b.isRemote && b.name == head) &&
+        !branches.any((b) => b.fullName == 'refs/remotes/origin/$head');
     return PopScope(
       canPop: !_isSending,
       child: AppDialog(
@@ -165,6 +183,7 @@ class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog>
               controller: _head,
               readOnly: _isSending,
               onChanged: (_) => setState(() {
+                _error = null;
                 if (!_isBaseChosen) _base.text = _baseOfHead;
                 // The title was of the branch proposed.
                 if (_title.text == widget.title) _title.clear();
@@ -206,16 +225,7 @@ class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog>
                   style: _fieldStyle(context),
                 ),
               ),
-            if (!widget.isHeadOnServer && _head.text.trim() == widget.head)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  '${widget.head} is not on GitHub yet. Push it first.',
-                  style: _fieldStyle(context).copyWith(
-                    color: AppPalette.of(context).accentWarn,
-                  ),
-                ),
-              ),
+            if (_error case final error?) AppDialogError(error),
             const _Gap(),
             TextField(
               key: const Key('create-pr-title'),
@@ -242,7 +252,6 @@ class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog>
                   ? null
                   : (value) => setState(() => _draft = value),
             ),
-            if (_error case final error?) AppDialogError(error),
           ],
         ),
         actions: [
@@ -251,15 +260,17 @@ class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog>
             label: 'Cancel',
           ),
           AppButton.primary(
-            onPressed: _isSending ? null : _submit,
-            label: _isSending ? 'Creating…' : 'Create',
+            onPressed: _isSending ? null : () => _submit(needsPush),
+            label: needsPush
+                ? (_isSending ? 'Pushing…' : 'Push and create')
+                : (_isSending ? 'Creating…' : 'Create'),
           ),
         ],
       ),
     );
   }
 
-  void _submit() {
+  void _submit(bool needsPush) {
     final title = _title.text.trim();
     final base = _base.text.trim();
     final head = _head.text.trim();
@@ -274,7 +285,52 @@ class _CreatePullRequestDialogState extends State<_CreatePullRequestDialog>
       base: base,
       draft: _draft,
     );
-    unawaited(_send(() => widget.send(request)));
+    unawaited(_send(() async {
+      if (needsPush) {
+        await _push(head);
+        if (!mounted) throw StateError('The form was closed.');
+        setState(() => _pushed.add(head));
+      }
+      return widget.send(request);
+    }));
+  }
+
+  Future<void> _push(String head) async {
+    final before = ref.read(operationsProvider);
+    var cancelled = false;
+    final result = await ref.read(gitActionsControllerProvider).push(
+      context,
+      widget.repo!,
+      remote: 'origin',
+      branch: head,
+      confirm: (target, _) async {
+        final addresses = target?.urls.map(redactSecrets) ?? const <String>[];
+        final ok = await ConfirmDialog.show(
+          context,
+          title: 'Push to origin?',
+          body: [
+            'This sends "$head" to "origin/$head".',
+            ...addresses,
+          ].join('\n'),
+          confirmLabel: 'Push',
+        );
+        cancelled = !ok;
+        return ok;
+      },
+    );
+    if (!mounted || result.outcome == ActionOutcome.success) return;
+    final operation = ref.read(operationsProvider)
+        .where((op) => op.kind == OpKind.push &&
+            op.repo == widget.repo &&
+            !before.any((old) => old.id == op.id))
+        .firstOrNull;
+    if (cancelled || operation?.status == OperationStatus.cancelled) {
+      throw StateError('Push cancelled. The pull request was not created.');
+    }
+    final reason = result.message ?? operation?.errorMessage;
+    throw StateError(reason == null
+        ? 'Could not push "$head" to origin. See Activity for details.'
+        : errorSentence(reason));
   }
 }
 

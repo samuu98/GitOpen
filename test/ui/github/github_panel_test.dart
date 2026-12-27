@@ -520,6 +520,7 @@ void main() {
     await tester.tap(find.text('Actions'));
     await tester.pumpAndSettle();
     double top(String title) => tester.getTopLeft(find.text(title)).dy;
+    expect(find.text('2 recent runs of main'), findsOneWidget);
     expect(top('Release'), lessThan(top('CI GitOpen')));
     await tester.tap(find.text('Release'));
     await tester.pumpAndSettle();
@@ -661,7 +662,7 @@ void main() {
     await _pump(tester, repo: repo, api: api, profile: profile);
     await tester.tap(find.text('Actions'));
     await tester.pumpAndSettle();
-    expect(find.text('1 recent run'), findsOneWidget);
+    expect(find.text('1 recent run of main'), findsOneWidget);
     final before = api.runsCalls;
 
     await tester.tap(find.byTooltip('Read the runs again'));
@@ -737,6 +738,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('build'), findsOneWidget);
+    expect(find.text('3m 30s'), findsOneWidget);
     expect(find.text('checkout'), findsOneWidget);
     expect(find.text('unit tests'), findsOneWidget);
     expect(find.text('Failed'), findsNWidgets(2), reason: 'job and step');
@@ -1118,6 +1120,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(split(), isFalse);
     expect(find.text('Detailed body'), findsNothing);
+    await tester.tap(find.byType(SplitDiffToggle));
+    await tester.pumpAndSettle();
+    expect(split(), isTrue);
+    await tester.tap(find.byType(SplitDiffToggle));
+    await tester.pumpAndSettle();
+    expect(split(), isFalse);
+    expect(
+      ProviderScope.containerOf(tester.element(find.byType(ReviewDiff)))
+          .read(diffViewModeProvider),
+      DiffViewMode.sideBySide,
+    );
     await tester.tap(find.textContaining('Improve the widget'));
     await tester.pumpAndSettle();
     expect(find.text('Detailed body'), findsOneWidget);

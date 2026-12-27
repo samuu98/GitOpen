@@ -66,17 +66,23 @@ List<RepoActionEntry> pullActions(
 /// The special ways to push.
 List<RepoActionEntry> pushActions(RepoLocation repo) => [
   for (final (id, icon, label) in const [
-    ('force', Icons.warning_amber_outlined, 'Force push (--force-with-lease)'),
     ('tags', Icons.local_offer_outlined, 'Push tags'),
     ('branch', Icons.alt_route, 'Push branch…'),
   ])
     AppMenuItem(
       icon: icon,
       label: label,
-      danger: id == 'force',
       value: (context, ref) =>
           SyncActions(context, ref)._runFromPushMenu(repo, id),
     ),
+  const AppMenuDivider(),
+  AppMenuItem(
+    icon: Icons.warning_amber_outlined,
+    label: 'Force push (--force-with-lease)',
+    danger: true,
+    value: (context, ref) =>
+        SyncActions(context, ref)._runFromPushMenu(repo, 'force'),
+  ),
 ];
 
 /// Pull and Push of the bar, each with its count and the caret of its menu.

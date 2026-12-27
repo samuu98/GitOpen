@@ -162,9 +162,7 @@ class _PullRequestsTabState extends ConsumerState<PullRequestsTab> {
     }
     if (!mounted) return;
     setState(() => _creating = false);
-    final (heads: stacked, trunks: _, :names) = ref.read(
-      serverStacksProvider(widget.repo),
-    );
+    final stacked = ref.read(serverStacksProvider(widget.repo)).heads;
     final current = ref
         .read(repoStatusProvider(widget.repo))
         .value
@@ -174,8 +172,7 @@ class _PullRequestsTabState extends ConsumerState<PullRequestsTab> {
       context,
       stacked: stacked,
       head: proposal == null && current != 'main' ? current : proposal?.head,
-      isHeadOnServer:
-          proposal == null || current == null || names.containsKey(current),
+      repo: widget.repo,
       base: proposal?.base ?? 'main',
       title: proposal?.title ?? '',
       send: (request) =>
