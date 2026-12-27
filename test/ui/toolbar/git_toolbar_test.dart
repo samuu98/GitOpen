@@ -77,7 +77,11 @@ class _Actions implements GitActionsController {
     BuildContext context,
     RepoLocation repo, {
     PullSource? from,
+    Future<bool> Function()? confirm,
   }) async {
+    if (confirm != null && !await confirm()) {
+      return const ActionResult(ActionOutcome.failed);
+    }
     pulls++;
     return const ActionResult(ActionOutcome.success);
   }

@@ -165,6 +165,18 @@ Future<_Diff> _warm(WidgetTester tester, List<FileDiff> files) async {
 }
 
 void main() {
+  testWidgets('the split scrollbar sits below the last line', (tester) async {
+    final diff = _Diff(tester, [
+      _file('lib/tides.dart', ['reading ' * 60, 'last reading']),
+    ]);
+    diff.container.read(diffViewModeProvider.notifier).state =
+        DiffViewMode.sideBySide;
+    await diff.show(scale: 1.3);
+    final hunk = tester.getRect(find.byType(HunkLines));
+    final last = tester.getRect(find.textContaining('last reading'));
+    expect(hunk.bottom - last.bottom, greaterThanOrEqualTo(8));
+  });
+
   testWidgets('a line of one megabyte is clipped until asked for', (
     tester,
   ) async {

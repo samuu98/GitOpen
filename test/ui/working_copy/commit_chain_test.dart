@@ -40,14 +40,14 @@ void main() {
     await window.git(repo, ['checkout', '-q', '-b', 'fresh']);
     await empty(window, repo, 'Only here');
     await window.reload(repo);
-    await window.untilShown(find.text('This branch was never pushed'));
+    await window.untilShown(find.text('No upstream'));
     expect(find.text('Only here'), findsOneWidget);
 
     await window.git(repo, ['push', '-q', '-u', 'origin', 'fresh']);
     await window.git(repo, ['push', '-q', 'origin', '--delete', 'fresh']);
     await window.reload(repo);
     await window.untilShown(find.text('The upstream of this branch is gone'));
-    expect(find.text('This branch was never pushed'), findsNothing);
+    expect(find.text('No upstream'), findsNothing);
     expect(find.text('Only here'), findsOneWidget);
 
     await window.git(repo, ['checkout', '-q', '--detach']);
@@ -57,6 +57,24 @@ void main() {
     await window.git(repo, ['checkout', '-q', '--orphan', 'new']);
     await window.reload(repo);
     await window.untilShown(find.text('This will be the first commit'));
+    await window.close();
+  });
+
+  testWidgets('a published head without tracking is not waiting to go', (
+    tester,
+  ) async {
+    final window = await open(tester);
+    final repo = await throwawayRepo(tester, {'a.txt': 'a\n'});
+    await publish(window, repo);
+    await window.git(repo, ['switch', '-qc', 'feature/x']);
+    await empty(window, repo, 'Shared change');
+    await window.git(repo, ['push', '-q', 'origin', 'feature/x']);
+    await window.show(repo);
+    await window.until(
+      () => window.container.read(unpushedProvider(repo)).value != null,
+    );
+    expect(find.textContaining('already on origin/feature/x'), findsOne);
+    expect(find.byType(ChainStop), findsNothing);
     await window.close();
   });
 

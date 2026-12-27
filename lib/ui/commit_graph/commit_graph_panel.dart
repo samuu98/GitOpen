@@ -63,6 +63,7 @@ import 'package:gitopen/ui/merge_preview/stack_update.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/ui/toolbar/toolbar_prompt.dart';
 import 'package:gitopen/ui/working_copy/add_to_commit.dart';
 
 class CommitGraphPanel extends ConsumerStatefulWidget {
@@ -1708,85 +1709,29 @@ class _CommitGraphPanelState extends ConsumerState<CommitGraphPanel> {
   }
 
   Future<void> _startBisect(BuildContext context, CommitSha bad) async {
-    final controller = TextEditingController();
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) {
-        var busy = false;
-        String? error;
-        return StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            final palette = AppPalette.of(ctx);
-            return AppDialog(
-              title: 'Start bisect at ${bad.short()}',
-              subtitle: 'This commit is bad. Enter a known good commit or tag.',
-              busy: busy,
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  TextField(
-                    controller: controller,
-                    autofocus: true,
-                    enabled: !busy,
-                    decoration: appInputDecoration(
-                      ctx,
-                      label: 'Known good commit or tag',
-                    ),
-                  ),
-                  if (error != null) ...[
-                    const SizedBox(height: 8),
-                    Text(error!, style: TextStyle(color: palette.accentErr)),
-                  ],
-                ],
-              ),
-              actions: [
-                AppButton.secondary(
-                  label: 'Cancel',
-                  onPressed: busy ? null : () => Navigator.pop(ctx),
-                ),
-                AppButton.primary(
-                  label: 'Start',
-                  onPressed: busy
-                      ? null
-                      : () async {
-                          final good = controller.text.trim();
-                          if (good.isEmpty) {
-                            setDialogState(
-                              () => error = 'Enter a known good ref.',
-                            );
-                            return;
-                          }
-                          setDialogState(() {
-                            busy = true;
-                            error = null;
-                          });
-                          final run = await _refreshBisect(
-                            'start',
-                            () => ref
-                                .read(gitActionsServiceProvider)
-                                .bisectStart(widget.repo, bad.value, good),
-                          );
-                          if (!ctx.mounted) return;
-                          if (run.status == ActionRunStatus.succeeded) {
-                            Navigator.pop(ctx);
-                          } else {
-                            setDialogState(() {
-                              busy = false;
-                              error =
-                                  run.value?.message ??
-                                  'Could not start bisect.';
-                            });
-                          }
-                        },
-                ),
-              ],
-            );
-          },
+    final repo = widget.repo;
+    await appPromptText(
+      context,
+      'Start bisect at ${bad.short()}',
+      subtitle: 'This commit is bad. Enter a known good commit or tag.',
+      label: 'Known good commit or tag',
+      confirmLabel: 'Start',
+      submit: (good) async {
+        if (good.isEmpty) return 'Enter a known good ref.';
+        if (!mounted || widget.repo != repo) return 'The repository changed.';
+        final run = await _refreshBisect(
+          'start',
+          () => ref.read(gitActionsServiceProvider).bisectStart(
+            repo,
+            bad.value,
+            good,
+          ),
         );
+        return run.value?.outcome == ActionOutcome.success
+            ? null
+            : run.value?.message ?? 'Could not start bisect.';
       },
     );
-    controller.dispose();
   }
 
   Future<bool> _canUndoLastCommit(

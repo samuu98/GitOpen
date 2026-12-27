@@ -42,6 +42,8 @@ String? remoteTroubleIn(String words) {
   return null;
 }
 
+const remoteAccessDenied = 'The server refused access.';
+
 /// From the most telling: git says several things about one failure.
 final _remoteTroubles = [
   for (final (says, sentence) in [
@@ -54,7 +56,7 @@ final _remoteTroubles = [
         'fatal: could not read (?:Username|Password) for ',
         '$_unable.*returned error: 40[13]',
       ],
-      'The server refused access.',
+      remoteAccessDenied,
     ),
     (
       [

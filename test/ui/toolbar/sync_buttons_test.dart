@@ -6,6 +6,7 @@ import 'package:gitopen/application/git/git_write_operations.dart';
 import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/settings/settings_open_provider.dart';
 import 'package:gitopen/ui/common/progress_button.dart';
 import 'package:gitopen/ui/git/git_actions_controller.dart';
 import 'package:gitopen/ui/merge_preview/stack_update.dart';
@@ -386,6 +387,36 @@ void main() {
     await tester.pump(const Duration(seconds: 12));
   });
 
+  testWidgets('a failure names the repository and expires into Activity', (
+    tester,
+  ) async {
+    final bar = await SyncBar.pump(tester);
+    await tester.tap(find.text('Push'));
+    await _settle(tester);
+    bar.git.fail('no route to host');
+    await _settle(tester);
+    expect(find.textContaining('In ${SyncBar.repo.displayName}'), findsOne);
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pumpAndSettle();
+    expect(find.text('Push failed'), findsNothing);
+    final entry = bar.container.read(operationsProvider).single;
+    expect(entry.status, OperationStatus.failed);
+    expect(entry.repo, SyncBar.repo);
+  });
+
+  testWidgets('a refused sign-in leads to account settings', (tester) async {
+    final bar = await SyncBar.pump(tester);
+    await tester.tap(find.text('Push'));
+    await _settle(tester);
+    bar.git.fail('fatal: Authentication failed for https://example.test/tide');
+    await _settle(tester);
+    expect(find.text('Push failed'), findsOneWidget);
+    await tester.tap(find.text('Authentication'));
+    await _settle(tester);
+    expect(bar.container.read(settingsOpenProvider), isTrue);
+    expect(bar.git.runs, ['push']);
+  });
+
   testWidgets('a refresh that fails after git is not a failed command', (
     tester,
   ) async {
@@ -408,7 +439,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     await _settle(tester);
     expect(find.text('Pull failed'), findsNothing);
-    await tester.tap(find.text('Retry'));
+    await tester.tap(find.text('Refresh'));
     expect(retried, 1);
     expect(bar.git.runs, ['pull']);
     await tester.pump(const Duration(seconds: 12));

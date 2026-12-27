@@ -281,7 +281,9 @@ class _DiffViewState extends ConsumerState<DiffView> {
             wordDiff: wordDiff,
             inFull: _inFull,
           );
-          hunks.add(hunkHeader + rows.rows.length * line);
+          hunks.add(
+            hunkHeader + rows.rows.length * line + HunkLines.scrollbarRoom,
+          );
           height += hunks.last;
         }
         tail = _tail(
@@ -712,6 +714,7 @@ class _FileDiffBlock extends StatelessWidget {
         ),
         HunkLines(
           lines: h.lines,
+          roomUnder: HunkLines.scrollbarRoom,
           language: language,
           rows: rows[h],
           place: (

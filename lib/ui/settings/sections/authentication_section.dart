@@ -15,6 +15,7 @@ import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/settings/settings_widgets.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+import 'package:gitopen/ui/toolbar/toolbar_prompt.dart';
 
 final _profilesProvider = FutureProvider.autoDispose<List<AuthProfile>>((
   ref,
@@ -57,7 +58,13 @@ class AuthenticationSection extends ConsumerWidget {
                 icon: Icons.person_add_alt_1,
                 label: 'Add account',
                 onPressed: () async {
-                  final typed = await _promptHost(context);
+                  final typed = await appPromptText(
+                    context,
+                    'Add account for host',
+                    label: 'Host',
+                    hint: 'github.com',
+                    confirmLabel: 'Next',
+                  );
                   if (typed == null || typed.isEmpty) return;
                   if (context.mounted) {
                     await AuthDialog.show(context, accountHost(typed) ?? typed);
@@ -95,42 +102,6 @@ class AuthenticationSection extends ConsumerWidget {
           ),
         ],
       ),
-    );
-  }
-
-  Future<String?> _promptHost(BuildContext context) async {
-    final typography = AppTypography.of(context);
-    final ctl = TextEditingController();
-    return showDialog<String>(
-      context: context,
-      builder: (ctx) {
-        final palette = AppPalette.of(ctx);
-        return AppDialog(
-          title: 'Add account for host',
-          width: AppDialog.narrow,
-          content: TextField(
-            controller: ctl,
-            autofocus: true,
-            style: typography.body.copyWith(color: palette.fg0),
-            decoration: appInputDecoration(
-              ctx,
-              label: 'Host',
-              hint: 'github.com',
-            ),
-            onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
-          ),
-          actions: [
-            AppButton.secondary(
-              label: 'Cancel',
-              onPressed: () => Navigator.pop(ctx),
-            ),
-            AppButton.primary(
-              label: 'Next',
-              onPressed: () => Navigator.pop(ctx, ctl.text.trim()),
-            ),
-          ],
-        );
-      },
     );
   }
 }

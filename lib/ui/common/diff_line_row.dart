@@ -212,6 +212,7 @@ class HunkLines extends ConsumerStatefulWidget {
     this.language,
     this.gutterWidth = 40,
     this.prefixWidth = 14,
+    this.roomUnder = 0,
     this.place,
     this.rows,
     this.onShowInFull,
@@ -222,6 +223,9 @@ class HunkLines extends ConsumerStatefulWidget {
   final String? language;
   final double gutterWidth;
   final double prefixWidth;
+  /// Included in the enclosing list's calculation of the hunk height.
+  static const scrollbarRoom = 10.0;
+  final double roomUnder;
   final HunkPlace? place;
 
   /// The rows of [lines], when the owner of the diff keeps them. It then also
@@ -305,7 +309,8 @@ class _HunkLinesState extends ConsumerState<HunkLines> {
     final oldWidth = _sideWidth(rows.leftCells, metrics);
     final splitWidth = oldWidth + _sideWidth(rows.rightCells, metrics) + 1;
     return DiffHorizontalScroll(
-      child: SizedBox(
+      child: Container(
+        padding: EdgeInsets.only(bottom: widget.roomUnder),
         width: rows.split
             ? splitWidth
             : 24 +

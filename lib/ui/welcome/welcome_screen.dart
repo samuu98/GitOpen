@@ -171,7 +171,12 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen> {
       if (awaited()) active.state = ws.location.id;
     } on Object catch (error) {
       if (mounted && lacksHistory(error)) unopened = error;
-      ops.finishFailure(opId, '$error', quiet: unopened != null);
+      ops.finishFailure(
+        opId,
+        '$error',
+        folder: path,
+        quiet: unopened != null,
+      );
       if (mounted && unopened == null) setState(() => _error = '$error');
     } finally {
       if (mounted) setState(() => _busy = false);

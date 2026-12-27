@@ -6,6 +6,9 @@ import 'package:gitopen/application/operations/running_operation.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 
+/// Time to read a finished notice before it moves to Activity alone.
+const noticeDuration = Duration(seconds: 10);
+
 /// The buttons of the bar that show the network operations they start. A fetch
 /// is in the menu of Pull, so Pull shows it.
 enum SyncButton {
