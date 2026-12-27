@@ -68,6 +68,14 @@ void main() {
         goldenFileComparator = previous;
       }
       await search('c1', 111);
+      expect(find.text('111 of 200 commits'), findsOneWidget);
+      final title = tester.widget<Text>(find.text('c199'));
+      expect(
+        (title.textSpan! as TextSpan).children!.whereType<TextSpan>().any(
+          (span) => span.text == 'c1' && span.style != null,
+        ),
+        isTrue,
+      );
       map().controller.jumpTo(900);
       await tester.pump();
       await search('c', 200);

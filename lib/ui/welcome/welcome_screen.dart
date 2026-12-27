@@ -11,8 +11,10 @@ import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/app_mark.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
 import 'package:gitopen/ui/common/magnetic.dart';
+import 'package:gitopen/ui/common/repository_path.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/clone_dialog.dart';
+import 'package:gitopen/ui/repositories/missing_folder.dart';
 import 'package:gitopen/ui/repositories/no_history_dialog.dart';
 import 'package:gitopen/ui/repositories/repos_folder.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
@@ -167,9 +169,22 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen> {
       } else {
         await container.read(workspaceReadyProvider(ws.location).future);
       }
-      ops.finishSuccess(opId);
+      ops
+        ..tell(opId, label: 'Opened ${ws.location.displayName}')
+        ..finishSuccess(opId);
       if (awaited()) active.state = ws.location.id;
     } on Object catch (error) {
+      if (mounted && folderMissing(error) && awaited()) {
+        final known = ref.read(workspaceManagerProvider)
+            .where((w) => w.location.path == path)
+            .firstOrNull;
+        if (known != null) {
+          ops.finishFailure(opId, '$error', folder: path, quiet: true);
+          setState(() => _busy = false);
+          await showMissingFolder(context, known.location);
+          return;
+        }
+      }
       if (mounted && lacksHistory(error)) unopened = error;
       ops.finishFailure(
         opId,
@@ -297,9 +312,8 @@ class _RecentTile extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: typography.body.copyWith(color: palette.fg0),
                 ),
-                Text(
+                RepositoryPath(
                   loc.path,
-                  overflow: TextOverflow.ellipsis,
                   style: typography.meta.copyWith(color: palette.fg2),
                 ),
               ],

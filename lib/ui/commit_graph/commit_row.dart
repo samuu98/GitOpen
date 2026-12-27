@@ -23,6 +23,8 @@ class CommitRow extends StatelessWidget {
     required this.isSelected,
     required this.onTap,
     super.key,
+    this.grep,
+    this.subjectWidth = maxSubjectWidth,
     this.onSecondaryTap,
     this.onRefTap,
     this.onRefDoubleTap,
@@ -35,6 +37,8 @@ class CommitRow extends StatelessWidget {
   });
   final CommitNode node;
   final GraphLayout layout;
+  final String? grep;
+  final double subjectWidth;
 
   /// The present for the relative time, which follows it on its own.
   final ValueListenable<DateTime> now;
@@ -71,9 +75,11 @@ class CommitRow extends StatelessWidget {
 
   /// Width of the columns after the message.
   static double authorWidth(GraphLayout layout) =>
-      layout.showAuthorName ? 150 : 40;
+      layout.showAuthorName ? 150 : 24;
   static const double shaWidth = 76;
-  static const double timeWidth = 86;
+  static double timeWidth(BuildContext context) =>
+      MediaQuery.textScalerOf(context).scale(96);
+  static const double maxSubjectWidth = 840;
 
   /// Left of the message and right of the time, inside the row's own hairline.
   static EdgeInsets paddingOf(GraphLayout layout) =>
@@ -105,8 +111,14 @@ class CommitRow extends StatelessWidget {
     final coAuthors = parseCoAuthors(
       node.commit.message,
     ).where((c) => c.email.toLowerCase() != authorEmail).toList();
-    final message = Text(
-      node.commit.summary,
+    final summary = node.commit.summary;
+    final mark = grep;
+    final message = Text.rich(
+      mark == null || mark.isEmpty
+          ? TextSpan(text: summary)
+          : TextSpan(
+              children: _marked(summary, mark, palette),
+            ),
       overflow: TextOverflow.ellipsis,
       maxLines: 1,
       style: typography.message.copyWith(color: palette.fg0),
@@ -133,13 +145,16 @@ class CommitRow extends StatelessWidget {
       padding: paddingOf(layout),
       child: Row(
         children: [
-          Expanded(
-            child: refs.isEmpty && bisectMarkers.isEmpty
-                ? Align(alignment: Alignment.centerLeft, child: message)
-                : LayoutBuilder(
-                    builder: (context, constraints) =>
-                        _subject(context, constraints.maxWidth, message),
-                  ),
+          Flexible(
+            child: SizedBox(
+              width: subjectWidth,
+              child: refs.isEmpty && bisectMarkers.isEmpty
+                  ? Align(alignment: Alignment.centerLeft, child: message)
+                  : LayoutBuilder(
+                      builder: (context, constraints) =>
+                          _subject(context, constraints.maxWidth, message),
+                    ),
+            ),
           ),
           SizedBox(width: spacing.md),
           SizedBox(
@@ -191,7 +206,7 @@ class CommitRow extends StatelessWidget {
           ],
           SizedBox(width: spacing.md),
           SizedBox(
-            width: timeWidth,
+            width: timeWidth(context),
             child: Align(
               alignment: Alignment.centerLeft,
               child: Tooltip(
@@ -219,6 +234,24 @@ class CommitRow extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  static List<TextSpan> _marked(String title, String grep, AppPalette palette) {
+    final pattern = RegExp(RegExp.escape(grep), caseSensitive: false);
+    final spans = <TextSpan>[];
+    var start = 0;
+    for (final match in pattern.allMatches(title)) {
+      if (start < match.start) {
+        spans.add(TextSpan(text: title.substring(start, match.start)));
+      }
+      spans.add(TextSpan(
+        text: match.group(0),
+        style: TextStyle(backgroundColor: palette.bgAccent),
+      ));
+      start = match.end;
+    }
+    if (start < title.length) spans.add(TextSpan(text: title.substring(start)));
+    return spans;
   }
 
   static String _firstName(String name) =>

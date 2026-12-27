@@ -62,14 +62,16 @@ class TopBar extends ConsumerWidget {
                 ),
                 LayoutId(
                   id: _Slot.search,
-                  child: Center(child: CommitGraphSearchField(repo: repo)),
+                  child: repo == null
+                      ? const SizedBox.shrink()
+                      : Center(child: CommitGraphSearchField(repo: repo)),
                 ),
                 LayoutId(
                   id: _Slot.actions,
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      GitToolbar(repo: repo),
+                      if (repo != null) GitToolbar(repo: repo),
                       SizedBox(width: spacing.sm),
                       const _WindowControls(),
                     ],

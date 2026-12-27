@@ -42,6 +42,9 @@ final class GitCliRepoGlanceReader implements RepoGlanceReader {
         ahead: status.ahead,
         behind: status.behind,
         lastFetch: await overview.lastFetch(repo),
+        hasRemote:
+            status.upstream != null ||
+            (await runner.run(repo.path, ['remote'])).trim().isNotEmpty,
         operation: operation,
         step: operation == InProgressOp.rebase
             ? await overview.operationStep(repo)

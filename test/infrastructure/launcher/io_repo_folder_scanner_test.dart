@@ -83,6 +83,18 @@ void main() {
     expect(repos, hasLength(1));
   });
 
+  test('reports the current folder and each repository found', () async {
+    final folder = p.join(root.path, 'clients');
+    final repo = p.join(folder, 'station');
+    Directory(p.join(repo, '.git')).createSync(recursive: true);
+    final visits = <(int, String)>[];
+    await const IoRepoFolderScanner().findRepositories(
+      root.path,
+      onProgress: (count, path) => visits.add((count, path)),
+    );
+    expect(visits, [(0, root.path), (0, folder), (1, repo)]);
+  });
+
   test('skips hidden directories and node_modules', () async {
     Directory(p.join(root.path, '.hidden', 'r', '.git'))
         .createSync(recursive: true);

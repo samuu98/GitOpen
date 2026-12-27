@@ -75,7 +75,9 @@ class GitHubDeviceFlow {
     String scope = 'repo read:org user:email',
   }) async {
     if (clientId.isEmpty) {
-      throw StateError('GitHub Client ID not configured. Settings → GitHub.');
+      throw StateError(
+        'Add a GitHub client ID in Settings > Authentication.',
+      );
     }
     final r = await _post(
       Uri.parse('https://github.com/login/device/code'),

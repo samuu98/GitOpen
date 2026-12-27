@@ -200,7 +200,7 @@ void main() {
     );
     expect(api.updated, isEmpty);
     await app.tap(find.text('Change base to main'));
-    await app.waitFor(find.text('Pull request now goes into main.'));
+    await app.waitFor(find.text('#42 now goes into main.'));
     expect(api.updated, const [UpdatePullRequestRequest(base: 'main')]);
     expect(find.text('Change base to main'), findsNothing);
     // The branch at the bottom is nobody's child.

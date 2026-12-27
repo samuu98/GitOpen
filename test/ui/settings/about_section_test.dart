@@ -2,15 +2,21 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitopen/application/providers.dart';
+import 'package:gitopen/application/settings/app_settings_notifier.dart';
 import 'package:gitopen/main.dart';
 import 'package:gitopen/ui/settings/sections/about_section.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+
+import '../../_helpers/fake_settings_store.dart';
 
 Future<void> _pump(WidgetTester tester, String version) async {
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
         appVersionProvider.overrideWith((ref) async => version),
+        appSettingsProvider.overrideWith(
+          (_) => AppSettingsNotifier(FakeSettingsStore()),
+        ),
       ],
       child: MaterialApp(
         theme: ThemeData(extensions: [AppPalette.dark()]),
@@ -35,7 +41,8 @@ void main() {
     }
     await _pump(tester, '1.5.1');
     expect(find.textContaining('Overpass Mono'), findsOneWidget);
-    await tester.tap(find.text('View licenses'));
+    await tester.ensureVisible(find.text('View licences'));
+    await tester.tap(find.text('View licences'));
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     expect(find.byType(LicensePage), findsOneWidget);

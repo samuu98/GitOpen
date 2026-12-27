@@ -58,12 +58,14 @@ final class PullRequestInfo extends Equatable {
     required this.headSha,
     required this.htmlUrl,
     required this.updatedAt,
+    this.baseRef = '',
   });
   final int number;
   final String title;
   final String author;
   final bool isDraft;
   final String headRef;
+  final String baseRef;
 
   /// Sha of the PR's head commit - the ref used for PR check summaries.
   final String headSha;
@@ -77,6 +79,7 @@ final class PullRequestInfo extends Equatable {
     author,
     isDraft,
     headRef,
+    baseRef,
     headSha,
     htmlUrl,
     updatedAt,

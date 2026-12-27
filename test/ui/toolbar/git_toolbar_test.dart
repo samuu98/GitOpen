@@ -77,9 +77,9 @@ class _Actions implements GitActionsController {
     BuildContext context,
     RepoLocation repo, {
     PullSource? from,
-    Future<bool> Function()? confirm,
+    Future<({PullSource? from})?> Function()? confirm,
   }) async {
-    if (confirm != null && !await confirm()) {
+    if (confirm != null && await confirm() == null) {
       return const ActionResult(ActionOutcome.failed);
     }
     pulls++;
@@ -206,6 +206,16 @@ void main() {
           (ref) => AppSettingsNotifier(_Settings()),
         ),
         gitActionsControllerProvider.overrideWithValue(actions),
+        repoStatusProvider.overrideWith(
+          (_, _) => const RepoStatus(
+            currentBranch: 'main',
+            upstream: 'origin/main',
+            ahead: 1,
+            isDetached: false,
+            isBare: false,
+            entries: [],
+          ),
+        ),
       ],
     );
     addTearDown(container.dispose);
@@ -327,7 +337,7 @@ void main() {
       expect(find.byTooltip('Push to origin (Ctrl+Shift+P)'), findsOneWidget);
       await tester.tap(find.text('Pull'));
       await tester.pumpAndSettle();
-      expect(find.text('Pull from fork/tide?'), findsOneWidget);
+      expect(find.text('Pull fork/tide into main?'), findsOneWidget);
       expect(find.textContaining(body), findsOneWidget, reason: tooltip);
     }
   });

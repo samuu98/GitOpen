@@ -889,6 +889,7 @@ query OpenPullRequests($owner: String!, $repo: String!) {
       author: (pr['user'] as Map<String, dynamic>?)?['login'] as String? ?? '',
       isDraft: pr['draft'] as bool? ?? false,
       headRef: head['ref'] as String? ?? '',
+      baseRef: (pr['base'] as Map<String, dynamic>?)?['ref'] as String? ?? '',
       headSha: head['sha'] as String? ?? '',
       htmlUrl: pr['html_url'] as String? ?? '',
       updatedAt:

@@ -42,9 +42,11 @@ class _SlowScanner implements RepoFolderScanner {
   Future<List<String>> findRepositories(
     String parentPath, {
     bool Function()? isStopped,
+    void Function(int count, String path)? onProgress,
   }) async {
     asked++;
     this.isStopped = isStopped;
+    onProgress?.call(3, 'work/harbour');
     _ended = Completer();
     await _ended.future;
     return found;
@@ -85,6 +87,57 @@ void main() {
       if (scanner != null) repoFolderScannerProvider.overrideWithValue(scanner),
     ],
   );
+
+  testWidgets('a lost recent folder can be found or forgotten', (tester) async {
+    final app = await open(tester);
+    final manager = app.container.read(workspaceManagerProvider.notifier);
+    try {
+      await tester.runAsync(() async {
+        await app.container.read(repositoryRegistryProvider).add(
+          p.join(root.path, 'lost'),
+        );
+        await manager.loadAll();
+      });
+      await app.waitFor(find.text('lost'));
+      expect(find.text('Pull'), findsNothing);
+      expect(find.text('Push'), findsNothing);
+      await app.tap(find.text('lost'));
+      await app.waitFor(find.textContaining('no longer exists'));
+      expect(find.text('Find the folder…'), findsOneWidget);
+      await app.tap(find.text('Find the folder…'));
+      expect(app.container.read(workspaceManagerProvider), hasLength(1));
+      await app.tap(find.text('Remove from the list'));
+      await app.waitFor(find.text('Welcome to GitOpen'));
+      expect(app.container.read(workspaceManagerProvider), isEmpty);
+    } finally {
+      await app.close();
+    }
+  });
+
+  testWidgets('a relocated repository replaces its missing entry', (
+    tester,
+  ) async {
+    final path = folder('station');
+    Process.runSync('git', ['init', '-q', '-b', 'main', path]);
+    picker.answers.add(path);
+    final app = await open(tester);
+    try {
+      await tester.runAsync(() async {
+        await app.container.read(repositoryRegistryProvider).add(
+          p.join(root.path, 'lost'),
+        );
+        await app.container.read(workspaceManagerProvider.notifier).loadAll();
+      });
+      await app.tap(find.text('lost'));
+      await app.tap(find.text('Find the folder…'));
+      await app.waitFor(find.text('No commits in this repository'));
+      final opened = app.container.read(workspaceManagerProvider).single;
+      expect(opened.location.displayName, 'station');
+      expect(app.container.read(activeWorkspaceIdProvider), opened.location.id);
+    } finally {
+      await app.close();
+    }
+  });
 
   testWidgets('a folder without history can become a repository', (
     tester,
@@ -191,7 +244,7 @@ void main() {
     final app = await open(tester, scanner: scanner);
     await app.tap(find.text('Open repository'));
     await app.waitFor(
-      find.text('Looking for repositories in it…'),
+      find.textContaining('3 found'),
       brief: true,
     );
     await tester.tap(find.text('Stop'));
@@ -226,7 +279,13 @@ void main() {
 
     scanner.found = [p.join(work, 'api')];
     unawaited(folders.pick());
-    await app.waitFor(find.text('Looking for repositories…'), brief: true);
+    await app.waitFor(find.byTooltip('Cancel'), brief: true);
+    expect(find.textContaining('work/harbour'), findsOneWidget);
+    app.container.read(mainViewProvider.notifier).state = MainView.activity;
+    await app.settle();
+    expect(find.textContaining('3 found'), findsNWidgets(2));
+    app.container.read(mainViewProvider.notifier).state = MainView.graph;
+    await app.settle();
     expect(find.textContaining('No git repositories found'), findsNothing);
     expect(find.byTooltip('Cancel'), findsOneWidget);
     await folders.pick();

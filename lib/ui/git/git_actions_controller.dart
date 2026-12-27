@@ -19,6 +19,7 @@ import 'package:gitopen/application/main_view_provider.dart';
 import 'package:gitopen/application/operations/action_record.dart';
 import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/application/settings/app_settings.dart';
+import 'package:gitopen/application/settings/settings_open_provider.dart';
 import 'package:gitopen/domain/commits/commit_sha.dart';
 import 'package:gitopen/domain/refs/stash.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
@@ -116,7 +117,7 @@ class GitActionsController {
     BuildContext context,
     RepoLocation repo, {
     PullSource? from,
-    Future<bool> Function()? confirm,
+    Future<({PullSource? from})?> Function()? confirm,
   }) async {
     if (!await _hasRemote(repo)) {
       _ref.read(actionFeedbackProvider).showActionSuccess(
@@ -124,12 +125,16 @@ class GitActionsController {
       );
       return const ActionResult(ActionOutcome.success);
     }
-    if (!context.mounted ||
-        !isOnScreen(context, repo) ||
-        (confirm != null && !await confirm()) ||
-        !context.mounted ||
-        !isOnScreen(context, repo)) {
+    if (!context.mounted || !isOnScreen(context, repo)) {
       return const ActionResult(ActionOutcome.failed);
+    }
+    var source = from;
+    if (confirm != null) {
+      final chosen = await confirm();
+      if (chosen == null || !context.mounted || !isOnScreen(context, repo)) {
+        return const ActionResult(ActionOutcome.failed);
+      }
+      source = chosen.from;
     }
     final settings = _ref.read(appSettingsProvider);
     final strategy = switch (settings.defaultPullStrategy) {
@@ -140,16 +145,16 @@ class GitActionsController {
     return _run(
       context,
       repo,
-      key: from == null
+      key: source == null
           ? 'pull'
-          : 'pull:${from.branch}:${from.remote}:${from.ref}',
+          : 'pull:${source.branch}:${source.remote}:${source.ref}',
       scopes: _fullScopes,
       (prompt, progress) => _ref
           .read(gitActionsServiceProvider)
           .pull(
             repo,
             strategy,
-            from: from,
+            from: source,
             prompt: prompt,
             progress: progress,
             askToStash: (paths) async {
@@ -1142,6 +1147,7 @@ class GitActionsController {
         repo,
         key: 'stash-restore:${stash.index}',
         scopes: _stashScopes,
+        applyingStash: true,
         () => pop
             ? _ref.read(gitActionsServiceProvider).stashPop(repo, stash)
             : _ref.read(gitActionsServiceProvider).stashApply(repo, stash),
@@ -1180,6 +1186,7 @@ class GitActionsController {
       repo,
       key: 'stash-restore:${stash.index}',
       scopes: _stashScopes,
+      applyingStash: true,
       () async {
         final result = await _ref
             .read(restorePointsProvider)
@@ -1377,11 +1384,13 @@ class GitActionsController {
     required Set<RefreshScope> scopes,
     String? busyLabel,
     String? title,
+    bool applyingStash = false,
     bool Function()? shownByCaller,
   }) async {
     return _finish(
       repo,
       shownByCaller: shownByCaller,
+      applyingStash: applyingStash,
       again: () => _runLocal(
         repo,
         op,
@@ -1389,6 +1398,7 @@ class GitActionsController {
         scopes: scopes,
         busyLabel: busyLabel,
         title: title,
+        applyingStash: applyingStash,
       ),
       await _ref
           .read(actionRunnerProvider)
@@ -1460,6 +1470,7 @@ class GitActionsController {
     RepoLocation repo,
     ActionRun<ActionResult> run, {
     required Future<ActionResult> Function() again,
+    bool applyingStash = false,
     bool Function()? shownByCaller,
   }) {
     final result = run.value;
@@ -1468,7 +1479,7 @@ class GitActionsController {
     final message = switch (result) {
       // These two show it by themselves.
       ActionResult(outcome: ActionOutcome.conflict, message: final text?)
-          when !isStale &&
+          when !isStale && !applyingStash &&
               !const {
                 MainView.changes,
                 MainView.graph,
@@ -1485,9 +1496,31 @@ class GitActionsController {
         final lock = message.contains('index.lock')
             ? service.leftLock(message)
             : null;
-        if (lock == null) {
-          if (!shown) feedback.showActionFailure(message, repo: repo);
-        } else {
+        if (lock == null && !shown) {
+          final solve = applyingStash &&
+              !isStale &&
+              (result.outcome == ActionOutcome.conflict ||
+                  (_ref.read(repoStatusProvider(repo)).value?.hasConflicts ??
+                      false));
+          if (solve) {
+            _ref.read(branchDrawerRequestProvider.notifier).state = false;
+          }
+          feedback.showActionFailure(
+            message,
+            repo: repo,
+            retryLabel: solve ? 'Solve conflicts' : 'Retry',
+            retry: !solve
+                ? null
+                : () {
+                    if (_ref.read(activeWorkspaceIdProvider) != repo.id) return;
+                    _ref.read(branchDrawerRequestProvider.notifier).state =
+                        false;
+                    _ref.read(settingsOpenProvider.notifier).state = false;
+                    _ref.read(mainViewProvider.notifier).state =
+                        MainView.changes;
+                  },
+          );
+        } else if (lock != null) {
           feedback.showActionFailure(
             '$message\nA command GitOpen stopped left it. Retry removes the '
             'lock file and runs the action again.',

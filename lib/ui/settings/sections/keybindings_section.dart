@@ -133,7 +133,8 @@ class _KeybindingRow extends ConsumerWidget {
             ),
           ),
           SizedBox(width: spacing.sm),
-          Expanded(
+          SizedBox(
+            width: MediaQuery.textScalerOf(context).scale(120),
             child: Text(
               keysLabel,
               style: typography.body.copyWith(

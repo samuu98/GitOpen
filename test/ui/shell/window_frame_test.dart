@@ -66,7 +66,7 @@ void main() {
       if (result.exitCode != 0) throw StateError('$args: ${result.stderr}');
     }
 
-    for (final repo in ['one', 'two', 'clash']) {
+    for (final repo in ['one', 'two', 'clash', 'sync']) {
       Directory('${root.path}/$repo').createSync();
       git(repo, ['init', '-q', '-b', 'main']);
       File('${root.path}/$repo/a.txt').writeAsStringSync('a\n');
@@ -74,6 +74,10 @@ void main() {
       git(repo, ['commit', '-q', '-m', 'Start $repo']);
       git(repo, ['commit', '-q', '--allow-empty', '-m', 'Second step']);
     }
+    git('sync', ['remote', 'add', 'origin', '../two']);
+    git('sync', ['update-ref', 'refs/remotes/origin/main', 'main']);
+    git('sync', ['branch', '-u', 'origin/main']);
+    File('${root.path}/sync/a.txt').writeAsStringSync('changed\n');
     git('one', ['branch', 'feature/wind-rose']);
     git('one', ['branch', 'fix/clock']);
     git('one', ['tag', 'v1.0.0']);
@@ -193,6 +197,20 @@ void main() {
         matching: find.byType(RichText),
       );
       expect(tester.getSize(name.first).width, greaterThan(80));
+    });
+
+    inWindow('a new failure closes the switcher only once', (app) async {
+      final ops = app.container.read(operationsProvider.notifier);
+      final chooser = app.container.read(repoPopoverProvider);
+      await app.tap(find.byType(RepoSelector));
+      final id = ops.start(OpKind.other, 'Open station');
+      expect(chooser.isShowing, isTrue);
+      ops.finishFailure(id, 'The folder is not readable.');
+      await app.settle();
+      expect(find.byType(RepoTreePopover), findsNothing);
+      await app.tap(find.byType(RepoSelector));
+      ops.finishSuccess(ops.start(OpKind.other, 'Refresh'));
+      expect(chooser.isShowing, isTrue);
     });
 
     inWindow('the window buttons work', (app) async {
@@ -781,6 +799,8 @@ void main() {
         expect(textOf(app, fields.first), 'Test');
         expect(textOf(app, fields.at(1)), 'test@example.com');
         await tester.enterText(fields.first, 'Project author');
+        await app.press(LogicalKeyboardKey.tab);
+        expect(_focusIsIn(fields.at(1)), isTrue);
         await tester.enterText(fields.at(1), 'author@example.org');
         await app.tap(find.text('Save for this repository'));
         await app.waitFor(find.text('Saved for this repository'), brief: true);
@@ -805,7 +825,8 @@ void main() {
         'Pull', 'Push', 'Commit', 'Commit and push', 'Refresh',
         'Add remote…', 'Create tag…', 'Add worktree…',
         'Search commits', 'History', 'Changes', 'Stashes', 'Activity',
-        'All repositories',
+        'All repositories', 'Recover lost work',
+        'Authentication and GitHub', 'About and updates',
         'Open or close the branches', 'Checkout fix/clock',
         'Switch repository…', 'Open repository…', 'Open folder of repos…',
         'Clone repository…', 'Open settings',
@@ -925,7 +946,7 @@ void main() {
 
     inWindow('Pull and Push of the palette ask as the bar does', (app) async {
       for (final (action, question) in [
-        ('Pull', 'Pull from the remote branch?'),
+        ('Pull', 'Pull origin/main into main?'),
         ('Push', 'Push to origin?'),
       ]) {
         await runFromPalette(app, action);
@@ -933,7 +954,7 @@ void main() {
         await app.tap(find.text('Cancel'));
         expect(app.container.read(operationsProvider), isEmpty);
       }
-    });
+    }, repo: 'sync');
 
     inWindow('question mark opens live keys outside a text field', (app) async {
       Future<void> question() async {
@@ -1001,7 +1022,7 @@ void main() {
       expect(amend(), isFalse, reason: 'the draft is being committed');
       for (final (key, title) in [
         (LogicalKeyboardKey.keyP, 'Push to origin?'),
-        (LogicalKeyboardKey.keyL, 'Pull from the remote branch?'),
+        (LogicalKeyboardKey.keyL, 'Pull origin/main into main?'),
         (LogicalKeyboardKey.keyN, 'New branch'),
         (LogicalKeyboardKey.keyS, 'Stash changes'),
       ]) {
@@ -1010,7 +1031,7 @@ void main() {
         await app.press(LogicalKeyboardKey.escape);
       }
       expect(app.container.read(operationsProvider), isEmpty);
-    });
+    }, repo: 'sync');
 
     inWindow('the palette and tips follow the current shortcuts', (app) async {
       await app.tester.runAsync(

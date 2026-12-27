@@ -47,9 +47,13 @@ class ActionFeedback {
   /// Confirms a completed action. Reserve it for work the refreshed view does
   /// not already make obvious. [operation] is the entry the runner has listed
   /// it with, whose toast then says [message] and has its Undo.
-  void showActionSuccess(String message, {String? operation}) {
+  void showActionSuccess(
+    String message, {
+    String? operation,
+    RepoLocation? repo,
+  }) {
     final ops = _ref.read(operationsProvider.notifier);
     if (operation != null) return ops.tell(operation, label: message);
-    ops.finishSuccess(ops.start(OpKind.other, message));
+    ops.finishSuccess(ops.start(OpKind.other, message, repo: repo));
   }
 }

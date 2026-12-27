@@ -232,7 +232,7 @@ class _LostRow extends ConsumerWidget {
               children: [
                 Icon(icon, size: 16, color: palette.fg2, semanticLabel: kind),
                 SizedBox(width: spacing.md),
-                Expanded(
+                Flexible(
                   child: Semantics(
                     expanded: expanded,
                     child: Column(

@@ -58,6 +58,36 @@ void main() {
     await app.close();
   });
 
+  testWidgets('Pull can choose a remote branch without setting an upstream', (
+    tester,
+  ) async {
+    final repo = StackRepo.create()
+      ..git(['switch', '-q', 'main'])
+      ..git(['branch', '--unset-upstream']);
+    addTearDown(repo.delete);
+    final app = await AppWindow.open(
+      tester,
+      size: const Size(800, 600),
+      theme: AppTheme.light,
+      repoPath: repo.path,
+    );
+    try {
+      await app.tap(find.text('Pull'));
+      await app.waitFor(find.byType(AppDialog));
+      final dialog = find.byType(AppDialog);
+      Finder inside(String name) =>
+          find.descendant(of: dialog, matching: find.text(name));
+      expect(inside('origin/main'), findsOneWidget);
+      await app.tap(inside('Choose branch'));
+      await app.waitFor(find.text('Pull origin/main into main?'));
+      await app.tap(find.text('Cancel'));
+      expect(repo.git(['branch', '--format=%(upstream)', '--list', 'main']),
+          isEmpty);
+    } finally {
+      await app.close();
+    }
+  });
+
   testWidgets('Pull and Fetch explain an absent remote', (tester) async {
     final repo = PreviewRepo.create(clash: false)
       ..git(['remote', 'remove', 'origin']);

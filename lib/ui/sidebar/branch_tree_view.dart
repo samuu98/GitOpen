@@ -560,33 +560,14 @@ class _BranchTreeViewState extends ConsumerState<BranchTreeView> {
           return;
         }
         if (!context.mounted || !isOnScreen(context, repo)) return;
-        final matches = <String>[];
-        final others = <String>[];
-        String? current;
-        for (final remote in data.remotes) {
-          for (final b in remote.branches) {
-            if (b.fullName == branch.upstreamFullName) current = b.name;
-            if (b.name == '${remote.name}/$branchName') {
-              matches.add(b.name);
-            } else {
-              others.add(b.name);
-            }
-          }
-        }
-        final choices = [...matches, ...others];
         final upstream = await showDialog<String>(
           context: context,
-          builder: (_) => BranchPickerDialog(
+          builder: (_) => BranchPickerDialog.remote(
             title: 'Set upstream for "$branchName"',
-            branches: choices,
-            initial: matches.firstOrNull,
-            currentUpstream: current,
+            remotes: data.remotes,
+            branch: branchName,
+            upstream: branch.upstreamFullName,
             confirmLabel: 'Set upstream',
-            message: choices.isNotEmpty
-                ? null
-                : data.remotes.isEmpty
-                ? 'Add a remote, then push this branch.'
-                : 'Push this branch first, or fetch the remote branches.',
           ),
         );
         if (upstream == null ||

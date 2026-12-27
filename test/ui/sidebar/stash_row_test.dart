@@ -15,6 +15,38 @@ import '../../_helpers/send_screenshot.dart';
 void main() {
   setUpAll(loadAppFonts);
 
+  testWidgets('Apply closes Branches and offers the conflict editor', (
+    tester,
+  ) async {
+    final repo = await throwawayRepo(tester, {'notes.txt': 'original\n'});
+    await tester.runAsync(() async {
+      sandbox.write(repo.path, 'notes.txt', 'stashed\n');
+      await sandbox.git(repo.path, ['stash', 'push', '-m', 'notes']);
+      await sandbox.commit(repo.path, {'notes.txt': 'committed\n'});
+    });
+    final app = await AppWindow.open(
+      tester,
+      size: const Size(800, 600),
+      theme: AppTheme.light,
+      repoPath: repo.path,
+    );
+    try {
+      app.container.read(mainViewProvider.notifier).state = MainView.activity;
+      app.container.read(drawerSectionRequestProvider.notifier).state =
+          DrawerSection.stashes;
+      app.container.read(branchDrawerRequestProvider.notifier).state = true;
+      await app.rightClick(find.byType(StashRow));
+      await app.tap(find.text('Apply'));
+      await app.waitFor(find.byTooltip('Dismiss'), brief: true);
+      expect(app.container.read(branchDrawerOpenProvider), isFalse);
+      await app.tap(find.text('Solve conflicts'));
+      expect(app.container.read(mainViewProvider), MainView.changes);
+      await app.waitFor(find.textContaining('notes.txt'));
+    } finally {
+      await app.close();
+    }
+  });
+
   testWidgets('a drawer stash opens its own diff after the list moves', (
     tester,
   ) async {

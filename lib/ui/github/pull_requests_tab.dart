@@ -60,10 +60,7 @@ class _PullRequestsTabState extends ConsumerState<PullRequestsTab> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final selected = _selectedNumber;
-        // With nothing to open, the list has the whole width.
-        final isWide =
-            constraints.maxWidth >= 1240 &&
-            (selected != null || (async.value?.isNotEmpty ?? false));
+        final isWide = constraints.maxWidth >= 1240;
         final list = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -104,6 +101,7 @@ class _PullRequestsTabState extends ConsumerState<PullRequestsTab> {
                               token: widget.token,
                               pr: prs[i],
                               selected: prs[i].number == selected,
+                              besideDetail: selected != null,
                               onSelect: () => setState(
                                 () => _select(prs[i].number),
                               ),
@@ -115,20 +113,20 @@ class _PullRequestsTabState extends ConsumerState<PullRequestsTab> {
             ),
           ],
         );
-        if (selected == null && !isWide) return list;
-        final detail = selected == null
-            ? const AppEmptyState(
-                icon: Icons.merge_type_outlined,
-                title: 'Select a pull request',
-              )
-            : PullRequestDetailView(
-                key: _detail,
-                repo: widget.repo,
-                slug: widget.slug,
-                token: widget.token,
-                number: selected,
-                onBack: isWide ? null : () => setState(() => _select(null)),
-              );
+        if (selected == null) {
+          return Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(width: 800, child: list),
+          );
+        }
+        final detail = PullRequestDetailView(
+          key: _detail,
+          repo: widget.repo,
+          slug: widget.slug,
+          token: widget.token,
+          number: selected,
+          onBack: isWide ? null : () => setState(() => _select(null)),
+        );
         if (!isWide) return detail;
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -193,7 +191,7 @@ class _PullRequestsTabState extends ConsumerState<PullRequestsTab> {
         slug: widget.slug,
         token: widget.token,
         createdNumber: (created) => created.number,
-        successMessage: 'Pull request created.',
+        successMessage: 'Created #${created.number} ${created.title}',
         action: () async => created,
       );
       if (mounted && outcome.value != null) {
@@ -272,6 +270,7 @@ class _PullRequestRow extends ConsumerWidget {
     required this.token,
     required this.pr,
     required this.selected,
+    required this.besideDetail,
     required this.onSelect,
   });
 
@@ -280,6 +279,7 @@ class _PullRequestRow extends ConsumerWidget {
   final String token;
   final PullRequestInfo pr;
   final bool selected;
+  final bool besideDetail;
   final VoidCallback onSelect;
 
   @override
@@ -314,8 +314,8 @@ class _PullRequestRow extends ConsumerWidget {
                 children: [
                   Text(
                     pr.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    maxLines: besideDetail ? 2 : null,
+                    overflow: besideDetail ? TextOverflow.ellipsis : null,
                     style: typography.bodyStrong.copyWith(color: palette.fg0),
                   ),
                   SizedBox(height: spacing.xxs),
@@ -330,6 +330,13 @@ class _PullRequestRow extends ConsumerWidget {
                         overflow: TextOverflow.ellipsis,
                         style: typography.meta.copyWith(color: palette.fg2),
                       ),
+                      if (!besideDetail && pr.headRef.isNotEmpty)
+                        Text(
+                          pr.baseRef.isEmpty
+                              ? pr.headRef
+                              : '${pr.headRef} into ${pr.baseRef}',
+                          style: typography.meta.copyWith(color: palette.fg2),
+                        ),
                       if (pr.isDraft)
                         GitHubStateLabel(openPullRequestState(palette, true)),
                       if (checked != null) GitHubStateLabel(checked),

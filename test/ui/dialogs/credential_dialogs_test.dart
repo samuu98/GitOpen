@@ -18,6 +18,7 @@ import 'package:gitopen/domain/refs/remote.dart';
 import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/persistence/settings_repository.dart';
+import 'package:gitopen/main.dart' show appContainer;
 import 'package:gitopen/ui/dialogs/account_switcher_dialog.dart';
 import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/auth_dialog.dart';
@@ -49,7 +50,7 @@ void main() {
     store = _Store();
     accountTest = Completer();
     final db = newInMemoryDb();
-    container = ProviderContainer(
+    container = appContainer(
       overrides: [
         authProfileStoreProvider.overrideWithValue(store),
         remoteUrlReaderProvider.overrideWithValue(_Remotes()),
@@ -208,7 +209,13 @@ void main() {
       await pump(tester, const AuthenticationSection());
       await tester.tap(find.text('Add account'));
       await tester.pumpAndSettle();
-      await tester.enterText(find.byType(TextField), typed);
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(AppDialog),
+          matching: find.byType(TextField),
+        ),
+        typed,
+      );
       await tester.tap(find.text('Next'));
       await tester.pumpAndSettle();
       expect(find.text('Add credential for github.com'), findsOneWidget);

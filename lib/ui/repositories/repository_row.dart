@@ -6,7 +6,9 @@ import 'package:gitopen/application/workspaces/repo_glance.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_interactive_surface.dart';
 import 'package:gitopen/ui/common/relative_time.dart';
+import 'package:gitopen/ui/common/repository_path.dart';
 import 'package:gitopen/ui/repositories/fetch_all.dart';
+import 'package:gitopen/ui/repositories/missing_folder.dart';
 import 'package:gitopen/ui/status_bar/status_bar.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
@@ -67,15 +69,22 @@ class RepositoryColumns {
     required Widget branch,
     required Widget counts,
     required Widget fetch,
+    Widget? actions,
   }) => Row(
     children: [
       SizedBox(width: this.name, child: name),
       SizedBox(width: gap),
-      SizedBox(width: this.branch, child: branch),
-      SizedBox(width: gap),
-      SizedBox(width: 3 * count, child: counts),
-      SizedBox(width: gap),
-      Expanded(child: fetch),
+      if (actions != null) ...[
+        Flexible(child: branch),
+        SizedBox(width: gap),
+        actions,
+      ] else ...[
+        SizedBox(width: this.branch, child: branch),
+        SizedBox(width: gap),
+        SizedBox(width: 3 * count, child: counts),
+        SizedBox(width: gap),
+        Expanded(child: fetch),
+      ],
     ],
   );
 }
@@ -143,10 +152,8 @@ class RepositoryRow extends StatelessWidget {
               style: (stands ? typography.bodyStrong : typography.body)
                   .copyWith(color: palette.fg0),
             ),
-            second: Text(
+            second: RepositoryPath(
               repo.path,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
               style: typography.meta.copyWith(color: palette.fg2),
             ),
           ),
@@ -155,6 +162,10 @@ class RepositoryRow extends StatelessWidget {
             RepoSeen() => _Branch(glance),
             RepoUnreadable() => _Trouble(glance),
           },
+          actions: glance is RepoUnreadable &&
+                  glance.trouble == RepoTrouble.missing
+              ? MissingFolderActions(repo)
+              : null,
           counts: glance is RepoSeen
               ? _counts(context, glance)
               : const SizedBox.shrink(),
@@ -274,8 +285,7 @@ class RepositoryRow extends StatelessWidget {
       },
       switch (fetch) {
         null => switch (glance) {
-          RepoSeen(:final lastFetch?) =>
-            'Last fetch ${relativeTime(lastFetch, DateTime.now())}',
+          RepoSeen() => _fetchWords(glance, inWords: true),
           _ => null,
         },
         FetchWaiting() => 'Waiting to fetch',
@@ -296,7 +306,7 @@ String _branchInWords(RepoSeen glance) => glance.isDetached
     switch (trouble) {
       RepoTrouble.missing => (
         what: 'The folder is gone',
-        why: 'It was moved or deleted, or its disk is not connected',
+        why: 'Check the drive or location.',
       ),
       RepoTrouble.notARepository => (
         what: 'Not a Git repository',
@@ -431,6 +441,13 @@ class _Trouble extends StatelessWidget {
 }
 
 /// When it was last fetched, or how its fetch goes.
+String _fetchWords(RepoSeen glance, {bool inWords = false}) => switch (glance) {
+  RepoSeen(hasRemote: false) => 'No remote',
+  RepoSeen(:final lastFetch?) =>
+    '${inWords ? 'Last fetch ' : ''}${relativeTime(lastFetch, DateTime.now())}',
+  _ => 'Not fetched yet',
+};
+
 class _Fetch extends StatelessWidget {
   const _Fetch({
     required this.glance,
@@ -460,9 +477,7 @@ class _Fetch extends StatelessWidget {
     return switch (fetch) {
       null => switch (glance) {
         null => words('Reading…'),
-        RepoSeen(:final lastFetch?) => words(
-          relativeTime(lastFetch, DateTime.now()),
-        ),
+        final RepoSeen seen => words(_fetchWords(seen)),
         _ => const SizedBox.shrink(),
       },
       FetchWaiting() => words('Waiting'),
