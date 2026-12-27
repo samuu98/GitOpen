@@ -1,6 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
 
+import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gitopen/application/error_sentence.dart';
 import 'package:gitopen/application/github/github_models.dart';
@@ -9,8 +13,12 @@ import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/ui/common/app_empty_state.dart';
 import 'package:gitopen/ui/common/app_icon_button.dart';
 import 'package:gitopen/ui/common/app_panel_state.dart';
+import 'package:gitopen/ui/common/code_lines.dart';
+import 'package:gitopen/ui/common/search_box.dart';
+import 'package:gitopen/ui/common/selectable_lines.dart';
 import 'package:gitopen/ui/common/skeleton.dart';
 import 'package:gitopen/ui/common/skeleton_handoff.dart';
+import 'package:gitopen/ui/dialogs/app_dialog.dart';
 import 'package:gitopen/ui/dialogs/confirm_dialog.dart';
 import 'package:gitopen/ui/github/comment_body.dart';
 import 'package:gitopen/ui/github/github_api_state.dart';
@@ -20,6 +28,16 @@ import 'package:gitopen/ui/github/github_state.dart';
 import 'package:gitopen/ui/operations/action_feedback.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
+
+Future<bool> confirmRerun(BuildContext context, WorkflowRunInfo run) =>
+    ConfirmDialog.show(
+      context,
+      title: 'Re-run all jobs?',
+      body:
+          'Every job of the workflow run "${run.name}" on '
+          '${run.headBranch} starts again.',
+      confirmLabel: 'Re-run all jobs',
+    );
 
 /// A workflow run's jobs and steps, with rerun / cancel actions and per-job
 /// logs. Auto-refreshes while any job is still running.
@@ -73,8 +91,12 @@ class _WorkflowRunDetailViewState extends ConsumerState<WorkflowRunDetailView> {
     Future<void> Function() op,
     String successMessage, {
     bool cancel = false,
+    bool rerunAll = false,
   }) async {
     if (githubMutationPending(ref, widget.repo, 'run/${widget.run.id}')) return;
+    if (rerunAll && (!await confirmRerun(context, widget.run) || !mounted)) {
+      return;
+    }
     if (cancel) {
       final confirmed = await ConfirmDialog.show(
         context,
@@ -226,8 +248,9 @@ class _WorkflowRunDetailViewState extends ConsumerState<WorkflowRunDetailView> {
                     ),
             ),
           if (failed)
-            AppIconButton(
-              icon: Icons.replay_circle_filled_outlined,
+            AppButton.secondary(
+              compact: true,
+              label: 'Re-run failed',
               tooltip: 'Re-run failed jobs',
               onPressed: pending
                   ? null
@@ -242,8 +265,10 @@ class _WorkflowRunDetailViewState extends ConsumerState<WorkflowRunDetailView> {
                       'Failed jobs started again.',
                     ),
             ),
-          AppIconButton(
-            icon: Icons.refresh,
+          SizedBox(width: spacing.xs),
+          AppButton.secondary(
+            compact: true,
+            label: 'Re-run all',
             tooltip: 'Re-run all jobs',
             onPressed: pending
                 ? null
@@ -256,6 +281,7 @@ class _WorkflowRunDetailViewState extends ConsumerState<WorkflowRunDetailView> {
                           token: widget.token,
                         ),
                     'Workflow run started again.',
+                    rerunAll: true,
                   ),
           ),
           AppIconButton(
@@ -307,7 +333,7 @@ class _JobSection extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    Expanded(
+                    Flexible(
                       child: Text(
                         job.name,
                         maxLines: 1,
@@ -365,7 +391,7 @@ class _StepRow extends StatelessWidget {
       padding: EdgeInsets.only(top: spacing.xxs, right: spacing.xs),
       child: Row(
         children: [
-          Expanded(
+          Flexible(
             child: Text(
               step.name,
               maxLines: 1,
@@ -425,7 +451,9 @@ class _WorkflowLogDialogState extends ConsumerState<WorkflowLogDialog> {
   static const double _height = 520;
 
   final _closed = Completer<void>();
-  late final Future<String> _log = ref
+  late Future<String> _log = _load();
+
+  Future<String> _load() => ref
       .read(gitHubApiProvider)
       .jobLogs(
         widget.slug,
@@ -446,6 +474,12 @@ class _WorkflowLogDialogState extends ConsumerState<WorkflowLogDialog> {
     final spacing = AppSpacing.of(context);
     final typography = AppTypography.of(context);
     return Dialog(
+      backgroundColor: palette.bg2,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: AppRadii.of(context).dialogRadius,
+        side: BorderSide(color: palette.border),
+      ),
       child: SizedBox(
         width: _width,
         height: _height,
@@ -491,22 +525,246 @@ class _WorkflowLogDialogState extends ConsumerState<WorkflowLogDialog> {
                     return AppErrorState(
                       message: 'Could not load the log',
                       detail: '${snapshot.error}',
+                      onRetry: () => setState(() => _log = _load()),
                     );
                   }
                   final text = snapshot.data ?? '';
-                  return SingleChildScrollView(
-                    padding: EdgeInsets.all(spacing.md),
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: SelectableText(
-                        text.isEmpty ? '(empty log)' : text,
-                        style: AppTypography.of(
-                          context,
-                        ).monoSmall.copyWith(color: palette.fg2),
-                      ),
-                    ),
-                  );
+                  return _LogLines(text);
                 },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LogLines extends StatefulWidget {
+  const _LogLines(this.raw);
+
+  final String raw;
+
+  @override
+  State<_LogLines> createState() => _LogLinesState();
+}
+
+class _LogLinesState extends State<_LogLines> {
+  static final _prefix = RegExp(
+    r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z\s?',
+  );
+  static final _codes = RegExp(r'\x1B\[[0-9;]*[A-Za-z]');
+  static final _mark = RegExp(r'^##\[(\w+)\]');
+  final _lines = <String>[];
+  final _errors = <int>[];
+  final _matches = <int>[];
+  final _scroll = ScrollController();
+  final _search = TextEditingController();
+  final _focus = FocusNode();
+  int _error = 0;
+  int _match = 0;
+  int _cells = 0;
+  double _height = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    for (final raw in LineSplitter.split(widget.raw)) {
+      var line = raw.replaceFirst(_prefix, '').replaceAll(_codes, '');
+      if (line.startsWith('##[endgroup]')) continue;
+      if (_mark.firstMatch(line) case final mark?) {
+        line = line.substring(mark.end);
+        if (mark[1] == 'error') {
+          _errors.add(_lines.length);
+          line = line.trimLeft();
+          if (line.isEmpty) line = 'Error';
+        }
+      }
+      _lines.add(line);
+      _cells = math.max(_cells, line.length);
+    }
+  }
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    _search.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  bool _isError(int line) {
+    final i = lowerBound(_errors, line);
+    return i < _errors.length && _errors[i] == line;
+  }
+
+  void _goTo(int line) {
+    if (!_scroll.hasClients) return;
+    final position = _scroll.position;
+    final offset = line == _lines.length
+        ? position.maxScrollExtent
+        : line * _height - position.viewportDimension / 3;
+    position.jumpTo(offset.clamp(0, position.maxScrollExtent).toDouble());
+  }
+
+  void _find(String value) {
+    final query = value.toLowerCase();
+    _matches.clear();
+    if (query.isNotEmpty) {
+      for (var i = 0; i < _lines.length; i++) {
+        if (_lines[i].toLowerCase().contains(query)) _matches.add(i);
+      }
+    }
+    setState(() => _match = 0);
+    if (_matches.isNotEmpty) _goTo(_matches.first);
+  }
+
+  void _step(int by, {required bool errors}) {
+    final lines = errors ? _errors : _matches;
+    if (lines.isEmpty) return;
+    final i = ((errors ? _error : _match) + by) % lines.length;
+    setState(() {
+      if (errors) {
+        _error = i;
+      } else {
+        _match = i;
+      }
+    });
+    _goTo(lines[i]);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final spacing = AppSpacing.of(context);
+    final metrics = CodeMetrics.of(context);
+    if (_height != metrics.rowHeight) {
+      final top = _scroll.hasClients ? _scroll.offset / _height : null;
+      _height = metrics.rowHeight;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scroll.hasClients) return;
+        if (top == null) {
+          _goTo(_errors.firstOrNull ?? _lines.length);
+        } else {
+          _scroll.jumpTo(
+            math.min(top * _height, _scroll.position.maxScrollExtent),
+          );
+        }
+      });
+    }
+    if (_lines.isEmpty) {
+      return Center(child: Text('(empty log)', style: metrics.style));
+    }
+    final meta = AppTypography.of(context).meta.copyWith(color: palette.fg2);
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
+          _focus.requestFocus();
+          _search.selection = TextSelection(
+            baseOffset: 0,
+            extentOffset: _search.text.length,
+          );
+        },
+      },
+      child: Focus(
+        autofocus: true,
+        child: Column(
+          children: [
+            Padding(
+              padding: EdgeInsets.all(spacing.sm),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: SearchBox(
+                      controller: _search,
+                      focusNode: _focus,
+                      hint: 'Find in log (Ctrl+F)',
+                      onChanged: _find,
+                      onSubmitted: () => _step(1, errors: false),
+                    ),
+                  ),
+                  for (final errors in [false, true])
+                    if (errors
+                        ? _errors.isNotEmpty
+                        : _search.text.isNotEmpty) ...[
+                      SizedBox(width: spacing.xs),
+                      Text(
+                        errors
+                            ? 'Error ${_error + 1}/${_errors.length}'
+                            : _matches.isEmpty
+                            ? 'No matches'
+                            : '${_match + 1}/${_matches.length}',
+                        style: errors
+                            ? meta.copyWith(color: palette.accentErr)
+                            : meta,
+                      ),
+                      if ((errors ? _errors : _matches).length > 1)
+                        for (final by in [-1, 1])
+                          AppIconButton(
+                            icon: by < 0
+                                ? Icons.keyboard_arrow_up
+                                : Icons.keyboard_arrow_down,
+                            tooltip:
+                                '${by < 0 ? 'Previous' : 'Next'} '
+                                '${errors ? 'error' : 'match'}',
+                            onPressed: () => _step(by, errors: errors),
+                          ),
+                    ],
+                  SizedBox(width: spacing.sm),
+                  AppButton.secondary(
+                    compact: true,
+                    label: 'Copy all',
+                    icon: Icons.copy,
+                    onPressed: () =>
+                        Clipboard.setData(ClipboardData(text: widget.raw)),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: SelectableLines(
+                lines: _lines,
+                child: CodeScroll(
+                  vertical: _scroll,
+                  width: metrics.widthOf(_cells),
+                  slivers: [
+                    SliverFixedExtentList.builder(
+                      itemExtent: _height,
+                      itemCount: _lines.length,
+                      itemBuilder: (context, i) {
+                        final error = _isError(i);
+                        final found =
+                            _matches.isNotEmpty && _matches[_match] == i;
+                        final current =
+                            _errors.length > 1 && _errors[_error] == i;
+                        return ColoredBox(
+                          color: found || current ? palette.bg3 : palette.bg2,
+                          child: Padding(
+                            padding: EdgeInsets.only(left: spacing.md),
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: SelectableLine(
+                                index: i,
+                                child: Text(
+                                  _lines[i],
+                                  softWrap: false,
+                                  strutStyle: metrics.strut,
+                                  style: metrics.style.copyWith(
+                                    color: error
+                                        ? palette.accentErr
+                                        : found
+                                        ? palette.accentCurrent
+                                        : palette.fg0,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                ),
               ),
             ),
           ],

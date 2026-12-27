@@ -116,14 +116,33 @@ void main() {
     await app.close();
   });
 
-  testWidgets('a branch the server does not have is not proposed', (
+  testWidgets('a local branch is proposed even before its first push', (
     tester,
   ) async {
     repo.git(['switch', '-q', '-c', 'fix/tides', 'main']);
     await open(tester);
     await app.tap(find.text('Create PR'));
-    expect(text(tester, 'create-pr-head'), isEmpty);
+    expect(text(tester, 'create-pr-head'), 'fix/tides');
+    expect(find.text('fix/tides into main'), findsOneWidget);
+    expect(
+      find.text('fix/tides is not on GitHub yet. Push it first.'),
+      findsOneWidget,
+    );
     expect(text(tester, 'create-pr-title'), isEmpty);
+    await app.close();
+  });
+
+  testWidgets('the default branch leaves a hint in the empty head', (
+    tester,
+  ) async {
+    repo.git(['switch', '-q', 'main']);
+    await open(tester);
+    await app.tap(find.text('Create PR'));
+    final head = find.byKey(const Key('create-pr-head'));
+    expect(text(tester, 'create-pr-head'), isEmpty);
+    final hint = tester.widget<TextField>(head).decoration!.hintText;
+    expect(hint, isNotNull);
+    expect(hint, isNotEmpty);
     await app.close();
   });
 
@@ -142,6 +161,7 @@ void main() {
     await tester.enterText(head, 'feature/export');
     await tester.pump();
     expect(text(tester, 'create-pr-base'), 'release');
+    expect(find.text('feature/export into release'), findsOneWidget);
     expect(find.textContaining('stands on'), findsNothing);
     await app.close();
   });

@@ -30,6 +30,7 @@ class PullRequestFilesView extends ConsumerStatefulWidget {
     required this.slug,
     required this.token,
     required this.number,
+    this.reviewing = false,
     super.key,
   });
 
@@ -37,6 +38,7 @@ class PullRequestFilesView extends ConsumerStatefulWidget {
   final RepoSlug slug;
   final String token;
   final int number;
+  final bool reviewing;
 
   @override
   ConsumerState<PullRequestFilesView> createState() =>
@@ -124,6 +126,7 @@ class _PullRequestFilesViewState extends ConsumerState<PullRequestFilesView> {
           : null,
     );
     final diff = ReviewDiff(
+      reviewing: widget.reviewing,
       key: ValueKey(selected),
       path: selected,
       file: byName[selected],

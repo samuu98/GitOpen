@@ -10,6 +10,7 @@ import 'package:gitopen/application/providers.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/domain/status/working_file_entry.dart';
 import 'package:gitopen/ui/common/code_lines.dart';
+import 'package:gitopen/ui/common/selectable_lines.dart';
 import 'package:gitopen/ui/conflicts/conflict_draft.dart';
 import 'package:gitopen/ui/conflicts/conflict_side_card.dart';
 import 'package:gitopen/ui/conflicts/conflict_words.dart';
@@ -271,25 +272,30 @@ class _TextPreview extends StatefulWidget {
 
 class _TextPreviewState extends State<_TextPreview> {
   late final ResultBlock _block = ResultBlock(splitLines(widget.text));
+  late final _lines = [for (final line in _block.lines) withoutEnding(line)];
 
   @override
   Widget build(BuildContext context) {
     final metrics = CodeMetrics.of(context);
-    final lines = _block.lines;
+    final lines = _lines;
     if (lines.isEmpty) return const _Words(text: 'An empty file');
     return SizedBox(
       height: math.min(widget.height, lines.length * metrics.rowHeight),
-      child: SelectionArea(
+      child: SelectableLines(
+        lines: lines,
         child: CodeScroll(
           width: metrics.widthOf(_block.cells),
           slivers: [
             SliverFixedExtentList.builder(
               itemExtent: metrics.rowHeight,
               itemCount: lines.length,
-              itemBuilder: (context, i) => CodeRow(
-                metrics: metrics,
-                number: i + 1,
-                text: withoutEnding(lines[i]),
+              itemBuilder: (context, i) => SelectableLine(
+                index: i,
+                child: CodeRow(
+                  metrics: metrics,
+                  number: i + 1,
+                  text: lines[i],
+                ),
               ),
             ),
           ],

@@ -128,6 +128,37 @@ final githubReviewThreadsProvider = FutureProvider.family
       retry: (_, _) => null,
     );
 
+/// Keep the merge button and its confirmation in step as reads complete.
+List<String> mergeWarnings(WidgetRef ref, GitHubPrKey pull, String sha) {
+  final threads = ref.watch(githubReviewThreadsProvider(pull));
+  final checks = sha.isEmpty
+      ? null
+      : ref.watch(
+          githubChecksProvider((slug: pull.slug, token: pull.token, sha: sha)),
+        );
+  final open = threads.value?.threads.where((t) => !t.isResolved).length;
+  final summary = checks?.value;
+  final failed = summary?.failed ?? 0;
+  final running = summary?.pending ?? 0;
+  return [
+    if (failed > 0) '$failed ${failed == 1 ? 'check' : 'checks'} failed.',
+    if (running > 0)
+      '$running ${running == 1 ? 'check is' : 'checks are'} running.',
+    if (checks?.isLoading ?? false)
+      'Reading checks…'
+    else if (summary == null ||
+        checks!.hasError ||
+        (summary.total > 0 && summary.state == CheckState.none))
+      'Checks are unknown.',
+    if (open != null && open > 0)
+      '$open ${open == 1 ? 'discussion is' : 'discussions are'} open.',
+    if (threads.isLoading)
+      'Reading discussions…'
+    else if (threads.hasError || threads.value?.gap != null)
+      'Some discussions may be missing.',
+  ];
+}
+
 /// How many pull requests are open, or null without a GitHub repository or an
 /// account. Read once, and again after a fetch.
 final githubOpenPullsProvider = FutureProvider.family<int?, RepoLocation>(
