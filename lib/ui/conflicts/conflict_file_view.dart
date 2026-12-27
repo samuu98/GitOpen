@@ -342,11 +342,14 @@ class _ConflictFileViewState extends ConsumerState<ConflictFileView> {
   }
 
   String get _position {
-    final left = leftAfterThis(_filesLeft);
+    final index = widget.files.indexOf(_path);
+    final file = index < 0
+        ? 'File 1 of 1'
+        : 'File ${index + 1} of ${widget.files.length}';
     return switch (_draft) {
-      null => '${left[0].toUpperCase()}${left.substring(1)}',
+      null => file,
       final draft =>
-        'Conflict ${draft.current + 1} of ${draft.conflicts.length}, $left',
+        '$file, conflict ${draft.current + 1} of ${draft.conflicts.length}',
     };
   }
 
@@ -517,7 +520,7 @@ class _ConflictFileViewState extends ConsumerState<ConflictFileView> {
                     stacked: stacked,
                   ),
                   ..._notices(),
-                  if (stacked) body else Expanded(child: body),
+                  if (stacked) body else Flexible(child: body),
                   ConflictFooter(
                     stacked: stacked,
                     label: _goLabel,

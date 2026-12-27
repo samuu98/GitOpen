@@ -78,7 +78,7 @@ void main() {
   final repo = RepoLocation(RepoId.newId(), 'unused', 'repo');
   final sha = CommitSha('a' * 40);
 
-  testWidgets('renders a missing old side and an image new side', (
+  testWidgets('a new image occupies the preview on its own', (
     tester,
   ) async {
     await _pump(
@@ -91,12 +91,28 @@ void main() {
         newRevision: FileRevisionAtCommit(sha),
       ),
     );
-    expect(find.text('Old'), findsOneWidget);
+    expect(find.text('Old'), findsNothing);
     expect(find.text('New'), findsOneWidget);
-    expect(find.text('Not present'), findsOneWidget);
+    expect(find.text('Not present'), findsNothing);
     expect(find.byType(Image), findsOneWidget);
     // Byte-size label of the new side.
     expect(find.textContaining(' B'), findsOneWidget);
+  });
+
+  testWidgets('a deleted image shows only the old side', (tester) async {
+    await _pump(
+      tester,
+      ImageDiffView(
+        repo: repo,
+        oldPath: 'img.png',
+        newPath: 'img.png',
+        oldRevision: FileRevisionAtCommit(sha),
+        newRevision: FileRevisionParentOfCommit(sha),
+      ),
+    );
+    expect(find.text('Old'), findsOneWidget);
+    expect(find.text('New'), findsNothing);
+    expect(find.byType(Image), findsOneWidget);
   });
 
   testWidgets('renders an explicit too-large state', (tester) async {

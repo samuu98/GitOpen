@@ -324,8 +324,18 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
   // Taking -----------------------------------------------------------------
 
   void _setOpen(SheetItem item, {required bool open}) {
-    final closed = item.file == null ? _place.closedFolders : _place.closed;
-    open ? closed.remove(item.path) : closed.add(item.path);
+    final file = item.file;
+    if (file == null) {
+      final closed = _place.closedFolders;
+      open ? closed.remove(item.path) : closed.add(item.path);
+    } else {
+      _place.folded[item.path] = !open;
+      if (open && (file.truncated || !file.isRead && file.startsFolded)) {
+        ref
+            .read(shownInFullProvider(widget.repo).notifier)
+            .update((paths) => {...paths, item.path});
+      }
+    }
     _redraw();
   }
 
@@ -408,11 +418,10 @@ class _ChangesSheetState extends ConsumerState<ChangesSheet> {
     final chosen = await _menus.openSheet(anchor, shown, tight: tight);
     if (!mounted) return;
     switch (chosen) {
-      case SheetChoice.close:
-        _place.closed.addAll(shown.map((f) => f.path));
-        _redraw();
-      case SheetChoice.open:
-        _place.closed.clear();
+      case SheetChoice.close || SheetChoice.open:
+        for (final file in shown) {
+          _place.folded[file.path] = chosen == SheetChoice.close;
+        }
         _redraw();
       case _:
     }

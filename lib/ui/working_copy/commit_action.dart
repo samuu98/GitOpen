@@ -39,6 +39,7 @@ class CommitAction extends Notifier<Set<RepoId>> {
   Future<void> commit(
     BuildContext context,
     RepoLocation repo, {
+    required ValueChanged<String> onMessageError,
     bool thenPush = false,
   }) async {
     if (state.contains(repo.id)) return;
@@ -47,7 +48,7 @@ class CommitAction extends Notifier<Set<RepoId>> {
     state = {...state, repo.id};
     var committed = false;
     try {
-      committed = await _commit(repo);
+      committed = await _commit(repo, onMessageError);
     } finally {
       if (ref.mounted) state = {...state}..remove(repo.id);
     }
@@ -71,7 +72,10 @@ class CommitAction extends Notifier<Set<RepoId>> {
     }
   }
 
-  Future<bool> _commit(RepoLocation repo) async {
+  Future<bool> _commit(
+    RepoLocation repo,
+    ValueChanged<String> onMessageError,
+  ) async {
     // What was just taken belongs to this commit.
     if (!await ref.read(stagingProvider(repo).notifier).settled) {
       _say('Not committed: some of what was taken is not in it.', 'Commit');
@@ -82,7 +86,7 @@ class CommitAction extends Notifier<Set<RepoId>> {
     final label = draft.amend ? 'Amend commit' : 'Commit';
     final String message;
     try {
-      final written = await _message(repo, draft, label);
+      final written = await _message(repo, draft, onMessageError);
       if (written == null) return false;
       message = written;
     } on Object catch (error) {
@@ -139,7 +143,7 @@ class CommitAction extends Notifier<Set<RepoId>> {
   Future<String?> _message(
     RepoLocation repo,
     CommitDraft draft,
-    String label,
+    ValueChanged<String> onMessageError,
   ) async {
     final template =
         (await ref.read(gitCommitTemplateReaderProvider).read(repo))?.trim() ??
@@ -148,11 +152,10 @@ class CommitAction extends Notifier<Set<RepoId>> {
     final untouched = template.isNotEmpty && text == template;
     if (text.isNotEmpty && !untouched) return text;
     if (!draft.amend) {
-      _say(
+      onMessageError(
         untouched
             ? 'Edit the commit template before committing.'
             : 'Write a message before committing.',
-        label,
       );
       return null;
     }
@@ -162,11 +165,10 @@ class CommitAction extends Notifier<Set<RepoId>> {
         ? null
         : (await git.getCommitFullMessage(repo, head))?.trim();
     if (kept != null && kept.isNotEmpty) return kept;
-    _say(
+    onMessageError(
       head == null
           ? 'There is no commit to amend yet.'
-          : 'The commit has no message to keep: write one.',
-      label,
+          : 'The commit has no message to keep. Write one.',
     );
     return null;
   }

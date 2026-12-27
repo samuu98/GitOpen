@@ -25,9 +25,8 @@ final _fileBytesProvider = FutureProvider.family
     );
 
 /// Old/new side-by-side preview for a binary image file: checkerboard
-/// backdrop, byte-size + pixel-dimension labels, explicit states for a
-/// missing side and for files over the preview size cap.
-class ImageDiffView extends StatelessWidget {
+/// backdrop, byte-size + pixel-dimension labels and only the sides that exist.
+class ImageDiffView extends ConsumerWidget {
   const ImageDiffView({
     required this.repo,
     required this.oldPath,
@@ -43,56 +42,47 @@ class ImageDiffView extends StatelessWidget {
   final FileRevision newRevision;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final spacing = AppSpacing.of(context);
+    final old = ref.watch(
+      _fileBytesProvider((repo: repo, revision: oldRevision, path: oldPath)),
+    );
+    final current = ref.watch(
+      _fileBytesProvider((repo: repo, revision: newRevision, path: newPath)),
+    );
+    final showOld = old.value?.exists ?? true;
+    final showNew = current.value?.exists ?? true;
     return Padding(
       padding: EdgeInsets.all(spacing.md),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: _ImageSide(
-              label: 'Old',
-              repo: repo,
-              path: oldPath,
-              revision: oldRevision,
+      child: !showOld && !showNew
+          ? Text(
+              'Not present',
+              style: AppTypography.of(context).meta.copyWith(
+                color: AppPalette.of(context).fg2,
+              ),
+            )
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: spacing.md,
+              children: [
+                if (showOld) Expanded(child: _ImageSide('Old', old)),
+                if (showNew) Expanded(child: _ImageSide('New', current)),
+              ],
             ),
-          ),
-          SizedBox(width: spacing.md),
-          Expanded(
-            child: _ImageSide(
-              label: 'New',
-              repo: repo,
-              path: newPath,
-              revision: newRevision,
-            ),
-          ),
-        ],
-      ),
     );
   }
 }
 
-class _ImageSide extends ConsumerWidget {
-  const _ImageSide({
-    required this.label,
-    required this.repo,
-    required this.path,
-    required this.revision,
-  });
+class _ImageSide extends StatelessWidget {
+  const _ImageSide(this.label, this.async);
   final String label;
-  final RepoLocation repo;
-  final String path;
-  final FileRevision revision;
+  final AsyncValue<FileContent> async;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
     final typography = AppTypography.of(context);
-    final async = ref.watch(
-      _fileBytesProvider((repo: repo, revision: revision, path: path)),
-    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -120,12 +110,6 @@ class _ImageSide extends ConsumerWidget {
     final palette = AppPalette.of(context);
     final spacing = AppSpacing.of(context);
     final typography = AppTypography.of(context);
-    if (!content.exists) {
-      return Text(
-        'Not present',
-        style: typography.meta.copyWith(color: palette.fg2),
-      );
-    }
     if (content.tooLarge) {
       return Text(
         'Too large to preview (${formatBytes(content.sizeBytes)})',

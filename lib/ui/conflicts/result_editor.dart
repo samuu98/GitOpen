@@ -168,15 +168,6 @@ class ResultEditorState extends State<ResultEditor> {
     _focus.requestFocus();
   }
 
-  void _belowLastLine() {
-    final open = _open;
-    if (open != null && _after(open) == _rows.count) {
-      _placeCaret(_text.text.length);
-    } else {
-      _openRow(_rows.count - 1, longDiffLine);
-    }
-  }
-
   void _openLine(int segment, int line, int column) {
     final block = _draft.block(segment);
     final lines = block.lines;
@@ -352,7 +343,7 @@ class ResultEditorState extends State<ResultEditor> {
       child: Text(
         solved
             ? 'Conflict $number: no line is kept here'
-            : 'Conflict $number: keep a side above, or click here to write it',
+            : 'Conflict $number: unresolved',
         maxLines: 1,
         softWrap: false,
         style: AppTypography.of(context).meta.copyWith(
@@ -444,22 +435,18 @@ class ResultEditorState extends State<ResultEditor> {
       cursor: SystemMouseCursors.text,
       child: LayoutBuilder(
         builder: (context, room) {
-          _height = room.maxHeight;
-          return CodeScroll(
-            vertical: _vertical,
-            width: _metrics.widthOf(_rows.cells),
-            slivers: [
-              rows(0, before),
-              SliverToBoxAdapter(child: open == null ? null : _field(open)),
-              rows(after, _rows.count),
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: _belowLastLine,
-                ),
-              ),
-            ],
+          _height = math.min(room.maxHeight, _rows.count * _metrics.rowHeight);
+          return SizedBox(
+            height: _height,
+            child: CodeScroll(
+              vertical: _vertical,
+              width: _metrics.widthOf(_rows.cells),
+              slivers: [
+                rows(0, before),
+                SliverToBoxAdapter(child: open == null ? null : _field(open)),
+                rows(after, _rows.count),
+              ],
+            ),
           );
         },
       ),

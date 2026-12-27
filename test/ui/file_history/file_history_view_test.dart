@@ -21,6 +21,7 @@ import 'package:gitopen/domain/repositories/repo_id.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
 import 'package:gitopen/infrastructure/git/git_cli_file_history_reader.dart';
 import 'package:gitopen/ui/common/diff_line_row.dart';
+import 'package:gitopen/ui/file_history/blame_pane.dart';
 import 'package:gitopen/ui/file_history/code_stage.dart';
 import 'package:gitopen/ui/file_history/file_history_navigation.dart';
 import 'package:gitopen/ui/file_history/file_history_view.dart';
@@ -114,6 +115,7 @@ class _Reader implements FileHistoryReader, BlobReader {
 
 class _Git implements GitReadOperations {
   final List<CommitSha?> blamed = [];
+  List<BlameLine> lines = const [];
 
   @override
   Future<List<BlameLine>> getBlame(
@@ -122,7 +124,7 @@ class _Git implements GitReadOperations {
     CommitSha? at,
   }) async {
     blamed.add(at);
-    return const [];
+    return lines;
   }
 
   @override
@@ -361,6 +363,41 @@ void main() {
     expect(_line('two'), findsNothing);
     expect(end(), closeTo(top + height, 0.01));
     expect(find.byType(DiffLineRow), findsNWidgets(2));
+  });
+
+  testWidgets('blame repeats a credit only at a new run or viewport', (
+    tester,
+  ) async {
+    await open(tester, five);
+    (container.read(gitReadOperationsProvider) as _Git).lines = [
+      for (var i = 1; i <= 80; i++)
+        BlameLine(
+          lineNumber: i,
+          content: 'code $i',
+          sha: CommitSha((i == 3 ? 'b' : 'a') * 40),
+          authorName: i == 3 ? 'Sam' : 'Kai',
+          authorTime: DateTime(2001, 4, 12),
+        ),
+    ];
+    await tester.tap(find.byType(Switch));
+    await rest(tester);
+    expect(find.text('Kai'), findsNWidgets(2));
+    expect(find.text('Sam'), findsOneWidget);
+    expect(find.text('12 Apr 2001'), findsNWidgets(3));
+    final pane = find.byType(BlamePane);
+    final row = tester.getSize(find.text('code 5')).height;
+    tester.widget<BlamePane>(pane).scroll.jumpTo(row * 20.5);
+    await tester.pump();
+    expect(find.text('Kai').hitTestable(), findsOneWidget);
+    expect(find.text('12 Apr 2001').hitTestable(), findsOneWidget);
+    expect(find.text('Sam').hitTestable(), findsNothing);
+    expect(
+      tester.getTopLeft(find.text('Kai').hitTestable()).dy,
+      inInclusiveRange(
+        tester.getTopLeft(pane).dy,
+        tester.getTopLeft(pane).dy + row * 2,
+      ),
+    );
   });
 
   testWidgets('Blame reads the version one stops at, not those gone past', (
