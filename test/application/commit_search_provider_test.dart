@@ -45,6 +45,42 @@ void main() {
       expect(s.grep, 'author:');
     });
 
+    test('date filters use local calendar days and combine with words', () {
+      final now = DateTime(2024, 5, 31, 16);
+      for (final (term, date) in [
+        ('today', DateTime(2024, 5, 31)),
+        ('yesterday', DateTime(2024, 5, 30)),
+        ('7d', DateTime(2024, 5, 24)),
+        ('2w', DateTime(2024, 5, 17)),
+        ('3m', DateTime(2024, 2, 29)),
+      ]) {
+        final search = CommitSearch.parse(
+          'After:$term before:2026-12-26 author:Ada fix',
+          now: now,
+        );
+        expect(search.after, date);
+        expect(search.before, DateTime(2026, 12, 26));
+        expect(search.author, 'Ada');
+        expect(search.grep, 'fix');
+      }
+      expect(CommitSearch.parse('after:today').isEmpty, isFalse);
+      expect(
+        CommitSearch.parse('before:2026-12-26'),
+        isNot(CommitSearch.parse('before:2026-12-25')),
+      );
+    });
+
+    test('rejects missing, impossible and malformed dates', () {
+      for (final date in [
+        '', '2026-02-29', '2026-13-01', '2026-1-1', '7days', '-3m',
+        '999999999999999999999w', '99999m', '0000-01-01', 'later',
+      ]) {
+        final search = CommitSearch.parse('before:$date');
+        expect(search.invalidDate, 'before', reason: date);
+        expect(search.isEmpty, isFalse);
+      }
+    });
+
     test('value equality and hashCode', () {
       expect(
         CommitSearch.parse('fix author:bob'),

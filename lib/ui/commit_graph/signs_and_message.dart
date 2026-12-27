@@ -4,9 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
-/// The signs of a commit, then its message, on one line. When they do not fit,
-/// the longest signs shorten first, down to their [minWidths]; the message
-/// gives way only after that.
+/// The signs of a commit, then its message, on one line. A long message
+/// leaves the signs 45% of the room. A shorter one lets them use the rest.
 class SignsAndMessage extends MultiChildRenderObjectWidget {
   SignsAndMessage({
     required List<Widget> signs,
@@ -82,7 +81,7 @@ class RenderSignsAndMessage extends RenderBox
     final loose = BoxConstraints(maxWidth: size.width, maxHeight: size.height);
     final widths = <double>[];
     for (final sign in signs) {
-      sign.layout(loose, parentUsesSize: true);
+      sign.layout(BoxConstraints(maxHeight: size.height), parentUsesSize: true);
       widths.add(sign.size.width);
     }
     message.layout(loose, parentUsesSize: true);
@@ -90,7 +89,7 @@ class RenderSignsAndMessage extends RenderBox
     final room = math.max(0, size.width - gap * signs.length).toDouble();
     final wanted = widths.fold(message.size.width, (sum, w) => sum + w);
     if (wanted > room && signs.isNotEmpty) {
-      final forSigns = room - message.size.width;
+      final forSigns = math.max(room * .45, room - message.size.width);
       final shrunk = _shorten(widths, forSigns);
       for (final (i, sign) in signs.indexed) {
         if (shrunk[i] < widths[i]) {

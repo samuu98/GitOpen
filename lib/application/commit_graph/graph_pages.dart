@@ -249,6 +249,15 @@ final class GraphPages {
     CommitSha? until,
   }) async {
     final GraphQuery(:tips, :search) = from.query!;
+    if (search.invalidDate != null) {
+      _pages = (
+        query: from.query,
+        nodes: const [],
+        end: from.end,
+        hasMore: false,
+      );
+      return;
+    }
     final skip = from.nodes.length;
     final stop = _stop = Completer<void>();
     var found = false;
@@ -263,6 +272,8 @@ final class GraphPages {
           grep: search.grep,
           author: search.author,
           touchingContent: search.touchingContent,
+          after: search.after,
+          before: search.before,
         ),
       ),
       graphReadTimeout,

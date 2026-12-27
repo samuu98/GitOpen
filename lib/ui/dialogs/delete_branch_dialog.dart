@@ -355,7 +355,10 @@ class _DeleteBranchesState extends ConsumerState<DeleteBranchesDialog> {
       (:final name, remote: true) => 'the server has its commits ($name)',
       (:final name, remote: false) => '$name has its commits',
     };
-    return '${_isMain(e) ? 'Default branch' : 'Not merged'}; $where';
+    if (_isMain(e)) return 'Default branch; $where';
+    final main = _main;
+    if (main == null) return 'No default branch found; $where';
+    return 'Not merged into ${main.name}; $where';
   }
 
   /// `branch`, or how many of the rows are ticked.

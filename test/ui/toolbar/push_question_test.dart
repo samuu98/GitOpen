@@ -20,7 +20,11 @@ String _onServer(PreviewRepo repo, String remote, [String what = 'tag']) =>
 void main() {
   setUpAll(loadWindowFonts);
 
-  Future<AppWindow> ask(WidgetTester tester, PreviewRepo repo) async {
+  Future<AppWindow> ask(
+    WidgetTester tester,
+    PreviewRepo repo, {
+    Duration? sinceFetch = Duration.zero,
+  }) async {
     addTearDown(repo.delete);
     // Where a push goes is not always where the branches come from.
     repo.git([
@@ -33,6 +37,13 @@ void main() {
       size: const Size(1280, 900),
       theme: AppTheme.light,
       repoPath: repo.path,
+      overrides: [
+        lastFetchProvider.overrideWith(
+          (_, _) async => sinceFetch == null
+              ? null
+              : DateTime.now().subtract(sinceFetch),
+        ),
+      ],
     );
     final push = find.descendant(
       of: find.byType(GitToolbar),
@@ -63,16 +74,42 @@ void main() {
     await app.close();
   });
 
+  testWidgets('dates the count on a branch the server had', (tester) async {
+    final repo = StackRepo.create()
+      ..commit('Ada Lind', 'Warn twice', {'src/twice.ts': 'export {};\n'});
+    final app = await ask(tester, repo, sinceFetch: const Duration(hours: 2));
+    expect(
+      find.textContaining('counted from the last fetch, 2 h ago'),
+      findsOne,
+    );
+    expect(find.textContaining('1 commit'), findsWidgets);
+    await app.tap(find.text('Cancel'));
+    await app.close();
+  });
+
+  testWidgets('does not call a clone unknown', (tester) async {
+    final repo = StackRepo.create()..git(['switch', '-qc', 'tides']);
+    final app = await ask(tester, repo, sinceFetch: null);
+    expect(find.textContaining('when this repository was cloned'), findsOne);
+    expect(find.textContaining('never been fetched'), findsNothing);
+    await app.tap(find.text('Cancel'));
+    await app.close();
+  });
+
   testWidgets('says that the server gets a new branch', (tester) async {
     final repo = StackRepo.create()
       ..git(['switch', '-q', '-c', 'feature/tides'])
       ..commit('Ada Lind', 'Draw the tides', {'src/tides.ts': 'export {};\n'})
       ..commit('Ada Lind', 'Name the tides', {'src/names.ts': 'export {};\n'});
-    final app = await ask(tester, repo);
+    final app = await ask(
+      tester,
+      repo,
+      sinceFetch: const Duration(minutes: 28),
+    );
     expect(
       find.textContaining(
-        'origin does not have "feature/tides" yet. This sends '
-        '"feature/tides" with 2 commits that are not there:',
+        'origin did not have "feature/tides" at the last fetch, 28 min ago. '
+        'This sends "feature/tides" with 2 commits:',
       ),
       findsOneWidget,
     );

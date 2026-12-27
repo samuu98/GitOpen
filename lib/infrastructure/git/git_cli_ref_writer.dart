@@ -380,26 +380,22 @@ final class GitCliRefWriter {
     final args = <String>['stash', 'push', '-m', message];
     if (includeUntracked) args.add('-u');
     if (stagedOnly) args.add('--staged');
-    if (paths.isEmpty) return _git.runVoid(r, args);
     if (invalidPaths(paths)) return invalidPathFailure;
     final selected = ['--literal-pathspecs', ...args, '--'];
+    final commands = paths.isEmpty
+        ? [args]
+        : pathBatches(selected, paths).map((batch) => [...selected, ...batch]);
+    final stashes = StashList(_git.runner);
     var saved = 0;
-    for (final batch in pathBatches(selected, paths)) {
+    for (final command in commands) {
       try {
-        final args = [...selected, ...batch];
-        final result = await _git.capture(r.path, args);
-        final out = result.stdout as String;
-        if (const LineSplitter()
-            .convert(out)
-            .any(
-              (line) =>
-                  line.startsWith('Saved working directory and index state'),
-            )) {
-          saved++;
-        }
+        final before = await stashes.tip(r.path);
+        final result = await _git.capture(r.path, command);
+        final after = await stashes.tip(r.path);
+        if (after != null && after != before) saved++;
         if (result.exitCode != 0) {
           throw GitProcessException(
-            args,
+            command,
             result.exitCode,
             result.stderr as String,
           );
@@ -411,6 +407,9 @@ final class GitCliRefWriter {
                   '${error.stderr}';
         return GitFailure(_git.classify(error), message, error.stderr);
       }
+    }
+    if (saved == 0) {
+      return const GitFailure(GitErrorKind.other, 'Nothing was stashed.');
     }
     return const GitSuccess(null);
   }

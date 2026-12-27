@@ -50,6 +50,8 @@ class CommitQuery {
     this.grep,
     this.author,
     this.touchingContent,
+    this.after,
+    this.before,
     this.verifySignature = false,
   });
   final int? skip;
@@ -79,6 +81,10 @@ class CommitQuery {
   /// changed file — git's "pickaxe" search (`git log -S<v>`).  Null disables
   /// the filter.
   final String? touchingContent;
+
+  /// Committer timestamps from [after] inclusive to [before] exclusive.
+  final DateTime? after;
+  final DateTime? before;
 }
 
 /// Server branches read up to the time limit: there can be more.

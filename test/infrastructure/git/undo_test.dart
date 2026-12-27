@@ -446,6 +446,16 @@ void main() {
       await undoAndRedo(() => app.deleteTag(repo, 'noted'));
     });
 
+    test('an empty stash offers no undo and leaves new files here', () async {
+      write(dir, 'new.txt', 'mine\n');
+      final record = ActionRecord();
+      final result = await record.record(() => app.stashSave(repo, 'later'));
+      expect(result.outcome, ActionOutcome.failed);
+      expect(result.message, contains('Nothing was stashed'));
+      expect(record.point, isNull);
+      expect(read(dir, 'new.txt'), 'mine\n');
+    });
+
     test('a saved stash', () async {
       write(dir, 'a.txt', 'changed\n');
       write(dir, 'new.txt', 'untracked\n');

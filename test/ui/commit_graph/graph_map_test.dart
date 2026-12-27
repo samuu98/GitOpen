@@ -12,6 +12,7 @@ import 'package:gitopen/ui/commit_graph/graph_lines_painter.dart';
 import 'package:gitopen/ui/commit_graph/graph_map.dart';
 import 'package:gitopen/ui/commit_graph/ref_decoration.dart';
 import 'package:gitopen/ui/commit_graph/ref_sign.dart';
+import 'package:gitopen/ui/commit_graph/signs_and_message.dart';
 import 'package:gitopen/ui/theme/app_design_tokens.dart';
 import 'package:gitopen/ui/theme/app_palette.dart';
 
@@ -297,7 +298,32 @@ void main() {
     });
   }
 
-  testWidgets('long names shorten before the message', (tester) async {
+  testWidgets('a long subject leaves room for both names', (tester) async {
+    tester.view.physicalSize = const Size(1920, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const name = 'feature/keep-the-end';
+    await tester.pumpWidget(
+      _app(
+        [_node('a', lane: 0, summary: 'A very long subject ' * 30)],
+        refs: const [
+          RefDecoration(
+            name: name,
+            syncedRemotes: ['origin/$name'],
+            isRemote: false,
+            isTag: false,
+            isCurrent: false,
+          ),
+        ],
+      ),
+    );
+    for (final label in [name, 'origin/$name']) {
+      final text = tester.renderObject<RenderBox>(find.text(label));
+      expect(text.size.width, text.getMaxIntrinsicWidth(double.infinity));
+    }
+  });
+
+  testWidgets('long signs share 45% and keep the ends', (tester) async {
     tester.view.physicalSize = const Size(1000, 700);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -326,12 +352,15 @@ void main() {
     final message = tester.renderObject<RenderBox>(
       find.textContaining('Keep the reading'),
     );
-    expect(
-      message.size.width,
-      message.getMaxIntrinsicWidth(double.infinity),
-    );
+    final room = tester.getSize(find.byType(SignsAndMessage)).width;
+    expect(message.size.width, closeTo(room * .55, 20));
     final signs = find.byType(RefSign);
     expect(signs, findsNWidgets(2));
+    final shortened = find.textContaining(RegExp(r'….*branch$'));
+    expect(shortened, findsNWidgets(2));
+    for (final text in tester.renderObjectList<RenderBox>(shortened)) {
+      expect(text.size.width, text.getMaxIntrinsicWidth(double.infinity));
+    }
     for (final sign in signs.evaluate()) {
       expect(sign.size!.width, greaterThanOrEqualTo(56));
     }
@@ -375,12 +404,7 @@ void main() {
         ),
       );
       expect(find.byIcon(Icons.check), tick ? findsOneWidget : findsNothing);
-      final server = tester.renderObject<RenderBox>(find.text('origin/main'));
-      expect(
-        server.size.width,
-        lessThan(server.getMaxIntrinsicWidth(double.infinity)),
-        reason: 'there is not room for all',
-      );
+      expect(find.textContaining(RegExp(r'^o.*in$')), findsOne);
       final name = tester.renderObject<RenderBox>(find.text('main'));
       expect(
         name.size.width,

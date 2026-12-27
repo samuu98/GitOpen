@@ -207,6 +207,24 @@ void main() {
     expect((await git(box.dir, ['stash', 'list'])).trim(), isEmpty);
   });
 
+  test('work gone before the stash stops the pull', () async {
+    write(box.dir, 'file_0.txt', 'mine\n');
+    await box.onServer(_master, base, {'file_0.txt': 'theirs\n'});
+    final result = await box.service.pull(
+      box.repo,
+      PullStrategy.merge,
+      prompt: NoPrompt(),
+      progress: box.sink,
+      askToStash: (_) async {
+        await git(box.dir, ['restore', 'file_0.txt']);
+        return true;
+      },
+    );
+    expect(result.outcome, ActionOutcome.failed);
+    expect(result.message, contains('Nothing was stashed'));
+    expect(await sha(box.dir, 'HEAD'), base);
+  });
+
   test('a blocked pull keeps conflicting work in Stashes', () async {
     write(box.dir, 'file_0.txt', 'mine\n');
     final remote = await box.onServer(_master, base, {
