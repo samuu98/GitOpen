@@ -1,8 +1,21 @@
 import 'dart:math' as math;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:gitopen/application/working_copy/change_sheet.dart';
 import 'package:gitopen/domain/diff/diff_line.dart';
 import 'package:gitopen/domain/repositories/repo_location.dart';
+
+extension SheetFold on SheetFile {
+  // A capped diff can omit even the first hunk.
+  int get changedLines => truncated
+      ? (staged?.linesAdded ?? 0) +
+            (staged?.linesDeleted ?? 0) +
+            (unstaged?.linesAdded ?? 0) +
+            (unstaged?.linesDeleted ?? 0)
+      : lineCount;
+
+  bool get startsFolded => changedLines > 400;
+}
 
 /// Where someone was in the sheet of a repository, for when they come back.
 class SheetPlace {
@@ -13,7 +26,7 @@ class SheetPlace {
 
   /// What the keys act on: a line, or the header of the file or folder.
   ({String path, DiffLine? line})? cursor;
-  final Set<String> closed = {};
+  final Map<String, bool> folded = {};
   final Set<String> closedFolders = {};
 
   /// Heights of what is not made of lines, once shown.
@@ -22,6 +35,8 @@ class SheetPlace {
   /// Heights of the files when their lines were last read, for until they are
   /// read again.
   final Map<String, double> heights = {};
+
+  bool closed(SheetFile file) => folded[file.path] ?? file.startsFolded;
 }
 
 final sheetPlaceProvider = Provider.family<SheetPlace, RepoLocation>(

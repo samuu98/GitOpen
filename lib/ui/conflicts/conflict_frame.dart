@@ -29,7 +29,7 @@ class ConflictHeader extends StatelessWidget {
 
   final String path;
 
-  /// "Conflict 1 of 2, one file left after this".
+  /// "File 1 of 3, conflict 1 of 2".
   final String position;
 
   /// Every file in conflict.
@@ -344,7 +344,6 @@ class ConflictFooter extends StatelessWidget {
             line!,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            textAlign: stacked ? TextAlign.start : TextAlign.end,
             style: AppTypography.of(
               context,
             ).body.copyWith(color: AppPalette.of(context).fg2),
@@ -359,31 +358,32 @@ class ConflictFooter extends StatelessWidget {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         spacing: spacing.sm,
-        children: [...steps, ?note, go],
+        children: [go, ?note, ...steps],
       );
     }
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
+      crossAxisAlignment: CrossAxisAlignment.start,
       spacing: spacing.md,
       children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: spacing.xs,
-            children: steps,
-          ),
-        ),
+        go,
         if (note != null)
           Expanded(
             child: Container(
               constraints: BoxConstraints(
                 minHeight: spacing.compactControlHeight,
               ),
-              alignment: Alignment.centerRight,
+              alignment: Alignment.centerLeft,
               child: note,
             ),
           ),
-        go,
+        if (steps.isNotEmpty)
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: spacing.xs,
+              children: steps,
+            ),
+          ),
       ],
     );
   }
